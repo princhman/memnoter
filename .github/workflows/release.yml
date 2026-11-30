@@ -252,8 +252,16 @@ jobs:
           while IFS= read -r line; do existing+=("$(echo "$line" | tr -d ' "')"); done < <(security list-keychains -d user)
           security list-keychains -d user -s "$keychain" "${existing[@]}"
           rm -f "$RUNNER_TEMP/dist.p12"
-          if ! security find-identity -v -p codesigning "$keychain" | grep -q '"Apple Distribution: '; then
-            echo "::error::IOS_DIST_CERT_P12_BASE64 does not contain an Apple Distribution identity."
+          # A fresh runner may lack Apple's intermediate CAs, which makes the
+          # identity invalid for codesign.
+          for ca in AppleWWDRCAG3 AppleWWDRCAG6; do
+            curl --fail --silent --show-error --location "https://www.apple.com/certificateauthority/$ca.cer" -o "$RUNNER_TEMP/$ca.cer"
+            security import "$RUNNER_TEMP/$ca.cer" -k "$keychain" || true
+          done
+          echo "Identities in the signing keychain:"
+          security find-identity -p codesigning "$keychain"
+          if ! security find-identity -v -p codesigning "$keychain" | grep -q -E '"(Apple|iPhone) Distribution: '; then
+            echo "::error::IOS_DIST_CERT_P12_BASE64 has no valid Apple Distribution identity (see the list above)."
             exit 1
           fi
 
