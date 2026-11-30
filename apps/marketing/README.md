@@ -42,7 +42,7 @@ dashboard's Git integration; never deploy it by hand.
 - `demo.js`: the homepage note-to-review demo and platform-aware download controls.
 - `support.html`: the support page at `/support`, also the App Store support URL.
 - `privacy.html`: the privacy policy at `/privacy`, also the App Store privacy policy URL. This is the published policy, not a draft.
-- `terms.html`: draft terms at `/terms`, marked for review and hidden from search engines (`noindex`, not in the sitemap) until approved.
+- `terms.html`: draft terms, left out of the build and unlinked until approved.
 - `styles.css`: responsive styles and reduced-motion support.
 - `screenshots/`: cropped product frames, light and dark, in AVIF and WebP. The TanStack dev badge is painted out. Review was only captured in light, so that frame stays on the light shot.
 - `build.mjs`: asset packaging and verified release links.

@@ -63,7 +63,16 @@ const appleMobile = /iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(platform) && na
 if (!appleMobile && !/Android/.test(ua)) {
   const key = /Win/i.test(platform) ? "windows" : /Mac/i.test(platform) ? "mac" : /Linux/i.test(platform) ? "linux" : "";
   if (key) {
-    heroDownload.href = document.querySelector(`[data-platform="${key}"]`).href;
+    // Safari and Firefox don't say whether a Mac is Intel or Apple silicon, so
+    // a Mac goes to the download page unless the browser reports its chip.
+    heroDownload.href = key === "mac" ? "/download" : document.querySelector(`[data-platform="${key}"]`).href;
+    if (key === "mac") {
+      navigator.userAgentData?.getHighEntropyValues(["architecture"]).then(({ architecture }) => {
+        const mac = { arm: "mac", x86: "mac-intel" }[architecture];
+        if (!mac) return;
+        heroDownload.href = headerDownload.href = document.querySelector(`[data-platform="${mac}"]`).href;
+      }).catch(() => {});
+    }
     heroDownload.querySelector("[data-download-label]").textContent =
       { mac: "Download for Mac", windows: "Download for Windows", linux: "Download for Linux" }[key];
     document.querySelector("[data-other-downloads]").hidden = false;

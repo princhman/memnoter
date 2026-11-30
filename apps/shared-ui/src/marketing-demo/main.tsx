@@ -7,7 +7,7 @@ import { CardFace } from "@/components/card-face";
 import { ReviewControls } from "@/components/review-controls";
 import { TextBubbleMenu } from "@/components/text-bubble-menu";
 import { Button } from "@/components/ui/button";
-import { cardGroupsOf, extractCards, isImageNode, type ExtractedCard } from "@/lib/cards";
+import { cardGroupsOf, clozeIdsOf, extractCards, isImageNode, type ExtractedCard } from "@/lib/cards";
 import { noteExtensions } from "@/lib/editor-schema";
 import { CardState, formatInterval, getScheduler, GRADES, previewDue, scheduleReview, type Grade, type Scheduler, type StoredCard } from "@/lib/fsrs";
 import "@/App.css";
@@ -35,7 +35,10 @@ function cardAtCaret({ state: { doc, selection } }: Editor): DemoCard | undefine
   const selectedNode = selection instanceof NodeSelection ? selection.node : null;
   const images = selectedNode && isImageNode(selectedNode) ? [selectedNode] : [];
   if (!images.length && $head.parent.isTextblock) {
-    const card = cards.find(({ blockId }) => blockId === $head.parent.attrs.cardId);
+    const blockCards = cards.filter(({ blockId }) => blockId === $head.parent.attrs.cardId);
+    // A block with several clozes: review the one the caret is in.
+    const cloze = clozeIdsOf($head.parent).find(({ from, to }) => $head.parentOffset >= from && $head.parentOffset <= to);
+    const card = blockCards.find(({ id }) => cloze && id === `${$head.parent.attrs.cardId}:${cloze.id}`) ?? blockCards[0];
     if (card) return card;
     $head.parent.forEach(child => { if (isImageNode(child)) images.push(child); });
   }
