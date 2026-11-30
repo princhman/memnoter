@@ -8,6 +8,7 @@ pub mod anki;
 mod asset_refs;
 pub mod worksheets;
 pub mod backups;
+pub mod markdown_backup;
 mod card_moves;
 mod cards;
 pub mod sidebar;
@@ -101,6 +102,7 @@ impl Core {
     }
 }
 mod import;
+pub use import::import_binary_module;
 pub(crate) use import::{import_module, ImportImage};
 mod content;
 #[cfg(test)]
