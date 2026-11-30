@@ -160,6 +160,11 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+      # One long-lived Apple Distribution certificate. Without it, automatic
+      # signing makes a new certificate on every fresh runner and the account
+      # hits Apple's certificate limit.
+      IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+      IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -169,7 +174,7 @@ jobs:
           MOBILE_REBUILD: ${{ inputs.testflight_only && inputs.mobile_version != '' }}
           RELEASE_REF_TYPE: ${{ github.ref_type }}
         run: |
-          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_API_KEY_P8_BASE64; do
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_API_KEY_P8_BASE64 IOS_DIST_CERT_P12_BASE64 IOS_DIST_CERT_PASSWORD; do
             if [[ -z "${!name}" ]]; then
               echo "::error::Missing required GitHub Actions secret: $name"
               exit 1
@@ -232,7 +237,27 @@ jobs:
             exit 1
           fi
 
-      - name: Archive iPad app
+      - name: Install distribution certificate
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(uuidgen)
+          printf '%s' "$IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/dist.p12" -k "$keychain" -P "$IOS_DIST_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          existing=()
+          while IFS= read -r line; do existing+=("$(echo "$line" | tr -d ' "')"); done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          rm -f "$RUNNER_TEMP/dist.p12"
+          if ! security find-identity -v -p codesigning "$keychain" | grep -q '"Apple Distribution: '; then
+            echo "::error::IOS_DIST_CERT_P12_BASE64 does not contain an Apple Distribution identity."
+            exit 1
+          fi
+
+      - name: Archive iOS app
         run: |
           xcodebuild archive \
             -project apps/ios/Memnoter.xcodeproj \
@@ -243,7 +268,8 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            DEVELOPMENT_TEAM=BVQCX5TLX3 CODE_SIGN_STYLE=Automatic
+            DEVELOPMENT_TEAM=BVQCX5TLX3 CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY="Apple Distribution"
 
       - name: Upload archive dSYMs
         if: ${{ always() }}
@@ -275,6 +301,8 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
-      - name: Delete App Store Connect API key
+      - name: Delete App Store Connect API key and signing keychain
         if: ${{ always() }}
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/dist.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
