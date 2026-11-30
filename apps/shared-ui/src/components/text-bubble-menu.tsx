@@ -83,7 +83,11 @@ const IDLE_STATE = {
   canMathBlock: false, canMakeCard: false, canJoinClozes: false, canMakeClozeNote: false, inCloze: false, inMathBlock: false,
 };
 
-export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor | null; flashcards?: boolean }) {
+export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
+  editor: Editor | null;
+  flashcards?: boolean;
+  compact?: boolean;
+}) {
   const pickerOpen = useRef(false);
   const menu = useRef<HTMLDivElement>(null);
   const blockTypeTrigger = useRef<HTMLButtonElement>(null);
@@ -91,7 +95,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
     if (!editor) return;
     const dom = editor.view.dom;
     const focusToolbar = (event: KeyboardEvent) => {
-      const trigger = blockTypeTrigger.current;
+      const trigger = compact ? menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") : blockTypeTrigger.current;
       // Tab is reserved for indentation inside the editor.
       if (event.altKey && event.key === "F10" && trigger?.checkVisibility({ visibilityProperty: true })) {
         event.preventDefault();
@@ -100,7 +104,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
     };
     dom.addEventListener("keydown", focusToolbar);
     return () => dom.removeEventListener("keydown", focusToolbar);
-  }, [editor]);
+  }, [editor, compact]);
   const [menuContainer] = useState(() => document.createElement("div"));
   useEffect(() => {
     // TipTap uses the menu parent's containment to decide whether focus left it.
@@ -157,7 +161,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
         return !inlineMath;
       });
       return {
-        groupActions: (flashcards ? groupCardActions : []).filter(item => item.when?.(editor)).map(item => item.title),
+        groupActions: (flashcards && !compact ? groupCardActions : []).filter(item => item.when?.(editor)).map(item => item.title),
         blockType: BLOCK_TYPES.find(({ type, attrs }) => editor.isActive(type, attrs))?.label ?? "",
         availableBlockTypes: ["paragraph", "heading"].filter(type => editor.can().command(setSelectedBlockType(type))),
         cells: editor.state.selection instanceof CellSelection,
@@ -203,7 +207,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
 
   return (
     <>
-    <TableControls editor={editor} />
+    {!compact && <TableControls editor={editor} />}
     <BubbleMenu
       editor={editor}
       ref={menu}
@@ -251,8 +255,8 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
         const { selection } = state;
         if (!editor.isEditable || !editor.view.hasFocus() && !pickerOpen.current && !document.activeElement?.closest('[aria-label="Text formatting"]')) return false;
         // The link menu's URL field takes its place.
-        if (isLinkEditorOpen(state)) return false;
-        if (selection instanceof CellSelection) return true;
+        if (!compact && isLinkEditorOpen(state)) return false;
+        if (selection instanceof CellSelection) return !compact;
         if (!(selection instanceof TextSelection) || selection.empty) return false;
         if (!state.doc.textBetween(from, to).trim()) return false;
 
@@ -290,6 +294,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
       }}
     >
       {active.cells ? <TableBubbleActions editor={editor} /> : active.inMathBlock ? clozeButton : <>
+      {!compact && <>
       <DropdownMenu onOpenChange={open => { pickerOpen.current = open; }}>
         <DropdownMenuTrigger render={<Button size="sm" variant="ghost" className="w-[5.75rem] justify-between" />}
           ref={blockTypeTrigger} aria-keyshortcuts="Alt+F10" title="Block type (Alt+F10)"
@@ -313,6 +318,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
         </DropdownMenuContent>
       </DropdownMenu>
       <span aria-hidden="true" className="h-4 w-px bg-border" />
+      </>}
       <div role="group" aria-label="Text style" className="flex items-center gap-0.5">
         <MarkButton
           label="Bold"
@@ -330,6 +336,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
         >
           <Italic />
         </MarkButton>
+        {!compact && <>
         <MarkButton
           label="Underline"
           hint={formatKeys(action("text.underline").keys)}
@@ -346,8 +353,10 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
         >
           <Strikethrough />
         </MarkButton>
+        </>}
       </div>
       <span aria-hidden="true" className="h-4 w-px bg-border" />
+      {!compact && <>
       <div role="group" aria-label="Code and math" className="flex items-center gap-0.5">
         <MarkButton
           label="Inline code"
@@ -376,7 +385,8 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
         </MarkButton>
       </div>
       <span aria-hidden="true" className="h-4 w-px bg-border" />
-      <div role="group" aria-label="Highlight and link" className="flex items-center gap-0.5">
+      </>}
+      <div role="group" aria-label={compact ? "Highlight" : "Highlight and link"} className="flex items-center gap-0.5">
         <div className="flex items-center">
           <MarkButton
             label="Highlight"
@@ -386,7 +396,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
           >
             <Highlighter />
           </MarkButton>
-          <DropdownMenu onOpenChange={open => { pickerOpen.current = open; }}>
+          {!compact && <DropdownMenu onOpenChange={open => { pickerOpen.current = open; }}>
             <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Highlight colours" />}>
               <ChevronDown />
             </DropdownMenuTrigger>
@@ -399,22 +409,22 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
               </DropdownMenuItem>)}
               <DropdownMenuItem onClick={() => editor.chain().focus().unsetHighlight().run()}>Remove highlight</DropdownMenuItem>
             </DropdownMenuContent>
-          </DropdownMenu>
+          </DropdownMenu>}
         </div>
-        <MarkButton
+        {!compact && <MarkButton
           label="Link"
           hint={formatKeys(action("link.edit").keys)}
           pressed={active.link}
           onToggle={() => editor.commands.openLinkEditor()}
         >
           <Link />
-        </MarkButton>
+        </MarkButton>}
       </div>
       {flashcards && <span aria-hidden="true" className="h-4 w-px bg-border" />}
       {flashcards && <div role="group" aria-label="Flashcards" className="flex items-center gap-0.5">
         {clozeButton}
         {groupCardActions.filter(item => active.groupActions.includes(item.title)).map(item => <button key={item.title} type="button" className="rounded-md px-2 py-1 text-xs hover:bg-accent" title={item.hint} onClick={() => item.run(editor, editor.state.selection, { insertImages: () => {} })}>{item.title}</button>)}
-        {flashcards && active.canJoinClozes && (
+        {!compact && active.canJoinClozes && (
           <MarkButton
             label="Join clozes"
             hint="Hide selected answers together on one card"
@@ -424,7 +434,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
             <Combine />
           </MarkButton>
         )}
-        {flashcards && active.canMakeClozeNote && (
+        {!compact && active.canMakeClozeNote && (
           <MarkButton
             label="Make one note"
             hint="Show these blocks together on each of their cloze cards"
@@ -435,7 +445,7 @@ export function TextBubbleMenu({ editor, flashcards = true }: { editor: Editor |
           </MarkButton>
         )}
       </div>}
-      {active.inTable && <TableBubbleActions editor={editor} />}
+      {!compact && active.inTable && <TableBubbleActions editor={editor} />}
       </>}
     </BubbleMenu>
     </>

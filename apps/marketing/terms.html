@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fafafa">
+  <meta name="theme-color" content="#ffffff">
   <meta name="robots" content="noindex">
   <title>Terms of use (draft) | Memnoter</title>
   <meta name="description" content="Draft terms for using Memnoter, the website, and optional encrypted sync. Not final until reviewed.">
@@ -31,68 +31,78 @@
   <header class="header">
     <div class="bar">
       <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
-      <nav aria-label="Main navigation">
-        <a class="nav-link" href="https://github.com/princhman/memnoter">GitHub</a>
-        <a class="nav-button" href="/#download">Download</a>
-      </nav>
+      <a class="nav-button" href="/download">Download</a>
     </div>
   </header>
 
   <main id="main" class="page">
     <aside class="draft-banner" role="note">
-      <p><strong>Draft for Vlad to review.</strong> This is a plain-language starting point, not a finished legal document and not legal advice. Please edit it before treating it as the terms of use. It is hidden from search engines until then.</p>
-      <p>Still open: governing law, whether a company name should replace the personal name, and any account rule you want stated differently. Until you approve this page, the <a href="https://github.com/princhman/memnoter/blob/main/LICENSE">MIT license</a> covers the app and the <a href="/privacy">privacy policy</a> covers personal data.</p>
+      <p><strong>Draft for Vlad to review and edit before adopting.</strong> For drafting only. No legal advice. Search indexing is disabled until approval.</p>
+      <p>Still open are governing law, whether to use a company name and any changes to account rules. Until approval, the <a href="https://github.com/princhman/memnoter/blob/main/LICENSE">MIT license</a> covers the app and the <a href="/privacy">privacy policy</a> covers personal data.</p>
     </aside>
 
     <h1>Terms of use</h1>
     <p class="description">Draft. Last edited <time datetime="2026-11-28">28 November 2026</time>.</p>
 
-    <div class="policy">
+    <div class="policy" style="margin-top: 28px; padding-top: 0">
       <section>
-        <h2>Who this is from</h2>
-        <p>Vladyslav Nalyvaiko operates Memnoter. Questions about these terms go to <a href="mailto:hello@memnoter.com">hello@memnoter.com</a>.</p>
+        <h2 style="margin-top: 0">In short</h2>
+        <ul style="margin: 0; padding-inline-start: 1.25rem; line-height: 1.6">
+          <li>Memnoter is <strong>free and open source</strong>.</li>
+          <li>Your content stays on your device. <strong>End-to-end encrypted sync</strong> is optional.</li>
+          <li><a href="#accounts">Remove your cloud copy</a> in Settings → Sync.</li>
+          <li>Memnoter is in beta. Keep another copy of important work.</li>
+        </ul>
       </section>
 
       <section>
-        <h2>The software and these terms</h2>
-        <p>The Memnoter apps are free and licensed under the MIT License. That license is what lets you use, copy and modify the software. These terms cover the copies we distribute, this website, and the optional sync service at sync.memnoter.com.</p>
-        <p>The sync server is licensed under the GNU AGPL-3.0. You can self-host it. If you run a modified server as a service, that license requires you to publish your changes.</p>
+        <h2>Who runs Memnoter</h2>
+        <p>Vladyslav Nalyvaiko operates Memnoter. Send questions about these terms to <a href="mailto:hello@memnoter.com">hello@memnoter.com</a>.</p>
       </section>
 
       <section>
-        <h2>Beta</h2>
-        <p>Memnoter is in beta. It can crash, lose a note, or sync badly. The desktop and mobile apps keep a daily backup of notes and images for the last 7 days, and you can make your own copy. Do not rely on Memnoter as the only copy of work you cannot afford to lose.</p>
+        <h2>Licenses and scope</h2>
+        <p>The Memnoter apps are <strong>free under the MIT License</strong>, which lets you use, copy and modify them. These terms cover the copies we distribute, this site and optional sync at sync.memnoter.com.</p>
+        <p>You can self-host the sync server under GNU AGPL-3.0. If you run a modified server as a service, the license requires you to publish your changes.</p>
       </section>
 
       <section>
-        <h2>Your notes</h2>
-        <p>Notes, flashcards, images, PDFs and review history stay on your device unless you turn sync on. Sync encrypts that content on the device before upload. We cannot read it, and we cannot recover a sync passphrase you forget. The <a href="/privacy">privacy policy</a> says what the server does store.</p>
+        <h2>Beta and backups</h2>
+        <p>Memnoter is in beta. Crashes, lost notes and sync errors are possible. Desktop and mobile apps keep daily backups of notes and images for the last 7 days. You can make your own copy.</p>
+        <p><strong>Keep another copy of work you cannot afford to lose.</strong></p>
       </section>
 
       <section>
-        <h2>Accounts</h2>
-        <p>You do not need an account to study on one device. Sync uses your email to send a one-time sign-in code. You choose the passphrase. You are responsible for keeping it, and for the email account you sign in with.</p>
-        <p>On iPhone and iPad, Settings, then Sync, then Delete account removes the sync account and the encrypted cloud copy. On Mac, Windows and Linux, Delete cloud data removes the encrypted cloud copy and keeps the account. Local notes stay on the device either way.</p>
+        <h2>Your content and sync</h2>
+        <p>Notes, flashcards, images, PDFs and review history are stored on your device and uploaded only if you enable sync. Your device encrypts that content before upload, so we cannot read it.</p>
+        <p><em style="font-synthesis: style">We cannot recover a forgotten sync passphrase.</em> The <a href="/privacy">privacy policy</a> explains what the server stores.</p>
+      </section>
+
+      <section id="accounts" style="scroll-margin-top: 88px">
+        <h2>Accounts and deletion</h2>
+        <p>Studying on one device requires no account. Sync uses your email to send a one-time sign-in code. You choose your passphrase and are responsible for keeping it and for the email account you use to sign in.</p>
+        <p>On iPhone and iPad, Settings → Sync → <strong>Delete account</strong> removes the sync account and encrypted cloud copy. On Mac, Windows and Linux, <strong>Delete cloud data</strong> removes the encrypted cloud copy and keeps the account. Local notes stay on the device either way.</p>
       </section>
 
       <section>
         <h2>Using the service</h2>
-        <p>Do not attack the site or the sync service, probe them for a weakness, or overload them. Do not upload content you have no right to store. Do not use Memnoter to harm someone else. We may suspend a sync account that is used this way. Your local notes are still yours.</p>
+        <p>Do not attack, probe for weaknesses or overload the site or sync service. Upload only content you have the right to store. Do not use Memnoter to harm others.</p>
+        <p>We may suspend a sync account for these violations. Your local notes are still yours.</p>
       </section>
 
       <section>
         <h2>No warranty</h2>
-        <p>The apps, the website and the sync service are provided as is, without warranty, as the MIT license states. We do not promise that Memnoter will be available, that a review schedule will be the right one for your exam, or that an import will bring across every card.</p>
+        <p>The apps, site and sync service are provided <strong>as is, without warranty</strong>, as the MIT License states. We make no promises about availability, whether a review schedule suits your exam or whether an import brings across every card.</p>
       </section>
 
       <section>
         <h2>Liability</h2>
-        <p>To the extent the law allows, Vladyslav Nalyvaiko is not liable for lost notes, lost marks, lost study time, or any other damage from using Memnoter or being unable to use it. Nothing here limits liability that the law does not let us limit.</p>
+        <p>As far as the law allows, Vladyslav Nalyvaiko is not liable for lost notes, marks or study time, or other damage from using Memnoter or being unable to use it. Any liability that cannot legally be limited still applies.</p>
       </section>
 
       <section>
         <h2>Changes</h2>
-        <p>When these terms change, the new version will be posted on this page with a new date. If you keep using the sync service after that, you are accepting the new terms. If you do not accept them, turn sync off and, if you want, delete the cloud copy.</p>
+        <p>We post revised terms here with a new date. Continued use of sync means you accept the new terms. If you decline, turn off sync. You can also delete the cloud copy.</p>
       </section>
     </div>
   </main>
@@ -101,20 +111,18 @@
     <div class="footer-inner">
       <div class="footer-brand">
         <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
-        <p>Free, local-first study notes.</p>
+        <p>Notes on your device.</p>
       </div>
       <nav class="footer-col" aria-label="Product">
         <p class="footer-heading">Product</p>
-        <a href="/#download">Download</a>
-        <a href="/#cards">Features</a>
-        <a href="/#compare">From Anki or Obsidian</a>
-        <a href="/#faq">FAQ</a>
+        <a href="/download">Download</a>
       </nav>
       <nav class="footer-col" aria-label="Help">
         <p class="footer-heading">Help</p>
         <a href="/support">Support</a>
         <a href="mailto:hello@memnoter.com">hello@memnoter.com</a>
         <a href="https://github.com/princhman/memnoter">GitHub</a>
+        <a href="https://github.com/princhman/memnoter/issues">Report a bug</a>
       </nav>
       <nav class="footer-col" aria-label="Legal">
         <p class="footer-heading">Legal</p>

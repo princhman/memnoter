@@ -4,8 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#121116" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
   <title>Memnoter: notes, flashcards and PDF question banks</title>
   <meta name="description" content="Free, open-source study app for students. Write flashcards in your notes, crop questions from PDFs, and review with FSRS. Mac, Windows, Linux, iPad and iPhone.">
   <link rel="canonical" href="https://memnoter.com/">
@@ -24,7 +24,6 @@
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="assets/social-icon.png">
   <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="screenshots/hero-light.webp" as="image" type="image/webp">
   <link rel="stylesheet" href="styles.css">
   <script type="application/ld+json">
   {
@@ -41,250 +40,130 @@
   }
   </script>
 </head>
-<body>
+<body class="landing">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="header">
     <div class="bar">
       <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
-      <a class="nav-button" href="#download">Download</a>
+      <a class="nav-button" data-header-download href="/download" hidden>Download</a>
     </div>
   </header>
 
   <main id="main" class="home">
     <section class="hero" aria-labelledby="headline">
-      <div>
-        <h1 id="headline">Good notes.<br>Lasting knowledge.</h1>
-        <p class="lead">Flashcards in your notes, questions from your PDFs.</p>
-        <div class="download" id="download">
-          <a class="button primary" data-smart-download href="https://github.com/princhman/memnoter/releases/latest"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
-          <details class="platforms" id="platforms">
-            <summary>Other platforms</summary>
-            <div class="platform-links">
-              <a data-platform="mac" href="{{mac-arm}}">Mac, Apple silicon</a>
-              <a data-platform="intel" href="{{mac-intel}}">Intel Mac</a>
-              <a data-platform="windows" href="{{windows}}">Windows</a>
-              <a data-platform="linux" href="{{linux}}">Linux</a>
-              <a href="https://github.com/princhman/memnoter/releases/latest">deb and rpm, version <span data-version>{{version}}</span></a>
-              <!-- TODO for Vlad: point this at the public TestFlight URL. No join link is in the repo. -->
-              <button type="button" disabled>iPhone and iPad</button>
+      <h1 id="headline">Let your notes be your flashcards.</h1>
+      <div class="download" id="download">
+        <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
+        <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
+        <a hidden data-platform="mac" href="{{mac-arm}}"></a>
+        <a hidden data-platform="windows" href="{{windows}}"></a>
+        <a hidden data-platform="linux" href="{{linux}}"></a>
+      </div>
+    </section>
+
+    <section class="desk" id="try" aria-labelledby="demo-title" data-demo>
+      <h2 id="demo-title">Try it. Finish this note.</h2>
+      <div class="study-window">
+        <div class="study-body" data-static>
+          <div class="study-split">
+            <div class="study-note">
+              <h3>The solar system</h3>
+              <p class="study-reference">Mars gets its red colour from iron in its soil.</p>
+              <div class="study-line"><p class="study-input">The red planet :: Mars</p></div>
             </div>
-          </details>
+            <div class="study-preview">
+              <p class="study-label">Flashcard</p>
+              <p class="study-question">The red planet</p>
+              <details class="static-answer">
+                <summary>Show answer</summary>
+                <p>Mars</p>
+                <p class="study-help">Grading the card sets its next review.</p>
+              </details>
+            </div>
+          </div>
         </div>
       </div>
-      <figure class="stage stage-pan">
-        <div class="stage-frame">
+    </section>
+
+    <section class="spread worksheet-spread" id="questions" aria-labelledby="worksheet-title">
+      <div class="worksheet-source">
+        <div class="spread-copy">
+          <h2 id="worksheet-title">Make a worksheet from a past paper.</h2>
+          <p>Crop questions from a PDF into your question bank, then pick the ones you want to answer in a worksheet.</p>
+        </div>
+        <figure>
+          <figcaption>Crop from a PDF</figcaption>
           <picture>
-            <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/hero-dark-720.avif 720w, screenshots/hero-dark.avif 1080w" sizes="(min-width: 960px) 520px, calc(100vw - 48px)">
-            <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/hero-dark-720.webp 720w, screenshots/hero-dark.webp 1080w" sizes="(min-width: 960px) 520px, calc(100vw - 48px)">
-            <source type="image/avif" srcset="screenshots/hero-light-720.avif 720w, screenshots/hero-light.avif 1080w" sizes="(min-width: 960px) 520px, calc(100vw - 48px)">
-            <source type="image/webp" srcset="screenshots/hero-light-720.webp 720w, screenshots/hero-light.webp 1080w" sizes="(min-width: 960px) 520px, calc(100vw - 48px)">
-            <img src="screenshots/hero-light.webp" width="1080" height="842" fetchpriority="high" decoding="async" alt="A Memnoter note titled Logic and proof. The line says cards are written inline, anything with a double colon is a flashcard, and an induction proof is set in LaTeX.">
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/pdf-dark.webp">
+            <img src="screenshots/pdf-light.webp" width="432" height="324" loading="lazy" decoding="async" alt="A discrete maths problem sheet open in Memnoter’s PDF viewer.">
           </picture>
-          <span class="callout">Inline cards and LaTeX</span>
-        </div>
-      </figure>
-    </section>
-
-    <section class="section" id="try" aria-label="Try a card">
-      <div class="demo" data-demo>
-        <div class="demo-toolbar">
-          <div class="demo-tabs" role="tablist" aria-label="Demo">
-            <button type="button" role="tab" id="tab-card" aria-controls="panel-card" aria-selected="true" data-demo-tab>Write a card</button>
-            <button type="button" role="tab" id="tab-cloze" aria-controls="panel-cloze" aria-selected="false" tabindex="-1" data-demo-tab>Reveal a cloze</button>
-            <button type="button" role="tab" id="tab-review" aria-controls="panel-review" aria-selected="false" tabindex="-1" data-demo-tab>Grade a review</button>
-          </div>
-          <button type="button" class="demo-pause" data-demo-pause aria-pressed="false">Pause</button>
-        </div>
-        <div class="demo-stage">
-          <div class="demo-step" id="panel-card" role="tabpanel" aria-labelledby="tab-card" data-step data-label="A line with a double colon becomes a flashcard.">
-            <div class="note-line">
-              <span class="dot" aria-hidden="true"></span>
-              <p>Modus ponens <span class="sep">::</span> from A and A → B, infer B</p>
-            </div>
-            <div class="spawned-card">
-              <p class="face"><span>Front</span> Modus ponens</p>
-              <p class="face"><span>Back</span> from A and A → B, infer B</p>
-            </div>
-          </div>
-          <div class="demo-step" id="panel-cloze" role="tabpanel" aria-labelledby="tab-cloze" data-step data-label="A cloze hides a word until you reveal it.">
-            <p class="cloze-sentence">The derivative of x² is <button type="button" class="blank" data-cloze aria-pressed="true" aria-label="Hide the word 2x"><span aria-hidden="true">2x</span></button>.</p>
-          </div>
-          <div class="demo-step" id="panel-review" role="tabpanel" aria-labelledby="tab-review" data-step data-label="Review shows the front, then the answer, then four grades.">
-            <p class="mini-path">Logic / Inference</p>
-            <p class="mini-front">Modus ponens</p>
-            <button type="button" class="button primary show-answer" data-show-answer hidden>Show answer <kbd>Space</kbd></button>
-            <p class="mini-back" data-review-back hidden>from A and A → B, infer B</p>
-            <div class="grades" data-grades hidden>
-              <button type="button" data-grade="Again" aria-pressed="false">Again <kbd>1</kbd></button>
-              <button type="button" data-grade="Hard" aria-pressed="false">Hard <kbd>2</kbd></button>
-              <button type="button" data-grade="Good" aria-pressed="false">Good <kbd>3</kbd></button>
-              <button type="button" data-grade="Easy" aria-pressed="false">Easy <kbd>4</kbd></button>
-            </div>
-            <p class="grade-result" data-grade-result hidden></p>
-            <noscript>
-              <p class="mini-back">from A and A → B, infer B</p>
-              <p class="demo-aside">In the app, Space shows the answer. Then you grade Again, Hard, Good or Easy.</p>
-            </noscript>
-          </div>
-        </div>
-        <p class="demo-live" data-demo-live aria-live="polite"></p>
+        </figure>
+      </div>
+      <div class="worksheet-steps">
+        <figure>
+          <figcaption>Collect questions in the bank</figcaption>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/bank-detail-dark.webp">
+            <img src="screenshots/bank-detail-light.webp" width="756" height="370" loading="lazy" decoding="async" alt="The question bank shows two cropped problems and a Resume button for a practice worksheet.">
+          </picture>
+        </figure>
+        <figure>
+          <figcaption>Type your answer, or write it by hand on iPad</figcaption>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/worksheet-detail-dark.webp">
+            <img src="screenshots/worksheet-detail-light.webp" width="760" height="248" loading="lazy" decoding="async" alt="The induction problem in a worksheet, with a typed answer below the question.">
+          </picture>
+          <picture class="worksheet-ink">
+            <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/worksheet-ink-dark.avif">
+            <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/worksheet-ink-dark.webp">
+            <source type="image/avif" srcset="screenshots/worksheet-ink-light.avif">
+            <img src="screenshots/worksheet-ink-light.webp" width="652" height="104" loading="lazy" decoding="async" alt="The handwritten base case for n = 1 shows 1 = 6/6 and a check mark.">
+          </picture>
+        </figure>
       </div>
     </section>
 
-    <section class="section" id="cards">
-      <article class="feature">
-        <div class="feature-copy">
-          <h2>Cards in the note</h2>
-          <p>The line you write is the flashcard.</p>
-        </div>
-        <figure class="stage stage-cards" data-sequence>
-          <div class="stage-frame">
-            <div class="stage-slide is-on">
-              <picture>
-                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/cards-dark-720.avif 720w, screenshots/cards-dark.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/cards-dark-720.webp 720w, screenshots/cards-dark.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/avif" srcset="screenshots/cards-light-720.avif 720w, screenshots/cards-light.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/webp" srcset="screenshots/cards-light-720.webp 720w, screenshots/cards-light.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <img src="screenshots/cards-light.webp" width="960" height="600" loading="lazy" decoding="async" alt="Propositional logic written in a note. Modus ponens and its contrapositive are inline cards, with a truth table and the start of an induction proof underneath.">
-              </picture>
-              <span class="ring" style="left:3%;top:12%;width:94%;height:30%" aria-hidden="true"></span>
-              <span class="callout">Written in the note</span>
-            </div>
-            <div class="stage-slide" aria-hidden="true">
-              <picture>
-                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/occlusion-dark-720.avif 720w, screenshots/occlusion-dark.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/occlusion-dark-720.webp 720w, screenshots/occlusion-dark.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/avif" srcset="screenshots/occlusion-light-720.avif 720w, screenshots/occlusion-light.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/webp" srcset="screenshots/occlusion-light-720.webp 720w, screenshots/occlusion-light.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <img src="screenshots/occlusion-light.webp" width="960" height="600" loading="lazy" decoding="async" alt="Image occlusion on a graph. Blue masks hide three distances, and each mask is its own card.">
-              </picture>
-              <span class="ring" style="left:8%;top:28%;width:84%;height:58%" aria-hidden="true"></span>
-              <span class="callout">One mask, one card</span>
-            </div>
-          </div>
-        </figure>
-      </article>
-
-      <article class="feature reverse" id="review">
-        <div class="feature-copy">
-          <h2>Review with FSRS</h2>
-          <p>FSRS picks when you see it again.</p>
-        </div>
-        <figure class="stage stage-review" data-sequence>
-          <div class="stage-frame">
-            <div class="stage-slide is-on">
-              <picture>
-                <source type="image/avif" srcset="screenshots/review-card-light-720.avif 720w, screenshots/review-card-light.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/webp" srcset="screenshots/review-card-light-720.webp 720w, screenshots/review-card-light.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <img src="screenshots/review-card-light.webp" width="960" height="240" loading="lazy" decoding="async" alt="A revealed cloze card: Dijkstra's algorithm finds shortest paths in a graph with non-negative edge weights.">
-              </picture>
-              <span class="ring" style="left:8%;top:22%;width:84%;height:56%" aria-hidden="true"></span>
-              <span class="callout">A cloze, revealed</span>
-            </div>
-            <div class="stage-slide" aria-hidden="true">
-              <picture>
-                <source type="image/avif" srcset="screenshots/review-grades-light-720.avif 720w, screenshots/review-grades-light.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/webp" srcset="screenshots/review-grades-light-720.webp 720w, screenshots/review-grades-light.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <img src="screenshots/review-grades-light.webp" width="960" height="240" loading="lazy" decoding="async" alt="FSRS grade buttons for this card: Again in 1 minute, Hard in 14 hours, Good in 5 days, and Easy in 1.8 months.">
-              </picture>
-              <span class="ring" style="left:3%;top:18%;width:94%;height:64%" aria-hidden="true"></span>
-              <span class="callout callout-top">FSRS-7 chooses the gap</span>
-            </div>
-          </div>
-        </figure>
-      </article>
-
-      <article class="feature" id="questions">
-        <div class="feature-copy">
-          <h2>Question banks</h2>
-          <p>Crop a question from a PDF you add.</p>
-        </div>
-        <figure class="stage stage-questions" data-sequence>
-          <div class="stage-frame">
-            <div class="stage-slide is-on">
-              <picture>
-                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/pdf-dark.avif 432w">
-                <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/pdf-dark.webp 432w">
-                <source type="image/avif" srcset="screenshots/pdf-light.avif 432w">
-                <source type="image/webp" srcset="screenshots/pdf-light.webp 432w">
-                <img src="screenshots/pdf-light.webp" width="432" height="324" loading="lazy" decoding="async" alt="A problem sheet PDF open beside the note: Discrete Mathematics, Problem Sheet 3, with questions on conditionals and induction.">
-              </picture>
-              <span class="callout">The PDF you add</span>
-            </div>
-            <div class="stage-slide" aria-hidden="true">
-              <picture>
-                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/bank-dark-720.avif 720w, screenshots/bank-dark.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/bank-dark-720.webp 720w, screenshots/bank-dark.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/avif" srcset="screenshots/bank-light-720.avif 720w, screenshots/bank-light.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/webp" srcset="screenshots/bank-light-720.webp 720w, screenshots/bank-light.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <img src="screenshots/bank-light.webp" width="960" height="540" loading="lazy" decoding="async" alt="The question bank for that sheet: numbered questions on logic and graphs, with a worksheet ready to resume.">
-              </picture>
-              <span class="ring" style="left:6%;top:16%;width:88%;height:76%" aria-hidden="true"></span>
-              <span class="callout">Cropped into the bank</span>
-            </div>
-            <div class="stage-slide" aria-hidden="true">
-              <picture>
-                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/worksheet-dark-720.avif 720w, screenshots/worksheet-dark.avif 1040w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/worksheet-dark-720.webp 720w, screenshots/worksheet-dark.webp 1040w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/avif" srcset="screenshots/worksheet-light-720.avif 720w, screenshots/worksheet-light.avif 1040w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <source type="image/webp" srcset="screenshots/worksheet-light-720.webp 720w, screenshots/worksheet-light.webp 1040w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-                <img src="screenshots/worksheet-light.webp" width="1040" height="284" loading="lazy" decoding="async" alt="A worksheet question on induction, with a typed answer underneath the formula.">
-              </picture>
-              <span class="callout">Then a worksheet</span>
-            </div>
-          </div>
-        </figure>
-      </article>
-
-      <article class="feature reverse" id="maths">
-        <div class="feature-copy">
-          <h2>Maths and code</h2>
-          <p>LaTeX and code, in the same note.</p>
-        </div>
-        <figure class="stage stage-maths">
-          <div class="stage-frame">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/maths-dark-720.avif 720w, screenshots/maths-dark.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-              <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/maths-dark-720.webp 720w, screenshots/maths-dark.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-              <source type="image/avif" srcset="screenshots/maths-light-720.avif 720w, screenshots/maths-light.avif 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-              <source type="image/webp" srcset="screenshots/maths-light-720.webp 720w, screenshots/maths-light.webp 960w" sizes="(min-width: 960px) 580px, calc(100vw - 48px)">
-              <img src="screenshots/maths-light.webp" width="960" height="190" loading="lazy" decoding="async" alt="An induction proof in a note. The sum of the first n numbers is rendered as a display formula, with the base case and inductive step in the lines around it.">
-            </picture>
-            <span class="ring" style="left:30%;top:4%;width:40%;height:52%" aria-hidden="true"></span>
-            <span class="callout callout-top">Rendered with KaTeX</span>
-          </div>
-        </figure>
-      </article>
-    </section>
-
-    <section class="section" id="faq">
-      <h2>Questions</h2>
-      <div class="faq">
-        <details>
-          <summary>Is it free?</summary>
-          <p>Yes. The app is MIT licensed.</p>
-        </details>
-        <details>
-          <summary>Does it write cards with AI?</summary>
-          <p>No. You write them.</p>
-        </details>
-        <details>
-          <summary>Does it find past papers?</summary>
-          <p>No. You add the PDF.</p>
-        </details>
-        <details>
-          <summary>Can I bring an Anki deck?</summary>
-          <p>Yes. Import an .apkg file.</p>
-        </details>
-        <details>
-          <summary>Where are my notes?</summary>
-          <p>On your device. Sync is optional and encrypted.</p>
-        </details>
-      </div>
-    </section>
-
-    <section class="close">
-      <a class="button primary" data-smart-download href="https://github.com/princhman/memnoter/releases/latest"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
+    <section class="spread features-spread" id="features" aria-labelledby="features-title">
+      <h2 id="features-title">More you can do with Memnoter</h2>
+      <p class="features-lead">Memnoter is free and open source.</p>
+      <ul class="feature-list" role="list">
+        <li>
+          <h3>Cloze deletions</h3>
+          <p>Hide key words in a sentence, or make reversible cards that ask both ways.</p>
+        </li>
+        <li>
+          <h3>Image occlusion</h3>
+          <p>Mask the labels on a diagram or slide. Each mask becomes its own card.</p>
+        </li>
+        <li>
+          <h3>FSRS scheduling</h3>
+          <p>The algorithm that powers Anki. Each card comes back just before you forget it.</p>
+        </li>
+        <li>
+          <h3>PDF annotation</h3>
+          <p>Highlight lecture slides and quote them in your notes, linked back to the page.</p>
+        </li>
+        <li>
+          <h3>LaTeX, tables and Mermaid</h3>
+          <p>Equations render as you type, next to tables and Mermaid diagrams.</p>
+        </li>
+        <li>
+          <h3>Apple Pencil</h3>
+          <p>Handwrite answers and sketch in your notes on iPad.</p>
+        </li>
+        <li>
+          <h3>Anki and Obsidian import</h3>
+          <p>Bring in your Anki decks (.apkg) and your Markdown notes from Obsidian.</p>
+        </li>
+        <li>
+          <h3>End-to-end encrypted sync</h3>
+          <p>Notes and review progress stay in step across your devices.</p>
+        </li>
+        <li>
+          <h3>Local-first</h3>
+          <p>Notes live on your device, with daily backups. No account needed.</p>
+        </li>
+      </ul>
     </section>
   </main>
 
@@ -292,12 +171,11 @@
     <div class="footer-inner">
       <div class="footer-brand">
         <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
-        <p>Local-first notes.</p>
+        <p>Notes on your device.</p>
       </div>
       <nav class="footer-col" aria-label="Product">
         <p class="footer-heading">Product</p>
-        <a href="#download">Download</a>
-        <a href="#faq">FAQ</a>
+        <a href="/download">Download</a>
       </nav>
       <nav class="footer-col" aria-label="Help">
         <p class="footer-heading">Help</p>

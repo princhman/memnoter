@@ -4,14 +4,13 @@ import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { CheckCircle2, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CardFace } from "@/components/card-face";
+import { ReviewControls } from "@/components/review-controls";
 import { flushCardSyncs } from "@/lib/card-sync";
 import { formatInterval, GRADES } from "@/lib/fsrs";
-import { cn } from "@/lib/utils";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { useReviewSession } from "@/lib/use-review-session";
-import { GRADE_STYLES } from "@/lib/review-palette";
 
 type ReviewSearch = { module?: string };
 
@@ -28,10 +27,6 @@ function isTypingInField() {
     "input, textarea, [contenteditable='true']",
   );
 }
-
-const REVIEW_BUTTON =
-  "group relative flex h-12 items-center justify-center gap-1.5 rounded-xl px-2 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring";
-
 
 function Review() {
   const { module: moduleId } = Route.useSearch();
@@ -158,35 +153,7 @@ function Review() {
       </div>
 
       {card && (
-        <div className="mt-auto grid w-full shrink-0 grid-cols-2 gap-2 pt-6 pb-2 sm:grid-cols-4">
-          {!revealed ? (
-            <button
-              type="button"
-              className={cn(REVIEW_BUTTON, "col-span-full bg-foreground text-background hover:bg-foreground/90")}
-              onClick={reveal}
-            >
-              Show answer
-              <Kbd>Space</Kbd>
-            </button>
-          ) : (
-            GRADES.map(({ rating, label, key }) => (
-              <button
-                key={rating}
-                type="button"
-                className={cn(REVIEW_BUTTON, GRADE_STYLES[rating])}
-                onClick={() => void rate(rating)}
-              >
-                {label}
-                {preview && (
-                  <span className="font-normal tabular-nums">
-                    ({formatInterval(preview[rating] - now)})
-                  </span>
-                )}
-                <Kbd>{key}</Kbd>
-              </button>
-            ))
-          )}
-        </div>
+        <ReviewControls revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
       )}
     </div>
   );

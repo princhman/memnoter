@@ -1,7 +1,7 @@
 # memnoter.com
 
 The standalone marketing site. The desktop app stays in `apps/shared-ui/` and `apps/desktop/`;
-this folder has no runtime dependencies and does not participate in the app build.
+the site build packages static files and requires no workspace dependency install.
 It uses the approved assets in `../../brand/` without maintaining another master.
 
 ## Build and preview
@@ -39,7 +39,7 @@ dashboard's Git integration; never deploy it by hand.
 ## Editing
 
 - `index.html`: copy, layout, metadata, and direct download links.
-- `demo.js`: the homepage card, cloze and review demo. The page still reads without it.
+- `demo.js`: the homepage note-to-review demo and platform-aware download controls.
 - `support.html`: the support page at `/support`, also the App Store support URL.
 - `privacy.html`: the privacy policy at `/privacy`, also the App Store privacy policy URL. This is the published policy, not a draft.
 - `terms.html`: draft terms at `/terms`, marked for review and hidden from search engines (`noindex`, not in the sitemap) until approved.
@@ -48,9 +48,25 @@ dashboard's Git integration; never deploy it by hand.
 - `build.mjs`: asset packaging and verified release links.
 - `worker.js`: keeps download links on the latest release between deploys.
 
-The frames are crops, not full windows: `hero` pans a note, `cards` and `occlusion` alternate, `review-card` and `review-grades` alternate, and `pdf`, `bank`, and `worksheet` play in that order. `maths` is the formula. Each has `-light` and `-dark` except the review pair, plus a `-720` width where the crop is wider than 720. `og.png` is the link preview.
+The homepage starts with a static note and a native answer disclosure. As the
+desk approaches the viewport, it loads a self-contained iframe with the shared
+TipTap editor, compact selection toolbar, card parser, review face, grade
+controls and FSRS scheduler. The demo uses an in-memory Yjs document and never
+saves a grade. The iframe keeps
+app styles and fonts inside the desk. The release listing and native platform
+disclosure work before JavaScript loads.
 
-There is no public TestFlight URL in the repo. The iOS control is a disabled placeholder until that URL is pasted into `index.html`.
+`editor/` is the checked-in Vite output. Cloudflare's existing site build copies
+it as static assets. From the repository root, refresh it when demo code or a
+shared editor or review dependency changes, and include the generated changes:
 
-The page works without JavaScript. Sequences stay on their first frame, and the hero pan is CSS, so it still moves unless the visitor prefers reduced motion.
-Branding and font license are copied into the output at build time.
+```sh
+pnpm install --frozen-lockfile --filter memnoter-shared-ui
+pnpm --dir apps/shared-ui build:marketing-demo
+node apps/marketing/build.mjs
+```
+
+The worksheet spread uses the `induction-paper`, `induction-worksheet` and
+`worksheet-ink` crops from real product captures.
+Each uses theme-matched AVIF and WebP. `og.png` is the link preview.
+Branding and the font license are copied into the output at build time.
