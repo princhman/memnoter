@@ -66,7 +66,6 @@ pnpm --dir apps/shared-ui build:marketing-demo
 node apps/marketing/build.mjs
 ```
 
-The worksheet spread uses the `induction-paper`, `induction-worksheet` and
-`worksheet-ink` crops from real product captures.
-Each uses theme-matched AVIF and WebP. `og.png` is the link preview.
+The page images in `screenshots/` are crops of real product captures, one per
+theme. `og.png` is the link preview.
 Branding and the font license are copied into the output at build time.
