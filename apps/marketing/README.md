@@ -1,7 +1,7 @@
 # memnoter.com
 
 The standalone marketing site. The desktop app stays in `apps/shared-ui/` and `apps/desktop/`;
-this folder has no runtime dependencies and does not participate in the app build.
+the site build packages static files and requires no workspace dependency install.
 It uses the approved assets in `../../brand/` without maintaining another master.
 
 ## Build and preview
@@ -39,11 +39,33 @@ dashboard's Git integration; never deploy it by hand.
 ## Editing
 
 - `index.html`: copy, layout, metadata, and direct download links.
+- `demo.js`: the homepage note-to-review demo and platform-aware download controls.
 - `support.html`: the support page at `/support`, also the App Store support URL.
-- `privacy.html`: the privacy policy at `/privacy`, also the App Store privacy policy URL.
+- `privacy.html`: the privacy policy at `/privacy`, also the App Store privacy policy URL. This is the published policy, not a draft.
+- `terms.html`: draft terms, left out of the build and unlinked until approved.
 - `styles.css`: responsive styles and reduced-motion support.
+- `screenshots/`: cropped product frames, light and dark, in AVIF and WebP. The TanStack dev badge is painted out. Review was only captured in light, so that frame stays on the light shot.
 - `build.mjs`: asset packaging and verified release links.
 - `worker.js`: keeps download links on the latest release between deploys.
 
-The page works without JavaScript. It uses the approved brand mark as its hero visual.
-Branding and font license are copied into the output at build time.
+The homepage starts with a static note and a native answer disclosure. As the
+desk approaches the viewport, it loads a self-contained iframe with the shared
+TipTap editor, compact selection toolbar, card parser, review face, grade
+controls and FSRS scheduler. The demo uses an in-memory Yjs document and never
+saves a grade. The iframe keeps
+app styles and fonts inside the desk. The release listing and native platform
+disclosure work before JavaScript loads.
+
+`editor/` is the checked-in Vite output. Cloudflare's existing site build copies
+it as static assets. From the repository root, refresh it when demo code or a
+shared editor or review dependency changes, and include the generated changes:
+
+```sh
+pnpm install --frozen-lockfile --filter memnoter-shared-ui
+pnpm --dir apps/shared-ui build:marketing-demo
+node apps/marketing/build.mjs
+```
+
+The page images in `screenshots/` are crops of real product captures, one per
+theme. `og.png` is the link preview.
+Branding and the font license are copied into the output at build time.

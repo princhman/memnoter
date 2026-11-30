@@ -1,0 +1,89 @@
+// Keep the static example until the real editor has loaded and laid out.
+const desk = document.querySelector("[data-demo]");
+const fallback = desk.querySelector("[data-static]");
+const title = desk.querySelector("h2");
+let frame;
+
+function loadEditor() {
+  if (frame) return;
+  frame = document.createElement("iframe");
+  frame.className = "study-frame";
+  frame.title = "Try the Memnoter editor";
+  frame.src = "editor/marketing-demo.html";
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  fallback.after(frame);
+}
+
+const phases = new Map([
+  ["writing", "Try it. Finish this note."],
+  ["review", "Try recalling your answer."],
+  ["graded", "Your next review."],
+]);
+
+window.addEventListener("message", (event) => {
+  if (!frame || event.source !== frame.contentWindow || event.origin !== location.origin || event.data?.demo !== "memnoter") return;
+  const copy = phases.get(event.data.phase);
+  if (!copy) return;
+  const show = () => {
+    fallback.hidden = true;
+    frame.dataset.ready = "";
+    title.textContent = copy;
+  };
+  // Don't take the no-JavaScript disclosure away while someone is using it.
+  if (fallback.contains(document.activeElement)) {
+    fallback.addEventListener("focusout", show, { once: true });
+  } else {
+    show();
+  }
+});
+
+desk.addEventListener("pointerdown", loadEditor, { once: true });
+desk.addEventListener("focusin", loadEditor, { once: true });
+const loadAtIdle = () => {
+  if ("requestIdleCallback" in window) requestIdleCallback(loadEditor, { timeout: 1500 });
+  else setTimeout(loadEditor, 0);
+};
+if ("IntersectionObserver" in window) {
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    observer.disconnect();
+    loadAtIdle();
+  }, { rootMargin: "160px" });
+  observer.observe(desk);
+} else {
+  window.addEventListener("load", loadAtIdle, { once: true });
+}
+
+const heroDownload = document.querySelector("[data-hero-download]");
+const headerDownload = document.querySelector("[data-header-download]");
+const header = headerDownload.closest(".header");
+const ua = navigator.userAgent;
+const platform = navigator.userAgentData?.platform || navigator.platform;
+const appleMobile = /iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
+if (!appleMobile && !/Android/.test(ua)) {
+  const key = /Win/i.test(platform) ? "windows" : /Mac/i.test(platform) ? "mac" : /Linux/i.test(platform) ? "linux" : "";
+  if (key) {
+    // Safari and Firefox don't say whether a Mac is Intel or Apple silicon, so
+    // a Mac goes to the download page unless the browser reports its chip.
+    heroDownload.href = key === "mac" ? "/download" : document.querySelector(`[data-platform="${key}"]`).href;
+    if (key === "mac") {
+      navigator.userAgentData?.getHighEntropyValues(["architecture"]).then(({ architecture }) => {
+        const mac = { arm: "mac", x86: "mac-intel" }[architecture];
+        if (!mac) return;
+        heroDownload.href = headerDownload.href = document.querySelector(`[data-platform="${mac}"]`).href;
+      }).catch(() => {});
+    }
+    heroDownload.querySelector("[data-download-label]").textContent =
+      { mac: "Download for Mac", windows: "Download for Windows", linux: "Download for Linux" }[key];
+    document.querySelector("[data-other-downloads]").hidden = false;
+  }
+}
+headerDownload.href = heroDownload.href;
+
+function syncHeaderDownload() {
+  headerDownload.hidden = heroDownload.getBoundingClientRect().bottom > header.getBoundingClientRect().bottom;
+}
+
+window.addEventListener("scroll", syncHeaderDownload, { passive: true });
+window.addEventListener("resize", syncHeaderDownload);
+syncHeaderDownload();

@@ -4,65 +4,195 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fafafa">
-  <title>Memnoter: Notes worth remembering</title>
-  <meta name="description" content="Write notes, turn them into flashcards, and remember what you learn with spaced repetition. A free, open-source desktop app for macOS, Windows, and Linux.">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
+  <title>Memnoter: notes, flashcards and PDF question banks</title>
+  <meta name="description" content="Free, open-source study app for students. Write flashcards in your notes, crop questions from PDFs, and review with FSRS. Mac, Windows, Linux, iPad and iPhone.">
   <link rel="canonical" href="https://memnoter.com/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://memnoter.com/">
-  <meta property="og:title" content="Memnoter: Notes worth remembering">
-  <meta property="og:description" content="Your notes and flashcards. Finally, in the same place.">
-  <meta property="og:image" content="https://memnoter.com/assets/social-icon.png">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:title" content="Memnoter: notes, flashcards and PDF question banks">
+  <meta property="og:description" content="A free, local-first study app. Flashcards live in your notes, questions come from PDFs you add, and FSRS schedules the review.">
+  <meta property="og:image" content="https://memnoter.com/screenshots/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Memnoter, a free local-first study app for notes and flashcards.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Memnoter: notes, flashcards and PDF question banks">
+  <meta name="twitter:description" content="Write flashcards in your notes, crop questions from PDFs, and review with FSRS.">
+  <meta name="twitter:image" content="https://memnoter.com/screenshots/og.png">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="assets/social-icon.png">
   <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Memnoter",
+    "applicationCategory": "EducationalApplication",
+    "operatingSystem": "macOS, Windows, Linux, iOS, iPadOS",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://memnoter.com/",
+    "image": "https://memnoter.com/screenshots/og.png",
+    "description": "Free, local-first study app. Write flashcards in your notes, crop questions from PDFs you add, and review with FSRS."
+  }
+  </script>
 </head>
-<body>
+<body class="landing">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="header">
-    <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
-    <nav aria-label="Main navigation">
-      <a class="nav-link" href="https://github.com/princhman/memnoter">GitHub</a>
-      <a class="nav-button" href="#download">Download</a>
-    </nav>
+    <div class="bar">
+      <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
+      <a class="nav-button" data-header-download href="/download" hidden>Download</a>
+    </div>
   </header>
 
-  <main id="main">
+  <main id="main" class="home">
     <section class="hero" aria-labelledby="headline">
-      <img class="hero-icon" src="assets/icon.png" width="112" height="112" fetchpriority="high" alt="">
-      <h1 id="headline">Good notes.<br>Lasting knowledge.</h1>
-      <p class="description">Write notes, turn them into flashcards, and actually remember what you learn.</p>
-
-      <div id="download" class="download">
-        <div class="download-buttons">
-          <a class="button primary" href="{{mac-arm}}" aria-label="Download for Mac, Apple silicon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 12.7c0-2 1.6-3 1.7-3.1-1-1.5-2.6-1.7-3.2-1.7-1.4-.1-2.7.8-3.4.8-.7 0-1.8-.8-2.9-.7-1.5 0-2.9.9-3.7 2.2-1.6 2.8-.4 7 1.2 9.2.7 1.1 1.6 2.2 2.8 2.1 1.1 0 1.6-.7 3-.7 1.4 0 1.8.7 3 .7 1.2 0 2-1.1 2.7-2.1.8-1.2 1.2-2.3 1.2-2.4-.1 0-2.4-.9-2.4-3.6ZM14.3 6.4c.6-.8 1.1-1.9 1-3-.9 0-2 .6-2.7 1.4-.6.7-1.2 1.8-1 2.9 1 .1 2-.5 2.7-1.3Z"/></svg>Download for Mac</a>
-          <a class="button secondary" href="{{windows}}" aria-label="Download for Windows, 64-bit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.2 10.5 4v7.3H3zm8.5-1.4L21 2.5v8.8h-9.5zM3 12.7h7.5V20L3 18.8zm8.5 0H21v8.8l-9.5-1.3z"/></svg>Download for Windows</a>
-        </div>
-        <p class="other-downloads">Also for <a href="{{mac-intel}}">Intel Mac</a> and <a href="{{linux}}">Linux</a>. <a href="https://github.com/princhman/memnoter/releases/latest">Version <span data-version>{{version}}</span></a></p>
+      <h1 id="headline">Let your notes be your flashcards.</h1>
+      <div class="download" id="download">
+        <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
+        <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
+        <a hidden data-platform="mac" href="{{mac-arm}}"></a>
+        <a hidden data-platform="mac-intel" href="{{mac-intel}}"></a>
+        <a hidden data-platform="windows" href="{{windows}}"></a>
+        <a hidden data-platform="linux" href="{{linux}}"></a>
       </div>
     </section>
 
-    <section class="features" aria-label="Why Memnoter">
-      <div>
-        <h2>Notes and flashcards together</h2>
-        <p>Make flashcards right inside your notes.</p>
+    <section class="desk" id="try" aria-labelledby="demo-title" data-demo>
+      <h2 id="demo-title">Try it. Finish this note.</h2>
+      <div class="study-window">
+        <div class="study-body" data-static>
+          <div class="study-split">
+            <div class="study-note">
+              <h3>The solar system</h3>
+              <p class="study-reference">Mars gets its red colour from iron in its soil.</p>
+              <div class="study-line"><p class="study-input">The red planet :: Mars</p></div>
+            </div>
+            <div class="study-preview">
+              <p class="study-label">Flashcard</p>
+              <p class="study-question">The red planet</p>
+              <details class="static-answer">
+                <summary>Show answer</summary>
+                <p>Mars</p>
+                <p class="study-help">Grading the card sets its next review.</p>
+              </details>
+            </div>
+          </div>
+        </div>
       </div>
-      <div>
-        <h2>Spaced repetition built in</h2>
-        <p>Review at the right moment, so it sticks.</p>
+    </section>
+
+    <section class="spread worksheet-spread" id="questions" aria-labelledby="worksheet-title">
+      <div class="worksheet-source">
+        <div class="spread-copy">
+          <h2 id="worksheet-title">Make a worksheet from a past paper.</h2>
+          <p>Crop questions from a PDF into your question bank, then pick the ones you want to answer in a worksheet.</p>
+        </div>
+        <figure>
+          <figcaption>Crop from a PDF</figcaption>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/pdf-dark.webp">
+            <img src="screenshots/pdf-light.webp" width="432" height="324" loading="lazy" decoding="async" alt="A discrete maths problem sheet open in Memnoter’s PDF viewer.">
+          </picture>
+        </figure>
       </div>
-      <div>
-        <h2>Yours, on your device</h2>
-        <p>Free, open source, and stored locally.</p>
+      <div class="worksheet-steps">
+        <figure>
+          <figcaption>Collect questions in the bank</figcaption>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/bank-detail-dark.webp">
+            <img src="screenshots/bank-detail-light.webp" width="756" height="370" loading="lazy" decoding="async" alt="The question bank shows two cropped problems and a Resume button for a practice worksheet.">
+          </picture>
+        </figure>
+        <figure>
+          <figcaption>Type your answer, or write it by hand on iPad</figcaption>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/worksheet-detail-dark.webp">
+            <img src="screenshots/worksheet-detail-light.webp" width="760" height="248" loading="lazy" decoding="async" alt="The induction problem in a worksheet, with a typed answer below the question.">
+          </picture>
+          <picture class="worksheet-ink">
+            <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/worksheet-ink-dark.avif">
+            <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/worksheet-ink-dark.webp">
+            <source type="image/avif" srcset="screenshots/worksheet-ink-light.avif">
+            <img src="screenshots/worksheet-ink-light.webp" width="652" height="104" loading="lazy" decoding="async" alt="The handwritten base case for n = 1 shows 1 = 6/6 and a check mark.">
+          </picture>
+        </figure>
       </div>
+    </section>
+
+    <section class="spread features-spread" id="features" aria-labelledby="features-title">
+      <h2 id="features-title">More you can do with Memnoter</h2>
+      <p class="features-lead">Memnoter is free and open source.</p>
+      <ul class="feature-list" role="list">
+        <li>
+          <h3>Cloze deletions</h3>
+          <p>Hide key words in a sentence, or make reversible cards that ask both ways.</p>
+        </li>
+        <li>
+          <h3>Image occlusion</h3>
+          <p>Mask the labels on a diagram or slide. Each mask becomes its own card.</p>
+        </li>
+        <li>
+          <h3>FSRS scheduling</h3>
+          <p>The algorithm that powers Anki. Each card comes back just before you forget it.</p>
+        </li>
+        <li>
+          <h3>PDF annotation</h3>
+          <p>Highlight lecture slides and quote them in your notes, linked back to the page.</p>
+        </li>
+        <li>
+          <h3>LaTeX, tables and Mermaid</h3>
+          <p>Equations render as you type, next to tables and Mermaid diagrams.</p>
+        </li>
+        <li>
+          <h3>Apple Pencil</h3>
+          <p>Handwrite answers and sketch in your notes on iPad.</p>
+        </li>
+        <li>
+          <h3>Anki and Obsidian import</h3>
+          <p>Bring in your Anki decks (.apkg) and your Markdown notes from Obsidian.</p>
+        </li>
+        <li>
+          <h3>End-to-end encrypted sync</h3>
+          <p>Notes and review progress stay in step across your devices.</p>
+        </li>
+        <li>
+          <h3>Local-first</h3>
+          <p>Notes live on your device, with daily backups. No account needed.</p>
+        </li>
+      </ul>
     </section>
   </main>
 
-  <footer>
-    <span>© 2026 Memnoter</span>
-    <span class="footer-links"><a href="/support">Support</a><a href="/privacy">Privacy</a><a href="https://github.com/princhman/memnoter">GitHub</a></span>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
+        <p>Notes on your device.</p>
+      </div>
+      <nav class="footer-col" aria-label="Product">
+        <p class="footer-heading">Product</p>
+        <a href="/download">Download</a>
+      </nav>
+      <nav class="footer-col" aria-label="Help">
+        <p class="footer-heading">Help</p>
+        <a href="/support">Support</a>
+        <a href="mailto:hello@memnoter.com">hello@memnoter.com</a>
+        <a href="https://github.com/princhman/memnoter">GitHub</a>
+        <a href="https://github.com/princhman/memnoter/issues">Report a bug</a>
+      </nav>
+      <nav class="footer-col" aria-label="Legal">
+        <p class="footer-heading">Legal</p>
+        <a href="/privacy">Privacy</a>
+        <a href="https://github.com/princhman/memnoter/blob/main/LICENSE">MIT license</a>
+      </nav>
+      <p class="footer-copy">© 2026 Memnoter</p>
+    </div>
   </footer>
+  <script src="demo.js"></script>
 </body>
 </html>

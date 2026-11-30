@@ -104,17 +104,20 @@ export function CardFace({
   back,
   revealed,
   revealedSteps = 0,
+  imageSrc,
 }: {
   kind: CardKind;
   front: CardPayload;
   back: CardPayload;
   revealed: boolean;
   revealedSteps?: number;
+  imageSrc?: string;
 }) {
   if (kind === "occlusion") {
     const pair = validatedOcclusionPair(front, back);
     if (!pair) return <p role="alert">This image card has invalid masks. Open its note to repair it.</p>;
-    return <OcclusionReview face={pair[revealed ? 1 : 0]} />;
+    const face = pair[revealed ? 1 : 0];
+    return imageSrc ? <OcclusionImage face={face} src={imageSrc} /> : <OcclusionReview face={face} />;
   }
   if (!Array.isArray(front) || !Array.isArray(back)) return <p role="alert">This card has an unsupported payload. Open its note to repair it.</p>;
   const text = "card-face min-w-0 whitespace-pre-wrap break-words text-xl leading-relaxed sm:text-2xl";
@@ -177,7 +180,7 @@ function OcclusionReview({ face }: { face: OcclusionFace }) {
 // The asked masks cover their answer until it is shown, then are outlined.
 // The other masks stay covered too, and a click shows or covers one, for
 // context; once the answer is shown they are all uncovered.
-function OcclusionImage({ face, src, onError }: { face: OcclusionFace; src: string; onError: () => void }) {
+function OcclusionImage({ face, src, onError }: { face: OcclusionFace; src: string; onError?: () => void }) {
   const [peeked, setPeeked] = useState<Set<string>>(new Set());
   const targets = new Set(targetsOf(face));
   const masks = validMasks(face.masks);

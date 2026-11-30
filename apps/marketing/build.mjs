@@ -1,12 +1,18 @@
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('./', import.meta.url);
 const output = new URL('./dist/', root);
 await rm(output, { recursive: true, force: true });
 await mkdir(new URL('assets/', output), { recursive: true });
-for (const name of ['index.html', 'support.html', 'privacy.html', 'styles.css', 'robots.txt', 'sitemap.xml']) {
+for (const name of ['index.html', 'support.html', 'privacy.html', 'styles.css', 'demo.js', 'robots.txt', 'sitemap.xml']) {
   await cp(new URL(name, root), new URL(name, output));
+}
+await cp(new URL('editor/', root), new URL('editor/', output), { recursive: true });
+await mkdir(new URL('screenshots/', output), { recursive: true });
+for (const name of await readdir(new URL('screenshots/', root))) {
+  if (!/\.(avif|webp|png)$/.test(name)) continue;
+  await cp(new URL(`screenshots/${name}`, root), new URL(`screenshots/${name}`, output));
 }
 for (const [source, target] of [
   ['icon-transparent.png', 'icon.png'],
@@ -30,8 +36,8 @@ const response = await fetch('https://api.github.com/repos/princhman/memnoter/re
 if (!response.ok) throw new Error(`Cannot resolve latest release: HTTP ${response.status}`);
 const release = await response.json();
 const { readFile } = await import('node:fs/promises');
-let html = await readFile(new URL('index.html', root), 'utf8');
 const formats = { 'mac-arm': /_aarch64\.dmg$/, 'mac-intel': /_x64\.dmg$/, windows: /_x64-setup\.exe$/, linux: /_amd64\.AppImage$/ };
+const installers = {};
 for (const [platform, pattern] of Object.entries(formats)) {
   const asset = release.assets.find(({ name }) => pattern.test(name));
   if (!asset) throw new Error(`Latest release has no ${platform} installer`);
@@ -39,8 +45,14 @@ for (const [platform, pattern] of Object.entries(formats)) {
   if (url.origin !== 'https://github.com' || !url.pathname.startsWith('/princhman/memnoter/releases/download/')) {
     throw new Error('Unexpected release asset URL');
   }
-  html = html.replaceAll(`{{${platform}}}`, url.href);
+  installers[platform] = url.href;
 }
-html = html.replaceAll('{{version}}', release.tag_name.replace(/^v/, ''));
-await writeFile(new URL('index.html', output), html);
+for (const name of ['index.html', 'download.html']) {
+  let html = await readFile(new URL(name, root), 'utf8');
+  for (const [platform, url] of Object.entries(installers)) {
+    html = html.replaceAll(`{{${platform}}}`, url);
+  }
+  html = html.replaceAll('{{version}}', release.tag_name.replace(/^v/, ''));
+  await writeFile(new URL(name, output), html);
+}
 console.log(`Built ${release.tag_name} → ${fileURLToPath(output)}`);

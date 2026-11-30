@@ -21,7 +21,7 @@ const MANUAL_DEPLOY = /(?<![\w-])wrangler(?:@[\w.]+)?["']?\s+deploy\b|(?<![\w-])
 const WORKFLOW_DEPLOY = /\b(?:pnpm|npm|yarn)(?:\s+-{1,2}[\w-]+(?:[ =][^\s#-][^\s#]*)?)*\s+(?:run\s+)?(["']?)deploy\1(?![\w-])/;
 // Kept until the Cloudflare dashboard's deploy command is confirmed not to use it.
 const ALLOWED_DEPLOY = { file: "apps/sync/package.json", line: /^"deploy": "wrangler deploy",?$/ };
-const SKIPPED = /(^|\/)(node_modules|dist|target)\/|routeTree\.gen\.ts$|pnpm-lock/;
+const SKIPPED = /(^|\/)(node_modules|dist|target)\/|^apps\/marketing\/editor\/|routeTree\.gen\.ts$|pnpm-lock/;
 // The shared marker identifies surfaces independently of component names.
 const SURFACE = /\.floating-surface(?![\w-])/;
 // Tailwind classes that draw a ring around a surface, as shadcn outlines do.

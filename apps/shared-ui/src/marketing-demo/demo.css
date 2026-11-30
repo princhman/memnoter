@@ -1,0 +1,98 @@
+.demo-writing {
+    display: grid;
+    grid-template-columns: minmax(0, 62fr) minmax(0, 38fr);
+    height: 100%;
+}
+
+.demo-writing[hidden] {
+    display: none;
+}
+
+.demo-note, .demo-review-face, .demo-preview-face {
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+.demo-note {
+    padding: 2.5rem;
+}
+
+.demo-note .tiptap {
+    padding: 0;
+    min-height: 0;
+    margin: 0;
+}
+
+.demo-note .tiptap > :last-child {
+    min-height: 1lh;
+}
+
+.demo-help {
+    color: var(--muted-foreground);
+    font-size: .875rem;
+    line-height: 1.25rem;
+}
+
+.demo-note .demo-help {
+    margin-top: .75rem;
+}
+
+.demo-preview {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: .75rem;
+    padding: 1.75rem;
+    background: var(--sidebar);
+}
+
+.demo-preview-face .grid {
+    gap: .5rem;
+}
+
+.demo-review {
+    display: grid;
+    grid-template-rows: 2rem minmax(0, 1fr) auto;
+    gap: .5rem;
+    width: min(100%, 38rem);
+    height: 100%;
+    margin-inline: auto;
+    padding: .5rem 1.5rem 1.5rem;
+}
+
+.demo-review-face:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+}
+
+.demo-review-heading {
+    display: flex;
+    align-items: center;
+    justify-content: end;
+}
+
+.demo-review-actions {
+    min-height: 6.25rem;
+}
+
+@media (max-width: 36rem) {
+    .demo-writing {
+        grid-template: 13.25rem minmax(0, 1fr) / minmax(0, 1fr);
+    }
+
+    .demo-note {
+        padding: 1rem 1rem 1rem 1.5rem;
+    }
+
+    .demo-note .tiptap h1 {
+        font-size: 1.65rem;
+    }
+
+    .demo-preview {
+        padding: 1rem;
+        gap: .5rem;
+    }
+
+    .demo-review-actions {
+        min-height: 9.75rem;
+    }
+}
