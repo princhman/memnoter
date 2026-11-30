@@ -228,6 +228,22 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare App Store Connect API key
+        run: |
+          umask 077
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          if [[ ! -s "$RUNNER_TEMP/AuthKey.p8" ]]; then
+            echo "::error::ASC_API_KEY_P8_BASE64 decoded to an empty file."
+            exit 1
+          fi
+
+      - name: Create App Store provisioning profile
+        run: |
+          serial=$(security find-certificate -c "Distribution:" -p "$RUNNER_TEMP/signing.keychain-db" | openssl x509 -noout -serial)
+          profile=$(ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8" node scripts/asc-appstore-profile.mjs \
+            com.vladyslavnalyvaiko.memnoter.ipad "$serial" "Memnoter App Store CI")
+          echo "PROFILE_NAME=$profile" >> "$GITHUB_ENV"
+
       # Match the compiler used by the iOS CI build. App Store Connect requires
       # the current iOS SDK (ITMS-90725); move both jobs to each new Xcode major.
       - uses: maxim-lobanov/setup-xcode@v1
@@ -259,15 +275,8 @@ jobs:
       - run: xcodegen generate
         working-directory: apps/ios
 
-      - name: Prepare App Store Connect API key
-        run: |
-          umask 077
-          printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
-          if [[ ! -s "$RUNNER_TEMP/AuthKey.p8" ]]; then
-            echo "::error::ASC_API_KEY_P8_BASE64 decoded to an empty file."
-            exit 1
-          fi
-
+      # Manual signing with the stored certificate: automatic signing would
+      # create a new development certificate on every fresh runner.
       - name: Archive iOS app
         run: |
           xcodebuild archive \
@@ -275,12 +284,9 @@ jobs:
             -scheme Memnoter -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Memnoter.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            DEVELOPMENT_TEAM=BVQCX5TLX3 CODE_SIGN_STYLE=Automatic \
-            CODE_SIGN_IDENTITY="Apple Distribution"
+            DEVELOPMENT_TEAM=BVQCX5TLX3 CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
 
       - name: Upload archive dSYMs
         if: ${{ always() }}
@@ -292,14 +298,18 @@ jobs:
 
       - name: Export and upload to TestFlight
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'PLIST'
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>method</key><string>app-store-connect</string>
             <key>destination</key><string>upload</string>
             <key>teamID</key><string>BVQCX5TLX3</string>
-            <key>signingStyle</key><string>automatic</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key><dict>
+              <key>com.vladyslavnalyvaiko.memnoter.ipad</key><string>$PROFILE_NAME</string>
+            </dict>
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
           PLIST
