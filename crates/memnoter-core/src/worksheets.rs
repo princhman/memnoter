@@ -11,6 +11,13 @@ pub mod bank;
 pub mod attempts;
 
 pub const ROOT: &str = "worksheets";
+pub(crate) const SECTION_ORDER_ROOT: &str = "sectionOrder";
+
+pub(crate) fn has_unknown_module_roots(txn: &impl ReadTxn) -> bool {
+    txn.root_refs()
+        .any(|(name, _)| !matches!(name, "default" | ROOT | SECTION_ORDER_ROOT))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Bank {
@@ -125,10 +132,7 @@ pub fn read(doc: &Doc) -> CommandResult<Option<Bank>> {
     if txn.has_missing_updates() {
         return Err(invalid());
     }
-    if txn
-        .root_refs()
-        .any(|(name, _)| name != "default" && name != ROOT)
-    {
+    if has_unknown_module_roots(&txn) {
         return Err(invalid());
     }
     if !txn.root_refs().any(|(name, _)| name == ROOT) {

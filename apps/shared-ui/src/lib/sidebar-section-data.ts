@@ -1,13 +1,14 @@
 import type { JSONContent } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import type { EditorState } from "@tiptap/pm/state";
-import { ProsemirrorBinding, yDocToProsemirrorJSON, ySyncPluginKey } from "@tiptap/y-tiptap";
+import { ProsemirrorBinding, ySyncPluginKey } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { applySavedContent, type GetContentResponse } from "./content";
 import { applyPendingSaves, saveQueue } from "./saves";
 import { outline, TOC_ID_ATTRIBUTE, UNTITLED_SECTION } from "./outline";
 import { sectionFocusKey } from "./section-focus";
 import { headingNumbers, numberHeadings } from "./heading-numbering";
+import { legacySectionId, orderedBlocks, orderedNoteJSON, sectionBlockAt } from "./section-order";
 import { isNoteFromNewerVersion } from "./editor-schema";
 
 export type SectionTarget = { kind: "heading"; id: string } | { kind: "legacy-heading"; itemId: Y.ID };
@@ -24,7 +25,7 @@ function sectionTarget(id: string | null, getItem: () => unknown): SectionTarget
 }
 
 function sectionKey(target: SectionTarget) {
-  return target.kind === "heading" ? target.id : `chapter-${target.itemId.client}-${target.itemId.clock}`;
+  return target.kind === "heading" ? target.id : legacySectionId(target.itemId);
 }
 
 export function editorFragment(state: EditorState) {
@@ -38,7 +39,10 @@ export function focusedSidebarSection(state: EditorState) {
   if (pos == null) return null;
   const chapter = outline(state.doc).find(item => item.level === 1 && item.pos <= pos && item.end > pos);
   if (!chapter) return null;
-  const target = sectionTarget(chapter.id, () => editorFragment(state)?.get(state.doc.resolve(chapter.pos).index()));
+  const target = sectionTarget(chapter.id, () => {
+    const root = editorFragment(state);
+    return root && sectionBlockAt(root, state.doc.resolve(chapter.pos).index());
+  });
   return target ? sectionKey(target) : null;
 }
 
@@ -46,7 +50,7 @@ export function liveSidebarSections(live: Node, fragment: Y.XmlFragment | null):
   const numbers = headingNumbers(live);
   // Every numbered H1 is listed, so the sidebar never skips a chapter number.
   return outline(live).filter(item => item.level === 1).flatMap(item => {
-    const target = sectionTarget(item.id, () => fragment?.get(live.resolve(item.pos).index()));
+    const target = sectionTarget(item.id, () => fragment && sectionBlockAt(fragment, live.resolve(item.pos).index()));
     return target ? [{ target, key: sectionKey(target), title: item.title, number: numbers.get(item.pos) ?? "" }] : [];
   });
 }
@@ -58,7 +62,7 @@ export function savedSidebarSections(moduleId: string, savedContent: GetContentR
     applyPendingSaves(doc, saveQueue.pending(moduleId));
     if (doc.store.pendingStructs || doc.store.pendingDs) return { kind: "incomplete" } as const;
     if (isNoteFromNewerVersion(doc)) return { kind: "newer" } as const;
-    const saved: JSONContent = yDocToProsemirrorJSON(doc, "default");
+    const saved: JSONContent = orderedNoteJSON(doc);
     const content = saved.content ?? [];
     const seenIds = new Set<string>();
     const duplicateIds = new Set<string>();
@@ -84,7 +88,8 @@ export function savedSidebarSections(moduleId: string, savedContent: GetContentR
     const numbers = numberHeadings(headings);
     const chapters = headings.filter(({ level }) => level === 1);
     const text = (item: JSONContent): string => item.text ?? (item.content ?? []).map(text).join("");
-    const blocks = doc.getXmlFragment("default").toArray();
+    const root = doc.getXmlFragment("default");
+    const blocks = orderedBlocks(root) ?? root.toArray();
     const sections = chapters.flatMap(({ node, pos, id }) => {
       const target = sectionTarget(id && !duplicateIds.has(id) ? id : null, () => blocks[pos]);
       return target ? [{ target, key: sectionKey(target), title: text(node).trim() || UNTITLED_SECTION, number: numbers.get(pos) ?? "" }] : [];

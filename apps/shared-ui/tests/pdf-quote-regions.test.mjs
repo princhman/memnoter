@@ -1,34 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import * as Y from 'yjs';
+import { reorderSections } from '../src/lib/section-order.ts';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
 
-// Actual editor/collaboration/save queue; local persistence bridge, not encrypted sync.
-test('quote markers follow editor undo, persisted reload, pending saves and normalized page geometry', async () => {
+async function openRegionFixture(t) {
   const { createServer } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
-  try {
-    await server.listen();
-    browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage();
+  t.after(async () => {
+    await browser?.close();
+    await server.close();
+  });
+  await server.listen();
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${(() => {
+    window.regionCommands = [];
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      window.regionCommands.push(command);
+      const updates = JSON.parse(localStorage.getItem('region-updates') || '[]');
+      if (command === 'get_content') return { state: [], updates, files: [] };
+      if (command === 'add_update') {
+        const saved = { id: updates.length + 1, bytes: args.bytes };
+        localStorage.setItem('region-updates', JSON.stringify([...updates, saved]));
+        return saved;
+      }
+      throw new Error(command);
+    } } });
+  }).toString()})();`);
+  const url = `http://localhost:${server.httpServer.address().port}/tests/browser/pdf-quote-regions-owned.html`;
+  return { page, url };
+}
+
+// Actual editor/collaboration/save queue; local persistence bridge, not encrypted sync.
+test('quote markers follow editor undo, persisted reload, pending saves and normalized page geometry', async t => {
+    const { page, url } = await openRegionFixture(t);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${(() => {
-      window.regionCommands = [];
-      window.installTestBridge({ tauri: { invoke: async (command, args) => {
-        window.regionCommands.push(command);
-        const updates = JSON.parse(localStorage.getItem('region-updates') || '[]');
-        if (command === 'get_content') return { state: [], updates, files: [] };
-        if (command === 'add_update') {
-          const saved = { id: updates.length + 1, bytes: args.bytes };
-          localStorage.setItem('region-updates', JSON.stringify([...updates, saved]));
-          return saved;
-        }
-        throw new Error(command);
-      } } });
-    }).toString()})();`);
-    const url = `http://localhost:${server.httpServer.address().port}/tests/browser/pdf-quote-regions-owned.html`;
     await page.goto(url);
     await page.waitForFunction(() => window.regionsEditor && !window.regionsTest.queryClient.isFetching());
     const source = { documentId: 'pdf-one', page: 1, name: 'Lecture.pdf', region: { x: .25, y: .2, width: .5, height: .4 } };
@@ -107,5 +117,43 @@ test('quote markers follow editor undo, persisted reload, pending saves and norm
     await waitRegions([]);
     assert.ok((await page.evaluate(() => window.regionCommands)).every(c => ['get_content', 'add_update'].includes(c)), 'fallback performs no cleanup or extra writes');
     assert.deepEqual(errors, []);
-  } finally { await browser?.close(); await server.close(); }
+});
+
+test('the closed-note PDF menu labels a surviving quote in its reordered section', async t => {
+  const moved = new Y.Doc();
+  const offline = new Y.Doc();
+  const root = moved.getXmlFragment('default');
+  const undo = new Y.UndoManager(root);
+  t.after(() => { undo.destroy(); moved.destroy(); offline.destroy(); });
+  const source = { documentId: 'pdf-one', page: 1, name: 'Lecture.pdf', region: { x: .25, y: .2, width: .5, height: .4 } };
+  for (const title of ['Alpha', 'Beta', 'Gamma']) {
+    const heading = new Y.XmlElement('heading');
+    heading.setAttribute('level', 1);
+    heading.setAttribute('data-toc-id', title);
+    heading.insert(0, [new Y.XmlText(title)]);
+    const quote = new Y.XmlElement('inlineImage');
+    quote.setAttribute('fileId', title);
+    quote.setAttribute('imageId', title);
+    quote.setAttribute('pdfSource', source);
+    const paragraph = new Y.XmlElement('paragraph');
+    paragraph.insert(0, [quote]);
+    root.push([heading, paragraph]);
+  }
+  Y.applyUpdate(offline, Y.encodeStateAsUpdate(moved));
+  assert.equal(reorderSections(root, 'Gamma', 'Alpha', 'after', undo), true);
+  offline.getXmlFragment('default').delete(4, 1);
+  Y.applyUpdate(moved, Y.encodeStateAsUpdate(offline));
+
+  const { page, url } = await openRegionFixture(t);
+  await page.goto(url);
+  await page.waitForFunction(() => window.regionsEditor && !window.regionsTest.queryClient.isFetching());
+  await page.evaluate(() => window.regionsTest.setNote(false));
+  await page.locator('.tiptap').waitFor({ state: 'detached' });
+  await page.evaluate(state => {
+    window.regionsTest.queryClient.setQueryData(['content', 'regions-module'], { state, updates: [], files: [] });
+  }, [...Y.encodeStateAsUpdate(moved)]);
+  await page.getByRole('button', { name: 'Show quote in note (3 uses)' }).click();
+  const labels = page.getByRole('menuitem');
+  await labels.last().waitFor();
+  assert.deepEqual(await labels.allTextContents(), ['Alpha, quote 1', 'Alpha, quote 2', 'Beta, quote 1']);
 });

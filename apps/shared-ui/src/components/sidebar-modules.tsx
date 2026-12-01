@@ -1,7 +1,9 @@
+import { isSectionDrag, sectionDropEdge, SidebarSectionLabel } from "./sidebar-section-row";
+import type { SectionReorder } from "@/lib/section-reorder";
 import { MiddleTruncate } from "./middle-truncate";
 import { useState, type PointerEventHandler, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, useDroppable, closestCenter, pointerWithin } from '@dnd-kit/core';
+import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, useDroppable, closestCenter, pointerWithin, type Modifier } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronRight, Ellipsis, Folder } from 'lucide-react';
@@ -21,6 +23,18 @@ import { Label } from './ui/label';
 import { Field, FieldError, FieldGroup } from './ui/field';
 
 export const sidebarKey = ['sidebar-items'] as const;
+
+const positionSectionPreview: Modifier = ({ activatorEvent, activeNodeRect, transform, windowRect }) => {
+  if (!(activatorEvent instanceof PointerEvent) || !activeNodeRect || !windowRect) return transform;
+
+  // Keep the preview in the sidebar and clear either edge of the hovered row.
+  const pointerY = activatorEvent.clientY + transform.y;
+  const { top, height } = activeNodeRect;
+  const gap = height / 2 + 6;
+  const below = pointerY + gap;
+  const previewTop = below + height + 6 <= windowRect.bottom ? below : pointerY - gap - height;
+  return { ...transform, x: 0, y: previewTop - top };
+};
 
 function DropZone({ id, children, highlight = true }: { id: string; children: ReactNode; highlight?: boolean }) {
   const { setNodeRef, isOver } = useDroppable({ id });
@@ -46,19 +60,33 @@ function suppressNextClick() {
   setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
 }
 
-export function SidebarModules({ modules, renderModule }: { modules: Module[]; renderModule: (module: Module, preview?: boolean) => ReactNode }) {
+export function SidebarModules({ modules, renderModule, onReorderSection }: {
+  modules: Module[];
+  renderModule: (module: Module, preview?: boolean) => ReactNode;
+  onReorderSection?: (move: SectionReorder) => Promise<void>;
+}) {
   const query = useQuery({ queryKey: sidebarKey, queryFn: () => call<SidebarItem[]>('sidebar_items') });
   const [editing, setEditing] = useState<SidebarItem | 'new' | null>(null);
   const [name, setName] = useState('');
   // The row being dragged, so a copy of it can follow the pointer.
-  const [dragging, setDragging] = useState<{ id: string; width: number }>();
+  const [dragging, setDragging] = useState<{ width: number } & (
+    { kind: 'section'; title: string; number?: string } | { kind: 'item'; id: string }
+  )>();
+  const reorder = useMutation({ mutationFn: async (move: SectionReorder) => { await onReorderSection?.(move); } });
   const mutation = useMutation({
     mutationFn: (items: SidebarItem[]) => writeOperation(() => call('save_sidebar_items', { items })),
     onSettled: () => queryClient.invalidateQueries({ queryKey: sidebarKey }),
   });
   const items = sidebarLayout(modules, query.data ?? []);
-  const dragged = dragging ? items.find(item => item.id === dragging.id) : undefined;
+  const dragged = dragging?.kind === "item" ? items.find(item => item.id === dragging.id) : undefined;
   const draggedModule = dragged ? modules.find(module => module.id === dragged.id) : undefined;
+  const dragPreview = dragging?.kind === 'section'
+    ? <SidebarMenuItem><SidebarMenuButton>
+        <SidebarSectionLabel title={dragging.title} number={dragging.number} />
+      </SidebarMenuButton></SidebarMenuItem>
+    : dragged && (dragged.name === null
+      ? draggedModule && renderModule(draggedModule, true)
+      : <SidebarMenuItem><SidebarMenuButton><ChevronRight /><Folder /><span>{dragged.name}</span></SidebarMenuButton></SidebarMenuItem>);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const save = (next: SidebarItem[], onSuccess?: () => void) => {
     next = [...items.filter(item => !next.some(entry => entry.id === item.id)), ...next];
@@ -101,7 +129,21 @@ export function SidebarModules({ modules, renderModule }: { modules: Module[]; r
   return <>
     <CreateModuleButton onNewFolder={() => edit('new')} />
     {(query.error || mutation.error) && <p role="alert">{(query.error ?? mutation.error)?.message}</p>}
+    {reorder.error && <p role="alert" className="px-2 py-1 text-sm text-destructive">{reorder.error.message}</p>}
     <DndContext sensors={sensors} collisionDetection={args => {
+      const source = args.active.data.current;
+      if (isSectionDrag(source)) {
+        if (!onReorderSection || reorder.isPending || !args.pointerCoordinates) return [];
+        const [hit] = pointerWithin({ ...args, droppableContainers: args.droppableContainers.filter(container => {
+          const target = container.data.current;
+          return container.id !== args.active.id && isSectionDrag(target) && target.moduleId === source.moduleId;
+        }) });
+        const rect = hit && args.droppableRects.get(hit.id);
+        if (!rect) return [];
+        const sectionEdge = args.pointerCoordinates.y < rect.top + rect.height / 2 ? 'before' : 'after';
+        return [{ ...hit, data: { ...hit.data, sectionEdge } }];
+      }
+      args = { ...args, droppableContainers: args.droppableContainers.filter(container => !isSectionDrag(container.data.current)) };
       const active = items.find(item => item.id === args.active.id);
       if (active?.name === null && args.pointerCoordinates) {
         const all = pointerWithin(args);
@@ -128,12 +170,34 @@ export function SidebarModules({ modules, renderModule }: { modules: Module[]; r
         const item = items.find(item => item.id === container.id);
         return item && item.id !== args.active.id && (active?.name === null || item.folder_id === null);
       }) });
-    }} onDragStart={({ active }) => setDragging({ id: String(active.id), width: document.querySelector(`[data-sidebar-item="${window.CSS.escape(String(active.id))}"]`)?.getBoundingClientRect().width ?? 0 })}
+    }} onDragStart={({ active, activatorEvent }) => {
+      const source = active.data.current;
+      if (isSectionDrag(source)) {
+        if (!reorder.isPending) reorder.reset();
+        const element = activatorEvent.target instanceof Element ? activatorEvent.target.closest('[data-sidebar-section]') : null;
+        const width = element?.getBoundingClientRect().width ?? active.rect.current.initial?.width ?? 0;
+        setDragging({ kind: 'section', width, title: source.title, number: source.number });
+      } else {
+        const id = String(active.id);
+        const width = document.querySelector(`[data-sidebar-item="${window.CSS.escape(id)}"]`)?.getBoundingClientRect().width ?? 0;
+        setDragging({ kind: 'item', id, width });
+      }
+    }}
     onDragCancel={() => setDragging(undefined)}
-    onDragEnd={({ active, over }) => {
+    onDragEnd={({ active, over, collisions }) => {
       setDragging(undefined);
       suppressNextClick();
       if (!over || mutation.isPending) return;
+      const source = active.data.current;
+      if (isSectionDrag(source)) {
+        const target = over.data.current;
+        if (!onReorderSection || reorder.isPending || !isSectionDrag(target) ||
+          source.moduleId !== target.moduleId) return;
+        const edge = sectionDropEdge(collisions, over.id);
+        if (!edge) return;
+        reorder.mutate({ moduleId: source.moduleId, headingId: source.headingId, anchorId: target.headingId, edge });
+        return;
+      }
       const target = String(over.id).replace(/:contents$/, '');
       save(moveSidebarItem(items, String(active.id), target));
     }}>
@@ -143,12 +207,15 @@ export function SidebarModules({ modules, renderModule }: { modules: Module[]; r
       </SortableContext></DropZone>
       {/* A folder is not a slot in the list, so the row cannot preview by moving into it:
           a copy follows the pointer instead. Portalled out of the scrolling sidebar. */}
-      {createPortal(<DragOverlay dropAnimation={null}>{dragged && <div data-sidebar-drag-preview inert aria-hidden style={{ width: dragging?.width }}
-        className="floating-surface cursor-grabbing rounded-md text-sm">
-        <SidebarMenu>{dragged.name === null
-          ? (draggedModule && renderModule(draggedModule, true))
-          : <SidebarMenuItem><SidebarMenuButton><ChevronRight /><Folder /><span>{dragged.name}</span></SidebarMenuButton></SidebarMenuItem>}</SidebarMenu>
-      </div>}</DragOverlay>, document.body)}
+      {createPortal(<DragOverlay dropAnimation={null}
+        modifiers={dragging?.kind === 'section' ? [positionSectionPreview] : undefined}
+        style={dragging?.kind === 'section' ? { pointerEvents: 'none' } : undefined}>
+        {dragging && dragPreview &&
+          <div data-sidebar-drag-preview inert aria-hidden style={{ width: dragging.width }}
+            className={`floating-surface cursor-grabbing rounded-md text-sm ${dragging.kind === 'section' ? 'shadow-md' : ''}`}>
+            <SidebarMenu>{dragPreview}</SidebarMenu>
+          </div>}
+      </DragOverlay>, document.body)}
     </DndContext>
     <Dialog open={editing !== null} onOpenChange={open => { if (!open) setEditing(null); }}><DialogContent>
       <form onSubmit={event => {
