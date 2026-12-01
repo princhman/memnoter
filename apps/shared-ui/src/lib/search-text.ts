@@ -1,8 +1,9 @@
 import type { Node } from "@tiptap/pm/model";
 import * as Y from "yjs";
+import { orderedBlocks } from "./section-order";
 
 // Bump when the extracted text changes, so stored notes are indexed again.
-export const EXTRACTOR_VERSION = 2;
+export const EXTRACTOR_VERSION = 3;
 
 export type SearchText = { body: string; math: string };
 
@@ -33,7 +34,7 @@ const proseMirrorTree: Tree<Node> = {
   },
 };
 
-type YNode = Y.XmlElement | Y.XmlText | Y.XmlFragment;
+type YNode = ReturnType<Y.XmlFragment["toArray"]>[number];
 
 const yTree: Tree<YNode> = {
   name: (node) =>
@@ -44,18 +45,15 @@ const yTree: Tree<YNode> = {
         : "doc",
   caption: (node) => node instanceof Y.XmlElement ? node.getAttribute("caption") : undefined,
   // toString() would render marks as XML tags; the delta has the plain text.
-  text: (node) =>
-    (node as Y.XmlText)
-      .toDelta()
-      .map((op: { insert?: unknown }) =>
-        typeof op.insert === "string" ? op.insert : "",
-      )
-      .join(""),
-  children: (node) =>
-    node instanceof Y.XmlText ? [] : (node.toArray() as YNode[]),
+  text: (node) => node instanceof Y.XmlText
+    ? node.toDelta().map((op: { insert?: unknown }) =>
+      typeof op.insert === "string" ? op.insert : "",
+    ).join("")
+    : "",
+  children: (node) => node instanceof Y.XmlElement ? node.toArray() : [],
 };
 
-function extract<N>(tree: Tree<N>, root: N): SearchText {
+function extract<N>(tree: Tree<N>, blocks: N[]): SearchText {
   let body = "";
   const math: string[] = [];
 
@@ -79,7 +77,7 @@ function extract<N>(tree: Tree<N>, root: N): SearchText {
     for (const child of tree.children(node)) visit(child);
     body += separator;
   };
-  for (const child of tree.children(root)) visit(child);
+  for (const block of blocks) visit(block);
 
   return { body: tidy(body), math: math.map(tidy).filter(Boolean).join("\n") };
 }
@@ -101,9 +99,10 @@ function tidy(text: string) {
 }
 
 export function extractFromDoc(doc: Node): SearchText {
-  return extract(proseMirrorTree, doc);
+  return extract(proseMirrorTree, proseMirrorTree.children(doc));
 }
 
 export function extractFromYDoc(doc: Y.Doc): SearchText {
-  return extract<YNode>(yTree, doc.getXmlFragment("default"));
+  const root = doc.getXmlFragment("default");
+  return extract(yTree, orderedBlocks(root) ?? root.toArray());
 }

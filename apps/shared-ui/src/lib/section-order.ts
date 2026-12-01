@@ -201,8 +201,26 @@ export function writeOrderedBlocks(binding: ProsemirrorBinding, after: Node, tra
   const ranges = order.visible.filter(run => run.from < run.to || run.id === null).map(run => {
     const first = displayed;
     displayed += run.to - run.from;
-    return { run, first, end: mapping.map(starts[displayed], 1), nodes: new Array<Node>() };
+    const boundary = starts[displayed];
+    const mapped = mapping.mapResult(boundary, 1);
+    let end = mapped.pos;
+    if (mapped.deletedAcross && displayed < before.childCount) {
+      // A paste ending inside the next title maps its old start into the
+      // surviving heading. Keep that heading and its body in the same run.
+      const heading = before.child(displayed);
+      const $end = after.resolve(end);
+      if (heading.type.name === "heading" && heading.attrs.level === 1 &&
+          $end.depth === 1 && $end.parent.sameMarkup(heading) &&
+          $end.before(1) >= mapping.map(boundary, -1)) {
+        end = $end.before(1);
+      }
+    }
+    return { run, first, end, nodes: new Array<Node>() };
   });
+  // Earlier boundaries swallowed by the same replacement must end there too.
+  for (let i = ranges.length - 2; i >= 0; i--) {
+    ranges[i].end = Math.min(ranges[i].end, ranges[i + 1].end);
+  }
   let index = 0;
   after.forEach((node, start) => {
     while (index + 1 < ranges.length && start >= ranges[index].end) index++;

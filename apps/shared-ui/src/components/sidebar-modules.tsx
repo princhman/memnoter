@@ -1,4 +1,4 @@
-import { isSectionDrag, SidebarSectionLabel } from "./sidebar-section-row";
+import { isSectionDrag, sectionDropEdge, SidebarSectionLabel } from "./sidebar-section-row";
 import type { SectionReorder } from "@/lib/section-reorder";
 import { MiddleTruncate } from "./middle-truncate";
 import { useState, type PointerEventHandler, type ReactNode } from 'react';
@@ -133,11 +133,15 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
     <DndContext sensors={sensors} collisionDetection={args => {
       const source = args.active.data.current;
       if (isSectionDrag(source)) {
-        if (!onReorderSection || reorder.isPending) return [];
-        return pointerWithin({ ...args, droppableContainers: args.droppableContainers.filter(container => {
+        if (!onReorderSection || reorder.isPending || !args.pointerCoordinates) return [];
+        const [hit] = pointerWithin({ ...args, droppableContainers: args.droppableContainers.filter(container => {
           const target = container.data.current;
           return container.id !== args.active.id && isSectionDrag(target) && target.moduleId === source.moduleId;
         }) });
+        const rect = hit && args.droppableRects.get(hit.id);
+        if (!rect) return [];
+        const sectionEdge = args.pointerCoordinates.y < rect.top + rect.height / 2 ? 'before' : 'after';
+        return [{ ...hit, data: { ...hit.data, sectionEdge } }];
       }
       args = { ...args, droppableContainers: args.droppableContainers.filter(container => !isSectionDrag(container.data.current)) };
       const active = items.find(item => item.id === args.active.id);
@@ -180,7 +184,7 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
       }
     }}
     onDragCancel={() => setDragging(undefined)}
-    onDragEnd={({ active, over, delta, activatorEvent }) => {
+    onDragEnd={({ active, over, collisions }) => {
       setDragging(undefined);
       suppressNextClick();
       if (!over || mutation.isPending) return;
@@ -188,8 +192,9 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
       if (isSectionDrag(source)) {
         const target = over.data.current;
         if (!onReorderSection || reorder.isPending || !isSectionDrag(target) ||
-          source.moduleId !== target.moduleId || !(activatorEvent instanceof PointerEvent)) return;
-        const edge = activatorEvent.clientY + delta.y < over.rect.top + over.rect.height / 2 ? 'before' : 'after';
+          source.moduleId !== target.moduleId) return;
+        const edge = sectionDropEdge(collisions, over.id);
+        if (!edge) return;
         reorder.mutate({ moduleId: source.moduleId, headingId: source.headingId, anchorId: target.headingId, edge });
         return;
       }

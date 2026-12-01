@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import * as Y from "yjs";
+import { reorderSections } from "../src/lib/section-order.ts";
 import { browserHarness, installTestBridge } from "./support/browser.mjs";
 
 const { createServer } = browserHarness(import.meta.url);
@@ -289,6 +290,116 @@ test("Chromium: a section drag moves its body and reviewed card, and one undo re
     await list.getByRole("button", { name: "1 Algorithms", exact: true }).waitFor();
     assert.match(await bodies.first().innerText(), /Binary search/);
     assert.equal(await bodies.nth(1).innerText(), "Notes for Introduction. Extra context.");
+  } finally {
+    await page.close();
+  }
+});
+
+test("Chromium: a Markdown paste ending inside a reordered title keeps its body after reload", async () => {
+  const moduleId = await createModule("Reordered paste", ["Alpha", "Beta"]);
+  const page = await openNote(moduleId, { sections: true });
+  try {
+    const list = page.getByRole("list", { name: "Sections of Reordered paste" });
+    const beta = list.getByRole("button", { name: "2 Beta", exact: true });
+    const alpha = list.getByRole("button", { name: "1 Alpha", exact: true });
+    await beta.waitFor();
+    const source = await beta.boundingBox();
+    const target = await alpha.boundingBox();
+    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 4, { steps: 10 });
+    await page.locator("[data-sidebar-section-drop]").waitFor();
+    await page.mouse.up();
+    await list.getByRole("button", { name: "1 Beta", exact: true }).waitFor();
+
+    const editor = page.locator(".tiptap");
+    const snapshot = () => editor.evaluate(({ editor }) => editor.getJSON());
+    await editor.evaluate(node => {
+      const { editor } = node;
+      const { doc } = editor.state;
+      const betaBodyStart = doc.child(0).nodeSize;
+      const alphaStart = betaBodyStart + doc.child(1).nodeSize;
+      editor.commands.setTextSelection({ from: betaBodyStart + 1 + "Notes for ".length, to: alphaStart + 1 + 2 });
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "## Pasted block");
+      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const live = await snapshot();
+    assert.deepEqual(live.content.map(node => [node.type, node.content.map(child => child.text).join("")]), [
+      ["heading", "Beta"], ["paragraph", "Notes for "], ["heading", "Pasted block"],
+      ["heading", "pha"], ["paragraph", "Notes for Alpha."],
+    ]);
+    await page.evaluate(async () => (await import("/src/lib/write-lifecycle.ts")).flushAll());
+    await page.reload();
+    await editor.locator(":scope > h2").waitFor();
+    assert.deepEqual(await snapshot(), live, "saved section ownership matches the live editor");
+  } finally {
+    await page.close();
+  }
+});
+
+test("Chromium: dropping on a row's upper half after sidebar autoscroll inserts above it", async () => {
+  const name = "Section autoscroll";
+  const titles = Array.from({ length: 35 }, (_, index) => `Chapter ${index + 1}`);
+  const moduleId = await createModule(name, titles);
+  const page = await openNote(moduleId, { sections: true });
+  try {
+    const list = page.getByRole("list", { name: `Sections of ${name}` });
+    const source = list.getByRole("button", { name: "1 Chapter 1", exact: true });
+    await source.scrollIntoViewIfNeeded();
+    const target = list.locator("[data-sidebar-section]").filter({ has: page.getByRole("button", { name: "10 Chapter 10", exact: true }) });
+    const sidebar = page.locator('[data-sidebar="content"]');
+    const sourceBox = await source.boundingBox();
+    const sidebarBox = await sidebar.boundingBox();
+    const x = sourceBox.x + sourceBox.width / 2;
+    const initialScroll = await sidebar.evaluate(node => node.scrollTop);
+    await page.mouse.move(x, sourceBox.y + sourceBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, sidebarBox.y + sidebarBox.height - 5, { steps: 12 });
+    await page.waitForFunction(({ row, initialScroll, limit }) =>
+      row.closest('[data-sidebar="content"]').scrollTop > initialScroll + 60 &&
+      row.getBoundingClientRect().top < limit,
+    { row: await target.elementHandle(), initialScroll, limit: sidebarBox.y + sidebarBox.height * 0.6 });
+    await page.mouse.move(x, sidebarBox.y + sidebarBox.height / 2);
+    // Let the last scroll frame finish after moving away from the scroll edge.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const targetBox = await target.boundingBox();
+    await page.mouse.move(x, targetBox.y + targetBox.height / 4);
+    const marker = page.locator("[data-sidebar-section-drop]");
+    await marker.waitFor();
+    const markerBox = await marker.boundingBox();
+    await page.mouse.up();
+
+    const expected = [...titles];
+    expected.splice(8, 0, ...expected.splice(0, 1));
+    await list.getByRole("button", { name: "9 Chapter 1", exact: true }).waitFor();
+    const actual = await list.getByRole("button").evaluateAll(rows => rows.map(row => row.title.replace(/^\d+ /, "")));
+    assert.deepEqual(actual, expected);
+    assert.ok(Math.abs(markerBox.y - (targetBox.y - 1)) < 1, "the marker also marks the row's upper edge");
+  } finally {
+    await page.close();
+  }
+});
+
+test("a closed reordered note labels backlinks by the visible owning section", async () => {
+  const destination = await createModule("Backlink destination", ["Target"]);
+  await createModule("Backlink source", ["Alpha", "Beta", "Gamma"], root => {
+    const undo = new Y.UndoManager(root);
+    assert.equal(reorderSections(root, "Backlink source-2", "Backlink source-0", "after", undo), true);
+    undo.destroy();
+    const mention = new Y.XmlElement("mention");
+    mention.setAttribute("target", { kind: "heading", id: destination, nodeId: "Backlink destination-0", locator: null });
+    mention.setAttribute("mentionId", "reordered-backlink");
+    root.get(5).push([mention]);
+    root.delete(4, 1);
+  });
+  const page = await openNote(destination);
+  try {
+    await page.locator(".tiptap h1").hover();
+    await page.getByRole("button", { name: "1 incoming reference to Target", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.equal(await dialog.getByText("› Alpha", { exact: true }).count(), 1, await dialog.innerText());
   } finally {
     await page.close();
   }
