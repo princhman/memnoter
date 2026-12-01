@@ -76,6 +76,18 @@ test("LaTeX renders multiple proof trees with branching, labels, and surrounding
   );
 });
 
+test("Proof arguments group scripts inside inline math and preserve literal text", () => {
+  const html = renderLatex(String.raw`\begin{prooftree}
+    \AxiomC{Price \$5: $a^bc$}
+    \RightLabel{\(x_de\)}
+    \UnaryInfC{$A$}
+  \end{prooftree}`);
+
+  assert.equal(html.match(/<msup>.*?<\/msup>/)?.[0], "<msup><mi>a</mi><mrow><mi>b</mi><mi>c</mi></mrow></msup>");
+  assert.equal(html.match(/<msub>.*?<\/msub>/)?.[0], "<msub><mi>x</mi><mrow><mi>d</mi><mi>e</mi></mrow></msub>");
+  assert.match(html, /<mtext>Price\s+\$5:\s*<\/mtext>/);
+});
+
 test("Malformed proof trees use the LaTeX error state", () => {
   const start = "\\begin{prooftree}";
   const end = "\\end{prooftree}";

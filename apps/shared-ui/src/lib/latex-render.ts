@@ -7,8 +7,10 @@ export function renderLatex(source: string, displayMode = false): string {
   if (!source.includes("{prooftree}") || !standard.startsWith('<span class="katex-error"')) return standard;
 
   try {
-    const html = renderProofExpression(source, (tex) =>
-      katex.renderToString((displayMode ? "\\displaystyle " : "") + groupMathScripts(tex), { throwOnError: true }),
+    const html = renderProofExpression(
+      source,
+      (tex) => katex.renderToString((displayMode ? "\\displaystyle " : "") + groupMathScripts(tex), { throwOnError: true }),
+      groupMathScripts,
     );
     const expression = '<span class="prooftree-expression">' + html + "</span>";
     return displayMode

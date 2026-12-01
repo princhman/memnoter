@@ -7,8 +7,8 @@ const premiseCounts = new Map([
   ["\\TrinaryInfC", 3],
 ]);
 
-function renderTree(source: string): string {
-  const tokens = source.matchAll(/\\(?:[a-zA-Z]+|[\s\S])?|%[^\r\n]*|[{}]|[^{}\\%]+/g);
+function renderTree(source: string, groupScripts: (tex: string) => string): string {
+  const tokens = source.matchAll(/\\(?:[a-zA-Z]+|[\s\S])?|%[^\r\n]*|[{}$]|[^{}$\\%]+/g);
   const invalid = () => new katex.ParseError("Invalid prooftree commands or arguments");
   const stack: string[] = [];
   let left = "";
@@ -25,10 +25,22 @@ function renderTree(source: string): string {
     const opening = nextCommandToken();
     if (opening?.[0] !== "{") throw invalid();
     let depth = 1;
-    for (const token of tokens) {
-      if (token[0] === "{") depth++;
-      if (token[0] === "}" && --depth === 0) {
-        return source.slice(opening.index + 1, token.index);
+    let nextLiteral = opening.index + 1;
+    let argument = "";
+    let math: { start: number; close: string; depth: number } | undefined;
+    for (const { 0: token, index } of tokens) {
+      if (token === "{") depth++;
+      if (token === "}" && --depth === 0) {
+        return argument + source.slice(nextLiteral, index);
+      }
+      if (math) {
+        if (token === math.close && depth === math.depth) {
+          argument += source.slice(nextLiteral, math.start) + groupScripts(source.slice(math.start, index));
+          nextLiteral = index;
+          math = undefined;
+        }
+      } else if (token === "$" || token === "\\(") {
+        math = { start: index + token.length, close: token === "$" ? "$" : "\\)", depth };
       }
     }
     throw invalid();
@@ -69,7 +81,11 @@ function renderTree(source: string): string {
   return '<span class="prooftree">' + root + "</span>";
 }
 
-export function renderProofExpression(source: string, renderMath: (tex: string) => string): string {
+export function renderProofExpression(
+  source: string,
+  renderMath: (tex: string) => string,
+  groupScripts: (tex: string) => string,
+): string {
   // Consume control sequences and comments so \\begin and commented commands
   // cannot be mistaken for proof delimiters.
   const tokens = source.matchAll(/\\(?:begin|end)\s*\{prooftree\}|\\(?:[a-zA-Z]+|[\s\S])|%[^\r\n]*/g);
@@ -86,7 +102,7 @@ export function renderProofExpression(source: string, renderMath: (tex: string) 
       proofStart = index + token.length;
     } else {
       if (proofStart === undefined) throw new katex.ParseError("Unexpected end of prooftree");
-      parts.push(renderTree(source.slice(proofStart, index)));
+      parts.push(renderTree(source.slice(proofStart, index), groupScripts));
       proofStart = undefined;
       nextMath = index + token.length;
     }
