@@ -4,7 +4,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useEditorState } from "@tiptap/react";
 import type { Editor } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
-import { yDocToProsemirrorJSON } from "@tiptap/y-tiptap";
+import { orderedNoteJSON } from "./section-order";
 import { useModules } from "./modules";
 import { useActiveEditor } from "./active-editor-context";
 import { loadStoredNote } from "./note-index";
@@ -53,7 +53,7 @@ export function useMentionNotes() {
     queryKey: ["mention-note", module.id],
     queryFn: async () => {
       const doc = await loadStoredNote(module.id);
-      try { return extractMentions(yDocToProsemirrorJSON(doc, "default")); }
+      try { return extractMentions(orderedNoteJSON(doc)); }
       finally { doc.destroy(); }
     },
     staleTime: Infinity,

@@ -3,8 +3,7 @@ import { Node, PasteRule, type Editor } from "@tiptap/core";
 import { Node as PMNode, type ResolvedPos } from "@tiptap/pm/model";
 import { Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import katex from "katex";
-import { groupMathScripts } from "@/lib/latex-render";
+import { renderLatex } from "@/lib/latex-render";
 import { createMathIndex } from "./math-index";
 
 declare module "@tiptap/core" {
@@ -37,7 +36,7 @@ export function findInlineMathOpening($pos: ResolvedPos) {
 
 export function renderKatex(el: HTMLElement, tex: string, displayMode = false) {
   try {
-    katex.render(groupMathScripts(tex), el, { throwOnError: false, displayMode });
+    el.innerHTML = renderLatex(tex, displayMode);
   } catch {
     el.textContent = tex;
   }

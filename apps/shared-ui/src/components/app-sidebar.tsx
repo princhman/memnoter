@@ -24,6 +24,8 @@ import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
 import { appStore } from "@/lib/store";
+import { useActiveEditor } from "@/lib/active-editor-context";
+import { reorderSidebarSection } from "@/lib/section-reorder";
 import { SidebarSectionRow } from "./sidebar-section-row";
 import { pickPdfs } from "./add-pdf";
 import { openDesktopWindow } from "@/lib/desktop-windows";
@@ -131,7 +133,7 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
 
 function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }) {
   const [expanded, setExpanded] = useState(isActive);
-  const { sections, focusedKey, loading, error } = useSidebarSections(module.id, expanded);
+  const { sections, focusedKey, canReorder, loading, error } = useSidebarSections(module.id, expanded);
   const router = useRouter();
   const sectionsId = `sidebar-sections-${module.id}`;
   useEffect(() => { if (isActive) setExpanded(true); }, [isActive]);
@@ -161,9 +163,10 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
       {error && <li className="px-2 py-1 text-xs text-muted-foreground" role="alert">Could not load sections.</li>}
       {!loading && !error && !sections.length && <li className="px-2 py-1 text-xs text-muted-foreground">No H1 sections</li>}
       {sections.map(section => <SidebarSectionRow key={section.key}
+          moduleId={module.id} headingId={section.key}
           title={section.title}
           number={module.heading_numbering ? section.number : undefined}
-          selected={isActive && focusedKey === section.key}
+          selected={isActive && focusedKey === section.key} canReorder={canReorder}
           onClick={() => openSidebarSection(module.id, section.target, router)}
         />)}
     </ul>}
@@ -174,6 +177,7 @@ const AppSidebar = () => {
   const { isPending, error, data } = useModules();
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
+  const { activeEditor } = useActiveEditor();
   const sidebarSections = useSelector(appStore, state => state.sidebarSections);
   const bankEnabled = useBankGate();
   const moduleId = useModuleSectionScope();
@@ -223,7 +227,7 @@ const AppSidebar = () => {
 
           {data && (
             <SidebarGroupContent>
-              <SidebarModules modules={data} renderModule={(module, preview) => {
+              <SidebarModules modules={data} onReorderSection={sidebarSections ? move => reorderSidebarSection(move, activeEditor) : undefined} renderModule={(module, preview) => {
                   const isActive = moduleId === module.id;
                   return sidebarSections && !preview
                     ? <ModuleEntry key={module.id} module={module} isActive={isActive} />

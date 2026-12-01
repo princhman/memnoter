@@ -20,8 +20,7 @@ import Suggestion, {
   type SuggestionProps,
   type Trigger,
 } from "@tiptap/suggestion";
-import katex from "katex";
-import { groupMathScripts } from "@/lib/latex-render";
+import { renderLatex } from "@/lib/latex-render";
 import { searchLatex, type LatexEntry } from "@/lib/latex-symbols";
 import { useActiveDescendant } from "@/hooks/use-active-descendant";
 import { cn } from "@/lib/utils";
@@ -230,7 +229,7 @@ function renderIcon(tex: string, displayMode = false) {
   const key = `${displayMode ? "D" : "T"}${tex}`;
   let html = iconCache.get(key);
   if (html === undefined) {
-    html = katex.renderToString(groupMathScripts(tex), { throwOnError: false, displayMode });
+    html = renderLatex(tex, displayMode);
     iconCache.set(key, html);
   }
   return html;

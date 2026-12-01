@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { schema } from "./support/editor.mjs";
 import { prosemirrorToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
+import { reorderSections } from "../src/lib/section-order.ts";
 import { extractFromDoc, extractFromYDoc } from "../src/lib/search-text.ts";
 
 // Same node names as the editor's extensions.
@@ -64,6 +65,24 @@ test("a stored Yjs document gives the same text as the editor", () => {
   Y.applyUpdate(loaded, Y.encodeStateAsUpdate(source));
   assert.deepEqual(extractFromYDoc(loaded), extractFromDoc(doc));
   assert.deepEqual(extractFromYDoc(loaded), expected);
+});
+
+test("stored search text follows reordered sections", t => {
+  const source = new Y.Doc();
+  const loaded = new Y.Doc();
+  const root = source.getXmlFragment("default");
+  const undo = new Y.UndoManager(root);
+  t.after(() => { undo.destroy(); source.destroy(); loaded.destroy(); });
+  const alpha = n.heading.create({ level: 1, "data-toc-id": "alpha" }, text("Alpha"));
+  const beta = n.heading.create({ level: 1, "data-toc-id": "beta" }, text("Beta"));
+  const alphaBody = n.paragraph.create(null, [text("First body"), n.inlineMath.create(null, text("a"))]);
+  const betaBody = n.paragraph.create(null, [text("Second body"), n.inlineMath.create(null, text("b"))]);
+  prosemirrorToYXmlFragment(n.doc.create(null, [alpha, alphaBody, beta, betaBody]), root);
+  assert.equal(reorderSections(root, "beta", "alpha", "before", undo), true);
+  Y.applyUpdate(loaded, Y.encodeStateAsUpdate(source));
+  assert.deepEqual(extractFromYDoc(loaded), {
+    body: "Beta\nSecond body\nAlpha\nFirst body", math: "b\na",
+  });
 });
 
 test("an empty document extracts nothing", () => {

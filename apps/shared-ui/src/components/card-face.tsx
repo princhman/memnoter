@@ -1,6 +1,5 @@
 import { highlightColor } from "@/lib/highlight";
-import katex from "katex";
-import { groupMathScripts } from "@/lib/latex-render";
+import { renderLatex } from "@/lib/latex-render";
 import { validatedOcclusionPair } from "@/lib/occlusion-face-validation";
 import { useEffect, useState, type ReactNode } from "react";
 import { call as invoke, fileUrl as convertFileSrc } from "../lib/backend.ts";
@@ -21,7 +20,7 @@ const MARK_TAGS: Record<string, keyof HTMLElementTagNameMap> = {
 };
 
 function TexMath({ tex, display = false }: { tex: string; display?: boolean }) {
-  const html = katex.renderToString(groupMathScripts(tex), { throwOnError: false, displayMode: display });
+  const html = renderLatex(tex, display);
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 }
 

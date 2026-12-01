@@ -8,6 +8,7 @@ import { applySavedContent, contentQueryOptions, reconcileContent, type GetConte
 import { pendingPdfQuote } from "./pending-pdf-quote";
 import { parsePdfSource, type PdfRegion, type PdfSource } from "./pdf-quote";
 import { applyPendingSaves, saveQueue, saveStatusStore } from "./saves";
+import { orderedBlocks } from "./section-order";
 
 export interface PdfQuoteRegion extends PdfRegion {
   uses: readonly { quoteId: string; label: string }[];
@@ -34,12 +35,19 @@ function savedSources(moduleId: string, content: GetContentResponse | undefined)
     applySavedContent(doc, reconcileContent(moduleId, content));
     applyPendingSaves(doc, saveQueue.pending(moduleId));
     if (doc.store.pendingStructs || doc.store.pendingDs) return [];
-    for (const node of doc.getXmlFragment("default").createTreeWalker(() => true)) {
-      if (!(node instanceof Y.XmlElement)) continue;
+    const visit = (node: unknown) => {
+      if (!(node instanceof Y.XmlElement)) return;
       if (node.nodeName === "heading") { section = savedText(node).trim() || "Untitled section"; occurrence = 0; }
-      if (node.nodeName !== "image" && node.nodeName !== "inlineImage" && node.nodeName !== "pdfTextQuote") continue;
+      if (node.nodeName !== "image" && node.nodeName !== "inlineImage" && node.nodeName !== "pdfTextQuote") return;
       const source = parsePdfSource(node.getAttribute("pdfSource"));
       if (source) sources.push({ source, quoteId: node.getAttribute(node.nodeName === "pdfTextQuote" ? "quoteId" : "imageId"), label: `${section}, quote ${++occurrence}` });
+    };
+    const root = doc.getXmlFragment("default");
+    for (const block of orderedBlocks(root) ?? root.toArray()) {
+      visit(block);
+      if (block instanceof Y.XmlFragment) {
+        for (const descendant of block.createTreeWalker(() => true)) visit(descendant);
+      }
     }
     return sources;
   } catch {

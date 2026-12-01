@@ -45,7 +45,7 @@ import { outline, type OutlineHeading } from "@/lib/outline";
 import { loadStoredNote } from "@/lib/note-index";
 import { getSchema } from "@tiptap/core";
 import { noteExtensions } from "@/lib/editor-schema";
-import { yDocToProsemirrorJSON } from "@tiptap/y-tiptap";
+import { orderedNoteJSON } from "@/lib/section-order";
 import { useEditorState } from "@tiptap/react";
 import { execEditor } from "@/editor-host/commands";
 
@@ -231,7 +231,7 @@ const outlineQuery = (moduleId: string) => ({
     const doc = await loadStoredNote(moduleId);
     try {
       outlineSchema ??= getSchema(noteExtensions({ document: doc }));
-      const node = outlineSchema.nodeFromJSON(yDocToProsemirrorJSON(doc, "default"));
+      const node = outlineSchema.nodeFromJSON(orderedNoteJSON(doc));
       return { headings: outline(node), numbers: headingNumbers(node), titles: mathTitles(node) };
     } finally { doc.destroy(); }
   },

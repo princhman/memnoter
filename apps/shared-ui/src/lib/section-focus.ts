@@ -1,3 +1,4 @@
+import { sectionBlockAt } from "./section-order";
 import { headingId, outline } from "./outline.ts";
 import { Extension, isiOS, isMacOS } from "@tiptap/core";
 import { AllSelection, type EditorState, PluginKey, Plugin, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -331,7 +332,7 @@ export const SectionFocus = Extension.create({
             const pos = sectionFocusKey.getState(state);
             if (!(binding instanceof ProsemirrorBinding) || pos == null || transaction.origin === ySyncPluginKey ||
                 binding.type.length !== state.doc.childCount) return;
-            const item = binding.type.get(state.doc.resolve(pos).index());
+            const item = sectionBlockAt(binding.type, state.doc.resolve(pos).index());
             if (item instanceof XmlElement) syncedHeading = item;
           };
           const clear = () => { syncedHeading = null; };

@@ -3,7 +3,7 @@ import type { RegisteredRouter } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { useActiveEditor } from "./active-editor-context";
-import { call } from "./backend";
+import { call, isTauri } from "./backend";
 import { contentQueryOptions, sidebarSectionsKey, type GetContentResponse } from "./content";
 import { sectionFocusKey } from "./section-focus";
 import { getFoldedIds, getFoldedRanges } from "./heading-fold";
@@ -99,6 +99,7 @@ export function useSidebarSections(moduleId: string, expanded: boolean) {
   return {
     sections: sections ?? [],
     focusedKey,
+    canReorder: isTauri() && !!editor?.isEditable && !!sections && sections.length > 1,
     loading: !editor && query.isPending,
     error: !editor && (query.isError || sections === null),
   };

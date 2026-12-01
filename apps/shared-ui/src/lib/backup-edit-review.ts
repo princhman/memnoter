@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { yDocToProsemirrorJSON, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
+import { orderedNoteJSON } from "./section-order";
+import { ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
 import type { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { call } from "./backend";
@@ -96,7 +97,7 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
       if (yDoc.store.pendingStructs || yDoc.store.pendingDs || isNoteFromNewerVersion(yDoc)) {
         return readOnly("This note is still syncing or requires a newer version of Memnoter.");
       }
-      const doc = noteSchema().nodeFromJSON(yDocToProsemirrorJSON(yDoc, "default"));
+      const doc = noteSchema().nodeFromJSON(orderedNoteJSON(yDoc));
       const prefix = file.section == null ? "" : "../";
       const input: DiffInput = {
         edited: file.markdown,
