@@ -3,7 +3,7 @@ import type { SectionReorder } from "@/lib/section-reorder";
 import { MiddleTruncate } from "./middle-truncate";
 import { useState, type PointerEventHandler, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, useDroppable, closestCenter, pointerWithin } from '@dnd-kit/core';
+import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, useDroppable, closestCenter, pointerWithin, type Modifier } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronRight, Ellipsis, Folder } from 'lucide-react';
@@ -23,6 +23,18 @@ import { Label } from './ui/label';
 import { Field, FieldError, FieldGroup } from './ui/field';
 
 export const sidebarKey = ['sidebar-items'] as const;
+
+const positionSectionPreview: Modifier = ({ activatorEvent, activeNodeRect, transform, windowRect }) => {
+  if (!(activatorEvent instanceof PointerEvent) || !activeNodeRect || !windowRect) return transform;
+
+  // Keep the preview in the sidebar and clear either edge of the hovered row.
+  const pointerY = activatorEvent.clientY + transform.y;
+  const { top, height } = activeNodeRect;
+  const gap = height / 2 + 6;
+  const below = pointerY + gap;
+  const previewTop = below + height + 6 <= windowRect.bottom ? below : pointerY - gap - height;
+  return { ...transform, x: 0, y: previewTop - top };
+};
 
 function DropZone({ id, children, highlight = true }: { id: string; children: ReactNode; highlight?: boolean }) {
   const { setNodeRef, isOver } = useDroppable({ id });
@@ -68,6 +80,13 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
   const items = sidebarLayout(modules, query.data ?? []);
   const dragged = dragging?.kind === "item" ? items.find(item => item.id === dragging.id) : undefined;
   const draggedModule = dragged ? modules.find(module => module.id === dragged.id) : undefined;
+  const dragPreview = dragging?.kind === 'section'
+    ? <SidebarMenuItem><SidebarMenuButton>
+        <SidebarSectionLabel title={dragging.title} number={dragging.number} />
+      </SidebarMenuButton></SidebarMenuItem>
+    : dragged && (dragged.name === null
+      ? draggedModule && renderModule(draggedModule, true)
+      : <SidebarMenuItem><SidebarMenuButton><ChevronRight /><Folder /><span>{dragged.name}</span></SidebarMenuButton></SidebarMenuItem>);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const save = (next: SidebarItem[], onSuccess?: () => void) => {
     next = [...items.filter(item => !next.some(entry => entry.id === item.id)), ...next];
@@ -183,17 +202,15 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
       </SortableContext></DropZone>
       {/* A folder is not a slot in the list, so the row cannot preview by moving into it:
           a copy follows the pointer instead. Portalled out of the scrolling sidebar. */}
-      {createPortal(<DragOverlay dropAnimation={null} style={dragging?.kind === 'section' ? { pointerEvents: 'none' } : undefined}>
-        {dragging?.kind === 'section' && <div data-sidebar-drag-preview inert aria-hidden style={{ width: dragging.width }}
-          className="floating-surface flex h-8 cursor-grabbing items-center gap-2 rounded-md px-2 text-sm">
-          <SidebarSectionLabel title={dragging.title} number={dragging.number} />
-        </div>}
-        {dragged && <div data-sidebar-drag-preview inert aria-hidden style={{ width: dragging?.width }}
-        className="floating-surface cursor-grabbing rounded-md text-sm">
-        <SidebarMenu>{dragged.name === null
-          ? (draggedModule && renderModule(draggedModule, true))
-          : <SidebarMenuItem><SidebarMenuButton><ChevronRight /><Folder /><span>{dragged.name}</span></SidebarMenuButton></SidebarMenuItem>}</SidebarMenu>
-      </div>}</DragOverlay>, document.body)}
+      {createPortal(<DragOverlay dropAnimation={null}
+        modifiers={dragging?.kind === 'section' ? [positionSectionPreview] : undefined}
+        style={dragging?.kind === 'section' ? { pointerEvents: 'none' } : undefined}>
+        {dragging && dragPreview &&
+          <div data-sidebar-drag-preview inert aria-hidden style={{ width: dragging.width }}
+            className={`floating-surface cursor-grabbing rounded-md text-sm ${dragging.kind === 'section' ? 'shadow-md' : ''}`}>
+            <SidebarMenu>{dragPreview}</SidebarMenu>
+          </div>}
+      </DragOverlay>, document.body)}
     </DndContext>
     <Dialog open={editing !== null} onOpenChange={open => { if (!open) setEditing(null); }}><DialogContent>
       <form onSubmit={event => {
