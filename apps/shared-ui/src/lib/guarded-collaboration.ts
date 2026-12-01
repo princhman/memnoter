@@ -1,9 +1,10 @@
 import Collaboration from "@tiptap/extension-collaboration";
 import type { Editor } from "@tiptap/core";
 import { Plugin, PluginKey, type PluginView } from "@tiptap/pm/state";
-import { ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
+import { ProsemirrorBinding, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
 import type { Transaction } from "yjs";
 import { hasUnknownContent } from "./schema-compatibility";
+import { orderedBlocks, SECTION_ORDER_ROOT, writeOrderedBlocks } from "./section-order";
 
 const compatibilityKey = new PluginKey("schemaCompatibility");
 export function isSchemaReadOnly(editor: Editor) {
@@ -18,6 +19,13 @@ export const GuardedCollaboration = Collaboration.extend({
     const editor = this.editor;
     let blocked = hasUnknownContent(fragment, editor.schema);
     let syncView: PluginView | undefined;
+    const projectsSections = Object.is(doc.share.get("default"), fragment);
+    if (projectsSections) {
+      this.options.ySyncOptions = {
+        ...this.options.ySyncOptions,
+        rootProjection: { read: () => orderedBlocks(fragment), write: writeOrderedBlocks },
+      };
+    }
     const plugins: Plugin[] = this.parent?.() ?? [];
     const sync = plugins.find(plugin => plugin.spec.key === ySyncPluginKey)!;
     const originalView = sync.spec.view!;
@@ -42,6 +50,14 @@ export const GuardedCollaboration = Collaboration.extend({
       editor.setEditable(false, false);
       editor.view.dispatch(editor.state.tr.setMeta(compatibilityKey, true));
     };
+    const renderOrder = (transaction: Transaction) => {
+      const order = doc.share.get(SECTION_ORDER_ROOT);
+      // A transaction that also changed the fragment already rendered through
+      // y-tiptap's deep observer. Map-only moves and their undo render here.
+      if (blocked || !order || !transaction.changed.has(order) || [...transaction.changedParentTypes.keys()].some(type => Object.is(type, fragment))) return;
+      const binding: unknown = ySyncPluginKey.getState(editor.state)?.binding;
+      if (binding instanceof ProsemirrorBinding) binding._typeChanged([], transaction);
+    };
     return [new Plugin({
       key: compatibilityKey,
       state: { init: () => blocked, apply: () => blocked },
@@ -50,7 +66,11 @@ export const GuardedCollaboration = Collaboration.extend({
       view: () => {
         if (blocked) editor.setEditable(false, false);
         doc.on("beforeObserverCalls", check);
-        return { destroy: () => doc.off("beforeObserverCalls", check) };
+        if (projectsSections) doc.on("afterTransaction", renderOrder);
+        return { destroy: () => {
+          doc.off("beforeObserverCalls", check);
+          if (projectsSections) doc.off("afterTransaction", renderOrder);
+        } };
       },
     }), ...plugins];
   },

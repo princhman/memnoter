@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { SECTION_ORDER_ROOT } from "./section-order";
 
 export const WORKSHEET_ROOT = "worksheets";
 export const WORKSHEET_SCHEMA_VERSION = 1;
@@ -20,5 +21,5 @@ export type WorksheetAnswer = {
 // A root unknown to this build must not enter an editor or asset collector.
 // Checking doc.share avoids creating roots just by opening a legacy module.
 export function hasReadOnlyModuleRoots(doc: Y.Doc): boolean {
-  return [...doc.share.keys()].some(name => name !== "default" && name !== WORKSHEET_ROOT);
+  return [...doc.share.keys()].some(name => name !== "default" && name !== WORKSHEET_ROOT && name !== SECTION_ORDER_ROOT);
 }

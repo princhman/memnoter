@@ -1,3 +1,4 @@
+import { sectionBlockAt } from "./section-order";
 import { appStore } from "./store";
 import { correctImageFile } from "./image-correction";
 import type { ImageTransfer } from "./editor-schema";
@@ -174,11 +175,11 @@ export function useNoteDocument(moduleId: string) {
     const section = getFocusedSectionRange(state);
     const $heading = section ? state.doc.resolve(section.from) : null;
     // The binding keeps the same Yjs heading item when peer edits move it.
-    const heading = $heading ? binding.type.get($heading.index()) : null;
+    const heading = $heading ? sectionBlockAt(binding.type, $heading.index()) : null;
     // Put images from the start of the title after the heading. Anchor to the
     // heading's trailing edge so a peer's new chapter cannot move the destination.
-    let destination: Y.RelativePosition = $heading && position >= $heading.pos && position <= $heading.pos + 1
-      ? Y.createRelativePositionFromTypeIndex(binding.type, $heading.index() + 1, -1)
+    let destination: Y.RelativePosition = $heading && heading instanceof Y.XmlElement && position >= $heading.pos && position <= $heading.pos + 1
+      ? Y.createRelativePositionFromTypeIndex(binding.type, binding.type.toArray().indexOf(heading) + 1, -1)
       : absolutePositionToRelativePosition(position, binding.type, binding.mapping);
 
     let insertedCount = 0;

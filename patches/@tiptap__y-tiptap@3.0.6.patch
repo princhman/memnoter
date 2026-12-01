@@ -1,8 +1,88 @@
+diff --git a/dist/src/plugins/sync-plugin.d.ts b/dist/src/plugins/sync-plugin.d.ts
+index be9c490c5f130504a929f86097c057f16ee4e91f..d522b18c4c3971889f0996aaedbb4756148f4503 100644
+--- a/dist/src/plugins/sync-plugin.d.ts
++++ b/dist/src/plugins/sync-plugin.d.ts
+@@ -3,7 +3,7 @@ export function createEmptyMeta(): {
+     isOMark: Map<any, any>;
+ };
+ export function isVisible(item: Y.Item, snapshot?: Y.Snapshot): boolean;
+-export function ySyncPlugin(yXmlFragment: Y.XmlFragment, { colors, colorMapping, permanentUserData, onFirstRender, mapping }?: YSyncOpts): any;
++export function ySyncPlugin(yXmlFragment: Y.XmlFragment, { colors, colorMapping, permanentUserData, onFirstRender, mapping, rootProjection }?: YSyncOpts): any;
+ export function getRelativeSelection(pmbinding: ProsemirrorBinding, state: import('prosemirror-state').EditorState): {
+     type: any;
+     depth: any;
+@@ -101,6 +101,7 @@ export function attributesToMarks(attrs: {
+ export function updateYFragment(y: {
+     transact: Function;
+ }, yDomFragment: Y.XmlFragment, pNode: any, meta: BindingMetadata): void;
++export function updateYFragmentRange(y: import("yjs").Doc, root: import("yjs").XmlFragment, from: number, to: number, node: PModel.Node, meta: BindingMetadata, anchor?: import("yjs").Item): void;
+ export type BindingMetadata = {
+     mapping: ProsemirrorMapping;
+     /**
+@@ -121,6 +122,10 @@ export type YSyncOpts = {
+     colorMapping?: Map<string, ColorDef>;
+     permanentUserData?: Y.PermanentUserData | null;
+     mapping?: ProsemirrorMapping;
++    rootProjection?: {
++        read(): ReturnType<import("yjs").XmlFragment["toArray"]> | undefined;
++        write(binding: ProsemirrorBinding, doc: PModel.Node, transactions: readonly import("prosemirror-state").Transaction[]): boolean;
++    };
+     /**
+      * Fired when the content from Yjs is initially rendered to ProseMirror
+      */
+diff --git a/dist/src/y-tiptap.d.ts b/dist/src/y-tiptap.d.ts
+index 168a2165ed267e2056316b272949ba930e13fa6a..e56dd58bb6b1e19dc96132596c66265d49d03f3f 100644
+--- a/dist/src/y-tiptap.d.ts
++++ b/dist/src/y-tiptap.d.ts
+@@ -1,5 +1,5 @@
+ export * from "./plugins/cursor-plugin.js";
+ export * from "./plugins/undo-plugin.js";
+ export * from "./plugins/keys.js";
+-export { ySyncPlugin, isVisible, getRelativeSelection, ProsemirrorBinding, updateYFragment } from "./plugins/sync-plugin.js";
++export { ySyncPlugin, isVisible, getRelativeSelection, ProsemirrorBinding, updateYFragment, updateYFragmentRange } from "./plugins/sync-plugin.js";
+ export { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, setMeta, findAbsolutePositionAfterStructuralChange, isMisresolvedTextPosition, isMisresolvedAfterStructuralChange, isStructuralTransaction, prosemirrorJSONToYDoc, yDocToProsemirrorJSON, yDocToProsemirror, prosemirrorToYDoc, prosemirrorJSONToYXmlFragment, yXmlFragmentToProsemirrorJSON, yXmlFragmentToProsemirror, prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode, yXmlFragmentToProseMirrorFragment, initProseMirrorDoc } from "./lib.js";
 diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
-index 5f3020b7c7fd6152e3a55ebe383318579dfceda9..850fa151b71fb115b9d32a7a0f389e56cffa54a9 100644
+index 5f3020b7c7fd6152e3a55ebe383318579dfceda9..65e87d922227619e86e509fee81b7c08f95d8995 100644
 --- a/dist/y-tiptap.cjs
 +++ b/dist/y-tiptap.cjs
-@@ -370,6 +370,10 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+@@ -179,10 +179,14 @@ const ySyncPlugin = (yXmlFragment, {
+   colorMapping = new Map(),
+   permanentUserData = null,
+   onFirstRender = () => {},
+-  mapping
++  mapping,
++  rootProjection
+ } = {}) => {
+   let initialContentChanged = false;
+   const binding = new ProsemirrorBinding(yXmlFragment, mapping);
++  binding.rootProjection = rootProjection;
++  if (rootProjection) projectedRoots.set(binding.mapping, rootProjection.read);
++
+   const plugin = new prosemirrorState.Plugin({
+     props: {
+       editable: (state) => {
+@@ -205,6 +209,7 @@ const ySyncPlugin = (yXmlFragment, {
+           isChangeOrigin: false,
+           isUndoRedoOperation: false,
+           addToHistory: true,
++          rootTransactions: [],
+           colors,
+           colorMapping,
+           permanentUserData
+@@ -218,6 +223,12 @@ const ySyncPlugin = (yXmlFragment, {
+             pluginState[key] = change[key];
+           }
+         }
++        if (rootProjection && tr.docChanged) {
++          pluginState.rootTransactions = tr.getMeta('appendedTransaction')
++            ? [...pluginState.rootTransactions, tr] : [tr];
++        } else if (!tr.getMeta('appendedTransaction')) {
++          pluginState.rootTransactions = [];
++        }
+         pluginState.addToHistory = tr.getMeta('addToHistory') !== false;
+         // always set isChangeOrigin. If undefined, this is not change origin.
+         pluginState.isChangeOrigin = change !== undefined &&
+@@ -370,6 +381,10 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
        const needsContentFallback = oldDoc != null &&
          relSel.absAnchor != null &&
          relSel.absHead != null &&
@@ -13,7 +93,43 @@ index 5f3020b7c7fd6152e3a55ebe383318579dfceda9..850fa151b71fb115b9d32a7a0f389e56
          (
            anchor === null ||
            head === null ||
-@@ -814,10 +818,13 @@ class ProsemirrorBinding {
+@@ -591,7 +606,7 @@ class ProsemirrorBinding {
+   unrenderSnapshot () {
+     this.mapping.clear();
+     this.mux(() => {
+-      const fragmentContent = this.type.toArray().map((t) =>
++      const fragmentContent = (this.rootProjection?.read() ?? this.type.toArray()).map((t) =>
+         createNodeFromYElement(
+           /** @type {Y.XmlElement} */ (t),
+           this.prosemirrorView.state.schema,
+@@ -616,7 +631,7 @@ class ProsemirrorBinding {
+       // transaction. Then the "before selection" doesn't exist. In this case, we need to create a
+       // relative position before replacing content. Fixes #126
+       const sel = this.beforeTransactionSelection !== null ? null : this.prosemirrorView.state.selection;
+-      const fragmentContent = this.type.toArray().map((t) =>
++      const fragmentContent = (this.rootProjection?.read() ?? this.type.toArray()).map((t) =>
+         createNodeFromYElement(
+           /** @type {Y.XmlElement} */ (t),
+           this.prosemirrorView.state.schema,
+@@ -772,7 +787,7 @@ class ProsemirrorBinding {
+     if (this.prosemirrorView == null) return
+     const syncState = ySyncPluginKey.getState(this.prosemirrorView.state);
+     if (
+-      events.length === 0 || syncState.snapshot != null ||
++      (events.length === 0 && !this.rootProjection) || syncState.snapshot != null ||
+       syncState.prevSnapshot != null
+     ) {
+       // drop out if snapshot is active
+@@ -800,7 +815,7 @@ class ProsemirrorBinding {
+       // Rebuild the full Y↔PM mapping so relative cursor positions resolve against
+       // current node sizes after structural changes (e.g. drag-and-drop block moves).
+       this.mapping.clear();
+-      const fragmentContent = this.type.toArray().map((t) =>
++      const fragmentContent = (this.rootProjection?.read() ?? this.type.toArray()).map((t) =>
+         createNodeIfNotExists(
+           /** @type {Y.XmlElement | Y.XmlHook} */ (t),
+           this.prosemirrorView.state.schema,
+@@ -814,10 +829,13 @@ class ProsemirrorBinding {
          this.prosemirrorView.state.doc.content.size,
          new PModel__namespace.Slice(PModel__namespace.Fragment.from(fragmentContent), 0, 0)
        );
@@ -29,7 +145,114 @@ index 5f3020b7c7fd6152e3a55ebe383318579dfceda9..850fa151b71fb115b9d32a7a0f389e56
        ) {
          tr.scrollIntoView();
        }
-@@ -2560,14 +2567,19 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -830,7 +848,10 @@ class ProsemirrorBinding {
+    */
+   _prosemirrorChanged (doc) {
+     this.doc.transact(() => {
+-      updateYFragment(this.doc, this.type, doc, this);
++      const state = ySyncPluginKey.getState(this.prosemirrorView.state);
++      if (!this.rootProjection?.write(this, doc, state.rootTransactions)) {
++        updateYFragment(this.doc, this.type, doc, this);
++      }
+       this.beforeTransactionSelection = getRelativeSelection(
+         this,
+         this.prosemirrorView.state
+@@ -1494,6 +1515,20 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+  * @param {Y.XmlElement} yElement
+  * @param {any} pNode Prosemirror Node
+  */
++const updateYFragmentRange = (y, root, from, to, node, meta, anchor) => {
++  updateYFragment(y, {
++    toArray: () => root.slice(from, to),
++    slice: (start, end) => root.slice(from + start, from + end),
++    get: index => root.get(from + index),
++    delete: (index, count) => root.delete(from + index, count),
++    // A deleted heading still starts its run. Inserting at the same live
++    // index would put the new block before that tombstone, in another run.
++    insert: (index, content) => index === 0 && anchor?.deleted
++      ? root.insertAfter(anchor, content)
++      : root.insert(from + index, content)
++  }, node, meta);
++};
++
+ const matchNodeName = (yElement, pNode) =>
+   !(pNode instanceof Array) && yElement.nodeName === pNode.type.name;
+
+@@ -1632,7 +1667,50 @@ const setMeta = (view, key, value) => {
+  * @param {ProsemirrorMapping} mapping
+  * @return {any} relative position
+  */
++const projectedRoots = new WeakMap();
++
++// Translate just the top-level coordinate. Nested content still uses the
++// regular binding and anchors directly to the original Yjs items.
++const projectedOffsets = (type, mapping) => {
++  const ordered = projectedRoots.get(mapping)?.();
++  if (!ordered) return null
++  const physical = type.toArray();
++  if (ordered.every((block, index) => block === physical[index])) return null
++  const offsets = new Map();
++  let stored = 0;
++  physical.forEach((block, index) => {
++    const size = mapping.get(block)?.nodeSize ?? 0;
++    offsets.set(block, { stored, index, size, visible: 0 });
++    stored += size;
++  });
++  let visible = 0;
++  for (const block of ordered) {
++    const entry = offsets.get(block);
++    entry.visible = visible;
++    visible += entry.size;
++  }
++  return { ordered, physical, offsets, size: visible }
++};
++
+ const absolutePositionToRelativePosition = (pos, type, mapping) => {
++  const projection = projectedOffsets(type, mapping);
++  if (projection && projection.ordered.length) {
++    const { ordered, offsets, size } = projection;
++    for (const block of ordered) {
++      const entry = offsets.get(block);
++      if (pos === entry.visible || pos === size && block === ordered[ordered.length - 1]) {
++        const end = pos === size;
++        return Y__namespace.createRelativePositionFromTypeIndex(type, entry.index + (end ? 1 : 0), end ? -1 : 0)
++      }
++      if (pos > entry.visible && pos < entry.visible + entry.size) {
++        return physicalPositionToRelativePosition(entry.stored + pos - entry.visible, type, mapping)
++      }
++    }
++  }
++  return physicalPositionToRelativePosition(pos, type, mapping)
++};
++
++const physicalPositionToRelativePosition = (pos, type, mapping) => {
+   if (pos === 0) {
+     return Y__namespace.createRelativePositionFromTypeIndex(type, 0, -1)
+   }
+@@ -1743,6 +1821,13 @@ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) =>
+   if (decodedPos === null || (decodedPos.type !== documentType && !Y__namespace.isParentOf(documentType, decodedPos.type._item))) {
+     return null
+   }
++  const projection = projectedOffsets(documentType, mapping);
++  if (projection && decodedPos.type === documentType) {
++    if (!relPos.item) return decodedPos.assoc < 0 ? 0 : projection.size
++    const end = decodedPos.assoc < 0;
++    const entry = projection.offsets.get(projection.physical[decodedPos.index - (end ? 1 : 0)]);
++    return entry ? entry.visible + (end ? entry.size : 0) : projection.size
++  }
+   let type = decodedPos.type;
+   let pos = 0;
+   if (type.constructor === Y__namespace.XmlText) {
+@@ -1769,6 +1854,8 @@ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) =>
+     pos += 1; // increase because we go out of n
+   }
+   while (type !== documentType && type._item !== null) {
++    const entry = projection?.offsets.get(type);
++    if (entry) return entry.visible + pos
+     // @ts-ignore
+     const parent = type._item.parent;
+     // @ts-ignore
+@@ -2560,14 +2647,19 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
          stackItem.meta.set(binding, yUndoPluginKey.getState(view.state).prevSel);
        }
      });
@@ -52,11 +275,56 @@ index 5f3020b7c7fd6152e3a55ebe383318579dfceda9..850fa151b71fb115b9d32a7a0f389e56
          undoManager.destroy();
          // Remove the doc 'destroy' listener Y.UndoManager fails to clean up
          // (only for managers we created — see state.init above).
+@@ -2605,6 +2697,7 @@ exports.relativePositionToAbsolutePosition = relativePositionToAbsolutePosition;
+ exports.setMeta = setMeta;
+ exports.undo = undo;
+ exports.updateYFragment = updateYFragment;
++exports.updateYFragmentRange = updateYFragmentRange;
+ exports.yCursorPlugin = yCursorPlugin;
+ exports.yCursorPluginKey = yCursorPluginKey;
+ exports.yDocToProsemirror = yDocToProsemirror;
 diff --git a/dist/y-tiptap.js b/dist/y-tiptap.js
-index 8371b9eb14b3c76fe8b5de55f3633b57b9d0ac34..5537840f72f8ed25de656db23813d6d0383c0625 100644
+index 8371b9eb14b3c76fe8b5de55f3633b57b9d0ac34..ef0e9f0e434d6ea4d1ecf78bea9cecc8770b262e 100644
 --- a/dist/y-tiptap.js
 +++ b/dist/y-tiptap.js
-@@ -336,6 +336,10 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+@@ -145,10 +145,14 @@ const ySyncPlugin = (yXmlFragment, {
+   colorMapping = new Map(),
+   permanentUserData = null,
+   onFirstRender = () => {},
+-  mapping
++  mapping,
++  rootProjection
+ } = {}) => {
+   let initialContentChanged = false;
+   const binding = new ProsemirrorBinding(yXmlFragment, mapping);
++  binding.rootProjection = rootProjection;
++  if (rootProjection) projectedRoots.set(binding.mapping, rootProjection.read);
++
+   const plugin = new Plugin({
+     props: {
+       editable: (state) => {
+@@ -171,6 +175,7 @@ const ySyncPlugin = (yXmlFragment, {
+           isChangeOrigin: false,
+           isUndoRedoOperation: false,
+           addToHistory: true,
++          rootTransactions: [],
+           colors,
+           colorMapping,
+           permanentUserData
+@@ -184,6 +189,12 @@ const ySyncPlugin = (yXmlFragment, {
+             pluginState[key] = change[key];
+           }
+         }
++        if (rootProjection && tr.docChanged) {
++          pluginState.rootTransactions = tr.getMeta('appendedTransaction')
++            ? [...pluginState.rootTransactions, tr] : [tr];
++        } else if (!tr.getMeta('appendedTransaction')) {
++          pluginState.rootTransactions = [];
++        }
+         pluginState.addToHistory = tr.getMeta('addToHistory') !== false;
+         // always set isChangeOrigin. If undefined, this is not change origin.
+         pluginState.isChangeOrigin = change !== undefined &&
+@@ -336,6 +347,10 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
        const needsContentFallback = oldDoc != null &&
          relSel.absAnchor != null &&
          relSel.absHead != null &&
@@ -67,7 +335,43 @@ index 8371b9eb14b3c76fe8b5de55f3633b57b9d0ac34..5537840f72f8ed25de656db23813d6d0
          (
            anchor === null ||
            head === null ||
-@@ -780,10 +784,13 @@ class ProsemirrorBinding {
+@@ -557,7 +572,7 @@ class ProsemirrorBinding {
+   unrenderSnapshot () {
+     this.mapping.clear();
+     this.mux(() => {
+-      const fragmentContent = this.type.toArray().map((t) =>
++      const fragmentContent = (this.rootProjection?.read() ?? this.type.toArray()).map((t) =>
+         createNodeFromYElement(
+           /** @type {Y.XmlElement} */ (t),
+           this.prosemirrorView.state.schema,
+@@ -582,7 +597,7 @@ class ProsemirrorBinding {
+       // transaction. Then the "before selection" doesn't exist. In this case, we need to create a
+       // relative position before replacing content. Fixes #126
+       const sel = this.beforeTransactionSelection !== null ? null : this.prosemirrorView.state.selection;
+-      const fragmentContent = this.type.toArray().map((t) =>
++      const fragmentContent = (this.rootProjection?.read() ?? this.type.toArray()).map((t) =>
+         createNodeFromYElement(
+           /** @type {Y.XmlElement} */ (t),
+           this.prosemirrorView.state.schema,
+@@ -738,7 +753,7 @@ class ProsemirrorBinding {
+     if (this.prosemirrorView == null) return
+     const syncState = ySyncPluginKey.getState(this.prosemirrorView.state);
+     if (
+-      events.length === 0 || syncState.snapshot != null ||
++      (events.length === 0 && !this.rootProjection) || syncState.snapshot != null ||
+       syncState.prevSnapshot != null
+     ) {
+       // drop out if snapshot is active
+@@ -766,7 +781,7 @@ class ProsemirrorBinding {
+       // Rebuild the full Y↔PM mapping so relative cursor positions resolve against
+       // current node sizes after structural changes (e.g. drag-and-drop block moves).
+       this.mapping.clear();
+-      const fragmentContent = this.type.toArray().map((t) =>
++      const fragmentContent = (this.rootProjection?.read() ?? this.type.toArray()).map((t) =>
+         createNodeIfNotExists(
+           /** @type {Y.XmlElement | Y.XmlHook} */ (t),
+           this.prosemirrorView.state.schema,
+@@ -780,10 +795,13 @@ class ProsemirrorBinding {
          this.prosemirrorView.state.doc.content.size,
          new PModel.Slice(PModel.Fragment.from(fragmentContent), 0, 0)
        );
@@ -83,7 +387,114 @@ index 8371b9eb14b3c76fe8b5de55f3633b57b9d0ac34..5537840f72f8ed25de656db23813d6d0
        ) {
          tr.scrollIntoView();
        }
-@@ -2526,14 +2533,19 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -796,7 +814,10 @@ class ProsemirrorBinding {
+    */
+   _prosemirrorChanged (doc) {
+     this.doc.transact(() => {
+-      updateYFragment(this.doc, this.type, doc, this);
++      const state = ySyncPluginKey.getState(this.prosemirrorView.state);
++      if (!this.rootProjection?.write(this, doc, state.rootTransactions)) {
++        updateYFragment(this.doc, this.type, doc, this);
++      }
+       this.beforeTransactionSelection = getRelativeSelection(
+         this,
+         this.prosemirrorView.state
+@@ -1460,6 +1481,20 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+  * @param {Y.XmlElement} yElement
+  * @param {any} pNode Prosemirror Node
+  */
++const updateYFragmentRange = (y, root, from, to, node, meta, anchor) => {
++  updateYFragment(y, {
++    toArray: () => root.slice(from, to),
++    slice: (start, end) => root.slice(from + start, from + end),
++    get: index => root.get(from + index),
++    delete: (index, count) => root.delete(from + index, count),
++    // A deleted heading still starts its run. Inserting at the same live
++    // index would put the new block before that tombstone, in another run.
++    insert: (index, content) => index === 0 && anchor?.deleted
++      ? root.insertAfter(anchor, content)
++      : root.insert(from + index, content)
++  }, node, meta);
++};
++
+ const matchNodeName = (yElement, pNode) =>
+   !(pNode instanceof Array) && yElement.nodeName === pNode.type.name;
+
+@@ -1598,7 +1633,50 @@ const setMeta = (view, key, value) => {
+  * @param {ProsemirrorMapping} mapping
+  * @return {any} relative position
+  */
++const projectedRoots = new WeakMap();
++
++// Translate just the top-level coordinate. Nested content still uses the
++// regular binding and anchors directly to the original Yjs items.
++const projectedOffsets = (type, mapping) => {
++  const ordered = projectedRoots.get(mapping)?.();
++  if (!ordered) return null
++  const physical = type.toArray();
++  if (ordered.every((block, index) => block === physical[index])) return null
++  const offsets = new Map();
++  let stored = 0;
++  physical.forEach((block, index) => {
++    const size = mapping.get(block)?.nodeSize ?? 0;
++    offsets.set(block, { stored, index, size, visible: 0 });
++    stored += size;
++  });
++  let visible = 0;
++  for (const block of ordered) {
++    const entry = offsets.get(block);
++    entry.visible = visible;
++    visible += entry.size;
++  }
++  return { ordered, physical, offsets, size: visible }
++};
++
+ const absolutePositionToRelativePosition = (pos, type, mapping) => {
++  const projection = projectedOffsets(type, mapping);
++  if (projection && projection.ordered.length) {
++    const { ordered, offsets, size } = projection;
++    for (const block of ordered) {
++      const entry = offsets.get(block);
++      if (pos === entry.visible || pos === size && block === ordered[ordered.length - 1]) {
++        const end = pos === size;
++        return Y.createRelativePositionFromTypeIndex(type, entry.index + (end ? 1 : 0), end ? -1 : 0)
++      }
++      if (pos > entry.visible && pos < entry.visible + entry.size) {
++        return physicalPositionToRelativePosition(entry.stored + pos - entry.visible, type, mapping)
++      }
++    }
++  }
++  return physicalPositionToRelativePosition(pos, type, mapping)
++};
++
++const physicalPositionToRelativePosition = (pos, type, mapping) => {
+   if (pos === 0) {
+     return Y.createRelativePositionFromTypeIndex(type, 0, -1)
+   }
+@@ -1709,6 +1787,13 @@ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) =>
+   if (decodedPos === null || (decodedPos.type !== documentType && !Y.isParentOf(documentType, decodedPos.type._item))) {
+     return null
+   }
++  const projection = projectedOffsets(documentType, mapping);
++  if (projection && decodedPos.type === documentType) {
++    if (!relPos.item) return decodedPos.assoc < 0 ? 0 : projection.size
++    const end = decodedPos.assoc < 0;
++    const entry = projection.offsets.get(projection.physical[decodedPos.index - (end ? 1 : 0)]);
++    return entry ? entry.visible + (end ? entry.size : 0) : projection.size
++  }
+   let type = decodedPos.type;
+   let pos = 0;
+   if (type.constructor === Y.XmlText) {
+@@ -1735,6 +1820,8 @@ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) =>
+     pos += 1; // increase because we go out of n
+   }
+   while (type !== documentType && type._item !== null) {
++    const entry = projection?.offsets.get(type);
++    if (entry) return entry.visible + pos
+     // @ts-ignore
+     const parent = type._item.parent;
+     // @ts-ignore
+@@ -2526,14 +2613,19 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
          stackItem.meta.set(binding, yUndoPluginKey.getState(view.state).prevSel);
        }
      });
@@ -106,3 +517,10 @@ index 8371b9eb14b3c76fe8b5de55f3633b57b9d0ac34..5537840f72f8ed25de656db23813d6d0
          undoManager.destroy();
          // Remove the doc 'destroy' listener Y.UndoManager fails to clean up
          // (only for managers we created — see state.init above).
+@@ -2547,5 +2639,5 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+   }
+ });
+
+-export { ProsemirrorBinding, absolutePositionToRelativePosition, createDecorations, defaultAwarenessStateFilter, defaultCursorBuilder, defaultDeleteFilter, defaultProtectedNodes, defaultSelectionBuilder, findAbsolutePositionAfterStructuralChange, getRelativeSelection, initProseMirrorDoc, isMisresolvedAfterStructuralChange, isMisresolvedTextPosition, isStructuralTransaction, isVisible, prosemirrorJSONToYDoc, prosemirrorJSONToYXmlFragment, prosemirrorToYDoc, prosemirrorToYXmlFragment, redo, relativePositionToAbsolutePosition, setMeta, undo, updateYFragment, yCursorPlugin, yCursorPluginKey, yDocToProsemirror, yDocToProsemirrorJSON, ySyncPlugin, ySyncPluginKey, yUndoPlugin, yUndoPluginKey, yXmlFragmentToProseMirrorFragment, yXmlFragmentToProseMirrorRootNode, yXmlFragmentToProsemirror, yXmlFragmentToProsemirrorJSON };
++export { ProsemirrorBinding, absolutePositionToRelativePosition, createDecorations, defaultAwarenessStateFilter, defaultCursorBuilder, defaultDeleteFilter, defaultProtectedNodes, defaultSelectionBuilder, findAbsolutePositionAfterStructuralChange, getRelativeSelection, initProseMirrorDoc, isMisresolvedAfterStructuralChange, isMisresolvedTextPosition, isStructuralTransaction, isVisible, prosemirrorJSONToYDoc, prosemirrorJSONToYXmlFragment, prosemirrorToYDoc, prosemirrorToYXmlFragment, redo, relativePositionToAbsolutePosition, setMeta, undo, updateYFragment, updateYFragmentRange, yCursorPlugin, yCursorPluginKey, yDocToProsemirror, yDocToProsemirrorJSON, ySyncPlugin, ySyncPluginKey, yUndoPlugin, yUndoPluginKey, yXmlFragmentToProseMirrorFragment, yXmlFragmentToProseMirrorRootNode, yXmlFragmentToProsemirror, yXmlFragmentToProsemirrorJSON };
+ //# sourceMappingURL=y-tiptap.js.map

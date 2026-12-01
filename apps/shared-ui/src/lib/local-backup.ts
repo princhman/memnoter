@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { useEffect } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { yDocToProsemirrorJSON } from "@tiptap/y-tiptap";
+import { orderedNoteJSON } from "./section-order";
 import * as Y from "yjs";
 import { call, capabilities } from "./backend";
 import { applySavedContent, type GetContentResponse } from "./content";
@@ -101,7 +101,7 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
         return `${splitByHeading ? "../" : ""}attachments/${name}`;
       }
       let missingImage = false;
-      const contentJson = yDocToProsemirrorJSON(doc, "default");
+      const contentJson = orderedNoteJSON(doc);
       const imagePath = (id: string) => {
         const mime = Object.prototype.hasOwnProperty.call(files, id) ? files[id] : undefined;
         if (!mime) {

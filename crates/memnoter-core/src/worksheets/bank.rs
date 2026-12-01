@@ -37,10 +37,7 @@ pub fn index(core: &Core, module: String) -> CommandResult<Option<BankIndex>> {
     };
     let doc = replay(updates)?;
     let txn = doc.transact();
-    if txn
-        .root_refs()
-        .any(|(name, _)| name != "default" && name != ROOT)
-    {
+    if has_unknown_module_roots(&txn) {
         return Err(invalid());
     }
     if !txn.root_refs().any(|(name, _)| name == ROOT) {

@@ -223,39 +223,72 @@ test("Add section focuses the numbered title and one undo removes the new sectio
   }
 });
 
-test("dragging a sidebar section row leaves the note and module order in place", async () => {
-  const page = await openNote(course, { sections: true });
-  const sidebar = page.getByRole("list", { name: "Sections of Computing" });
-  const headings = page.locator(".tiptap > h1").filter({ visible: true });
-  const section = sidebar.getByRole("button", { name: "3 Algorithms", exact: true });
-  const target = sidebar.getByRole("button", { name: "1 Introduction", exact: true });
-  const module = page.getByRole("link", { name: "Computing", exact: true });
-  const moduleOrder = () => page.locator("[data-sidebar-item] a").allTextContents();
-
+test("Chromium: a section drag moves its body and reviewed card, and one undo restores the order", async () => {
+  const name = "Section reorder";
+  const cardId = crypto.randomUUID();
+  const moduleId = await createModule(name, ["Introduction", "Algorithms", "Complexity"], fragment => {
+    const paragraph = fragment.get(3);
+    paragraph.setAttribute("cardId", cardId);
+    const text = paragraph.get(0);
+    text.delete(0, text.length);
+    text.insert(0, "Binary search :: Halves the search space");
+  });
+  await call("sync_cards", { moduleId, cards: [{ id: cardId, kind: "basic", front: "Binary search", back: "Halves the search space" }] });
+  const [newCard] = await call("due_cards", { moduleId, now: Number.MAX_SAFE_INTEGER });
+  const page = await openNote(moduleId, { sections: true });
   try {
-    await section.click();
-    assert.deepEqual(await headings.allTextContents(), ["3\u00a0Algorithms"]);
-    await module.click();
-    await headings.first().waitFor();
-    assert.equal(await headings.count(), 5);
-    const modulesBefore = await moduleOrder();
-    const sectionsBefore = await sidebar.getByRole("button").allTextContents();
-    const noteBefore = await page.locator(".tiptap").innerText();
-
+    await page.evaluate(async stored => {
+      const { getScheduler, scheduleReview } = await import("/src/lib/fsrs.ts");
+      const { card, log } = scheduleReview(await getScheduler(), stored, 4, Date.now());
+      await window.coreCall("review_card", { cardId: stored.id, expectedReps: 0, card, log });
+    }, newCard);
+    const [reviewed] = await call("due_cards", { moduleId, now: Number.MAX_SAFE_INTEGER });
+    assert.equal(reviewed.reps, 1);
+    const list = page.getByRole("list", { name: `Sections of ${name}` });
+    const section = list.getByRole("button", { name: "2 Algorithms", exact: true });
+    const target = list.getByRole("button", { name: "1 Introduction", exact: true });
+    const headings = page.locator(".tiptap > h1");
+    const bodies = page.locator(".tiptap > p");
+    const card = bodies.filter({ hasText: "Binary search" });
+    const modules = page.locator("[data-sidebar-item] a");
+    await section.waitFor();
+    const modulesBefore = await modules.allTextContents();
     const sourceBox = await section.boundingBox();
     const targetBox = await target.boundingBox();
     await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
     await page.mouse.down();
     await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 4, { steps: 20 });
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const previewCount = await page.locator("[data-sidebar-drag-preview]").count();
+    await page.locator("[data-sidebar-drag-preview]").filter({ hasText: "Algorithms" }).waitFor();
     await page.mouse.up();
 
-    assert.equal(previewCount, 0, "neither a section nor its module picks up");
-    assert.deepEqual(await moduleOrder(), modulesBefore);
-    assert.deepEqual(await sidebar.getByRole("button").allTextContents(), sectionsBefore);
-    assert.equal(await page.locator(".tiptap").innerText(), noteBefore);
-    assert.equal(new URL(page.url()).pathname, `/${course}`);
+    await list.getByRole("button", { name: "1 Algorithms", exact: true }).waitFor();
+    assert.deepEqual(await headings.allTextContents(), ["1\u00a0Algorithms", "2\u00a0Introduction", "3\u00a0Complexity"]);
+    assert.match(await bodies.first().innerText(), /Binary search/);
+    assert.equal(await card.getAttribute("data-card-id"), cardId);
+    assert.deepEqual(await modules.allTextContents(), modulesBefore);
+    assert.equal(new URL(page.url()).pathname, `/${moduleId}`);
+    await bodies.nth(1).click();
+    await page.keyboard.press("Meta+z");
+    await section.waitFor();
+    assert.deepEqual(await headings.allTextContents(), ["1\u00a0Introduction", "2\u00a0Algorithms", "3\u00a0Complexity"]);
+    assert.match(await bodies.nth(1).innerText(), /Binary search/);
+    await page.keyboard.press("Meta+Shift+z");
+    await list.getByRole("button", { name: "1 Algorithms", exact: true }).waitFor();
+
+    await bodies.nth(1).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Extra context.");
+    assert.equal(await bodies.nth(1).innerText(), "Notes for Introduction. Extra context.");
+    await page.evaluate(async () => {
+      const { flushAll } = await import("/src/lib/write-lifecycle.ts");
+      await flushAll();
+    });
+    const [after] = await call("due_cards", { moduleId, now: Number.MAX_SAFE_INTEGER });
+    assert.deepEqual(after, reviewed);
+    await page.reload();
+    await list.getByRole("button", { name: "1 Algorithms", exact: true }).waitFor();
+    assert.match(await bodies.first().innerText(), /Binary search/);
+    assert.equal(await bodies.nth(1).innerText(), "Notes for Introduction. Extra context.");
   } finally {
     await page.close();
   }

@@ -149,7 +149,11 @@ pub fn retain_module(
             params![module_id,id]).map_err(db_err)?;
         // Own note images are protected by the current-tree check. Only
         // worksheet/future roots need durable session leases for same-owner IDs.
-        if doc.transact().root_refs().any(|(name, _)| name != "default") {
+        if doc
+            .transact()
+            .root_refs()
+            .any(|(name, _)| !matches!(name, "default" | crate::worksheets::SECTION_ORDER_ROOT))
+        {
             retain_worksheet_asset(conn, module_id, id, false)?;
         }
     }
