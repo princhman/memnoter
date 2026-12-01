@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@10.5.2",
   "license": "MIT",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
