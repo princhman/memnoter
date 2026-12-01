@@ -21,8 +21,7 @@ import type {
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
 import { createStore, useSelector } from "@tanstack/react-store";
-import katex from "katex";
-import { groupMathScripts } from "@/lib/latex-render";
+import { renderLatex } from "@/lib/latex-render";
 import { ChevronRight, Maximize2, Scan } from "lucide-react";
 import { getFocusedSectionRange, showWholeNote } from "@/lib/section-focus";
 import { getFoldedRanges } from "@/lib/heading-fold";
@@ -45,7 +44,7 @@ export function headingTitleHtml(node: PMNode) {
     if (child.type.name === "inlineMath") {
       const source = child.textContent.replace(/\u200b/g, "");
       try {
-        parts.push(katex.renderToString(groupMathScripts(source), { throwOnError: false, displayMode: false }));
+        parts.push(renderLatex(source));
       } catch {
         // KaTeX still throws on some input, e.g. very deep nesting.
         parts.push(escapeText(source));

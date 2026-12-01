@@ -1,3 +1,25 @@
+import katex from "katex";
+import { renderProofExpression } from "./prooftree";
+
+export function renderLatex(source: string, displayMode = false): string {
+  const options = { throwOnError: false, displayMode };
+  const standard = katex.renderToString(groupMathScripts(source), options);
+  if (!source.includes("{prooftree}") || !standard.startsWith('<span class="katex-error"')) return standard;
+
+  try {
+    const html = renderProofExpression(source, (tex) =>
+      katex.renderToString((displayMode ? "\\displaystyle " : "") + groupMathScripts(tex), { throwOnError: true }),
+    );
+    const expression = '<span class="prooftree-expression">' + html + "</span>";
+    return displayMode
+      ? '<span class="katex-display prooftree-display">' + expression + "</span>"
+      : expression;
+  } catch (error) {
+    if (!(error instanceof katex.ParseError)) throw error;
+    return standard;
+  }
+}
+
 // Render-time shorthand only; the editor and persisted source retain the input.
 export function groupMathScripts(source: string): string {
   function commandEnd(start: number) {

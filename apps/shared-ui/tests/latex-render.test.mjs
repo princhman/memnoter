@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import katex from "katex";
-import { groupMathScripts } from "../src/lib/latex-render.ts";
+import { groupMathScripts, renderLatex } from "../src/lib/latex-render.ts";
 
 const cases = [
   ["a^qbc", "a^{qbc}"],
@@ -49,5 +49,44 @@ test("KaTeX renders shorthand with the same math layout as explicit groups", () 
     const expanded = groupMathScripts(source);
     const options = { throwOnError: true, output: "html" };
     assert.equal(katex.renderToString(expanded, options), katex.renderToString(cases.find(([input]) => input === source)[1], options));
+  }
+});
+
+test("LaTeX renders multiple proof trees with branching, labels, and surrounding math", () => {
+  const html = renderLatex(String.raw`x\quad
+    \begin{prooftree}
+      \AxiomC{$A$}
+      \AxiomC{$B$}
+      \LeftLabel{\tiny $L$}
+      \BinaryInfC{$C$}
+      \AxiomC{$D$}
+      \AxiomC{$E$}
+      \RightLabel{\tiny $R$}
+      \TrinaryInfC{$F$}
+    \end{prooftree}
+    \ \ \begin{prooftree}
+      \AxiomC{$G$}
+      \UnaryInfC{$H$}
+    \end{prooftree}\quad y`, true);
+
+  assert.doesNotMatch(html, /katex-error/);
+  assert.deepEqual(
+    [...html.matchAll(/<mi>([^<]+)<\/mi>/g)].map(([, symbol]) => symbol),
+    ["x", "A", "B", "L", "C", "D", "E", "R", "F", "G", "H", "y"],
+  );
+});
+
+test("Malformed proof trees use the LaTeX error state", () => {
+  const start = "\\begin{prooftree}";
+  const end = "\\end{prooftree}";
+  for (const tex of [
+    start + "\\AxiomC{$A$}",
+    start + "\\AxiomC{$A$\\}" + end,
+    start + "\\AxiomC{$A$}\\BinaryInfC{$B$}" + end,
+    start + "\\AxiomC{$A$}\\AxiomC{$B$}" + end,
+    start + "\\AxiomC{$A$}\\RightLabel{$R$}" + end,
+    start + "\\AxiomC{$\\unknownCommand$}" + end,
+  ]) {
+    assert.match(renderLatex(tex), /class="katex-error"/, tex);
   }
 });
