@@ -104,13 +104,18 @@ The orchestrator decides how work splits; the user doesn't have to.
   Chat only summarises what's waiting.
 - An issue waiting on the user (a question or a visual approval) gets the
   `Needs input` label; remove it as soon as they reply.
-- Only the orchestrator changes issue state and labels. Delegates post proof
-  and report; they don't move issues.
+- Any agent working an issue keeps its status current without asking (see
+  Status in the `agentline-linear` skill): In Progress when work starts,
+  In Review once proof is posted, Approved after the user's OK.
 - Before moving a batch forward, re-read its issues' states and new replies.
   An issue the user moved back to **In Progress** goes back to work, whatever
   was approved before.
 - Agentline comments lead with the result or the decision needed, then only
   the evidence link or next step. No long write-ups.
+- Keep long issues short: proof and question in one comment, delete the
+  "On it" once the result is up, remove superseded proof, and resolve a
+  thread once its decision is in the description (`comment_update`,
+  `comment_delete`; see the `agentline-linear` skill).
 - Create Linear issues only when the user explicitly asks. During live pair
   sessions, track feedback by the user's item numbers in briefs and replies;
   do not create issues or upload their screenshots to Linear automatically.
