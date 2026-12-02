@@ -1083,6 +1083,84 @@ fn unacknowledged_file_folder_renames_survive_sign_out() {
 }
 
 #[test]
+fn file_folder_rename_with_lost_ack_does_not_overwrite_a_later_rename() {
+    check_file_folder_rename_with_lost_ack(false);
+}
+
+#[test]
+fn file_folder_rename_with_lost_ack_recovers_identity_from_a_legacy_outbox() {
+    check_file_folder_rename_with_lost_ack(true);
+}
+
+fn check_file_folder_rename_with_lost_ack(legacy_journal: bool) {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    for device in [&a, &b] {
+        device.call("sync_enable", json!({"account":"{}"}));
+        read_outbox(device);
+    }
+    let rename = |device: &Fixture, name: &str| {
+        device.call(
+            "edit_file_folders",
+            json!({"edit":{"kind":"rename","id":"drafts","name":name}}),
+        );
+    };
+    let folder_name = |device: &Fixture| {
+        device.call("file_folders", json!({}))["folders"][0]["name"].clone()
+    };
+    a.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"create","id":"drafts","name":"Drafts"}}),
+    );
+    let before = vault_snapshot(&a);
+    apply_vault(&b, before.clone(), 1);
+
+    rename(&b, "First rename");
+    let first = read_outbox(&b)
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["bytes"]
+        .clone();
+    apply_vault(&a, first.clone(), 2);
+    assert_eq!(folder_name(&a), "First rename");
+    rename(&a, "Second rename");
+    let second = read_outbox(&a)
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["bytes"]
+        .clone();
+
+    if legacy_journal {
+        let conn = rusqlite::Connection::open(b.dir.join("main.db")).unwrap();
+        assert_eq!(
+            conn.execute(
+                r#"update sync_state set value = json_remove(value, '$."folder:drafts".last_op')
+                   where key = 'pending_file_folder_edits'"#,
+                [],
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    // The server delivered B's update to A, but B never got its acknowledgment.
+    b.call("sync_disable", json!({}));
+    b.call("sync_enable", json!({"account":"{}"}));
+    for (seq, bytes) in [(1, before), (2, first), (3, second)] {
+        apply_vault(&b, bytes, seq);
+    }
+    for entry in read_outbox(&b).as_array().unwrap() {
+        assert_eq!(entry["doc"], "vault");
+        apply_vault(&a, entry["bytes"].clone(), 4);
+    }
+    for device in [&a, &b] {
+        assert_eq!(folder_name(device), "Second rename");
+    }
+}
+
+#[test]
 fn file_order_survives_restart_and_syncs_in_both_directions() {
     let source = Fixture::new();
     let target = Fixture::new();
