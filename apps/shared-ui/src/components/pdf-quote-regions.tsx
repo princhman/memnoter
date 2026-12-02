@@ -66,8 +66,8 @@ export const PdfQuoteRegions = memo(function PdfQuoteRegions({ regions, onNaviga
           ? <button type="button" className={control} aria-label={label} title={label} onClick={() => activate(region)}><ArrowUpRight aria-hidden="true" className="size-3" strokeWidth={2.5} /></button>
           : <DropdownMenu open={open === key} onOpenChange={value => { if (value) navigating.current = false; setOpen(value ? key : null); }}>
             <DropdownMenuTrigger className={control} aria-label={label} title={label}><ArrowUpRight aria-hidden="true" className="size-3" strokeWidth={2.5} /></DropdownMenuTrigger>
-            <DropdownMenuContent className="max-w-72" finalFocus={() => !navigating.current}>
-              {region.uses.map(use => <DropdownMenuItem key={use.quoteId} onClick={() => { navigating.current = true; setOpen(null); onNavigate(use.quoteId); }}>{use.label}</DropdownMenuItem>)}
+            <DropdownMenuContent finalFocus={() => !navigating.current}>
+              {region.uses.map(use => <DropdownMenuItem key={use.quoteId} onClick={() => { navigating.current = true; setOpen(null); onNavigate(use.quoteId); }}><span className="min-w-0 truncate">{use.label}</span></DropdownMenuItem>)}
             </DropdownMenuContent>
           </DropdownMenu>)}
       </div>;

@@ -400,7 +400,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
             <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Highlight colours" />}>
               <ChevronDown />
             </DropdownMenuTrigger>
-            <DropdownMenuContent className="w-40" onMouseDown={event => event.preventDefault()}
+            <DropdownMenuContent className="min-w-40" onMouseDown={event => event.preventDefault()}
               finalFocus={() => { editor.commands.focus(); return false; }}>
               {HIGHLIGHT_COLORS.map(color => <DropdownMenuItem key={color}
                 onClick={() => editor.chain().focus().setHighlight({ color }).run()}>

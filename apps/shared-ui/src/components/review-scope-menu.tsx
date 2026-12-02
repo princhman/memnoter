@@ -29,7 +29,7 @@ export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSec
           </Button>
         }
       />
-      <DropdownMenuContent align="start" className="min-w-48 max-w-80">
+      <DropdownMenuContent align="start" className="min-w-48">
         <DropdownMenuRadioGroup
           value={selected ?? ""}
           onValueChange={(value) => {
