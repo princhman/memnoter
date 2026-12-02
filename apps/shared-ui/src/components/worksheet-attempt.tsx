@@ -215,7 +215,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, onBack }: { module
             <DropdownMenuTrigger render={<Button size="xs" variant="ghost" className="gap-1 tabular-nums" aria-label={`Choose question, ${currentIndex + 1} of ${questionCount}`}>{currentIndex + 1}/{questionCount}<ChevronDown className="size-3" /></Button>} />
             <DropdownMenuContent align="end" className="max-h-80 min-w-36">
               <DropdownMenuRadioGroup value={String(currentIndex)} onValueChange={value => goToQuestion(Number(value))}>
-                {attempt.questions.map((question, number) => <DropdownMenuRadioItem key={`${question.revisionId}:${number}`} value={String(number)} showIndicator={false} closeOnClick>{describeQuestion(question.questionId, number)}</DropdownMenuRadioItem>)}
+                {attempt.questions.map((question, number) => <DropdownMenuRadioItem key={`${question.revisionId}:${number}`} value={String(number)} showIndicator={false} closeOnClick><span className="min-w-0 truncate">{describeQuestion(question.questionId, number)}</span></DropdownMenuRadioItem>)}
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>}

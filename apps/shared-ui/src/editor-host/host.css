@@ -306,8 +306,8 @@ html .image-preview-dialog [data-slot="dialog-close"] {
   height: 44px;
   align-self: flex-start;
 }
-.native-tablet .question-crop-bar > ul { min-width: 200px; max-width: calc(100vw - 24px); }
-.native-tablet .question-crop-bar > ul button { min-height: 44px; white-space: nowrap; }
+.native-tablet .question-crop-target-menu { min-width: min(200px, var(--available-width)); }
+.question-crop-target-menu [data-slot="dropdown-menu-item"] { min-height: 44px; }
 
 /* Keep WebKit's native button text readable in either appearance. */
 :is(.native-tablet, .native-phone) .native-questions [data-bank-drag-label][aria-pressed="true"] {
@@ -332,12 +332,6 @@ html .image-preview-dialog [data-slot="dialog-close"] {
 }
 .native-tablet .question-crop-bar > div::-webkit-scrollbar { display: none; }
 .native-tablet .question-crop-bar > button:last-child { align-self: center; }
-.native-tablet .question-crop-bar > ul {
-  min-width: 200px;
-  max-width: calc(100vw - 24px);
-  overflow-x: auto;
-}
-.native-tablet .question-crop-bar > ul button { min-height: 44px; white-space: nowrap; }
 
 /* Crop "…": a round button on the crop's corner rather than a 44px-tall oval over the question text. */
 .native-questions .group\/crop > div:has(> .note-image-menu-button) { top: -10px; right: -10px; }

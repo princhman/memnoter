@@ -104,16 +104,24 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close }: Contex
   const menu = useRef<InsertMenuHandle>(null);
   const items = [...(options.flashcards === false ? [] : groupCardActions).filter(item => item.when?.(editor) && item.title.toLowerCase().includes(query.toLowerCase())), ...filterItems(query, editor, options)];
   useLayoutEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      const element = root.current;
-      if (!element) return;
+    const element = root.current;
+    if (!element) return;
+    const position = () => {
       const bounds = element.getBoundingClientRect();
       const viewport = element.ownerDocument.documentElement;
       element.style.left = `${Math.max(0, Math.min(x, viewport.clientWidth - bounds.width))}px`;
       element.style.top = `${Math.max(0, Math.min(y, viewport.clientHeight - bounds.height))}px`;
+    };
+    const observer = new ResizeObserver(position);
+    observer.observe(element);
+    const frame = requestAnimationFrame(() => {
+      position();
       input.current?.focus({ preventScroll: true });
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [x, y]);
 
   const dismiss = () => {
@@ -126,7 +134,7 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close }: Contex
     editor.view.dom.ownerDocument.execCommand(command);
   };
   return (
-    <div ref={root} data-editor-context-menu="" className={`${surfaceClass} fixed z-50 flex w-56 flex-col py-1`}
+    <div ref={root} data-editor-context-menu="" className={`${surfaceClass} fixed z-50 flex w-max min-w-[min(14rem,100vw)] max-w-[100vw] flex-col py-1 whitespace-nowrap`}
       style={{ left: x, top: y, maxHeight: "100vh", overflowY: "auto" }}
       onKeyDown={event => {
         if (event.key === "Escape") {
