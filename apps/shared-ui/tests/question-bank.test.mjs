@@ -86,11 +86,13 @@ test('PDF crops create nested revisioned questions through the gated real core a
     const label=page.locator('article[aria-label="Question 1"] button[title="Right-click to rename"]').first();
     await label.click({button:'right'});
     await page.getByRole('menuitem',{name:'Rename question',exact:true}).click();await page.getByRole('textbox',{name:'Name'}).fill('A1');await page.keyboard.press('Enter');
-    await page.locator('article[aria-label="Question 1"]').getByRole('button',{name:/^Add next crops to A1/}).first().waitFor();
+    await page.getByRole('article',{name:'Question A1',exact:true}).getByRole('button',{name:/^Add next crops to A1/}).first().waitFor();
     bank=await call('question_bank_get',{moduleId:module});assert.equal(bank.questions[qid].title,'A1');
     await page.reload();await page.locator('article img').first().waitFor();
-    await crop();await page.keyboard.press('q');
-    await page.getByRole('article',{name:'Question 2',exact:true}).getByRole('img').waitFor();
+    await crop();
+    await page.getByRole('button',{name:/^Question 1\b/}).waitFor();
+    await page.keyboard.press('q');
+    await page.getByRole('article',{name:'Question 1',exact:true}).getByRole('img').waitFor();
     await page.reload();
     await page.waitForFunction(()=>document.querySelectorAll('article img').length===4&&[...document.querySelectorAll('article img')].every(img=>img.complete&&img.naturalWidth>0));
     await page.context().setOffline(true);

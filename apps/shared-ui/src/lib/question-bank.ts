@@ -166,12 +166,28 @@ export function partOutline(revision: WorksheetRevision, number: number | string
 
 export function questionLabel(title: string | undefined, number: number): string { return title?.trim() || String(number); }
 
-/** Allocate after every saved numeric name, including deleted questions and legacy display labels. */
-export function nextQuestionLabel(bank: Bank | null | undefined): string {
-  const live = Object.entries(bank?.questions ?? {}).filter(([, q]) => !q.deleted)
+/** The first crop in reading order owns the group, including for questions with crops from several PDFs. */
+export function questionSource(revision: WorksheetRevision | undefined): string | undefined {
+  if (!revision) return undefined;
+  const rootCrop = revision.parts[revision.rootPartId]?.cropIds[0];
+  if (rootCrop) return revision.crops[rootCrop]?.sourcePdfFileId;
+  for (const part of partOutline(revision, "")) {
+    const cropId = revision.parts[part.id].cropIds[0];
+    if (cropId) return revision.crops[cropId]?.sourcePdfFileId;
+  }
+}
+
+/** Continue the source PDF's numbering, including deleted questions and legacy display labels. */
+export function nextQuestionLabel(bank: Bank | null | undefined, sourcePdfFileId: string): string {
+  if (!bank) return "1";
+  const fromSource = (question: Bank["questions"][string]) =>
+    questionSource(bank.revisions[question.revisionId]) === sourcePdfFileId;
+  const live = Object.entries(bank.questions).filter(([, q]) => !q.deleted)
     .sort((a, b) => a[1].order - b[1].order || a[0].localeCompare(b[0]));
-  const labels = Object.values(bank?.questions ?? {}).map(q => q.title.trim());
-  live.forEach(([, question], index) => { if (!question.title.trim()) labels.push(String(index + 1)); });
+  const labels = Object.values(bank.questions).filter(fromSource).map(q => q.title.trim());
+  live.forEach(([, question], index) => {
+    if (!question.title.trim() && fromSource(question)) labels.push(String(index + 1));
+  });
   let maximum = BigInt(0);
   for (const label of labels) if (/^[0-9]+$/.test(label)) {
     const number = BigInt(label);
