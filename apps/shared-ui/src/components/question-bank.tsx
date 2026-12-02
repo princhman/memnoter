@@ -576,7 +576,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, he
       const expanded = finished ? allFinished : allWorksheets;
       const setExpanded = finished ? setAllFinished : setAllWorksheets;
       if (!all.length) return null;
-      return <section key={String(finished)} aria-label={finished ? "Finished" : "Recent worksheets"} className="mb-6 space-y-2">
+      return <section key={String(finished)} aria-label={finished ? "Finished" : "Recent worksheets"} className="bank-worksheet-list mb-6 space-y-2">
         <h3 className="text-sm font-medium text-muted-foreground">{finished ? "Finished" : "Recent worksheets"}</h3>
         {(expanded ? all : all.slice(0, 3)).map(([id, attempt]) => <div key={id} className="flex items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2">
           <div className="min-w-0"><p className="truncate text-sm font-medium">{attempt.title || "Worksheet"}</p><p className="text-xs text-muted-foreground">{attempt.questions.length} {attempt.questions.length === 1 ? "question" : "questions"}</p></div>
@@ -588,7 +588,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, he
     {(failure || error) && <p role="alert" className="mb-4 text-sm text-destructive">{failure || error?.message}</p>}
     {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
     {!isLoading && !questions.length && <p className="text-sm text-muted-foreground">Open a PDF and choose <span className="text-foreground">Crop question</span> to add questions.</p>}
-    <div className="space-y-2">{shownQuestions.map(([qid, question]) => {
+    <div className="bank-question-list space-y-2">{shownQuestions.map(([qid, question]) => {
       const index = questionOrder.get(qid) ?? 0;
       const revision = bank!.revisions[question.revisionId];
       const source = questionSource(revision);
@@ -600,7 +600,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, he
         const headingClass = "flex min-w-0 items-center gap-2 text-sm font-medium text-muted-foreground";
         if (foldKey) {
           const name = documents.find(doc => doc.id === source)?.name ?? "Deleted file";
-          header = <div className="mt-6 mb-2 flex items-center justify-between gap-2 first:mt-0">
+          header = <div className="bank-file-heading mt-6 mb-2 flex items-center justify-between gap-2 first:mt-0">
             <h3 aria-label={name} className={headingClass}>
               <button type="button" aria-label={`${fileFolded ? "Expand" : "Fold"} ${name}`} aria-expanded={!fileFolded} className="flex h-7 min-w-0 items-center gap-2 hover:text-foreground" onClick={() => toggle(foldKey)}>
                 <ChevronRight size={14} className={cn("w-4 shrink-0", !fileFolded && "rotate-90")} />
@@ -614,7 +614,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, he
             }}><FilePlus2 /></ToolButton>}
           </div>;
         } else if (questionsBySource.size > 1) {
-          header = <h3 className={cn("mt-6 mb-2 first:mt-0", headingClass)}><FileText size={14} className="shrink-0" />No source file</h3>;
+          header = <h3 className={cn("bank-file-heading mt-6 mb-2 first:mt-0", headingClass)}><FileText size={14} className="shrink-0" />No source file</h3>;
         }
       }
       if (fileFolded) return header ? <Fragment key={qid}>{header}</Fragment> : null;

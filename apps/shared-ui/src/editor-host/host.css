@@ -350,9 +350,51 @@ html .image-preview-dialog [data-slot="dialog-close"] {
 .native-questions .tiptap :is(.foldable-block-toggle, .heading-fold-toggle) { min-height: 0; }
 
 /* iPhone: the bar has no room beside the breadcrumb, so these stay in the page at full touch size. */
-.native-phone .native-questions .bank-toolbar { height: 44px; gap: 4px; }
+.native-phone .native-questions .bank-toolbar { height: 44px; margin-bottom: 4px; gap: 4px; }
 .native-phone .native-questions .bank-toolbar button { min-width: 44px; height: 44px; }
 .native-phone .native-questions .bank-toolbar button svg { width: 20px; height: 20px; }
+
+.native-phone .native-questions {
+  padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+}
+.native-phone .native-questions .questions-all { padding-top: 4px; }
+.native-phone .native-questions .bank-worksheet-list { margin-bottom: 12px; }
+.native-phone .native-questions .bank-file-heading { margin-bottom: 4px; }
+.native-phone .native-questions .bank-question-list > :not(:last-child) { margin-block-end: 4px; }
+.native-phone .native-questions .bank-question-list > .bank-file-heading:not(:first-child) { margin-top: 8px; }
+.native-phone .native-questions .group\/question { padding-bottom: 0; }
+.native-phone .native-questions .bank-file-heading button { height: auto; }
+.native-phone .native-questions .bank-file-heading button > span { text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.native-phone .native-questions :is(.bank-file-heading, .bank-drag-row, .worksheet-question-heading, .worksheet-beside-fallback) button { min-width: 44px; }
+
+.native-phone .native-questions .bank-disclosure { flex: 0 0 44px; width: 44px; }
+.native-phone .native-questions :is([data-bank-drag-label], .worksheet-question-label) { margin-inline: 0; }
+.native-phone .native-questions .group\/part.grid {
+  grid-template-columns: fit-content(30%) minmax(0, 1fr);
+  column-gap: 4px;
+  padding-bottom: 4px;
+}
+/* Stack the 44pt targets in the gutter and let longer labels wrap. */
+.native-phone .native-questions .group\/part.grid > :is(.bank-drag-row, .worksheet-question-heading) {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.native-phone .native-questions .group\/part.grid > .bank-drag-row > .bank-row-menu { margin: 0; }
+.native-phone .native-questions .group\/part.grid :is([data-bank-drag-label], .worksheet-question-label) {
+  max-width: 100%;
+  padding-inline: 4px;
+  text-align: center;
+}
+.native-phone .native-questions .question-reading-content:not([hidden]) > :not(:last-child) { margin-block-end: 6px; }
+.native-phone .native-questions .question-reading-content.pl-14 { padding-left: 48px; }
+.native-phone .native-questions .group\/crop > div:has(> .note-image-menu-button) { top: -6px; right: -6px; }
+.native-phone .native-questions .group\/crop .note-image-menu-button { width: 44px; height: 44px; min-height: 44px; }
+.native-phone .native-questions .tiptap.worksheet-answer-input { min-height: 54px; padding: 8px 10px; }
+/* Let the hint size an empty answer even when it wraps to more lines. */
+.native-phone .native-questions .tiptap.worksheet-answer-input[data-answer-empty="true"] { display: grid; align-content: start; }
+.native-phone .native-questions .tiptap.worksheet-answer-input[data-answer-empty="true"]::before { position: static; grid-area: 1 / 1; }
+.native-phone .native-questions .tiptap.worksheet-answer-input[data-answer-empty="true"] > :first-child { grid-area: 1 / 1; }
 
 .worksheet-drawing-shortcut { display: none; }
 .native-tablet .worksheet-answer-field { position: relative; }
