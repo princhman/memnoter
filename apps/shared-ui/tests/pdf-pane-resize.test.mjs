@@ -349,6 +349,10 @@ test('PDF arrow keys turn pages only when focus is in the reader', async () => {
     };
 
     await atPage(1);
+    const openBeside = page.getByRole('button', { name: 'Open beside note' });
+    await openBeside.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await viewport.evaluate(element => element === document.activeElement), true, 'one Tab moves from the toolbar to the scrolling PDF');
     await viewport.getByText('Page 1 first line', { exact: true }).click();
     await turn('ArrowLeft', 1);
     await turn('ArrowRight', 2);
@@ -362,7 +366,7 @@ test('PDF arrow keys turn pages only when focus is in the reader', async () => {
     assert.equal(await pageNumber.evaluate(input => input.selectionStart), 1);
     await atPage(2);
 
-    await page.getByRole('button', { name: 'Open beside note' }).click();
+    await openBeside.click();
     await atPage(2);
     const editor = page.locator('.tiptap[contenteditable=true]');
     await editor.click();
