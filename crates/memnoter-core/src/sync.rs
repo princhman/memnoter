@@ -847,22 +847,22 @@ const DOCUMENT_ORDER_KEY: &str = "ids";
 const SEED_DOCUMENT_ORDER: &str = "seed_document_order";
 
 pub(crate) fn record_document_order(conn: &Connection, order: &[String]) -> CommandResult<()> {
-    if !is_enabled(conn)? {
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
+    // On first sync, catch up before publishing a local order. Once Yjs has an
+    // order, signed-out edits must replace it before it can be reseeded.
+    if !is_enabled(conn)? && map.get(&doc.transact(), DOCUMENT_ORDER_KEY).is_none() {
         return Ok(());
     }
-    let doc = load_vault(conn)?;
-    let update = {
-        let map = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
-        let mut txn = doc.transact_mut();
-        map.insert(
-            &mut txn,
-            DOCUMENT_ORDER_KEY,
+    record_vault_layout(
+        conn,
+        &doc,
+        DOCUMENT_ORDER_MAP,
+        std::iter::once(Ok((
+            DOCUMENT_ORDER_KEY.to_owned(),
             serde_json::to_string(order).map_err(db_err)?,
-        );
-        txn.encode_update_v1()
-    };
-    save_vault(conn, &doc)?;
-    push_outbox(conn, VAULT_DOC, &update)
+        ))),
+    )
 }
 
 pub(crate) fn load_vault(conn: &Connection) -> CommandResult<Doc> {
@@ -988,9 +988,17 @@ fn seed(conn: &Connection) -> CommandResult<()> {
             .map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
+    let known = vault_modules(&doc);
+    let local_modules: HashSet<_> = modules.iter().map(|(id, _)| id.as_str()).collect();
     {
-        let known = vault_modules(&doc);
         let mut txn = doc.transact_mut();
+        // Since sign-out retains the vault, discard names whose local notes
+        // were removed. Keep existing sync tombstones.
+        for (id, module) in &known {
+            if !module.deleted && module.name.is_some() && !local_modules.contains(id.as_str()) {
+                map.remove(&mut txn, &format!("{id}.name"));
+            }
+        }
         for (id, name) in &modules {
             let recorded = known.get(id).and_then(|module| module.name.as_deref());
             if recorded != Some(name.as_str()) {
@@ -1010,8 +1018,21 @@ fn seed(conn: &Connection) -> CommandResult<()> {
         }
     }
     set_value(conn, SEED_FILE_FOLDERS, true)?;
-    if !crate::documents::read_order(conn)?.is_empty() {
-        set_value(conn, SEED_DOCUMENT_ORDER, true)?;
+    let order = crate::documents::read_order(conn)?;
+    if !order.is_empty() {
+        let map = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
+        let mut txn = doc.transact_mut();
+        match map.get(&txn, DOCUMENT_ORDER_KEY) {
+            None => set_value(conn, SEED_DOCUMENT_ORDER, true)?,
+            Some(Out::Any(Any::String(retained))) => {
+                // Earlier folder builds could leave a signed-out reorder only in SQLite.
+                let current = serde_json::to_string(&order).map_err(db_err)?;
+                if retained.as_ref() != current {
+                    map.insert(&mut txn, DOCUMENT_ORDER_KEY, current);
+                }
+            }
+            _ => {}
+        }
     }
     let files: Vec<(String, String, String)> = {
         // PDFs are announced through the documents map only; see record_document.
@@ -1035,9 +1056,26 @@ fn seed(conn: &Connection) -> CommandResult<()> {
         }
     }
     {
+        let documents = document_entries(conn)?;
+        let local_ids: HashSet<_> = documents.iter().map(|(id, _)| id.as_str()).collect();
+        let records = string_entries(&doc, DOCUMENTS_MAP);
         let map = doc.get_or_insert_map(DOCUMENTS_MAP);
         let mut txn = doc.transact_mut();
-        for (id, record) in document_entries(conn)? {
+        for (id, record) in records {
+            let Ok(record) = serde_json::from_str::<DocumentMetadata>(&record) else {
+                continue;
+            };
+            // An unknown owner can arrive in a later sync batch, so absence of
+            // its PDF's local row does not yet tell us the PDF was removed.
+            let known_owner = local_modules.contains(record.module.as_str())
+                || known
+                    .get(&record.module)
+                    .is_some_and(|module| module.name.is_some());
+            if known_owner && !local_ids.contains(id.as_str()) {
+                map.remove(&mut txn, &id);
+            }
+        }
+        for (id, record) in documents {
             if file_gone(conn, &id)? {
                 continue;
             }

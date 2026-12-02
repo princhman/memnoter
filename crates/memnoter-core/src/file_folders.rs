@@ -26,7 +26,8 @@ pub(crate) enum Entry {
     },
     DeletedFolder {
         id: String,
-        folder_id: Option<String>,
+        #[serde(flatten)]
+        location: FolderLocation,
     },
 }
 
@@ -131,7 +132,12 @@ pub(crate) fn store(conn: &Connection, entry: &Entry) -> CommandResult<bool> {
     .map_err(db_err)
 }
 
-fn resolve_layout(entries: &[Entry]) -> (Layout, BTreeMap<String, String>) {
+struct DetachedCycle {
+    parent: String,
+    members: Vec<String>,
+}
+
+fn resolve_layout(entries: &[Entry]) -> (Layout, BTreeMap<String, DetachedCycle>) {
     let mut folders = BTreeMap::new();
     let mut folder_locations = BTreeMap::new();
     let mut documents = BTreeMap::new();
@@ -150,38 +156,52 @@ fn resolve_layout(entries: &[Entry]) -> (Layout, BTreeMap<String, String>) {
             } => {
                 documents.insert(id.clone(), folder_id.clone());
             }
-            Entry::DeletedFolder { id, folder_id } => {
-                deleted.insert(id.clone(), folder_id.clone());
+            Entry::DeletedFolder { id, location } => {
+                deleted.insert(id.as_str(), location);
             }
             Entry::Document { .. } => {}
         }
     }
-    folders.retain(|id, _| !deleted.contains_key(id));
+    folders.retain(|id, _| !deleted.contains_key(id.as_str()));
 
     // Keep children of a deleted folder under its last parent, even if a
     // concurrent move into that folder arrives after the deletion.
     let resolve = |mut parent: Option<String>| {
         let mut visited = HashSet::new();
+        let mut observations = Vec::new();
         while let Some(id) = parent {
             if folders.contains_key(&id) {
-                return Some(id);
+                return (Some(id), observations);
             }
             if !visited.insert(id.clone()) {
                 break;
             }
-            parent = deleted.get(&id).cloned().flatten();
+            let Some((&source, &redirect)) = deleted.get_key_value(id.as_str()) else {
+                break;
+            };
+            if let Some(edge) = &redirect.keep_detached {
+                observations.push((redirect.clock, source, edge));
+            }
+            parent = redirect.folder_id.clone();
         }
-        None
+        (None, observations)
     };
-    let mut parents: BTreeMap<_, _> = folders
-        .keys()
-        .map(|id| {
-            let parent = folder_locations
+    let mut parents = BTreeMap::new();
+    let mut observations = BTreeMap::new();
+    for id in folders.keys() {
+        let (parent, mut edges) = resolve(
+            folder_locations
                 .get(id.as_str())
-                .and_then(|location| location.folder_id.clone());
-            (id.clone(), resolve(parent))
-        })
-        .collect();
+                .and_then(|location| location.folder_id.clone()),
+        );
+        if let Some((&source, &location)) = folder_locations.get_key_value(id.as_str()) {
+            if let Some(edge) = &location.keep_detached {
+                edges.push((location.clock, source, edge));
+            }
+        }
+        observations.insert(id.clone(), edges);
+        parents.insert(id.clone(), parent);
+    }
     let mut detached = Vec::new();
     let mut checked = HashSet::new();
     for id in parents.keys() {
@@ -200,19 +220,18 @@ fn resolve_layout(entries: &[Entry]) -> (Layout, BTreeMap<String, String>) {
                     // This preserves the effective branch when a move keeps it in a cycle.
                     let observed = cycle
                         .iter()
-                        .filter_map(|id| {
-                            let location = folder_locations[id.as_str()];
-                            let edge = location.keep_detached.as_ref()?;
-                            if edge.id == **id || !members.contains(edge.id.as_str()) {
+                        .flat_map(|id| &observations[id.as_str()])
+                        .filter_map(|&(clock, source, edge)| {
+                            if edge.id == source || !members.contains(edge.id.as_str()) {
                                 return None;
                             }
                             let target = folder_locations[edge.id.as_str()];
                             (target.clock == edge.clock && target.folder_id == edge.folder_id)
-                                .then_some((location.clock, id, &edge.id))
+                                .then_some((clock, source, &edge.id))
                         })
                         .max();
                     if let Some(id) = observed.map(|(_, _, target)| target).or(oldest) {
-                        detached.push(id.clone());
+                        detached.push((id.clone(), cycle.iter().map(|id| (*id).clone()).collect()));
                     }
                 }
                 break;
@@ -223,11 +242,14 @@ fn resolve_layout(entries: &[Entry]) -> (Layout, BTreeMap<String, String>) {
     }
     let detached = detached
         .into_iter()
-        .filter_map(|id| parents.get_mut(&id)?.take().map(|parent| (id, parent)))
+        .filter_map(|(id, members)| {
+            let parent = parents.get_mut(&id)?.take()?;
+            Some((id, DetachedCycle { parent, members }))
+        })
         .collect();
     let locations = documents
         .into_iter()
-        .filter_map(|(id, parent)| resolve(Some(parent)).map(|parent| (id, parent)))
+        .filter_map(|(id, parent)| resolve(Some(parent)).0.map(|parent| (id, parent)))
         .collect();
     let folders = folders
         .into_iter()
@@ -267,9 +289,14 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
         })
         .collect();
     let next_clock = || {
-        locations
-            .values()
-            .map(|location| location.clock)
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::FolderLocation { location, .. } | Entry::DeletedFolder { location, .. } => {
+                    Some(location.clock)
+                }
+                _ => None,
+            })
             .max()
             .unwrap_or(0)
             .saturating_add(1)
@@ -332,10 +359,30 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
                 name: name(value)?,
             }
         }
-        Edit::Delete { id } => Entry::DeletedFolder {
-            folder_id: folder(&id)?.folder_id.clone(),
-            id,
-        },
+        Edit::Delete { id } => {
+            let parent = folder(&id)?.folder_id.clone();
+            // A redirect can close the same cycle after this folder disappears.
+            // Carry its repair while the detached folder still has the observed move.
+            let keep_detached = detached.iter().find_map(|(child, cycle)| {
+                if child == &id || !cycle.members.contains(&id) {
+                    return None;
+                }
+                let edge = locations[child.as_str()];
+                Some(DetachedEdge {
+                    id: child.clone(),
+                    folder_id: edge.folder_id.clone(),
+                    clock: edge.clock,
+                })
+            });
+            Entry::DeletedFolder {
+                id,
+                location: FolderLocation {
+                    folder_id: parent,
+                    clock: next_clock(),
+                    keep_detached,
+                },
+            }
+        }
         Edit::MoveFolder { id, folder_id } => {
             folder(&id)?;
             validate_parent(&id, folder_id.as_deref())?;
@@ -355,7 +402,7 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
                     keep_detached = crossed;
                     break;
                 }
-                if let Some(raw_parent) = detached.get(parent) {
+                if let Some(cycle) = detached.get(parent) {
                     if crossed.is_some() {
                         break;
                     }
@@ -365,7 +412,7 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
                         folder_id: edge.folder_id.clone(),
                         clock: edge.clock,
                     });
-                    next = Some(raw_parent);
+                    next = Some(&cycle.parent);
                 } else {
                     next = folder(parent)?.folder_id.as_deref();
                 }

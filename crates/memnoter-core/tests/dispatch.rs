@@ -835,8 +835,7 @@ fn concurrent_file_folder_moves_and_deletion_keep_every_item_reachable() {
     }
 }
 
-#[test]
-fn concurrent_file_folder_cycle_stays_repaired_after_another_move() {
+fn file_folder_cycle_repaired_by_a_move() -> (Fixture, Fixture) {
     let a = Fixture::new();
     let b = Fixture::new();
     for device in [&a, &b] {
@@ -844,32 +843,53 @@ fn concurrent_file_folder_cycle_stays_repaired_after_another_move() {
         read_outbox(device);
     }
     for (id, parent) in [("a", None), ("b", None), ("c", Some("b"))] {
-        a.call("edit_file_folders", json!({"edit":{
-            "kind":"create","id":id,"name":id,"folderId":parent
-        }}));
+        a.call(
+            "edit_file_folders",
+            json!({"edit":{
+                "kind":"create","id":id,"name":id,"folderId":parent
+            }}),
+        );
     }
     transfer_vault(&a, &b, 1);
-    a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"a","folderId":"b"}}));
-    b.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"b","folderId":"a"}}));
+    a.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"moveFolder","id":"a","folderId":"b"}}),
+    );
+    b.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"moveFolder","id":"b","folderId":"a"}}),
+    );
     let b_before_merge = vault_snapshot(&b);
     transfer_vault(&a, &b, 2);
     apply_vault(&a, b_before_merge, 2);
     transfer_vault(&b, &a, 3);
 
-    a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"a","folderId":"c"}}));
+    a.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"moveFolder","id":"a","folderId":"c"}}),
+    );
     transfer_vault(&a, &b, 4);
     transfer_vault(&b, &a, 5);
     for device in [&a, &b] {
-        assert_eq!(device.call("file_folders", json!({})), json!({
-            "folders":[
-                {"id":"a","name":"a","folderId":"c"},
-                {"id":"b","name":"b","folderId":null},
-                {"id":"c","name":"c","folderId":"b"}
-            ],
-            "locations":{}
-        }));
+        assert_eq!(
+            device.call("file_folders", json!({})),
+            json!({
+                "folders":[
+                    {"id":"a","name":"a","folderId":"c"},
+                    {"id":"b","name":"b","folderId":null},
+                    {"id":"c","name":"c","folderId":"b"}
+                ],
+                "locations":{}
+            })
+        );
     }
 
+    (a, b)
+}
+
+#[test]
+fn concurrent_file_folder_cycle_stays_repaired_after_another_move() {
+    let (a, b) = file_folder_cycle_repaired_by_a_move();
     // Once the cycle is gone, the previously detached move can take effect.
     a.call(
         "edit_file_folders",
@@ -883,6 +903,28 @@ fn concurrent_file_folder_cycle_stays_repaired_after_another_move() {
                 "folders":[
                     {"id":"a","name":"a","folderId":null},
                     {"id":"b","name":"b","folderId":"a"},
+                    {"id":"c","name":"c","folderId":"b"}
+                ],
+                "locations":{}
+            })
+        );
+    }
+}
+
+#[test]
+fn deleting_a_folder_in_a_repaired_cycle_preserves_the_surviving_tree() {
+    let (a, b) = file_folder_cycle_repaired_by_a_move();
+    a.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"delete","id":"a"}}),
+    );
+    transfer_vault(&a, &b, 6);
+    for device in [&a, &b] {
+        assert_eq!(
+            device.call("file_folders", json!({})),
+            json!({
+                "folders":[
+                    {"id":"b","name":"b","folderId":null},
                     {"id":"c","name":"c","folderId":"b"}
                 ],
                 "locations":{}
@@ -1349,4 +1391,119 @@ fn receiving_an_import_before_its_reorder_does_not_publish_an_order() {
         let documents = device.call("list_documents", json!({}));
         assert_eq!([&documents[0]["id"], &documents[1]["id"]], [&new, &existing]);
     }
+}
+
+#[test]
+fn signed_out_deletions_stay_deleted_on_an_empty_server() {
+    let device = Fixture::new();
+    device.call("sync_enable", json!({"account":"{}"}));
+    let note = device.call("create_module", json!({"name":"Never uploaded"}));
+    let owner = device.call("create_module", json!({"name":"Keep this note"}));
+    let pdf = device.call(
+        "add_document_bytes",
+        json!({
+            "moduleId":owner,"name":"Never uploaded.pdf","bytes":b"%PDF-"
+        }),
+    )["id"]
+        .clone();
+    device.call("sync_disable", json!({}));
+    device.call("delete_module", json!({"moduleId":note}));
+    device.call("delete_document", json!({"id":pdf}));
+    device.call("sync_enable", json!({"account":"{}"}));
+
+    apply_empty_pull(&device);
+    let state = |device: &Fixture| {
+        let notes = device.call("modules", json!({}));
+        let pdfs = device.call("list_documents", json!({}));
+        json!({"notes":notes,"pdfs":pdfs})
+    };
+    let expected = json!({"notes":[
+        {"id":owner,"name":"Keep this note","heading_numbering":false}
+    ],"pdfs":[]});
+    assert_eq!(
+        state(&device),
+        expected,
+        "after reconciling an empty server"
+    );
+    let peer = Fixture::new();
+    peer.call("sync_enable", json!({"account":"{}"}));
+    apply_sign_in_uploads(&device, &peer);
+    assert_eq!(state(&peer), expected, "after receiving the sign-in seed");
+}
+
+#[test]
+fn signed_out_pdf_reorder_survives_sign_in_to_an_empty_server() {
+    let device = Fixture::new();
+    device.call("sync_enable", json!({"account":"{}"}));
+    let owner = device.call("create_module", json!({"name":"PDFs"}));
+    let add = |name: &str| {
+        device.call(
+            "add_document_bytes",
+            json!({
+                "moduleId":owner,"name":name,"bytes":b"%PDF-"
+            }),
+        )["id"]
+            .clone()
+    };
+    let first = add("First.pdf");
+    let second = add("Second.pdf");
+    device.call(
+        "move_document",
+        json!({"id":first,"targetId":second,"after":false}),
+    );
+    device.call("sync_disable", json!({}));
+    device.call(
+        "move_document",
+        json!({"id":second,"targetId":first,"after":false}),
+    );
+    let order = |device: &Fixture| -> Vec<Value> {
+        device
+            .call("list_documents", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pdf| pdf["id"].clone())
+            .collect()
+    };
+    let expected = [second, first];
+    assert_eq!(order(&device), expected, "while signed out");
+    device.call("sync_enable", json!({"account":"{}"}));
+    apply_empty_pull(&device);
+    assert_eq!(
+        order(&device),
+        expected,
+        "after reconciling an empty server"
+    );
+    let peer = Fixture::new();
+    peer.call("sync_enable", json!({"account":"{}"}));
+    apply_sign_in_uploads(&device, &peer);
+    assert_eq!(order(&peer), expected, "after receiving the sign-in seed");
+}
+
+fn apply_sign_in_uploads(sender: &Fixture, receiver: &Fixture) {
+    let generation = sender.call("sync_status", json!({}))["generation"].clone();
+    let outbox = sender.call(
+        "sync_outbox",
+        json!({"limitBytes":1048576,"generation":generation}),
+    );
+    let entries: Vec<_> = outbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| json!({"seq":index+1,"doc":entry["doc"],"bytes":entry["bytes"]}))
+        .collect();
+    let generation = receiver.call("sync_status", json!({}))["generation"].clone();
+    receiver.call(
+        "sync_apply",
+        json!({"cursor":entries.len(),"entries":entries,"generation":generation}),
+    );
+}
+
+fn apply_empty_pull(device: &Fixture) {
+    let generation = device.call("sync_status", json!({}))["generation"].clone();
+    device.call(
+        "sync_apply",
+        json!({"entries":[],"cursor":0,"generation":generation}),
+    );
 }
