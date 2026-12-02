@@ -206,12 +206,14 @@ export class ReviewSession {
         const cards = await this.readHistoryQueue(restored);
         if (mine === this.generation) {
           this.queue = cards;
+          this.retained = undefined;
           this.historyReload = null;
         }
         return;
       } catch {
         if (mine !== this.generation) return;
         this.queue = null;
+        this.retained = undefined;
         this.historyReload = { restored };
         const delay = HISTORY_READ_RETRY_DELAYS[attempt];
         if (delay === undefined) {
