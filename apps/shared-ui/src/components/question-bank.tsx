@@ -200,7 +200,13 @@ function readFolds(): Record<string, boolean> {
   } catch { return {}; }
 }
 
-export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hideWhenEmpty = false, questionReference, worksheetReference, onCloseWorksheetReference }: { questionReference?: string; worksheetReference?: string; onCloseWorksheetReference?: () => void; moduleId: string; onOpenSource?: (documentId: string) => void; nativeToolbar?: boolean; hideWhenEmpty?: boolean }) {
+export const QUESTION_BANK_ACTIONS_SLOT = "question-bank-actions-slot";
+
+export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, headerToolbar = false, hideWhenEmpty = false, questionReference, worksheetReference, onCloseWorksheetReference }: { questionReference?: string; worksheetReference?: string; onCloseWorksheetReference?: () => void; moduleId: string; onOpenSource?: (documentId: string) => void; nativeToolbar?: boolean; headerToolbar?: boolean; hideWhenEmpty?: boolean }) {
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setToolbarSlot(headerToolbar ? document.getElementById(QUESTION_BANK_ACTIONS_SLOT) : null);
+  }, [headerToolbar]);
   const { data: savedBank, error, isLoading, refetch } = useBank(moduleId, true);
   const [pendingBank, setPendingBank] = useState<{ moduleId: string; bank: Bank; received?: boolean } | null>(null);
   const bank = pendingBank?.moduleId === moduleId ? pendingBank.bank : savedBank;
@@ -432,6 +438,13 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
   // All modules lists only modules with questions; the page shows one shared hint
   // when none have any. Markers let the page hide the heading and that hint by CSS.
   if (hideWhenEmpty && !error && (isLoading || !questions.length)) return <span hidden data-bank-state={isLoading ? "loading" : "empty"} />;
+  const toolbar = questions.length > 0 && !nativeToolbar && !picking && <>
+    {reordering
+      ? <Button size="sm" variant="ghost" aria-pressed disabled={reorderDisabled} onClick={() => changeMode(false)}>Done</Button>
+      : <ToolButton label="Reorder questions" disabled={reorderDisabled} onClick={() => changeMode(true)}><ArrowUpDown /></ToolButton>}
+    <ToolButton label="New worksheet" disabled={worksheetDisabled} onClick={() => { setPicking(true); setSelectedQuestions(new Set()); }}><FilePlus2 /></ToolButton>
+    <span className="sr-only" role="status">{busy ? "Saving…" : ""}</span>
+  </>;
   return <DndContext sensors={sensors} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} collisionDetection={args => {
     const pointer = args.pointerCoordinates;
     const bounds = section.current?.getBoundingClientRect();
@@ -529,13 +542,9 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
   <section ref={section} aria-label="Question bank" className={cn(questionReadingWidth, "question-bank-page", reordering && "bank-reorder-outline")}
     onClickCapture={event => { if (performance.now() < suppressClickUntil.current) { event.preventDefault(); event.stopPropagation(); } }}
     onDoubleClickCapture={event => { if (performance.now() < suppressClickUntil.current) { event.preventDefault(); event.stopPropagation(); } }}>
-    {questions.length > 0 && !nativeToolbar && !picking && <div className="bank-toolbar mb-3 flex h-7 min-w-0 items-center justify-end">
-      {reordering
-        ? <Button size="sm" variant="ghost" aria-pressed disabled={picking || busy || !!dragging || renaming !== null} onClick={() => changeMode(false)}>Done</Button>
-        : <ToolButton label="Reorder questions" disabled={picking || busy || !!dragging || renaming !== null} onClick={() => changeMode(true)}><ArrowUpDown /></ToolButton>}
-      {!picking && <ToolButton label="New worksheet" disabled={reordering || busy || !!dragging || renaming !== null} onClick={() => { setPicking(true); setSelectedQuestions(new Set()); }}><FilePlus2 /></ToolButton>}
-      <span className="sr-only" role="status">{busy ? "Saving…" : ""}</span>
-    </div>}
+    {toolbar && (toolbarSlot
+      ? createPortal(<div className="flex items-center gap-1">{toolbar}</div>, toolbarSlot)
+      : <div className="bank-toolbar mb-3 flex h-7 min-w-0 items-center justify-end">{toolbar}</div>)}
     {picking && (() => {
       const count = questions.filter(([id]) => selectedQuestions.has(id)).length;
       const allSelected = count === questions.length;
