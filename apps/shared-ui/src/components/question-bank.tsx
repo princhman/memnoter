@@ -202,7 +202,7 @@ function readFolds(): Record<string, boolean> {
 
 export const QUESTION_BANK_ACTIONS_SLOT = "question-bank-actions-slot";
 
-export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, headerToolbar = false, hideWhenEmpty = false, questionReference, worksheetReference, onCloseWorksheetReference }: { questionReference?: string; worksheetReference?: string; onCloseWorksheetReference?: () => void; moduleId: string; onOpenSource?: (documentId: string) => void; nativeToolbar?: boolean; headerToolbar?: boolean; hideWhenEmpty?: boolean }) {
+export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, nativeWorksheetToolbar = true, headerToolbar = false, hideWhenEmpty = false, questionReference, worksheetReference, onCloseWorksheetReference }: { questionReference?: string; worksheetReference?: string; onCloseWorksheetReference?: () => void; moduleId: string; onOpenSource?: (documentId: string) => void; nativeToolbar?: boolean; nativeWorksheetToolbar?: boolean; headerToolbar?: boolean; hideWhenEmpty?: boolean }) {
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     setToolbarSlot(headerToolbar ? document.getElementById(QUESTION_BANK_ACTIONS_SLOT) : null);
@@ -433,7 +433,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, he
   };
   if (activeAttempt?.moduleId === moduleId) {
     if (!savedBank) return <section className="space-y-3"><Button variant="ghost" onClick={() => setActiveAttempt(null)}>Back to questions</Button><p role={error ? "alert" : "status"}>{error ? `Could not load worksheet: ${error.message}` : "Loading worksheet…"}</p></section>;
-    return <WorksheetAttempt key={`${moduleId}:${activeAttempt.id}`} moduleId={moduleId} attemptId={activeAttempt.id} bank={savedBank} onBack={() => { setActiveAttempt(null); onCloseWorksheetReference?.(); }} />;
+    return <WorksheetAttempt key={`${moduleId}:${activeAttempt.id}`} moduleId={moduleId} attemptId={activeAttempt.id} bank={savedBank} nativeToolbar={nativeWorksheetToolbar} onBack={() => { setActiveAttempt(null); onCloseWorksheetReference?.(); }} />;
   }
   // All modules lists only modules with questions; the page shows one shared hint
   // when none have any. Markers let the page hide the heading and that hint by CSS.

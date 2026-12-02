@@ -365,7 +365,7 @@ html .image-preview-dialog [data-slot="dialog-close"] {
 .native-phone .native-questions .group\/question { padding-bottom: 0; }
 .native-phone .native-questions .bank-file-heading button { height: auto; }
 .native-phone .native-questions .bank-file-heading button > span { text-align: start; white-space: normal; overflow-wrap: anywhere; }
-.native-phone .native-questions :is(.bank-file-heading, .bank-drag-row, .worksheet-question-heading, .worksheet-beside-fallback) button { min-width: 44px; }
+.native-phone .native-questions :is(.bank-file-heading, .bank-drag-row, .worksheet-question-heading) button { min-width: 44px; }
 
 .native-phone .native-questions .bank-disclosure { flex: 0 0 44px; width: 44px; }
 .native-phone .native-questions :is([data-bank-drag-label], .worksheet-question-label) { margin-inline: 0; }

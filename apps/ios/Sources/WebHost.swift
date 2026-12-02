@@ -661,10 +661,7 @@ private struct PdfViewStateRecord: Codable {
                     let deviceClass = UIDevice.current.userInterfaceIdiom == .pad ? "native-tablet" : "native-phone"
                     Task {
                         _ = try? await run("""
-                            document.documentElement.classList.add(deviceClass);
-                            if (deviceClass === "native-tablet") {
-                                document.documentElement.classList.add("native-worksheet-beside-toolbar");
-                            }
+                            document.documentElement.classList.add(deviceClass, "native-worksheet-beside-toolbar");
                             return null
                             """, ["deviceClass": deviceClass])
                     }
