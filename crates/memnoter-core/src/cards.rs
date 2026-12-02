@@ -365,7 +365,8 @@ pub fn due_cards(
              where c.deleted_at is null and c.review_due_at <= ?1
                and (?2 is null or c.module_id = ?2)
                and (?3 is null or c.state != 0 or c.last_review_at is not null or c.created_at < ?3)
-             order by c.review_due_at, case when c.state = 0 then c.created_at end, c.id"
+             order by case c.state when 0 then 2 when 2 then 1 else 0 end,
+                      c.review_due_at, case when c.state = 0 then c.created_at end, c.id"
         ))
         .map_err(db_err)?;
     let rows = stmt
@@ -992,9 +993,9 @@ mod tests {
             .lock()
             .unwrap()
             .execute_batch(
-                "update cards set due_at = 30 where id in ('z-older', 'a-newer');
+                "update cards set due_at = 10 where id in ('z-older', 'a-newer');
              update cards set state = 1, due_at = 22 where id = 'learning';
-             update cards set state = 2, due_at = 25 where id = 'review';
+             update cards set state = 2, due_at = 15 where id = 'review';
              update cards set state = 3, due_at = 40 where id = 'later';
              update cards set deleted_at = 21 where id = 'deleted';",
             )
@@ -1019,7 +1020,7 @@ mod tests {
         assert_eq!(ids(30), ["learning", "review", "z-older", "a-newer"]);
         assert_eq!(
             ids(40),
-            ["learning", "review", "z-older", "a-newer", "later"]
+            ["learning", "later", "review", "z-older", "a-newer"]
         );
 
         review(&f, "learning", 0, 40).unwrap();
@@ -1058,7 +1059,7 @@ mod tests {
                 .map(|c| c.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(Some(10)), ["yesterday", "reviewed"]);
+        assert_eq!(ids(Some(10)), ["reviewed", "yesterday"]);
         assert_eq!(ids(None).len(), 4);
         let filtered = due_counts(&f.db, 12, 20, Some(10)).unwrap();
         assert_eq!(

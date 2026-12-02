@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   formatInterval,
+  CardState,
   getScheduler,
   nextInQueue,
   reviewDueAt,
@@ -97,26 +98,29 @@ test("intervals are labelled like Anki's buttons", () => {
   );
 });
 
-test("the queue shows the most overdue card, and none before it is due", () => {
+test("the queue prioritizes due learning, reviews, then new cards", () => {
   const queue = [
-    { id: "later", dueAt: now + 10 * MINUTE },
-    { id: "old", dueAt: now - DAY },
-    { id: "older", dueAt: now - 2 * DAY },
+    { id: "later", state: CardState.Relearning, dueAt: now + 10 * MINUTE },
+    { id: "new", state: CardState.New, dueAt: now - 3 * DAY },
+    { id: "old", state: CardState.Review, dueAt: now - DAY },
+    { id: "older", state: CardState.Review, dueAt: now - 2 * DAY },
   ];
   assert.equal(nextInQueue(queue, now).id, "older");
+  assert.equal(nextInQueue(queue.slice(0, 2), now, true).id, "new");
+  assert.equal(nextInQueue(queue, now + 10 * MINUTE).id, "later");
   assert.equal(nextInQueue(queue.slice(0, 1), now), undefined);
   assert.equal(nextInQueue(queue.slice(0, 1), now + 10 * MINUTE).id, "later");
   // Learn ahead shows a card due within 20 minutes when none is due.
   assert.equal(nextInQueue(queue.slice(0, 1), now, true).id, "later");
   assert.equal(nextInQueue(queue, now, true).id, "older");
-  assert.equal(nextInQueue([{ id: "far", dueAt: now + 21 * MINUTE }], now, true), undefined);
-  assert.equal(nextInQueue([{ id: "far", dueAt: now + DAY }], now), undefined);
+  assert.equal(nextInQueue([{ id: "far", state: CardState.Learning, dueAt: now + 21 * MINUTE }], now, true), undefined);
+  assert.equal(nextInQueue([{ id: "far", state: CardState.Learning, dueAt: now + DAY }], now), undefined);
   assert.equal(nextInQueue([], now), undefined);
 });
 
 test("sibling cooldown cannot be bypassed by learn ahead or Show now", () => {
-  const sibling = { id: "block:reverse", dueAt: 10, availableAt: 600_100 };
-  const other = { id: "other", dueAt: 20 };
+  const sibling = { id: "block:reverse", state: CardState.Learning, dueAt: 10, availableAt: 600_100 };
+  const other = { id: "other", state: CardState.New, dueAt: 20 };
   assert.equal(nextInQueue([sibling, other], 100, true)?.id, "other");
   assert.equal(nextInQueue([sibling], 100, true), undefined);
   assert.equal(nextInQueue([sibling], 600_100, false, 100), undefined);
