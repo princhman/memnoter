@@ -8,24 +8,46 @@ const { createServer, webkit } = browserHarness(import.meta.url);
 // Transport tests already own detecting fatal/426 refusals; they cannot catch a
 // banner, a lost Later action, repeated presentation, or an incorrect download.
 test("update dialogs preserve local work, prioritize required updates and throttle optional presentation", async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  const server = await createServer({
+    server: { port: 0, strictPort: false },
+    define: { "import.meta.env.DEV": "false" },
+    logLevel: "error",
+  });
   let browser;
   try {
     await server.listen();
     browser = await webkit.launch();
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
-    let latest = "v99.0.0";
-    await page.route("https://api.github.com/**", route => route.fulfill({ json: { tag_name: latest } }));
     await page.addInitScript(() => {
-      window.installTestBridge({ tauri: { invoke: async (command, args) => {
-        if (command === "plugin:opener|open_url") window.openedDownload = args.url;
+      window.updateCalls = [];
+      window.installTestBridge({ tauri: { invoke: async (command) => {
+        switch (command) {
+          case "plugin:updater|check": {
+            window.updateCalls.push("check");
+            const version = localStorage.getItem("test-available-version") ?? "99.0.0";
+            return version ? { rid: 7, currentVersion: "0.1.0", version } : null;
+          }
+          case "plugin:updater|download_and_install":
+            window.updateCalls.push("install");
+            if (window.updateCalls.filter(call => call === "install").length === 1) {
+              throw new Error("Download interrupted");
+            }
+            return;
+          case "request_restart":
+            window.updateCalls.push("restart");
+            return;
+          case "plugin:opener|open_url":
+            window.updateCalls.push("open website");
+            return;
+        }
       } } });
     });
     const url = `http://localhost:${server.httpServer.address().port}/tests/browser/update-popup.html`;
     await page.goto(url);
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("heading", { name: "Update available", exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.updateCalls), ["check"]);
     if (process.env.PROOF_DIR) await page.waitForTimeout(1500);
     // Required supersedes an optional popup that is already open.
     await page.evaluate(() => window.refuseSync());
@@ -53,25 +75,30 @@ test("update dialogs preserve local work, prioritize required updates and thrott
     await page.evaluate(() => window.refuseSync());
     await dialog.getByRole("heading", { name: "Memnoter needs an update to keep syncing", exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Download update", exact: true }).click();
-    await page.waitForFunction(() => window.openedDownload);
-    assert.equal(await page.evaluate(() => window.openedDownload), "https://memnoter.com/#download");
+    await dialog.getByText("Download interrupted").waitFor();
+    await dialog.getByRole("button", { name: "Try again", exact: true }).click();
+    await dialog.getByRole("heading", { name: "Update installed", exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Restart Memnoter", exact: true }).click();
+    await page.waitForFunction(() => window.updateCalls.includes("restart"));
+    assert.deepEqual(await page.evaluate(() => window.updateCalls), ["check", "check", "install", "check", "install", "restart"]);
     await dialog.waitFor({ state: "hidden" });
 
-    // A different newer release inside the cached daily window must not reopen
-    // optional UI. This catches throttling only the GitHub request, not the popup.
-    await page.evaluate(() => {
-      localStorage.setItem("memnoter-release-check", JSON.stringify({ checked: Date.now(), tag: "v99.0.1" }));
-    });
+    // Another release on the same day is available without opening the popup.
+    await page.evaluate(() => localStorage.setItem("test-available-version", "99.0.1"));
     await page.reload();
-    await page.getByRole("button", { name: "Navigate", exact: true }).waitFor();
-    await page.waitForTimeout(250);
+    await page.getByRole("button", { name: "Download update to v99.0.1", exact: true }).waitFor();
     assert.equal(await dialog.count(), 0);
-    // Once the presentation window expires, another available release may show.
-    latest = "v99.0.2";
+
     await page.evaluate(() => {
       localStorage.setItem("memnoter-release-popup-shown", String(Date.now() - 86_400_001));
-      localStorage.removeItem("memnoter-release-check");
+      localStorage.setItem("test-available-version", "");
     });
+    await page.reload();
+    await page.getByRole("button", { name: "Check for updates", exact: true }).waitFor();
+    assert.equal(await dialog.count(), 0);
+
+    // Once the presentation window expires, a new installer may show.
+    await page.evaluate(() => localStorage.setItem("test-available-version", "99.0.2"));
     await page.reload();
     await dialog.getByRole("heading", { name: "Update available", exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Later", exact: true }).click();

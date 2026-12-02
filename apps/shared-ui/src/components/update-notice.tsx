@@ -3,58 +3,73 @@ import { useSelector } from "@tanstack/react-store";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { updateRequiredStore } from "@/lib/update-required";
-import { latestRelease } from "@/lib/releases";
-import { IS_IOS } from "@/lib/platform";
-import { isSecondaryWindow, openExternalLink } from "@/lib/backend";
+import { capabilities } from "@/lib/backend";
+import { checkForUpdates, restartToUpdate, updateStore } from "@/lib/updater";
 
 export function UpdateNotice() {
   const required = useSelector(updateRequiredStore, state => state);
-  const [available, setAvailable] = useState<string | null>(null);
+  const status = useSelector(updateStore, state => state);
+  const available = status.state === "available" ? status.version : null;
+  const [offeredVersion, setOfferedVersion] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const requiredShown = useRef(false);
   const optionalShown = useRef(false);
   useEffect(() => {
-    if (isSecondaryWindow()) return;
-    void latestRelease(import.meta.env.VITE_APP_VERSION).then(tag => {
-    try { if (tag !== localStorage.getItem("memnoter-dismissed-release")) setAvailable(tag); } catch { /* Storage unavailable. */ }
-  }); }, []);
-  useEffect(() => {
+    if (!capabilities.updates) return;
     if (required) {
       if (requiredShown.current) return;
       requiredShown.current = true;
       setOpen(true);
     } else if (available && !requiredShown.current && !optionalShown.current) {
       try {
-        // Cache freshness limits network calls; presentation needs its own clock.
+        if (`v${available}` === localStorage.getItem("memnoter-dismissed-release")) return;
         const now = Date.now();
         const lastShown = Number(localStorage.getItem("memnoter-release-popup-shown") ?? 0);
         if (now - lastShown < 86_400_000) return;
         localStorage.setItem("memnoter-release-popup-shown", String(now));
         optionalShown.current = true;
+        setOfferedVersion(available);
         setOpen(true);
       } catch { /* Without durable throttling, keep optional notices quiet. */ }
     }
   }, [required, available]);
+  const busy = status.state === "checking" || status.state === "downloading";
+  const ready = status.state === "ready";
   const dismiss = () => {
-    if (!required && available) {
-      try { localStorage.setItem("memnoter-dismissed-release", available); } catch { /* Dismiss for this launch. */ }
+    if (!required && offeredVersion) {
+      try { localStorage.setItem("memnoter-dismissed-release", `v${offeredVersion}`); } catch { /* Dismiss for this launch. */ }
     }
     setOpen(false);
   };
+  const update = () => {
+    if (ready) {
+      dismiss();
+      restartToUpdate();
+    } else {
+      void checkForUpdates({ manual: true });
+    }
+  };
+  const action = status.state === "downloading"
+    ? status.progress === null ? "Downloading…" : `Downloading (${Math.round(status.progress * 100)}%)`
+    : status.state === "checking" ? "Checking…"
+    : ready ? "Restart Memnoter"
+    : status.state === "error" ? "Try again" : "Download update";
+
   return <Dialog open={open} onOpenChange={next => { if (!next) dismiss(); }}>
     <DialogContent showCloseButton={false}>
       <DialogHeader>
-        <DialogTitle>{required ? "Memnoter needs an update to keep syncing" : "Update available"}</DialogTitle>
-        <DialogDescription>{required
-          ? "Your notes are still available on this device. Update Memnoter to resume syncing."
+        <DialogTitle>{ready ? "Update installed" : required ? "Memnoter needs an update to keep syncing" : "Update available"}</DialogTitle>
+        <DialogDescription>{ready
+          ? `Restart Memnoter to use version ${status.version}.`
+          : required ? "Your notes are still available on this device. Update Memnoter to resume syncing."
+          : status.state === "up-to-date" ? "There’s no newer version available for this installation."
           : "A newer version of Memnoter is available."}</DialogDescription>
+        {status.state === "error" && <p role="alert" className="text-sm text-destructive">{status.message}</p>}
+        {required && status.state === "up-to-date" && <p role="status" className="text-sm">There’s no newer version available for this installation.</p>}
       </DialogHeader>
       <DialogFooter>
         <Button variant="ghost" onClick={dismiss}>Later</Button>
-        <Button onClick={() => {
-          dismiss();
-          openExternalLink(IS_IOS ? "itms-beta://" : "https://memnoter.com/#download");
-        }}>{IS_IOS ? "Open TestFlight" : "Download update"}</Button>
+        <Button disabled={busy} onClick={update}>{action}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

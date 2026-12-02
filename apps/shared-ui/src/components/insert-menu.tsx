@@ -282,7 +282,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
 
     return (
       <div
-        className={cn(!embedded && surfaceClass, wide ? "w-[min(22rem,calc(100vw-1rem))]" : "w-56", "py-1 pl-1", embedded && "flex min-h-0 flex-col")}
+        className={cn(!embedded && surfaceClass, wide ? "w-[min(22rem,calc(100vw-1rem))]" : !embedded && "w-56", "py-1 pl-1", embedded && "flex min-h-0 flex-col")}
         // Keep the editor focused while clicking items.
         onMouseDown={(event) => event.preventDefault()}
       >
@@ -324,7 +324,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
               onMouseEnter={() => setSelected(index)}
               onClick={() => command(item)}
             >
-              <span className={wide ? "min-w-0 flex-1 truncate" : item.detail !== undefined ? "min-w-0 break-words" : "shrink-0"}>{item.label ?? item.title}</span>
+              <span className={wide || embedded ? "min-w-0 flex-1 truncate" : item.detail !== undefined ? "min-w-0 break-words" : "shrink-0"}>{item.label ?? item.title}</span>
               {item.detail && <span className={cn("min-w-0 truncate text-xs text-muted-foreground", wide && "max-w-[45%]")}>{item.detail}</span>}
               {item.expandable && index === selected && <Kbd aria-hidden="true">Tab</Kbd>}
               {item.hint && (

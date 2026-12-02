@@ -1,4 +1,5 @@
 import { siblingOf } from "./card-id.ts";
+import { cardCountKind } from "./card-count-kind.ts";
 import {
   DefaultScheduler,
   Rating,
@@ -157,6 +158,7 @@ export function formatInterval(ms: number) {
 export const LEARN_AHEAD_MS = 20 * MINUTE;
 
 type QueueCard = { dueAt: number; availableAt?: number };
+const duePriority = { learning: 0, review: 1, new: 2 };
 
 export function reviewDueAt(card: QueueCard) {
   return Math.max(card.dueAt, card.availableAt ?? 0);
@@ -174,10 +176,9 @@ export function separateSibling(queue: StoredCard[], reviewed: StoredCard, coreC
     : card);
 }
 
-// The most overdue card. Without learn ahead a card is never shown before it
-// is due: one graded Again (1m) waits its minute, counted meanwhile as due
-// later today.
-export function nextInQueue<T extends QueueCard>(
+// Due learning and relearning come first, then reviews, then new cards.
+// Learn ahead uses the earliest upcoming card once nothing is due.
+export function nextInQueue<T extends QueueCard & Pick<StoredCard, "state">>(
   queue: readonly T[],
   now: number,
   learnAhead = false,
@@ -185,9 +186,17 @@ export function nextInQueue<T extends QueueCard>(
 ) {
   const limit = now + (learnAhead ? LEARN_AHEAD_MS : 0);
   let next: T | undefined;
+  let nextPriority = Infinity;
+  let nextDueAt = Infinity;
   for (const card of queue) {
-    if ((card.availableAt ?? 0) <= availableNow && card.dueAt <= limit
-      && (!next || reviewDueAt(card) < reviewDueAt(next))) next = card;
+    if ((card.availableAt ?? 0) > availableNow || card.dueAt > limit) continue;
+    const dueAt = reviewDueAt(card);
+    const priority = dueAt <= availableNow ? duePriority[cardCountKind(card.state)] : 3;
+    if (priority < nextPriority || (priority === nextPriority && dueAt < nextDueAt)) {
+      next = card;
+      nextPriority = priority;
+      nextDueAt = dueAt;
+    }
   }
   return next;
 }

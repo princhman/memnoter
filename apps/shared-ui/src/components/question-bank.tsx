@@ -73,7 +73,7 @@ function BankCrop({ moduleId, crop, alt, disabled, onTrim, children }: { moduleI
   return <figure ref={figure} data-selected={selected || undefined} className="group/crop relative w-fit max-w-full" onClick={event => { if (!(event.target as Element).closest("button")) setSelected(true); }}>
     <CropImage id={crop.assetId} alt={alt} onLoad={setImage} />
     <div className="absolute right-1 top-1 opacity-0 group-hover/crop:opacity-100 focus-within:opacity-100 has-data-open:opacity-100">
-      <ImageActionsMenu label="Crop actions" className="bank-crop-menu w-60 max-w-[calc(100vw-2rem)]">
+      <ImageActionsMenu label="Crop actions" className="bank-crop-menu min-w-60">
         <DropdownMenuItem disabled={!image} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem disabled={disabled || !image} onClick={() => setTrimming(true)}><Crop />Trim crop</DropdownMenuItem>

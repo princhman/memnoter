@@ -192,7 +192,7 @@ function PalettePath({ name, trail, titleHtml, inputRef, onModule, onHeading }: 
       {hidden.length > 0 && <><BreadcrumbSeparator /><BreadcrumbItem className="shrink-0">
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Show parent sections" />}><BreadcrumbEllipsis className="size-4" /></DropdownMenuTrigger>
-          <DropdownMenuContent align="start" side="top" className="min-w-56 max-w-80" finalFocus={inputRef}>
+          <DropdownMenuContent align="start" side="top" className="min-w-56" finalFocus={inputRef}>
             {hidden.map(heading => <DropdownMenuItem key={heading.pos} onClick={() => onHeading(heading.pos)}>
               <span className="min-w-0 truncate">{titleHtml?.has(heading.pos) ? <span dangerouslySetInnerHTML={{ __html: titleHtml.get(heading.pos)! }} /> : heading.title}</span>
             </DropdownMenuItem>)}
@@ -655,7 +655,7 @@ export function CommandPalette() {
             className="flex shrink-0 items-center gap-2 rounded-md px-1.5 py-1 whitespace-nowrap hover:bg-accent aria-expanded:bg-accent">
             Actions <Kbd>{formatKeys(action("palette.open").keys)}</Kbd>
           </button>
-          {actionsOpen && actions.length > 0 && <div role="menu" aria-label="Actions" className="floating-surface absolute right-2 bottom-full mb-1 w-60 rounded-lg p-1 text-sm shadow-xl">
+          {actionsOpen && actions.length > 0 && <div role="menu" aria-label="Actions" className="floating-surface absolute right-2 bottom-full mb-1 w-max min-w-[min(15rem,calc(100%-1rem))] max-w-[calc(100%-1rem)] rounded-lg p-1 text-sm shadow-xl">
             {actions.map((item, index) => <div key={item.label} role="menuitem" aria-selected={index === actionIndex}
               onMouseDown={event => event.preventDefault()} onMouseMove={() => setActionIndex(index)} onClick={() => runAction(index)}
               className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 aria-selected:bg-accent aria-selected:text-accent-foreground">
