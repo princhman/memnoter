@@ -19,8 +19,8 @@
 //!   until the vault outbox is acknowledged.
 //! - An outbox entry with empty bytes asks the server to forget the document.
 //!
-//! Turning sync on seeds the outbox from local data. Pending file folder
-//! edits survive a discarded outbox and are published after catch-up if still missing.
+//! Turning sync on seeds the outbox from local data, including the vault and
+//! note documents whose Yjs history survives sign-out.
 pub mod crypto;
 pub mod session;
 
@@ -28,7 +28,7 @@ use crate::{db_err, file_folders, CommandResult, ContentUpdate, Db};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use yrs::{updates::decoder::Decode, Any, Doc, Map, Out, ReadTxn, StateVector, Transact, Update, ID};
+use yrs::{updates::decoder::Decode, Any, Doc, Map, Out, ReadTxn, StateVector, Transact, Update};
 
 pub const VAULT_DOC: &str = "vault";
 const MODULES_MAP: &str = "modules";
@@ -744,16 +744,6 @@ fn cursor(conn: &Connection) -> CommandResult<i64> {
 // A separate vault map keeps older builds from treating PDF folders as module folders.
 const FILE_FOLDERS_MAP: &str = "file-folders";
 const SEED_FILE_FOLDERS: &str = "seed_file_folders";
-const OFFLINE_FILE_FOLDER_EDITS: &str = "offline_file_folder_edits";
-const PENDING_FILE_FOLDER_EDITS: &str = "pending_file_folder_edits";
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PendingFileFolderEdit {
-    entry: file_folders::Entry,
-    outbox_id: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_op: Option<ID>,
-}
 
 pub(crate) fn record_sidebar(
     conn: &Connection,
@@ -773,136 +763,33 @@ pub(crate) fn record_sidebar(
             ))
         }),
     )
-    .map(|_| ())
 }
 
 pub(crate) fn record_file_folders(
     conn: &Connection,
-    items: Vec<file_folders::Entry>,
+    entries: &[file_folders::Entry],
 ) -> CommandResult<()> {
-    let queued =
-        if is_enabled(conn)? && !get_value::<bool>(conn, SEED_FILE_FOLDERS)?.unwrap_or(false) {
-            write_file_folders(conn, &load_vault(conn)?, &items)?
-        } else {
-            None
-        };
-    mark_file_folder_edits(conn, items, queued)
+    write_file_folders(conn, &load_vault(conn)?, entries.iter())
 }
 
-fn pending_file_folder_edits(
-    conn: &Connection,
-) -> CommandResult<BTreeMap<String, PendingFileFolderEdit>> {
-    if let Some(json) = get_value::<String>(conn, PENDING_FILE_FOLDER_EDITS)? {
-        return serde_json::from_str(&json).map_err(db_err);
-    }
-    let Some(json) = get_value::<String>(conn, OFFLINE_FILE_FOLDER_EDITS)? else {
-        return Ok(BTreeMap::new());
-    };
-    // The previous format tracked offline keys only; their values are in the local layout.
-    let keys: HashSet<String> = serde_json::from_str(&json).map_err(db_err)?;
-    Ok(file_folders::read(conn)?
-        .into_iter()
-        .filter_map(|entry| {
-            let key = entry.key();
-            keys.contains(&key).then_some((
-                key,
-                PendingFileFolderEdit {
-                    entry,
-                    outbox_id: None,
-                    last_op: None,
-                },
-            ))
-        })
-        .collect())
-}
-
-fn save_pending_file_folder_edits(
-    conn: &Connection,
-    edits: &BTreeMap<String, PendingFileFolderEdit>,
-) -> CommandResult<()> {
-    if edits.is_empty() {
-        conn.execute(
-            "delete from sync_state where key = ?1",
-            [PENDING_FILE_FOLDER_EDITS],
-        )
-        .map_err(db_err)?;
-    } else {
-        set_value(
-            conn,
-            PENDING_FILE_FOLDER_EDITS,
-            serde_json::to_string(edits).map_err(db_err)?,
-        )?;
-    }
-    conn.execute(
-        "delete from sync_state where key = ?1",
-        [OFFLINE_FILE_FOLDER_EDITS],
-    )
-    .map_err(db_err)?;
-    Ok(())
-}
-
-fn mark_file_folder_edits(
-    conn: &Connection,
-    entries: Vec<file_folders::Entry>,
-    queued: Option<(i64, ID)>,
-) -> CommandResult<()> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let mut pending = pending_file_folder_edits(conn)?;
-    pending.extend(entries.into_iter().map(|entry| {
-        (
-            entry.key(),
-            PendingFileFolderEdit {
-                entry,
-                outbox_id: queued.map(|(id, _)| id),
-                last_op: queued.map(|(_, op)| op),
-            },
-        )
-    }));
-    save_pending_file_folder_edits(conn, &pending)
-}
-
-fn write_file_folders(
+fn write_file_folders<'a>(
     conn: &Connection,
     doc: &Doc,
-    entries: &[file_folders::Entry],
-) -> CommandResult<Option<(i64, ID)>> {
+    entries: impl Iterator<Item = &'a file_folders::Entry>,
+) -> CommandResult<()> {
     record_vault_layout(
         conn,
         doc,
         FILE_FOLDERS_MAP,
-        entries
-            .iter()
-            .map(|entry| Ok((entry.key(), serde_json::to_string(entry).map_err(db_err)?))),
+        entries.map(|entry| Ok((entry.key(), serde_json::to_string(entry).map_err(db_err)?))),
     )
 }
 
 fn reconcile_file_folders(conn: &Connection, doc: &Doc) -> CommandResult<()> {
-    let mut edits = pending_file_folder_edits(conn)?;
-    if edits
-        .values()
-        .any(|edit| edit.outbox_id.is_none() && edit.last_op.is_some())
-    {
-        // An unqueued operation can only be in the vault if catch-up received it.
-        let received = doc.transact().state_vector();
-        let previous = edits.len();
-        edits.retain(|_, edit| {
-            edit.outbox_id.is_some()
-                || edit.last_op.is_none_or(|id| received.get(&id.client) <= id.clock)
-        });
-        if edits.len() != previous {
-            save_pending_file_folder_edits(conn, &edits)?;
-        }
-    }
     for (key, data) in string_entries(doc, FILE_FOLDERS_MAP) {
         match serde_json::from_str::<file_folders::Entry>(&data) {
             Ok(entry) if entry.key() == key => {
-                // Unqueued edits stay visible during catch-up. Once queued,
-                // the vault merges normally and the journal still retains the edit.
-                if !edits.get(&key).is_some_and(|edit| edit.outbox_id.is_none()) {
-                    file_folders::store(conn, &entry)?;
-                }
+                file_folders::store(conn, &entry)?;
             }
             _ => eprintln!("Unrecognized synced file folder entry"),
         }
@@ -910,22 +797,20 @@ fn reconcile_file_folders(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     Ok(())
 }
 
-fn seed_file_folders(conn: &Connection) -> CommandResult<()> {
+// Earlier builds of Files folders kept some rows only in SQLite. Import
+// missing keys after catch-up so existing Yjs history wins over those rows.
+fn seed_legacy_file_folders(conn: &Connection) -> CommandResult<()> {
     let doc = load_vault(conn)?;
     let map = doc.get_or_insert_map(FILE_FOLDERS_MAP);
-    let edits = pending_file_folder_edits(conn)?;
-    let entries: Vec<_> = {
+    let entries = file_folders::read(conn)?;
+    let missing: Vec<_> = {
         let txn = doc.transact();
-        file_folders::read(conn)?
-            .into_iter()
-            .filter(|entry| {
-                let key = entry.key();
-                edits.contains_key(&key) || map.get(&txn, &key).is_none()
-            })
+        entries
+            .iter()
+            .filter(|entry| map.get(&txn, &entry.key()).is_none())
             .collect()
     };
-    let queued = write_file_folders(conn, &doc, &entries)?;
-    mark_file_folder_edits(conn, entries, queued)?;
+    write_file_folders(conn, &doc, missing.into_iter())?;
     conn.execute("delete from sync_state where key = ?1", [SEED_FILE_FOLDERS])
         .map_err(db_err)?;
     Ok(())
@@ -936,27 +821,23 @@ fn record_vault_layout(
     doc: &Doc,
     map_name: &str,
     entries: impl Iterator<Item = CommandResult<(String, String)>>,
-) -> CommandResult<Option<(i64, ID)>> {
+) -> CommandResult<()> {
     let mut entries = entries.peekable();
     if entries.peek().is_none() {
-        return Ok(None);
+        return Ok(());
     }
-    let (update, last_op) = {
+    let update = {
         let map = doc.get_or_insert_map(map_name);
         let mut txn = doc.transact_mut();
         for entry in entries {
             let (key, value) = entry?;
             map.insert(&mut txn, key, value);
         }
-        let update = txn.encode_update_v1();
-        txn.commit();
-        let client = doc.client_id();
-        let last_op = ID::new(client, txn.after_state().get(&client) - 1);
-        (update, last_op)
+        txn.encode_update_v1()
     };
     save_vault(conn, doc)?;
-    push_outbox(conn, VAULT_DOC, &update)?;
-    Ok(Some((conn.last_insert_rowid(), last_op)))
+    record_update(conn, VAULT_DOC, &update)?;
+    Ok(())
 }
 
 // The full order is one value so concurrent moves converge without mixed ranks.
@@ -1381,45 +1262,11 @@ pub(crate) fn reconcile_restored_account(
     tx.commit().map_err(db_err)
 }
 
-fn legacy_file_folder_last_op(conn: &Connection, outbox_id: i64) -> CommandResult<Option<ID>> {
-    let Some(bytes) = conn
-        .query_row(
-            "select bytes from sync_outbox where id = ?1 and doc = ?2",
-            params![outbox_id, VAULT_DOC],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()
-        .map_err(db_err)?
-    else {
-        return Ok(None);
-    };
-    // The previous format kept only the outbox row. Each layout update was
-    // authored by a fresh Yjs client, therefore its first clock is zero.
-    let state = Update::decode_v1(&bytes).map_err(db_err)?.state_vector();
-    Ok(if state.len() == 1 {
-        state
-            .iter()
-            .next()
-            .map(|(&client, &clock)| ID::new(client, clock - 1))
-    } else {
-        None
-    })
-}
-
 pub(crate) fn disable(conn: &Connection) -> CommandResult<()> {
-    let mut edits = pending_file_folder_edits(conn)?;
-    for edit in edits.values_mut() {
-        // A remote write may have won in the old vault before upload finished.
-        // Restore the unacknowledged local value for the next catch-up.
-        file_folders::store(conn, &edit.entry)?;
-        if let Some(id) = edit.outbox_id.take() {
-            if edit.last_op.is_none() {
-                edit.last_op = legacy_file_folder_last_op(conn, id)?;
-            }
-        }
-    }
-    conn.execute("delete from sync_state", []).map_err(db_err)?;
-    save_pending_file_folder_edits(conn, &edits)?;
+    // Keep local Yjs history, like the note snapshots and updates. The next
+    // sign-in seeds from it under a new sync generation.
+    conn.execute("delete from sync_state where key != ?1", [VAULT_DOC])
+        .map_err(db_err)?;
     conn.execute_batch(
         "delete from sync_outbox; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
     )
@@ -1834,25 +1681,18 @@ pub fn sync_outbox(
     }
     if get_value::<bool>(&conn, SEED_FILE_FOLDERS)?.unwrap_or(false) {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
-        seed_file_folders(&tx)?;
+        seed_legacy_file_folders(&tx)?;
         tx.commit().map_err(db_err)?;
     }
     outbox(&conn, limit_bytes)
 }
 
 pub fn sync_ack(db: &Db, max_id: i64, generation: String) -> CommandResult<()> {
-    let mut conn = db.lock()?;
+    let conn = db.lock()?;
     check_generation(&conn, &generation)?;
-    let tx = conn.transaction().map_err(db_err)?;
-    let mut edits = pending_file_folder_edits(&tx)?;
-    let previous = edits.len();
-    edits.retain(|_, edit| edit.outbox_id.is_none_or(|id| id > max_id));
-    if edits.len() != previous {
-        save_pending_file_folder_edits(&tx, &edits)?;
-    }
-    tx.execute("delete from sync_outbox where id <= ?1", [max_id])
+    conn.execute("delete from sync_outbox where id <= ?1", [max_id])
         .map_err(db_err)?;
-    tx.commit().map_err(db_err)
+    Ok(())
 }
 
 pub fn sync_set_cursor(db: &Db, cursor: i64, generation: String) -> CommandResult<()> {

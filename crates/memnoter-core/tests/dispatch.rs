@@ -955,9 +955,7 @@ fn read_outbox(device: &Fixture) -> Value {
 }
 
 #[test]
-fn reenabling_file_folder_sync_only_publishes_offline_edits() {
-    use yrs::{updates::decoder::Decode, Doc, Map, Transact, Update};
-
+fn reenabling_file_folder_sync_preserves_other_devices_renames() {
     let a = Fixture::new();
     let b = Fixture::new();
     for device in [&a, &b] {
@@ -980,21 +978,7 @@ fn reenabling_file_folder_sync_only_publishes_offline_edits() {
     b.call("sync_enable", json!({"account":"{}"}));
     transfer_vault(&a, &b, 2);
 
-    // Test the upload itself so a favorable Yjs tie-break cannot hide stale writes.
-    let upload = Doc::new();
-    let folders = upload.get_or_insert_map("file-folders");
-    for entry in read_outbox(&b).as_array().unwrap() {
-        if entry["doc"] == "vault" {
-            let bytes: Vec<u8> = serde_json::from_value(entry["bytes"].clone()).unwrap();
-            upload.transact_mut().apply_update(Update::decode_v1(&bytes).unwrap()).unwrap();
-        }
-    }
-    let txn = upload.transact();
-    for key in ["folder:parent", "folder:review", "location:review"] {
-        assert!(folders.get(&txn, key).is_none(), "reconnect queued a stale write for {key}");
-    }
-
-    transfer_vault(&b, &a, 3);
+    upload_vault(&b, &a, 3);
     for device in [&a, &b] {
         assert_eq!(device.call("file_folders", json!({})), json!({
             "folders":[
@@ -1031,54 +1015,73 @@ fn unacknowledged_file_folder_renames_survive_sign_out() {
 
     b.call("sync_enable", json!({"account":"{}"}));
     transfer_vault(&a, &b, 1);
+    let initial_outbox = read_outbox(&b);
+    rename_drafts(&b, "My private drafts");
+    let rename = read_outbox(&b).as_array().unwrap().last().unwrap().clone();
+
+    // A receipt for the seed cannot remove the later rename. A lost receipt
+    // for the rename itself leaves the exact same bytes queued after restart.
+    let generation = b.call("sync_status", json!({}))["generation"].clone();
+    b.call(
+        "sync_ack",
+        json!({"maxId":initial_outbox.as_array().unwrap().last().unwrap()["id"],"generation":generation}),
+    );
     b.core = Core::open(&b.dir).unwrap();
+    assert_eq!(read_outbox(&b), json!([rename]));
+    b.call("sync_disable", json!({}));
+    assert_eq!(b.call("sync_status", json!({}))["pending"], 0);
+
     a.call(
         "edit_file_folders",
         json!({"edit":{"kind":"delete","id":"obsolete"}}),
     );
+    b.call("sync_enable", json!({"account":"{}"}));
     transfer_vault(&a, &b, 2);
-    let queued = read_outbox(&b);
-    assert!(queued.as_array().unwrap().len() >= 2);
-    let generation = b.call("sync_status", json!({}))["generation"].clone();
-    b.call(
-        "sync_ack",
-        json!({"maxId":queued[0]["id"],"generation":generation}),
-    );
-    b.core = Core::open(&b.dir).unwrap();
     let expected = json!({
-        "folders":[{"id":"drafts","name":"My drafts","folderId":null}],
+        "folders":[{"id":"drafts","name":"My private drafts","folderId":null}],
         "locations":{}
     });
     assert_eq!(b.call("file_folders", json!({})), expected);
-    b.call("sync_disable", json!({}));
-
-    b.call("sync_enable", json!({"account":"{}"}));
-    transfer_vault(&a, &b, 2);
-    assert_eq!(b.call("file_folders", json!({})), expected);
-    let queued = read_outbox(&b);
-    for entry in queued.as_array().unwrap() {
-        apply_vault(&a, entry["bytes"].clone(), 3);
-    }
+    upload_vault(&b, &a, 3);
     assert_eq!(a.call("file_folders", json!({})), expected);
+}
 
-    let generation = b.call("sync_status", json!({}))["generation"].clone();
-    b.call(
-        "sync_ack",
-        json!({"maxId":queued.as_array().unwrap().last().unwrap()["id"],"generation":generation}),
+fn rename_drafts(device: &Fixture, name: &str) {
+    device.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"rename","id":"drafts","name":name}}),
     );
+}
+
+fn drafts_name(device: &Fixture) -> Value {
+    device.call("file_folders", json!({}))["folders"][0]["name"].clone()
+}
+
+fn connect_folder_peers(a: &Fixture, b: &Fixture) -> Value {
+    for device in [a, b] {
+        device.call("sync_enable", json!({"account":"{}"}));
+        read_outbox(device);
+    }
     a.call(
         "edit_file_folders",
-        json!({"edit":{"kind":"rename","id":"drafts","name":"Shared drafts"}}),
+        json!({"edit":{"kind":"create","id":"drafts","name":"Drafts"}}),
     );
-    b.call("sync_disable", json!({}));
-    b.call("sync_enable", json!({"account":"{}"}));
-    transfer_vault(&a, &b, 4);
-    read_outbox(&b);
-    for device in [&a, &b] {
-        assert_eq!(
-            device.call("file_folders", json!({}))["folders"][0]["name"],
-            "Shared drafts"
-        );
+    let before = vault_snapshot(a);
+    apply_vault(b, before.clone(), 1);
+    before
+}
+
+fn last_vault_upload(device: &Fixture) -> Value {
+    let outbox = read_outbox(device);
+    let entry = outbox.as_array().unwrap().last().unwrap();
+    assert_eq!(entry["doc"], "vault");
+    entry["bytes"].clone()
+}
+
+fn upload_vault(sender: &Fixture, receiver: &Fixture, seq: i32) {
+    for entry in read_outbox(sender).as_array().unwrap() {
+        assert_eq!(entry["doc"], "vault");
+        apply_vault(receiver, entry["bytes"].clone(), seq);
     }
 }
 
@@ -1088,76 +1091,70 @@ fn file_folder_rename_with_lost_ack_does_not_overwrite_a_later_rename() {
 }
 
 #[test]
-fn file_folder_rename_with_lost_ack_recovers_identity_from_a_legacy_outbox() {
+fn late_upload_after_reconnect_does_not_republish_a_stale_file_folder_rename() {
     check_file_folder_rename_with_lost_ack(true);
 }
 
-fn check_file_folder_rename_with_lost_ack(legacy_journal: bool) {
+fn check_file_folder_rename_with_lost_ack(reconnect_before_upload: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
-    for device in [&a, &b] {
-        device.call("sync_enable", json!({"account":"{}"}));
-        read_outbox(device);
-    }
-    let rename = |device: &Fixture, name: &str| {
-        device.call(
-            "edit_file_folders",
-            json!({"edit":{"kind":"rename","id":"drafts","name":name}}),
-        );
-    };
-    let folder_name = |device: &Fixture| {
-        device.call("file_folders", json!({}))["folders"][0]["name"].clone()
-    };
-    a.call(
-        "edit_file_folders",
-        json!({"edit":{"kind":"create","id":"drafts","name":"Drafts"}}),
-    );
-    let before = vault_snapshot(&a);
-    apply_vault(&b, before.clone(), 1);
+    let before = connect_folder_peers(&a, &b);
+    rename_drafts(&b, "First rename");
+    let first = last_vault_upload(&b);
 
-    rename(&b, "First rename");
-    let first = read_outbox(&b)
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()["bytes"]
-        .clone();
+    if reconnect_before_upload {
+        b.call("sync_disable", json!({}));
+        b.call("sync_enable", json!({"account":"{}"}));
+        apply_vault(&b, before.clone(), 1);
+        read_outbox(&b);
+        // The original upload arrives after reconnect. B sends no retry.
+    }
     apply_vault(&a, first.clone(), 2);
-    assert_eq!(folder_name(&a), "First rename");
-    rename(&a, "Second rename");
-    let second = read_outbox(&a)
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()["bytes"]
-        .clone();
+    assert_eq!(drafts_name(&a), "First rename");
+    rename_drafts(&a, "Second rename");
+    let second = last_vault_upload(&a);
 
-    if legacy_journal {
-        let conn = rusqlite::Connection::open(b.dir.join("main.db")).unwrap();
-        assert_eq!(
-            conn.execute(
-                r#"update sync_state set value = json_remove(value, '$."folder:drafts".last_op')
-                   where key = 'pending_file_folder_edits'"#,
-                [],
-            )
-            .unwrap(),
-            1
-        );
-    }
-
-    // The server delivered B's update to A, but B never got its acknowledgment.
+    // B never got an acknowledgment for its rename.
     b.call("sync_disable", json!({}));
     b.call("sync_enable", json!({"account":"{}"}));
     for (seq, bytes) in [(1, before), (2, first), (3, second)] {
         apply_vault(&b, bytes, seq);
     }
-    for entry in read_outbox(&b).as_array().unwrap() {
-        assert_eq!(entry["doc"], "vault");
-        apply_vault(&a, entry["bytes"].clone(), 4);
-    }
+    upload_vault(&b, &a, 4);
     for device in [&a, &b] {
-        assert_eq!(folder_name(device), "Second rename");
+        assert_eq!(drafts_name(device), "Second rename");
     }
+}
+
+#[test]
+fn an_unrelated_vault_update_cannot_acknowledge_a_file_folder_rename() {
+    use yrs::{updates::decoder::Decode, Doc, Map, Transact, Update};
+
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let before = connect_folder_peers(&a, &b);
+    rename_drafts(&b, "Local rename");
+    let first: Vec<u8> = serde_json::from_value(last_vault_upload(&b)).unwrap();
+
+    // An unrelated update with the same client and clock is no server receipt.
+    // A has not seen either payload, so B's upload can still reach it.
+    let state_vector = Update::decode_v1(&first).unwrap().state_vector();
+    let (&client, &clock) = state_vector.iter().next().unwrap();
+    assert_eq!(clock, 1);
+    let unrelated = Doc::with_client_id(client);
+    let other = unrelated.get_or_insert_map("unrelated");
+    let mut txn = unrelated.transact_mut();
+    other.insert(&mut txn, "key", "Other");
+    let unrelated = txn.encode_update_v1();
+    drop(txn);
+
+    b.call("sync_disable", json!({}));
+    b.call("sync_enable", json!({"account":"{}"}));
+    apply_vault(&b, before, 1);
+    apply_vault(&b, json!(unrelated), 2);
+    upload_vault(&b, &a, 3);
+    assert_eq!(drafts_name(&a), "Local rename");
+    assert_eq!(drafts_name(&b), "Local rename");
 }
 
 #[test]

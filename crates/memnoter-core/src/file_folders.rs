@@ -400,7 +400,7 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
         changed.push(entry);
     }
     if !changed.is_empty() {
-        crate::sync::record_file_folders(&tx, changed)?;
+        crate::sync::record_file_folders(&tx, &changed)?;
     }
     tx.commit().map_err(db_err)
 }
