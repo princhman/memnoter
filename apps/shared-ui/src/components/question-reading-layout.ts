@@ -14,6 +14,6 @@ export function questionReadingLayout(depth: number, folded: boolean, hasCrops: 
     marginLeft: depth * 28,
     partClass: cn("group/part", !root && "mt-1", !reordering && !folded && hasCrops && "pb-2", inline && "grid grid-cols-[3rem_minmax(0,1fr)] items-start gap-x-2"),
     labelClass: cn("min-w-0 text-left font-semibold tabular-nums [overflow-wrap:anywhere]", root ? "text-xl leading-7" : "text-base leading-7 text-muted-foreground"),
-    contentClass: cn("min-w-0 space-y-3 empty:hidden", reordering ? "hidden" : !inline && (root ? "mt-2 pl-14" : "mt-2 pl-5")),
+    contentClass: cn("question-reading-content min-w-0 space-y-3 empty:hidden", reordering ? "hidden" : !inline && (root ? "mt-2 pl-14" : "mt-2 pl-5")),
   };
 }
