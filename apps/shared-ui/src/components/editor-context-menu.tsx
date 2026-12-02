@@ -194,7 +194,11 @@ export function editorContextMenu(editor: Editor, options: InsertCommandOptions,
           event.preventDefault();
           close();
           const selection = view.state.selection;
-          if (selection.empty || !selection.ranges.some(range => hit.pos >= range.$from.pos && hit.pos <= range.$to.pos)) {
+          const { $from, $to } = selection;
+          // The source is one field. Keep its selection when right-clicking within it.
+          const inSelectedSource = !selection.empty && $from.sameParent($to) && $from.parent.type.name === "inlineMath" &&
+            event.target instanceof Node && view.nodeDOM($from.before())?.contains(event.target);
+          if (!inSelectedSource && (selection.empty || !selection.ranges.some(range => hit.pos >= range.$from.pos && hit.pos <= range.$to.pos))) {
             view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(hit.pos))));
           }
           exitSuggestion(view, suggestionKey);
