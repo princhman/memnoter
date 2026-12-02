@@ -245,6 +245,7 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
         if (command === "add_update") return { id: 1, bytes: args.bytes };
         if (command === "question_bank_enabled") return true;
         if (command === "question_bank_get") return null;
+        if (command === "file_folders") return { folders: [], locations: {} };
         return [];
       } } });
     };

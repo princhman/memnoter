@@ -724,6 +724,107 @@ fn transfer_vault(sender: &Fixture, receiver: &Fixture, seq: i32) {
 }
 
 #[test]
+fn file_folders_seed_and_sync_without_changing_pdf_ownership() {
+    let source = Fixture::new();
+    let target = Fixture::new();
+    let module = source.call("create_module", json!({"name":"Algebra"}));
+    let pdf = source.call("add_document_bytes", json!({
+        "moduleId":module,"name":"Review.pdf","bytes":b"%PDF-"
+    }))["id"].clone();
+    assert_eq!(source.call("file_folders", json!({})), json!({"folders":[],"locations":{}}));
+    for (id, name, parent) in [
+        ("term", "Term", None),
+        ("notes", "Notes", Some("term")),
+        ("review", "Review", Some("notes")),
+    ] {
+        source.call("edit_file_folders", json!({"edit":{
+            "kind":"create","id":id,"name":name,"folderId":parent
+        }}));
+    }
+    source.call("edit_file_folders", json!({"edit":{
+        "kind":"moveDocument","id":pdf,"folderId":"notes"
+    }}));
+    let layout = |device: &Fixture| device.call("file_folders", json!({}));
+    let reopened = Core::open(&source.dir).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&dispatch(&reopened, "file_folders", "{}").unwrap()).unwrap(),
+        layout(&source)
+    );
+    let cycle = json!({"edit":{"kind":"moveFolder","id":"term","folderId":"review"}});
+    let failure = dispatch(&reopened, "edit_file_folders", &cycle.to_string()).unwrap_err();
+    assert!(failure.to_string().contains("inside itself"));
+    drop(reopened);
+
+    for device in [&source, &target] {
+        device.call("sync_enable", json!({"account":"{}"}));
+    }
+    transfer_vault(&source, &target, 1);
+    assert_eq!(layout(&target), layout(&source));
+    assert_eq!(target.call("sidebar_items", json!({})), json!([]));
+    assert_eq!(layout(&target)["locations"][pdf.as_str().unwrap()], "notes");
+
+    target.call("edit_file_folders", json!({"edit":{"kind":"rename","id":"review","name":"Exam review"}}));
+    target.call("edit_file_folders", json!({"edit":{"kind":"delete","id":"notes"}}));
+    transfer_vault(&target, &source, 2);
+    assert_eq!(layout(&source), json!({
+        "folders":[
+            {"id":"review","name":"Exam review","folderId":"term"},
+            {"id":"term","name":"Term","folderId":null}
+        ],
+        "locations": { (pdf.as_str().unwrap()): "term" }
+    }));
+    let documents = source.call("list_documents", json!({"moduleId":module}));
+    assert_eq!(documents[0]["id"], pdf);
+    assert_eq!(documents[0]["available"], true);
+}
+
+#[test]
+fn concurrent_file_folder_moves_and_deletion_keep_every_item_reachable() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let module = a.call("create_module", json!({"name":"Algebra"}));
+    let document = a.call("add_document_bytes", json!({
+        "moduleId":module,"name":"Review.pdf","bytes":b"%PDF-"
+    }))["id"].clone();
+    for (id, parent) in [("one", None), ("two", None), ("nested", Some("one"))] {
+        a.call("edit_file_folders", json!({"edit":{
+            "kind":"create","id":id,"name":id,"folderId":parent
+        }}));
+    }
+    for device in [&a, &b] {
+        device.call("sync_enable", json!({"account":"{}"}));
+    }
+    transfer_vault(&a, &b, 1);
+    a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"one","folderId":"two"}}));
+    b.call("edit_file_folders", json!({"edit":{"kind":"rename","id":"one","name":"Renamed one"}}));
+    transfer_vault(&a, &b, 2);
+    assert_eq!(b.call("file_folders", json!({}))["folders"][1],
+        json!({"id":"one","name":"Renamed one","folderId":"two"}));
+    // Take subsequent writes offline from a common snapshot with both folders at root.
+    b.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"one","folderId":null}}));
+    transfer_vault(&b, &a, 3);
+    a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"one","folderId":"two"}}));
+    b.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"two","folderId":"one"}}));
+    a.call("edit_file_folders", json!({"edit":{"kind":"delete","id":"nested"}}));
+    b.call("edit_file_folders", json!({"edit":{"kind":"rename","id":"nested","name":"Renamed"}}));
+    b.call("edit_file_folders", json!({"edit":{
+        "kind":"moveDocument","id":document,"folderId":"nested"
+    }}));
+    transfer_vault(&a, &b, 4);
+    transfer_vault(&b, &a, 5);
+    let expected = json!({
+        "folders":[
+            {"id":"one","name":"Renamed one","folderId":null},
+            {"id":"two","name":"two","folderId":null}
+        ],
+        "locations": { (document.as_str().unwrap()): "one" }
+    });
+    for device in [&a, &b] {
+        assert_eq!(device.call("file_folders", json!({})), expected);
+    }
+}
+
+#[test]
 fn file_order_survives_restart_and_syncs_in_both_directions() {
     let source = Fixture::new();
     let target = Fixture::new();

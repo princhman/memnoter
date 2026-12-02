@@ -741,29 +741,47 @@ fn cursor(conn: &Connection) -> CommandResult<i64> {
     Ok(get_value::<i64>(conn, "cursor")?.unwrap_or(0))
 }
 
+// A separate vault map keeps older builds from treating PDF folders as module folders.
+const FILE_FOLDERS_MAP: &str = "file-folders";
+
 pub(crate) fn record_sidebar(
     conn: &Connection,
     items: &[crate::sidebar::SidebarItem],
+) -> CommandResult<()> {
+    record_vault_layout(conn, "sidebar", items.iter().map(|item| {
+        Ok((item.id.clone(), serde_json::to_string(item).map_err(db_err)?))
+    }))
+}
+
+pub(crate) fn record_file_folders(
+    conn: &Connection,
+    items: &[crate::file_folders::Entry],
+) -> CommandResult<()> {
+    record_vault_layout(conn, FILE_FOLDERS_MAP, items.iter().map(|item| {
+        Ok((item.key(), serde_json::to_string(item).map_err(db_err)?))
+    }))
+}
+
+fn record_vault_layout(
+    conn: &Connection,
+    map_name: &str,
+    entries: impl IntoIterator<Item = CommandResult<(String, String)>>,
 ) -> CommandResult<()> {
     if !is_enabled(conn)? {
         return Ok(());
     }
     let doc = load_vault(conn)?;
-    let map = doc.get_or_insert_map("sidebar");
     let update = {
+        let map = doc.get_or_insert_map(map_name);
         let mut txn = doc.transact_mut();
-        for item in items {
-            map.insert(
-                &mut txn,
-                item.id.as_str(),
-                serde_json::to_string(item).map_err(db_err)?,
-            );
+        for entry in entries {
+            let (key, value) = entry?;
+            map.insert(&mut txn, key, value);
         }
         txn.encode_update_v1()
     };
     save_vault(conn, &doc)?;
-    push_outbox(conn, VAULT_DOC, &update)?;
-    Ok(())
+    push_outbox(conn, VAULT_DOC, &update)
 }
 
 // The full order is one value so concurrent moves converge without mixed ranks.
@@ -893,6 +911,18 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             Err(error) => eprintln!("Invalid synced document order: {error}"),
         }
     }
+    {
+        let map = doc.get_or_insert_map(FILE_FOLDERS_MAP);
+        let txn = doc.transact();
+        for (key, value) in map.iter(&txn) {
+            if let Out::Any(Any::String(data)) = value {
+                match serde_json::from_str::<crate::file_folders::Entry>(&data) {
+                    Ok(entry) if entry.key() == key => { crate::file_folders::store(tx, &entry)?; }
+                    _ => eprintln!("Unrecognized synced file folder entry"),
+                }
+            }
+        }
+    }
     reconcile_documents(tx, doc)?;
     Ok((changed, deleted))
 }
@@ -931,6 +961,17 @@ fn seed(conn: &Connection) -> CommandResult<()> {
                 &mut txn,
                 item.id.as_str(),
                 serde_json::to_string(&item).map_err(db_err)?,
+            );
+        }
+    }
+    {
+        let map = doc.get_or_insert_map(FILE_FOLDERS_MAP);
+        let mut txn = doc.transact_mut();
+        for entry in crate::file_folders::read(conn)? {
+            map.insert(
+                &mut txn,
+                entry.key(),
+                serde_json::to_string(&entry).map_err(db_err)?,
             );
         }
     }

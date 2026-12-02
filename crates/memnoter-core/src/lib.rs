@@ -137,6 +137,7 @@ pub struct FileType {
 }
 
 pub mod documents;
+mod file_folders;
 pub mod pdf_annotations;
 pub use documents::*;
 mod files;

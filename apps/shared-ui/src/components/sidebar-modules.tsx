@@ -14,13 +14,9 @@ import { writeOperation } from '@/lib/write-lifecycle';
 import { moveSidebarItem, sidebarLayout, type SidebarItem } from '@/lib/sidebar-layout';
 import type { Module } from '@/lib/types';
 import { CreateModuleButton } from './create-module';
-import { Button } from './ui/button';
 import { SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from './ui/sidebar';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from './ui/dropdown-menu';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from './ui/dialog';
-import { Input } from './ui/input';
-import { Label } from './ui/label';
-import { Field, FieldError, FieldGroup } from './ui/field';
+import { FolderNameDialog } from './folder-name-dialog';
 
 export const sidebarKey = ['sidebar-items'] as const;
 
@@ -217,24 +213,11 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
           </div>}
       </DragOverlay>, document.body)}
     </DndContext>
-    <Dialog open={editing !== null} onOpenChange={open => { if (!open) setEditing(null); }}><DialogContent>
-      <form onSubmit={event => {
-        event.preventDefault();
-        if (!name.trim() || mutation.isPending) return;
-        const item: SidebarItem = editing === 'new' ? { id: `folder-${crypto.randomUUID()}`, name: name.trim(), folder_id: null, sort_order: Math.max(-1, ...items.map(item => item.sort_order)) + 1, collapsed: false, deleted: false } : { ...editing!, name: name.trim() };
+    <FolderNameDialog open={editing !== null} renaming={editing !== 'new'} name={name} onNameChange={setName} onClose={() => setEditing(null)}
+      pending={mutation.isPending} error={mutation.error?.message} placeholder="Year 1" onSave={() => {
+        if (!editing) return;
+        const item: SidebarItem = editing === 'new' ? { id: `folder-${crypto.randomUUID()}`, name: name.trim(), folder_id: null, sort_order: Math.max(-1, ...items.map(item => item.sort_order)) + 1, collapsed: false, deleted: false } : { ...editing, name: name.trim() };
         save([item], () => setEditing(null));
-      }}>
-        <DialogHeader><DialogTitle>{editing === 'new' ? 'New folder' : 'Rename folder'}</DialogTitle></DialogHeader>
-        <FieldGroup className="pb-2 pt-4">
-          <Field data-invalid={!!mutation.error}>
-            <Label htmlFor="folder-name">Name</Label>
-            <Input id="folder-name" value={name} onChange={event => setName(event.target.value)} placeholder="Year 1" autoFocus disabled={mutation.isPending}
-              aria-invalid={!!mutation.error} aria-describedby={mutation.error ? "folder-name-error" : undefined} />
-            <FieldError id="folder-name-error">{mutation.error?.message}</FieldError>
-          </Field>
-        </FieldGroup>
-        <DialogFooter><DialogClose render={<Button variant="outline">Cancel</Button>} /><Button type="submit" disabled={!name.trim() || mutation.isPending}>Save</Button></DialogFooter>
-      </form>
-    </DialogContent></Dialog>
+      }} />
   </>;
 }

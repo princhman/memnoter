@@ -32,6 +32,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
       }
       const result = command === "modules" ? modules
         : command === "list_documents" ? documents
+        : command === "file_folders" ? { folders: [], locations: {} }
         : command.startsWith("plugin:") ? 0
         : ["sidebar_items", "due_counts", "unindexed_card_modules", "unindexed_modules"].includes(command) ? []
         : null;
