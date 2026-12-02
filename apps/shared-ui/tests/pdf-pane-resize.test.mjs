@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
+import { textPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
 
 function pdfBytes() {
   const stream = 'BT /F1 18 Tf 20 180 Td (Selectable PDF text across the page) Tj ET\n';
@@ -221,7 +222,6 @@ test('files resize previews a fixed layout, commits on release, and cleans up ev
 });
 
 for (const engine of [chromium, webkit]) test(`PDF navigation and find across pages without a pane close button (${engine.name()})`, async () => {
-  const { textPdfBytes } = await import('./browser/pdf-text-selection-pdf.mjs');
   const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
@@ -296,4 +296,82 @@ for (const engine of [chromium, webkit]) test(`PDF navigation and find across pa
     await page.getByRole('textbox', { name: 'Find', exact: true }).fill('Remember');
     await page.locator('.tiptap .find-and-replace-result').first().waitFor();
   } finally { await browser?.close(); await server.close(); }
+});
+
+test('PDF arrow keys turn pages only when focus is in the reader', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let context;
+  try {
+    await server.listen();
+    const browser = await harness.webkit.launch();
+    const proof = process.env.PROOF_DIR;
+    context = await browser.newContext({
+      viewport: { width: 1120, height: 740 },
+      recordVideo: proof ? { dir: proof, showActions: { duration: 900, position: 'bottom-left' } } : undefined,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command === 'modules') return [{ id: 'logic', name: 'Logic' }];
+        if (command === 'list_documents') return [{ id: 'slides', moduleId: 'logic', moduleName: 'Logic', name: 'Logic slides.pdf', size: 1200, pageCount: 3, createdAt: 0, available: true }];
+        if (command === 'document_path') return '/slides.pdf';
+        if (command === 'load_annotations') return { state: null, revision: 0, generation: 'slides' };
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
+        if (command === 'plugin:window|is_fullscreen') return false;
+        if (command.startsWith('plugin:')) return 1;
+        return [];
+      } } });
+    });
+    await page.route('**/slides.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes(3) }));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/slides`);
+
+    const pageNumber = page.getByRole('textbox', { name: 'Page number' });
+    const viewport = page.locator('.pdf-viewport');
+    const pause = () => proof ? page.waitForTimeout(1000) : Promise.resolve();
+    const atPage = async number => {
+      await page.waitForFunction(number => {
+        const viewport = document.querySelector('.pdf-viewport');
+        const firstLine = viewport?.querySelector(`[data-pdf-page="${number}"] .textLayer span`);
+        if (!firstLine || document.querySelector('[aria-label="Page number"]').value !== String(number)) return false;
+        const text = firstLine.getBoundingClientRect();
+        const view = viewport.getBoundingClientRect();
+        return text.top >= view.top && text.bottom <= view.bottom;
+      }, number);
+      await pause();
+    };
+    const turn = async (key, number) => {
+      await page.keyboard.press(key);
+      await atPage(number);
+    };
+
+    await atPage(1);
+    await viewport.getByText('Page 1 first line', { exact: true }).click();
+    await turn('ArrowLeft', 1);
+    await turn('ArrowRight', 2);
+    await turn('ArrowRight', 3);
+    await turn('ArrowRight', 3);
+    await turn('ArrowLeft', 2);
+
+    await pageNumber.focus();
+    await pageNumber.evaluate(input => input.setSelectionRange(0, 0));
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await pageNumber.evaluate(input => input.selectionStart), 1);
+    await atPage(2);
+
+    await page.getByRole('button', { name: 'Open beside note' }).click();
+    await atPage(2);
+    const editor = page.locator('.tiptap[contenteditable=true]');
+    await editor.click();
+    await page.keyboard.type('Logic', { delay: proof ? 85 : 0 });
+    await page.waitForFunction(() => document.getSelection().anchorOffset === 5);
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForFunction(() => document.getSelection().anchorOffset === 4);
+    await atPage(2);
+  } finally {
+    try { await context?.close(); } finally { await server.close(); }
+  }
 });

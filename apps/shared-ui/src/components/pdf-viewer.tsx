@@ -826,7 +826,15 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     };
     return pdfReaderControls.set({ documentId: doc.id, state: JSON.parse(nativeState), actions });
   }, [nativeState, doc.id]);
-  return <div ref={root} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={-1} onKeyDown={event => { if (event.key === "Escape" && annotationEditor?.kind === "area") setAnnotationEditor(null); }} className="pdf-viewer relative flex h-full min-h-0 min-w-0 flex-col bg-background">
+  return <div ref={root} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={0} onKeyDown={event => {
+    if (event.key === "Escape" && annotationEditor?.kind === "area") setAnnotationEditor(null);
+    const key = event.nativeEvent;
+    const step = matchesShortcut(key, "ArrowRight") ? 1 : matchesShortcut(key, "ArrowLeft") ? -1 : 0;
+    if (!step || !pages.length || !acceptsPdfShortcut(key, [root.current, fullscreen ? document.getElementById("pdf-toolbar") : null])) return;
+    event.preventDefault();
+    const page = shownPage.current + step;
+    if (page >= 1 && page <= pages.length) jump(page);
+  }} className="pdf-viewer relative flex h-full min-h-0 min-w-0 flex-col bg-background">
     {annotationEditor?.kind === "area" && <div role="group" aria-label="PDF area actions" className="pdf-floating-menu absolute z-30 w-max max-w-[calc(100%-1rem)] rounded-lg floating-surface p-1 text-foreground shadow-md" style={annotationEditor}>
       <div className="flex items-center gap-0.5">
         <Button size="xs" variant="ghost" className="px-1.5" aria-label="Highlight area" disabled={!annotations.ready || writeBlocked} onClick={() => highlightArea()}><Highlighter aria-hidden="true" />Highlight</Button>
