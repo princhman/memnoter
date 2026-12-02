@@ -26,7 +26,31 @@ export const Route = createFileRoute("/files/")({
 const rowClass = "flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm";
 const rowInteraction = "hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none";
 const emptyLayout: FileFolderLayout = { folders: [], locations: {} };
-const foldedKey = "file-folders-collapsed";
+const legacyFoldedKey = "file-folders-collapsed";
+const folderFoldPrefix = `${legacyFoldedKey}:`;
+const folderDropHighlight = "bg-primary/15";
+
+function readCollapsedFolders() {
+  const collapsed = new Set<string>();
+  try {
+    const legacy: unknown = JSON.parse(localStorage.getItem(legacyFoldedKey) ?? "[]");
+    if (Array.isArray(legacy)) {
+      for (const id of legacy) {
+        if (typeof id === "string") collapsed.add(id);
+      }
+    }
+  } catch { /* Ignore unavailable or malformed legacy storage. */ }
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(folderFoldPrefix)) continue;
+      const id = key.slice(folderFoldPrefix.length);
+      if (localStorage.getItem(key) === "closed") collapsed.add(id);
+      else collapsed.delete(id);
+    }
+  } catch { /* Storage can be unavailable. */ }
+  return collapsed;
+}
 
 const clearDropTarget: Modifier = ({ transform, activeNodeRect, windowRect }) => {
   if (!activeNodeRect || !windowRect) return transform;
@@ -56,6 +80,16 @@ function FileDropTarget({ id, after }: { id: string; after: boolean }) {
   const { setNodeRef, isOver } = useDroppable({ id: `edge:${id}:${after}`, data: { kind: "edge", id, after } });
   return <div ref={setNodeRef} aria-hidden className={`pointer-events-none absolute inset-x-0 h-1/2 ${after ? "bottom-0" : "top-0"}`}>
     {isOver && <div data-file-drop-indicator className={`absolute inset-x-2 z-[1000] h-0.5 rounded-full bg-primary ${after ? "-bottom-px" : "-top-px"}`} />}
+  </div>;
+}
+
+function FilesRootDrop({ enabled }: { enabled: boolean }) {
+  const { setNodeRef, isOver } = useDroppable({ id: "files-root", data: { kind: "root" }, disabled: !enabled });
+  return <div ref={setNodeRef} aria-hidden={!enabled || undefined}
+    data-file-folder-drop={isOver || undefined}
+    className={`${rowClass} absolute inset-x-0 bottom-full text-muted-foreground ${enabled ? "" : "invisible"} ${isOver ? folderDropHighlight : ""}`}>
+    <Folder className="size-4 shrink-0" />
+    Files
   </div>;
 }
 
@@ -100,7 +134,7 @@ function FolderRow({ folder, open, indent, disabled, onOpen, onNew, onRename, on
 
   return <li>
     <div style={{ paddingInlineStart: indent }}>
-      <div ref={setDropRef} data-file-folder-drop={isOver || undefined} className={`flex items-center rounded-md ${isOver ? "bg-primary/15" : ""}`}>
+      <div ref={setDropRef} data-file-folder-drop={isOver || undefined} className={`flex items-center rounded-md ${isOver ? folderDropHighlight : ""}`}>
         <button ref={setDragRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
           onPointerDown={event => listeners?.onPointerDown?.(event)}
           className={`${rowClass} ${isOver ? "" : rowInteraction} flex-1 select-none text-left ${isDragging ? "opacity-40" : ""}`}>
@@ -151,20 +185,30 @@ function Files() {
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setToolbar(document.getElementById(FILES_ACTIONS_ID)), []);
 
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem(foldedKey) ?? "[]");
-      return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
-    } catch { return new Set(); }
-  });
-  const setFolderOpen = useCallback((id: string, open: boolean) => {
+  const [collapsed, setCollapsed] = useState(readCollapsedFolders);
+  const updateFold = useCallback((id: string, open: boolean) => {
     setCollapsed(previous => {
       if (previous.has(id) === !open) return previous;
       const next = new Set(previous);
       if (open) next.delete(id); else next.add(id);
-      try { localStorage.setItem(foldedKey, JSON.stringify([...next])); } catch { /* Storage can be unavailable. */ }
       return next;
     });
+  }, []);
+  const setFolderOpen = useCallback((id: string, open: boolean) => {
+    updateFold(id, open);
+    try { localStorage.setItem(folderFoldPrefix + id, open ? "open" : "closed"); } catch { /* Storage can be unavailable. */ }
+  }, [updateFold]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      const { key } = event;
+      if (key === null || key === legacyFoldedKey || key.startsWith(folderFoldPrefix)) {
+        setCollapsed(readCollapsedFolders());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    setCollapsed(readCollapsedFolders());
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
@@ -269,7 +313,9 @@ function Files() {
       <DndContext sensors={sensors} collisionDetection={args => pointerWithin({
         ...args, droppableContainers: args.droppableContainers.filter(container => {
           const target = container.data.current;
-          if (!dragged || !target || typeof target.id !== "string") return false;
+          if (!dragged || !target) return false;
+          if (target.kind === "root") return dragged.folderId !== null;
+          if (typeof target.id !== "string") return false;
           if (target.kind === "folder") return canMoveTo(dragged, target.id, byId);
           return dragged.kind === "document" && target.id !== dragged.id && fileParent(target.id) === dragged.folderId;
         }),
@@ -288,11 +334,19 @@ function Files() {
         onDragEnd={({ over }) => {
           setDragged(undefined);
           const target = over?.data.current;
-          if (!dragged || busy || typeof target?.id !== "string") return;
+          if (!dragged || busy || !target) return;
+          if (target.kind === "root") {
+            move(dragged, null);
+            return;
+          }
+          if (typeof target.id !== "string") return;
           if (target.kind === "folder") move(dragged, target.id);
           else if (target.kind === "edge" && typeof target.after === "boolean") reorder(dragged.id, target.id, target.after);
         }}>
-        <ul aria-label="Files" className="grid grid-cols-1">{itemRows(null, 0)}</ul>
+        <div className="relative">
+          <FilesRootDrop enabled={dragged !== undefined && dragged.folderId !== null} />
+          <ul aria-label="Files" className="grid grid-cols-1">{itemRows(null, 0)}</ul>
+        </div>
         {createPortal(<DragOverlay dropAnimation={null} modifiers={folders.length ? [clearDropTarget] : undefined}>{(draggedDoc || draggedFolder) && <div inert aria-hidden className={`${rowClass} floating-surface cursor-grabbing`}>
           {draggedFolder && <FolderLabel folder={draggedFolder} open={!collapsed.has(draggedFolder.id)} />}
           {draggedDoc && <FileLabel doc={draggedDoc} showModule={!moduleId} />}

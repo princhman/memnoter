@@ -112,7 +112,7 @@ pub(crate) fn store(conn: &Connection, entry: &Entry) -> CommandResult<bool> {
     .map_err(db_err)
 }
 
-fn layout(entries: Vec<Entry>) -> Layout {
+pub(crate) fn resolve_layout(entries: Vec<Entry>) -> (Layout, Vec<Entry>) {
     let mut folders = BTreeMap::new();
     let mut folder_locations = BTreeMap::new();
     let mut documents = BTreeMap::new();
@@ -154,9 +154,36 @@ fn layout(entries: Vec<Entry>) -> Layout {
         }
         None
     };
-    let parents: BTreeMap<_, _> = folders
+    let mut parents: BTreeMap<_, _> = folders
         .keys()
         .map(|id| (id.clone(), resolve(folder_locations.remove(id).flatten())))
+        .collect();
+    let mut detached = Vec::new();
+    let mut checked = HashSet::new();
+    for id in parents.keys() {
+        let mut path: Vec<&String> = Vec::new();
+        let mut next = Some(id);
+        while let Some(ancestor) = next {
+            if !checked.insert(ancestor) {
+                // Keep every edge except the one from the greatest id in the cycle.
+                if let Some(id) = path.iter().skip_while(|&member| *member != ancestor).max() {
+                    detached.push((*id).clone());
+                }
+                break;
+            }
+            path.push(ancestor);
+            next = parents[ancestor].as_ref();
+        }
+    }
+    let repairs = detached
+        .into_iter()
+        .map(|id| {
+            parents.insert(id.clone(), None);
+            Entry::FolderLocation {
+                id,
+                folder_id: None,
+            }
+        })
         .collect();
     let locations = documents
         .into_iter()
@@ -164,35 +191,18 @@ fn layout(entries: Vec<Entry>) -> Layout {
         .collect();
     let folders = folders
         .into_iter()
-        .map(|(id, name)| {
-            // Local moves reject cycles. Concurrent moves can still introduce
-            // one, so sever the edge from each cycle member on every replica.
-            let mut parent = parents[&id].as_ref();
-            let mut visited = HashSet::new();
-            while let Some(ancestor) = parent {
-                if ancestor == &id || !visited.insert(ancestor) {
-                    break;
-                }
-                parent = parents[ancestor].as_ref();
-            }
-            let folder_id = if parent == Some(&id) {
-                None
-            } else {
-                parents[&id].clone()
-            };
-            Folder {
-                id,
-                name,
-                folder_id,
-            }
+        .map(|(id, name)| Folder {
+            folder_id: parents.remove(&id).flatten(),
+            id,
+            name,
         })
         .collect();
-    Layout { folders, locations }
+    (Layout { folders, locations }, repairs)
 }
 
 pub(crate) fn list(db: &Db) -> CommandResult<Layout> {
     let conn = db.lock()?;
-    Ok(layout(read(&conn)?))
+    Ok(resolve_layout(read(&conn)?).0)
 }
 
 pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
@@ -208,7 +218,7 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
             return Err("Folder id already exists or is empty".into());
         }
     }
-    let current = layout(entries);
+    let (current, _) = resolve_layout(entries);
     let folder = |id: &str| {
         current
             .folders

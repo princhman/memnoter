@@ -106,3 +106,87 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
     await server.close();
   }
 });
+
+test("nested Files items can be dragged to root and folder folds follow other windows", async () => {
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  try {
+    await server.listen();
+    const browser = await webkit.launch();
+    const context = await browser.newContext({ viewport: { width: 1040, height: 660 } });
+    const folders = [
+      { id: "term", name: "Term", folderId: null },
+      { id: "review", name: "Review", folderId: "term" },
+      { id: "drafts", name: "Drafts", folderId: null },
+    ];
+    const locations = { book: "review" };
+    const edits = [];
+    await context.route("**/files-test-core", async route => {
+      const { command, args } = route.request().postDataJSON();
+      if (command === "edit_file_folders") {
+        const { kind, id, folderId } = args.edit;
+        edits.push(args.edit);
+        if (kind === "moveDocument") locations[id] = folderId;
+        if (kind === "moveFolder") folders.find(folder => folder.id === id).folderId = folderId;
+      }
+      const result = command === "file_folders" ? { folders, locations }
+        : command === "list_documents" ? [{
+          id: "book", name: "Course book.pdf", moduleId: "algebra", moduleName: "Algebra",
+          size: 1000, pageCount: 18, available: true,
+        }]
+        : command.startsWith("plugin:") ? 0
+        : ["modules", "sidebar_items", "due_counts", "unindexed_card_modules", "unindexed_modules"].includes(command) ? []
+        : null;
+      await route.fulfill({ json: result });
+    });
+    await context.addInitScript(() => {
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        const response = await fetch("/files-test-core", { method: "POST", body: JSON.stringify({ command, args }) });
+        return response.json();
+      } } });
+    });
+    const url = `http://localhost:${server.httpServer.address().port}/files`;
+    const page = await context.newPage();
+    await page.goto(url);
+    const list = page.getByRole("list", { name: "Files", exact: true });
+    const term = list.getByRole("list", { name: "Term", exact: true });
+    const review = term.getByRole("list", { name: "Review", exact: true });
+    const dragToRoot = async source => {
+      await source.waitFor();
+      const from = await source.boundingBox();
+      await page.mouse.move(from.x + 80, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 100, from.y, { steps: 8 });
+      const root = list.locator("..").getByText("Files", { exact: true });
+      await root.waitFor();
+      const to = await root.boundingBox();
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 18 });
+      await root.and(page.locator("[data-file-folder-drop]")).waitFor();
+      await page.mouse.up();
+    };
+    await dragToRoot(review.getByRole("link", { name: /Course book/ }));
+    await list.locator(":scope > li").getByRole("link", { name: /Course book/ }).waitFor();
+    await review.getByRole("link", { name: /Course book/ }).waitFor({ state: "detached" });
+    await dragToRoot(term.getByRole("button", { name: "Review", exact: true }));
+    await term.getByRole("button", { name: "Review", exact: true }).waitFor({ state: "detached" });
+    assert.deepEqual(edits, [
+      { kind: "moveDocument", id: "book", folderId: null },
+      { kind: "moveFolder", id: "review", folderId: null },
+    ]);
+
+    const other = await context.newPage();
+    await other.goto(url);
+    const folderButton = (window, name, expanded) => window.getByRole("button", { name, exact: true, expanded });
+    await folderButton(other, "Term", true).waitFor();
+    await folderButton(page, "Term", true).click();
+    await folderButton(other, "Drafts", true).click();
+    await folderButton(other, "Term", false).waitFor();
+    await folderButton(page, "Drafts", false).waitFor();
+    await page.reload();
+    await folderButton(page, "Term", false).waitFor();
+    await folderButton(page, "Drafts", false).waitFor();
+    await folderButton(other, "Term", false).click();
+    await folderButton(page, "Term", true).waitFor();
+  } finally {
+    await server.close();
+  }
+});

@@ -19,12 +19,12 @@
 //!   until the vault outbox is acknowledged.
 //! - An outbox entry with empty bytes asks the server to forget the document.
 //!
-//! Nothing is recorded while sync is off; turning it on seeds the outbox with
-//! everything stored locally.
+//! Turning sync on seeds the outbox from local data. File folder edits made
+//! while sync is off are tracked so they can be published after catch-up.
 pub mod crypto;
 pub mod session;
 
-use crate::{db_err, CommandResult, ContentUpdate, Db};
+use crate::{db_err, file_folders, CommandResult, ContentUpdate, Db};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -743,34 +743,113 @@ fn cursor(conn: &Connection) -> CommandResult<i64> {
 
 // A separate vault map keeps older builds from treating PDF folders as module folders.
 const FILE_FOLDERS_MAP: &str = "file-folders";
+const SEED_FILE_FOLDERS: &str = "seed_file_folders";
+const OFFLINE_FILE_FOLDER_EDITS: &str = "offline_file_folder_edits";
 
 pub(crate) fn record_sidebar(
     conn: &Connection,
     items: &[crate::sidebar::SidebarItem],
 ) -> CommandResult<()> {
-    record_vault_layout(conn, "sidebar", items.iter().map(|item| {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    record_vault_layout(conn, &load_vault(conn)?, "sidebar", items.iter().map(|item| {
         Ok((item.id.clone(), serde_json::to_string(item).map_err(db_err)?))
     }))
 }
 
 pub(crate) fn record_file_folders(
     conn: &Connection,
-    items: &[crate::file_folders::Entry],
+    items: &[file_folders::Entry],
 ) -> CommandResult<()> {
-    record_vault_layout(conn, FILE_FOLDERS_MAP, items.iter().map(|item| {
-        Ok((item.key(), serde_json::to_string(item).map_err(db_err)?))
+    if !is_enabled(conn)? || get_value::<bool>(conn, SEED_FILE_FOLDERS)?.unwrap_or(false) {
+        let mut edits = offline_file_folder_edits(conn)?;
+        edits.extend(items.iter().map(file_folders::Entry::key));
+        return set_value(
+            conn,
+            OFFLINE_FILE_FOLDER_EDITS,
+            serde_json::to_string(&edits).map_err(db_err)?,
+        );
+    }
+    write_file_folders(conn, &load_vault(conn)?, items)
+}
+
+fn offline_file_folder_edits(conn: &Connection) -> CommandResult<HashSet<String>> {
+    match get_value::<String>(conn, OFFLINE_FILE_FOLDER_EDITS)? {
+        Some(json) => serde_json::from_str(&json).map_err(db_err),
+        None => Ok(HashSet::new()),
+    }
+}
+
+fn write_file_folders(
+    conn: &Connection,
+    doc: &Doc,
+    entries: &[file_folders::Entry],
+) -> CommandResult<()> {
+    record_vault_layout(conn, doc, FILE_FOLDERS_MAP, entries.iter().map(|entry| {
+        Ok((entry.key(), serde_json::to_string(entry).map_err(db_err)?))
     }))
+}
+
+fn reconcile_file_folders(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let catching_up = get_value::<bool>(conn, SEED_FILE_FOLDERS)?.unwrap_or(false);
+    let edits = offline_file_folder_edits(conn)?;
+    let mut synced = Vec::new();
+    for (key, data) in string_entries(doc, FILE_FOLDERS_MAP) {
+        match serde_json::from_str::<file_folders::Entry>(&data) {
+            Ok(entry) if entry.key() == key => {
+                if !edits.contains(&key) {
+                    file_folders::store(conn, &entry)?;
+                }
+                synced.push(entry);
+            }
+            _ => eprintln!("Unrecognized synced file folder entry"),
+        }
+    }
+    // Replaying the vault can expose cycles that later entries already fixed.
+    if !catching_up {
+        let (_, repairs) = file_folders::resolve_layout(synced);
+        write_file_folders(conn, doc, &repairs)?;
+        for repair in repairs {
+            file_folders::store(conn, &repair)?;
+        }
+    }
+    Ok(())
+}
+
+fn seed_file_folders(conn: &Connection) -> CommandResult<()> {
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(FILE_FOLDERS_MAP);
+    let edits = offline_file_folder_edits(conn)?;
+    let entries: Vec<_> = {
+        let txn = doc.transact();
+        file_folders::read(conn)?
+            .into_iter()
+            .filter(|entry| {
+                let key = entry.key();
+                edits.contains(&key) || map.get(&txn, &key).is_none()
+            })
+            .collect()
+    };
+    write_file_folders(conn, &doc, &entries)?;
+    conn.execute(
+        "delete from sync_state where key in (?1, ?2)",
+        params![SEED_FILE_FOLDERS, OFFLINE_FILE_FOLDER_EDITS],
+    )
+    .map_err(db_err)?;
+    reconcile_file_folders(conn, &doc)
 }
 
 fn record_vault_layout(
     conn: &Connection,
+    doc: &Doc,
     map_name: &str,
-    entries: impl IntoIterator<Item = CommandResult<(String, String)>>,
+    entries: impl Iterator<Item = CommandResult<(String, String)>>,
 ) -> CommandResult<()> {
-    if !is_enabled(conn)? {
+    let mut entries = entries.peekable();
+    if entries.peek().is_none() {
         return Ok(());
     }
-    let doc = load_vault(conn)?;
     let update = {
         let map = doc.get_or_insert_map(map_name);
         let mut txn = doc.transact_mut();
@@ -780,7 +859,7 @@ fn record_vault_layout(
         }
         txn.encode_update_v1()
     };
-    save_vault(conn, &doc)?;
+    save_vault(conn, doc)?;
     push_outbox(conn, VAULT_DOC, &update)
 }
 
@@ -911,18 +990,7 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             Err(error) => eprintln!("Invalid synced document order: {error}"),
         }
     }
-    {
-        let map = doc.get_or_insert_map(FILE_FOLDERS_MAP);
-        let txn = doc.transact();
-        for (key, value) in map.iter(&txn) {
-            if let Out::Any(Any::String(data)) = value {
-                match serde_json::from_str::<crate::file_folders::Entry>(&data) {
-                    Ok(entry) if entry.key() == key => { crate::file_folders::store(tx, &entry)?; }
-                    _ => eprintln!("Unrecognized synced file folder entry"),
-                }
-            }
-        }
-    }
+    reconcile_file_folders(tx, doc)?;
     reconcile_documents(tx, doc)?;
     Ok((changed, deleted))
 }
@@ -964,17 +1032,7 @@ fn seed(conn: &Connection) -> CommandResult<()> {
             );
         }
     }
-    {
-        let map = doc.get_or_insert_map(FILE_FOLDERS_MAP);
-        let mut txn = doc.transact_mut();
-        for entry in crate::file_folders::read(conn)? {
-            map.insert(
-                &mut txn,
-                entry.key(),
-                serde_json::to_string(&entry).map_err(db_err)?,
-            );
-        }
-    }
+    set_value(conn, SEED_FILE_FOLDERS, true)?;
     if !crate::documents::read_order(conn)?.is_empty() {
         set_value(conn, SEED_DOCUMENT_ORDER, true)?;
     }
@@ -1228,8 +1286,10 @@ pub(crate) fn reconcile_restored_account(
 }
 
 pub(crate) fn disable(conn: &Connection) -> CommandResult<()> {
+    conn.execute("delete from sync_state where key != ?1", [OFFLINE_FILE_FOLDER_EDITS])
+        .map_err(db_err)?;
     conn.execute_batch(
-        "delete from sync_outbox; delete from sync_state; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
+        "delete from sync_outbox; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
     )
     .map_err(db_err)?;
     rotate_generation(conn)
@@ -1635,6 +1695,11 @@ pub fn sync_outbox(
         }
         tx.execute("delete from sync_state where key = ?1", [SEED_DOCUMENT_ORDER])
             .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+    }
+    if get_value::<bool>(&conn, SEED_FILE_FOLDERS)?.unwrap_or(false) {
+        let tx = conn.unchecked_transaction().map_err(db_err)?;
+        seed_file_folders(&tx)?;
         tx.commit().map_err(db_err)?;
     }
     outbox(&conn, limit_bytes)

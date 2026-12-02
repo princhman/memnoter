@@ -713,14 +713,21 @@ fn document_commands_keep_typed_frontend_payloads_and_local_availability() {
     assert_eq!(f.call("list_documents", json!({})), json!([]));
 }
 
-fn transfer_vault(sender: &Fixture, receiver: &Fixture, seq: i32) {
-    let sender_gen = sender.call("sync_status", json!({}))["generation"].clone();
-    let receiver_gen = receiver.call("sync_status", json!({}))["generation"].clone();
-    let vault = sender.call("sync_snapshot", json!({"doc":"vault","generation":sender_gen}));
+fn vault_snapshot(device: &Fixture) -> Value {
+    let generation = device.call("sync_status", json!({}))["generation"].clone();
+    device.call("sync_snapshot", json!({"doc":"vault","generation":generation}))
+}
+
+fn apply_vault(receiver: &Fixture, vault: Value, seq: i32) {
+    let generation = receiver.call("sync_status", json!({}))["generation"].clone();
     receiver.call("sync_apply", json!({
         "entries":[{"doc":"vault","bytes":vault,"seq":seq}],
-        "cursor":seq,"generation":receiver_gen
+        "cursor":seq,"generation":generation
     }));
+}
+
+fn transfer_vault(sender: &Fixture, receiver: &Fixture, seq: i32) {
+    apply_vault(receiver, vault_snapshot(sender), seq);
 }
 
 #[test]
@@ -758,7 +765,9 @@ fn file_folders_seed_and_sync_without_changing_pdf_ownership() {
     for device in [&source, &target] {
         device.call("sync_enable", json!({"account":"{}"}));
     }
+    read_outbox(&source);
     transfer_vault(&source, &target, 1);
+    read_outbox(&target);
     assert_eq!(layout(&target), layout(&source));
     assert_eq!(target.call("sidebar_items", json!({})), json!([]));
     assert_eq!(layout(&target)["locations"][pdf.as_str().unwrap()], "notes");
@@ -794,7 +803,9 @@ fn concurrent_file_folder_moves_and_deletion_keep_every_item_reachable() {
     for device in [&a, &b] {
         device.call("sync_enable", json!({"account":"{}"}));
     }
+    read_outbox(&a);
     transfer_vault(&a, &b, 1);
+    read_outbox(&b);
     a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"one","folderId":"two"}}));
     b.call("edit_file_folders", json!({"edit":{"kind":"rename","id":"one","name":"Renamed one"}}));
     transfer_vault(&a, &b, 2);
@@ -814,13 +825,108 @@ fn concurrent_file_folder_moves_and_deletion_keep_every_item_reachable() {
     transfer_vault(&b, &a, 5);
     let expected = json!({
         "folders":[
-            {"id":"one","name":"Renamed one","folderId":null},
+            {"id":"one","name":"Renamed one","folderId":"two"},
             {"id":"two","name":"two","folderId":null}
         ],
         "locations": { (document.as_str().unwrap()): "one" }
     });
     for device in [&a, &b] {
         assert_eq!(device.call("file_folders", json!({})), expected);
+    }
+}
+
+#[test]
+fn concurrent_file_folder_cycle_stays_repaired_after_another_move() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    for device in [&a, &b] {
+        device.call("sync_enable", json!({"account":"{}"}));
+        read_outbox(device);
+    }
+    for (id, parent) in [("a", None), ("b", None), ("c", Some("b"))] {
+        a.call("edit_file_folders", json!({"edit":{
+            "kind":"create","id":id,"name":id,"folderId":parent
+        }}));
+    }
+    transfer_vault(&a, &b, 1);
+    a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"a","folderId":"b"}}));
+    b.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"b","folderId":"a"}}));
+    let b_before_merge = vault_snapshot(&b);
+    transfer_vault(&a, &b, 2);
+    apply_vault(&a, b_before_merge, 2);
+    transfer_vault(&b, &a, 3);
+
+    a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"a","folderId":"c"}}));
+    transfer_vault(&a, &b, 4);
+    transfer_vault(&b, &a, 5);
+    for device in [&a, &b] {
+        assert_eq!(device.call("file_folders", json!({})), json!({
+            "folders":[
+                {"id":"a","name":"a","folderId":"c"},
+                {"id":"b","name":"b","folderId":null},
+                {"id":"c","name":"c","folderId":"b"}
+            ],
+            "locations":{}
+        }));
+    }
+}
+
+fn read_outbox(device: &Fixture) -> Value {
+    let generation = device.call("sync_status", json!({}))["generation"].clone();
+    device.call("sync_outbox", json!({"limitBytes":1048576,"generation":generation}))
+}
+
+#[test]
+fn reenabling_file_folder_sync_only_publishes_offline_edits() {
+    use yrs::{updates::decoder::Decode, Doc, Map, Transact, Update};
+
+    let a = Fixture::new();
+    let b = Fixture::new();
+    for device in [&a, &b] {
+        device.call("sync_enable", json!({"account":"{}"}));
+        read_outbox(device);
+    }
+    for (id, parent) in [("parent", None), ("review", Some("parent")), ("drafts", None)] {
+        a.call("edit_file_folders", json!({"edit":{
+            "kind":"create","id":id,"name":id,"folderId":parent
+        }}));
+    }
+    transfer_vault(&a, &b, 1);
+    b.call("sync_disable", json!({}));
+    a.call("edit_file_folders", json!({"edit":{"kind":"rename","id":"review","name":"Exam review"}}));
+    a.call("edit_file_folders", json!({"edit":{"kind":"moveFolder","id":"review","folderId":null}}));
+    b.call("edit_file_folders", json!({"edit":{"kind":"rename","id":"drafts","name":"My drafts"}}));
+    b.call("edit_file_folders", json!({"edit":{
+        "kind":"create","id":"local","name":"Local","folderId":"drafts"
+    }}));
+    b.call("sync_enable", json!({"account":"{}"}));
+    transfer_vault(&a, &b, 2);
+
+    // Test the upload itself so a favorable Yjs tie-break cannot hide stale writes.
+    let upload = Doc::new();
+    let folders = upload.get_or_insert_map("file-folders");
+    for entry in read_outbox(&b).as_array().unwrap() {
+        if entry["doc"] == "vault" {
+            let bytes: Vec<u8> = serde_json::from_value(entry["bytes"].clone()).unwrap();
+            upload.transact_mut().apply_update(Update::decode_v1(&bytes).unwrap()).unwrap();
+        }
+    }
+    let txn = upload.transact();
+    for key in ["folder:parent", "folder:review", "location:review"] {
+        assert!(folders.get(&txn, key).is_none(), "reconnect queued a stale write for {key}");
+    }
+
+    transfer_vault(&b, &a, 3);
+    for device in [&a, &b] {
+        assert_eq!(device.call("file_folders", json!({})), json!({
+            "folders":[
+                {"id":"drafts","name":"My drafts","folderId":null},
+                {"id":"local","name":"Local","folderId":"drafts"},
+                {"id":"parent","name":"parent","folderId":null},
+                {"id":"review","name":"Exam review","folderId":null}
+            ],
+            "locations":{}
+        }));
     }
 }
 
