@@ -869,6 +869,84 @@ fn concurrent_file_folder_cycle_stays_repaired_after_another_move() {
             "locations":{}
         }));
     }
+
+    // Once the cycle is gone, the previously detached move can take effect.
+    a.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"moveFolder","id":"a","folderId":null}}),
+    );
+    transfer_vault(&a, &b, 6);
+    for device in [&a, &b] {
+        assert_eq!(
+            device.call("file_folders", json!({})),
+            json!({
+                "folders":[
+                    {"id":"a","name":"a","folderId":null},
+                    {"id":"b","name":"b","folderId":"a"},
+                    {"id":"c","name":"c","folderId":"b"}
+                ],
+                "locations":{}
+            })
+        );
+    }
+}
+
+#[test]
+fn a_delayed_move_out_of_a_concurrent_file_folder_cycle_survives() {
+    let mut failures = Vec::new();
+    for run in 1..=32 {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        for device in [&a, &b] {
+            device.call("sync_enable", json!({"account":"{}"}));
+            read_outbox(device);
+        }
+        for id in ["a", "b", "c"] {
+            a.call(
+                "edit_file_folders",
+                json!({"edit":{"kind":"create","id":id,"name":id}}),
+            );
+        }
+        transfer_vault(&a, &b, 1);
+
+        a.call(
+            "edit_file_folders",
+            json!({"edit":{"kind":"moveFolder","id":"a","folderId":"b"}}),
+        );
+        b.call(
+            "edit_file_folders",
+            json!({"edit":{"kind":"moveFolder","id":"b","folderId":"a"}}),
+        );
+        let b_first_move = vault_snapshot(&b);
+        b.call(
+            "edit_file_folders",
+            json!({"edit":{"kind":"moveFolder","id":"b","folderId":"c"}}),
+        );
+
+        apply_vault(&a, b_first_move, 2);
+        let a_saw_cycle = vault_snapshot(&a);
+        transfer_vault(&b, &a, 3);
+        apply_vault(&b, a_saw_cycle, 3);
+        let expected = json!({
+            "folders":[
+                {"id":"a","name":"a","folderId":"b"},
+                {"id":"b","name":"b","folderId":"c"},
+                {"id":"c","name":"c","folderId":null}
+            ],
+            "locations":{}
+        });
+        let on_a = a.call("file_folders", json!({}));
+        let on_b = b.call("file_folders", json!({}));
+        if on_a != expected || on_b != expected {
+            failures.push((run, on_a, on_b));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{}/32 runs lost the move: {:?}",
+        failures.len(),
+        failures.first()
+    );
 }
 
 fn read_outbox(device: &Fixture) -> Value {
@@ -927,6 +1005,80 @@ fn reenabling_file_folder_sync_only_publishes_offline_edits() {
             ],
             "locations":{}
         }));
+    }
+}
+
+#[test]
+fn unacknowledged_file_folder_renames_survive_sign_out() {
+    let a = Fixture::new();
+    let mut b = Fixture::new();
+    for device in [&a, &b] {
+        device.call("sync_enable", json!({"account":"{}"}));
+        read_outbox(device);
+    }
+    for id in ["drafts", "obsolete"] {
+        a.call(
+            "edit_file_folders",
+            json!({"edit":{"kind":"create","id":id,"name":id}}),
+        );
+    }
+    transfer_vault(&a, &b, 1);
+    b.call("sync_disable", json!({}));
+    b.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"rename","id":"drafts","name":"My drafts"}}),
+    );
+
+    b.call("sync_enable", json!({"account":"{}"}));
+    transfer_vault(&a, &b, 1);
+    b.core = Core::open(&b.dir).unwrap();
+    a.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"delete","id":"obsolete"}}),
+    );
+    transfer_vault(&a, &b, 2);
+    let queued = read_outbox(&b);
+    assert!(queued.as_array().unwrap().len() >= 2);
+    let generation = b.call("sync_status", json!({}))["generation"].clone();
+    b.call(
+        "sync_ack",
+        json!({"maxId":queued[0]["id"],"generation":generation}),
+    );
+    b.core = Core::open(&b.dir).unwrap();
+    let expected = json!({
+        "folders":[{"id":"drafts","name":"My drafts","folderId":null}],
+        "locations":{}
+    });
+    assert_eq!(b.call("file_folders", json!({})), expected);
+    b.call("sync_disable", json!({}));
+
+    b.call("sync_enable", json!({"account":"{}"}));
+    transfer_vault(&a, &b, 2);
+    assert_eq!(b.call("file_folders", json!({})), expected);
+    let queued = read_outbox(&b);
+    for entry in queued.as_array().unwrap() {
+        apply_vault(&a, entry["bytes"].clone(), 3);
+    }
+    assert_eq!(a.call("file_folders", json!({})), expected);
+
+    let generation = b.call("sync_status", json!({}))["generation"].clone();
+    b.call(
+        "sync_ack",
+        json!({"maxId":queued.as_array().unwrap().last().unwrap()["id"],"generation":generation}),
+    );
+    a.call(
+        "edit_file_folders",
+        json!({"edit":{"kind":"rename","id":"drafts","name":"Shared drafts"}}),
+    );
+    b.call("sync_disable", json!({}));
+    b.call("sync_enable", json!({"account":"{}"}));
+    transfer_vault(&a, &b, 4);
+    read_outbox(&b);
+    for device in [&a, &b] {
+        assert_eq!(
+            device.call("file_folders", json!({}))["folders"][0]["name"],
+            "Shared drafts"
+        );
     }
 }
 

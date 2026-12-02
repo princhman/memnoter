@@ -17,7 +17,8 @@ pub(crate) enum Entry {
     },
     FolderLocation {
         id: String,
-        folder_id: Option<String>,
+        #[serde(flatten)]
+        location: FolderLocation,
     },
     Document {
         id: String,
@@ -27,6 +28,24 @@ pub(crate) enum Entry {
         id: String,
         folder_id: Option<String>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FolderLocation {
+    folder_id: Option<String>,
+    #[serde(default)]
+    clock: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep_detached: Option<DetachedEdge>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DetachedEdge {
+    id: String,
+    folder_id: Option<String>,
+    clock: u64,
 }
 
 impl Entry {
@@ -112,7 +131,7 @@ pub(crate) fn store(conn: &Connection, entry: &Entry) -> CommandResult<bool> {
     .map_err(db_err)
 }
 
-pub(crate) fn resolve_layout(entries: Vec<Entry>) -> (Layout, Vec<Entry>) {
+fn resolve_layout(entries: &[Entry]) -> (Layout, BTreeMap<String, String>) {
     let mut folders = BTreeMap::new();
     let mut folder_locations = BTreeMap::new();
     let mut documents = BTreeMap::new();
@@ -120,19 +139,19 @@ pub(crate) fn resolve_layout(entries: Vec<Entry>) -> (Layout, Vec<Entry>) {
     for entry in entries {
         match entry {
             Entry::Folder { id, name } => {
-                folders.insert(id, name);
+                folders.insert(id.clone(), name.clone());
             }
-            Entry::FolderLocation { id, folder_id } => {
-                folder_locations.insert(id, folder_id);
+            Entry::FolderLocation { id, location } => {
+                folder_locations.insert(id.as_str(), location);
             }
             Entry::Document {
                 id,
                 folder_id: Some(folder_id),
             } => {
-                documents.insert(id, folder_id);
+                documents.insert(id.clone(), folder_id.clone());
             }
             Entry::DeletedFolder { id, folder_id } => {
-                deleted.insert(id, folder_id);
+                deleted.insert(id.clone(), folder_id.clone());
             }
             Entry::Document { .. } => {}
         }
@@ -156,7 +175,12 @@ pub(crate) fn resolve_layout(entries: Vec<Entry>) -> (Layout, Vec<Entry>) {
     };
     let mut parents: BTreeMap<_, _> = folders
         .keys()
-        .map(|id| (id.clone(), resolve(folder_locations.remove(id).flatten())))
+        .map(|id| {
+            let parent = folder_locations
+                .get(id.as_str())
+                .and_then(|location| location.folder_id.clone());
+            (id.clone(), resolve(parent))
+        })
         .collect();
     let mut detached = Vec::new();
     let mut checked = HashSet::new();
@@ -165,9 +189,31 @@ pub(crate) fn resolve_layout(entries: Vec<Entry>) -> (Layout, Vec<Entry>) {
         let mut next = Some(id);
         while let Some(ancestor) = next {
             if !checked.insert(ancestor) {
-                // Keep every edge except the one from the greatest id in the cycle.
-                if let Some(id) = path.iter().skip_while(|&member| *member != ancestor).max() {
-                    detached.push((*id).clone());
+                if let Some(start) = path.iter().position(|&id| id == ancestor) {
+                    let cycle = &path[start..];
+                    let members: HashSet<_> = cycle.iter().map(|id| id.as_str()).collect();
+                    let oldest = cycle.iter().copied().min_by_key(|id| {
+                        (folder_locations[id.as_str()].clock, std::cmp::Reverse(*id))
+                    });
+
+                    // Prefer the newest observation of a still-current detached edge.
+                    // This preserves the effective branch when a move keeps it in a cycle.
+                    let observed = cycle
+                        .iter()
+                        .filter_map(|id| {
+                            let location = folder_locations[id.as_str()];
+                            let edge = location.keep_detached.as_ref()?;
+                            if edge.id == **id || !members.contains(edge.id.as_str()) {
+                                return None;
+                            }
+                            let target = folder_locations[edge.id.as_str()];
+                            (target.clock == edge.clock && target.folder_id == edge.folder_id)
+                                .then_some((location.clock, id, &edge.id))
+                        })
+                        .max();
+                    if let Some(id) = observed.map(|(_, _, target)| target).or(oldest) {
+                        detached.push(id.clone());
+                    }
                 }
                 break;
             }
@@ -175,15 +221,9 @@ pub(crate) fn resolve_layout(entries: Vec<Entry>) -> (Layout, Vec<Entry>) {
             next = parents[ancestor].as_ref();
         }
     }
-    let repairs = detached
+    let detached = detached
         .into_iter()
-        .map(|id| {
-            parents.insert(id.clone(), None);
-            Entry::FolderLocation {
-                id,
-                folder_id: None,
-            }
-        })
+        .filter_map(|id| parents.get_mut(&id)?.take().map(|parent| (id, parent)))
         .collect();
     let locations = documents
         .into_iter()
@@ -197,12 +237,12 @@ pub(crate) fn resolve_layout(entries: Vec<Entry>) -> (Layout, Vec<Entry>) {
             name,
         })
         .collect();
-    (Layout { folders, locations }, repairs)
+    (Layout { folders, locations }, detached)
 }
 
 pub(crate) fn list(db: &Db) -> CommandResult<Layout> {
     let conn = db.lock()?;
-    Ok(resolve_layout(read(&conn)?).0)
+    Ok(resolve_layout(&read(&conn)?).0)
 }
 
 pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
@@ -218,7 +258,22 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
             return Err("Folder id already exists or is empty".into());
         }
     }
-    let (current, _) = resolve_layout(entries);
+    let (current, detached) = resolve_layout(&entries);
+    let locations: BTreeMap<_, _> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::FolderLocation { id, location } => Some((id.as_str(), location)),
+            _ => None,
+        })
+        .collect();
+    let next_clock = || {
+        locations
+            .values()
+            .map(|location| location.clock)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    };
     let folder = |id: &str| {
         current
             .folders
@@ -256,7 +311,11 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
             if folder_id.is_some() {
                 let location = Entry::FolderLocation {
                     id: id.clone(),
-                    folder_id,
+                    location: FolderLocation {
+                        folder_id,
+                        clock: next_clock(),
+                        keep_detached: None,
+                    },
                 };
                 store(&tx, &location)?;
                 changed.push(location);
@@ -280,7 +339,45 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
         Edit::MoveFolder { id, folder_id } => {
             folder(&id)?;
             validate_parent(&id, folder_id.as_deref())?;
-            Entry::FolderLocation { id, folder_id }
+            if locations
+                .get(id.as_str())
+                .is_some_and(|location| location.folder_id == folder_id)
+            {
+                return Ok(());
+            }
+            // Follow the effective path first. If crossing its detached edge
+            // would lead back to this folder, keep that edge detached after the move.
+            let mut next = folder_id.as_deref();
+            let mut crossed = None;
+            let mut keep_detached = None;
+            while let Some(parent) = next {
+                if parent == id {
+                    keep_detached = crossed;
+                    break;
+                }
+                if let Some(raw_parent) = detached.get(parent) {
+                    if crossed.is_some() {
+                        break;
+                    }
+                    let edge = locations[parent];
+                    crossed = Some(DetachedEdge {
+                        id: parent.to_owned(),
+                        folder_id: edge.folder_id.clone(),
+                        clock: edge.clock,
+                    });
+                    next = Some(raw_parent);
+                } else {
+                    next = folder(parent)?.folder_id.as_deref();
+                }
+            }
+            Entry::FolderLocation {
+                id,
+                location: FolderLocation {
+                    folder_id,
+                    clock: next_clock(),
+                    keep_detached,
+                },
+            }
         }
         Edit::MoveDocument { id, folder_id } => {
             if let Some(parent) = &folder_id {
@@ -303,7 +400,7 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
         changed.push(entry);
     }
     if !changed.is_empty() {
-        crate::sync::record_file_folders(&tx, &changed)?;
+        crate::sync::record_file_folders(&tx, changed)?;
     }
     tx.commit().map_err(db_err)
 }
