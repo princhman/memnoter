@@ -161,6 +161,53 @@ test("opening near the viewport edge keeps the page still and Copy available", a
   await page.keyboard.press("Escape");
 });
 
+test("right-click Copy and Cut use the selected inline LaTeX source", async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await fresh();
+  const source = page.locator(".inline-math-source");
+  const destination = page.locator(".tiptap > p").last();
+
+  for (const [action, selected] of [["Copy", "there"], ["Cut", "where"]]) {
+    const tex = `hi ${selected} \\hi`;
+    await page.evaluate(tex => {
+      editor.commands.setContent(`<p><span data-type="inline-math">${tex}</span></p><p>Destination</p>`);
+      editor.commands.setTextSelection(4);
+      editor.view.focus();
+    }, tex);
+    await source.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const { left, right, y, nextCharacter } = await source.evaluate(element => {
+      const range = document.createRange();
+      range.setStart(element.firstChild, 3);
+      range.setEnd(element.firstChild, 8);
+      const { left, right, top, height } = range.getBoundingClientRect();
+      range.setStart(element.firstChild, 9);
+      range.setEnd(element.firstChild, 10);
+      const next = range.getBoundingClientRect();
+      return { left, right, y: top + height / 2, nextCharacter: next.left + next.width / 2 };
+    });
+    await page.mouse.move(left, y);
+    await page.mouse.down();
+    await page.mouse.move(right, y, { steps: 8 });
+    await page.mouse.up();
+    await waitForEditorSelection(page);
+    assert.equal(await page.evaluate(() => getSelection().toString()), selected);
+    await page.mouse.click(action === "Copy" ? nextCharacter : (left + right) / 2, y, { button: "right" });
+    await filter().waitFor();
+    const button = page.locator("[data-editor-context-menu]").getByRole("button", { name: action, exact: true });
+    assert.equal(await button.isEnabled(), true, `${action} must remain available for the selected source`);
+    await button.click();
+    assert.equal(await source.textContent(), action === "Copy" ? tex : "hi  \\hi");
+    await destination.click();
+    await waitForEditorSelection(page);
+    await page.keyboard.press("End");
+    await page.waitForFunction(() => editor.state.selection.head === editor.state.doc.content.size - 1);
+    await page.keyboard.type(": ");
+    await page.keyboard.press("ControlOrMeta+v");
+    assert.equal(await destination.textContent(), `Destination: ${selected}`);
+  }
+});
+
 for (const kind of ['blockquote', 'bulletList', 'details']) {
   test(`Enter accepts the highlighted slash item inside ${kind}`, async () => {
     await page.setViewportSize({ width: 1280, height: 800 });

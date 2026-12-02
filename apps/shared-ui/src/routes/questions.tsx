@@ -25,7 +25,7 @@ function Questions() {
   if (!bankEnabled) return <p className="text-center text-sm text-muted-foreground">Questions are not available.</p>;
   const scopedModules = modules.filter(module => moduleId ? module.id === moduleId : !worksheetModule || module.id === worksheetModule);
   if (moduleId && scopedModules.length) return <NoteWithPdfs moduleId={moduleId} showModulePage={false}>
-    <QuestionBank key={moduleId} moduleId={moduleId} questionReference={question} worksheetReference={worksheet}
+    <QuestionBank key={moduleId} moduleId={moduleId} headerToolbar questionReference={question} worksheetReference={worksheet}
       onCloseWorksheetReference={() => { if (worksheet) void navigate({ to: "/questions", search: { module: moduleId }, replace: true }); }}
       onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} />
   </NoteWithPdfs>;
