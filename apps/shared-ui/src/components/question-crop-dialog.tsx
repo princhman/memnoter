@@ -62,6 +62,7 @@ export function QuestionCropDialog({ moduleId, draft, onClose, onSaved }: { modu
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || (event.target as HTMLElement | null)?.closest("input, textarea, [contenteditable=true]")) return;
       if (event.key === "Escape") { event.preventDefault(); if (picking) setPicking(false); else onClose(); return; }
+      if (picking) return;
       const choice = options.find(o => o.key === event.key.toLowerCase());
       if (choice && !query.isLoading) { event.preventDefault(); void save(choice); }
     };
