@@ -8,6 +8,7 @@ export type UpdateStatus =
   | { state: "idle" }
   | { state: "checking" }
   | { state: "up-to-date" }
+  | { state: "available"; version: string }
   // `progress` is a fraction, or null when the server doesn't send a size.
   | { state: "downloading"; version: string; progress: number | null }
   | { state: "ready"; version: string }
@@ -31,20 +32,21 @@ function showUpToDate() {
   }, UP_TO_DATE_DURATION);
 }
 
-// Checks for a newer release and installs it. On macOS/Linux the new version
-// takes effect after a restart; on Windows the installer restarts the app.
-// `manual` reports "up to date" too; the startup check stays quiet then.
+// Startup checks availability. A user action rechecks the feed and installs.
+// On Windows the installer restarts the app after we finish saving.
 export async function checkForUpdates({ manual = false } = {}) {
   const { state } = updateStore.state;
-  if (state === "checking" || state === "downloading" || state === "ready") return;
+  if (state === "checking" || state === "downloading" || state === "ready" || (!manual && state === "available")) return;
   if (!capabilities.updates || (import.meta.env.DEV && !manual)) return;
 
   updateStore.setState(() => ({ state: "checking" }));
+  let resource: Awaited<ReturnType<typeof check>> = null;
   try {
     const [update] = await Promise.all([
-      import.meta.env.DEV ? null : check(),
+      import.meta.env.DEV ? null : check({ timeout: 10_000 }),
       manual ? delay(MIN_CHECK_DURATION) : null,
     ]);
+    resource = update;
     if (!update) {
       if (manual) showUpToDate();
       else updateStore.setState(() => ({ state: "idle" }));
@@ -52,6 +54,10 @@ export async function checkForUpdates({ manual = false } = {}) {
     }
 
     const { version } = update;
+    if (!manual) {
+      updateStore.setState(() => ({ state: "available", version }));
+      return;
+    }
     let total: number | undefined;
     let received = 0;
     updateStore.setState(() => ({ state: "downloading", version, progress: null }));
@@ -82,11 +88,17 @@ export async function checkForUpdates({ manual = false } = {}) {
     }
     updateStore.setState(() => ({ state: "ready", version }));
   } catch (error) {
+    if (!manual) {
+      updateStore.setState(() => ({ state: "idle" }));
+      return;
+    }
     console.error("Update failed:", error);
     updateStore.setState(() => ({
       state: "error",
       message: error instanceof Error ? error.message : String(error),
     }));
+  } finally {
+    await resource?.close().catch(console.error);
   }
 }
 
