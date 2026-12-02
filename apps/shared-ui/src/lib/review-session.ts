@@ -89,8 +89,13 @@ export class ReviewSession {
     clearTimeout(this.timer);
     if (this.listeners.size && this.snapshot.nextDueAt !== null) {
       const delay = Math.min(this.snapshot.nextDueAt - Date.now() + 50, this.snapshot.card ? 2 ** 31 - 1 : 30_000);
-      this.timer = setTimeout(() => { this.now = Date.now(); this.emit(); }, Math.max(delay, 0));
+      this.timer = setTimeout(() => { this.advanceClock(); this.emit(); }, Math.max(delay, 0));
     }
+  }
+  private advanceClock() {
+    // A newly due card can take priority after the current answer.
+    this.retained ??= this.snapshot.card;
+    this.now = Date.now();
   }
   setLearnAhead(value: boolean) { this.learnAhead = value; this.emit(); }
   refresh = () => { if (this.generation > 0) void this.load(this.scope, this.cutoff); };
@@ -149,7 +154,7 @@ export class ReviewSession {
   reveal = () => {
     const { card } = this.snapshot;
     if (!card || this.revealed) return;
-    this.now = Date.now();
+    this.advanceClock();
     this.revealedSteps++;
     this.revealed = card.kind !== "list" || Array.isArray(card.back) && this.revealedSteps >= card.back.length;
     this.emit();
