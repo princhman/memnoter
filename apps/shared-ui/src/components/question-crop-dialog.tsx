@@ -1,7 +1,8 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronsUpDown } from "lucide-react";
 import { questionLabel, nextQuestionLabel, setBankTarget, useBankTarget, nextPartLabel, partOutline, useBank, useBankEdit, type Bank, type CropDraft, type BankEdit } from "@/lib/question-bank";
 import { Button } from "./ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { isNativeHost } from "@/lib/backend";
 import { Kbd } from "./ui/kbd";
 
@@ -40,6 +41,7 @@ function targets(bank: Bank | null | undefined) {
 
 export function QuestionCropDialog({ moduleId, draft, onClose, onSaved }: { moduleId: string; draft: CropDraft; onClose: () => void; onSaved?: () => void }) {
   const query = useBank(moduleId, true); const edit = useBankEdit(moduleId);
+  const bar = useRef<HTMLElement>(null);
   const target = useBankTarget(moduleId, query.data);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState("");
@@ -66,13 +68,19 @@ export function QuestionCropDialog({ moduleId, draft, onClose, onSaved }: { modu
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   });
-  return <section role="dialog" aria-label="Add crop to question bank" className="question-crop-bar absolute inset-x-3 bottom-3 z-40 mx-auto flex max-w-xl items-center gap-3 rounded-xl floating-surface bg-popover p-2 text-popover-foreground shadow-lg">
-    {picking && <ul aria-label="Choose where crops go" className="absolute inset-x-0 bottom-full mb-1 max-h-56 overflow-y-auto rounded-xl floating-surface bg-popover p-1 shadow-lg">
-      {list.map(item => <li key={`${item.questionId}:${item.partId}`}><button type="button" style={{ paddingLeft: 8 + item.depth * 12 }} aria-current={item.questionId === target?.questionId && item.partId === target.partId} className="w-full rounded-md py-1 pr-2 text-left text-sm hover:bg-accent aria-[current=true]:font-semibold" onClick={() => { setBankTarget({ moduleId, questionId: item.questionId, partId: item.partId }); setPicking(false); }}>{item.label}</button></li>)}
-    </ul>}
+  return <section ref={bar} role="dialog" aria-label="Add crop to question bank" className="question-crop-bar absolute inset-x-3 bottom-3 z-40 mx-auto flex max-w-xl items-center gap-3 rounded-xl floating-surface bg-popover p-2 text-popover-foreground shadow-lg">
     <img src={draft.url} alt="Selected crop" className="h-12 w-16 shrink-0 rounded bg-white object-contain" />
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-      {targetName && <Button size="xs" variant="outline" aria-expanded={picking} aria-label={`Target ${targetName}, change`} onClick={() => setPicking(open => !open)}>{targetName}<ChevronsUpDown className="size-3 opacity-60" /></Button>}
+      {targetName && <DropdownMenu open={picking} onOpenChange={setPicking} modal={false}>
+        <DropdownMenuTrigger render={<Button size="xs" variant="outline" />} aria-label={`Target ${targetName}, change`}>
+          {targetName}<ChevronsUpDown className="size-3 opacity-60" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent anchor={bar} side="top" align="center" aria-labelledby={undefined} aria-label="Choose where crops go" className="question-crop-target-menu max-h-[min(14rem,var(--available-height))] rounded-xl bg-popover text-popover-foreground shadow-lg data-open:animate-none data-closed:animate-none">
+          {list.map(item => <DropdownMenuItem key={`${item.questionId}:${item.partId}`} style={{ paddingLeft: 8 + item.depth * 12 }} aria-current={item.questionId === target?.questionId && item.partId === target.partId} className="pr-2 aria-[current=true]:font-semibold" onClick={() => setBankTarget({ moduleId, questionId: item.questionId, partId: item.partId })}>
+            <span className="min-w-0 truncate">{item.label}</span>
+          </DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>}
       {options.map(choice => <Button key={choice.key} size="xs" variant={choice.key === "a" ? "secondary" : "ghost"} disabled={busy || query.isLoading || !!query.error} onClick={() => void save(choice)}>{choice.label}{!isNativeHost() && <Kbd>{choice.key.toUpperCase()}</Kbd>}</Button>)}
       {(error || query.error) && <p role="alert" className="w-full px-2 text-xs text-destructive">{error || query.error?.message}</p>}
     </div>
