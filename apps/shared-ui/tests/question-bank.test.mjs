@@ -103,9 +103,13 @@ test('PDF crops create nested revisioned questions through the gated real core a
     const forces = await call('add_document_bytes', { moduleId: module, name: 'Forces.pdf', bytes: [...Buffer.from(source)] });
     const cropPath = await call('resolve_card_image', { fileId: firstCrop.assetId });
     const { pageIndex, rect, rotation, pixelSize } = firstCrop;
-    const { questionId: forcesQuestion } = await call('question_bank_edit', {
+    const { questionId: forcesQuestion, bank: withForces } = await call('question_bank_edit', {
       moduleId: module,
       edit: { kind: 'newQuestion', crop: { sourcePdfFileId: forces.id, pageIndex, rect, rotation, pixelSize, bytes: [...await readFile(cropPath)] } },
+    });
+    await call('question_bank_edit', {
+      moduleId: module,
+      edit: { kind: 'moveQuestion', questionId: forcesQuestion, expectedRevisionId: withForces.questions[forcesQuestion].revisionId, index: 1 },
     });
     await page.evaluate(moduleId => {
       localStorage.setItem('app-state', JSON.stringify({ modulePageByModule: { [moduleId]: 'questions' } }));
@@ -137,5 +141,22 @@ test('PDF crops create nested revisioned questions through the gated real core a
     const [attempt] = Object.values(saved.attempts);
     assert.equal(attempt.title, 'Motion');
     assert.deepEqual(attempt.questions.map(pin => pin.questionId), [firstMotion, secondMotion]);
+
+    await page.getByRole('button', { name: 'Back to questions', exact: true }).click();
+    await expand.click();
+    await page.getByRole('button', { name: 'New worksheet', exact: true }).click();
+    const choices = questionBank.getByRole('checkbox');
+    await choices.nth(2).waitFor();
+    assert.deepEqual(await choices.evaluateAll(inputs => inputs.map(input => input.closest('article').dataset.questionId)),
+      [firstMotion, secondMotion, forcesQuestion]);
+    await questionBank.getByRole('button', { name: 'Select all', exact: true }).click();
+    await questionBank.getByRole('button', { name: 'Create worksheet', exact: true }).click();
+    const naming = page.getByRole('dialog', { name: 'New worksheet', exact: true });
+    await naming.getByRole('textbox', { name: 'Worksheet title' }).fill('Mixed practice');
+    await naming.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('region', { name: 'Mixed practice', exact: true }).waitFor();
+    const updated = await call('question_bank_get', { moduleId: module });
+    const mixed = Object.values(updated.attempts).find(attempt => attempt.title === 'Mixed practice');
+    assert.deepEqual(mixed.questions.map(pin => pin.questionId), [firstMotion, secondMotion, forcesQuestion]);
   } finally {await browser?.close();await server?.close();child.stdin.end();await new Promise(resolve=>child.on('exit',resolve));}
 });

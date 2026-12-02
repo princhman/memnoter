@@ -559,7 +559,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, he
       <DialogContent>
         <form className="grid gap-4" onSubmit={event => {
           event.preventDefault();
-          void startWorksheet(worksheetTitle, questions.filter(([id]) => selectedQuestions.has(id)).map(([id]) => id));
+          void startWorksheet(worksheetTitle, shownQuestions.filter(([id]) => selectedQuestions.has(id)).map(([id]) => id));
         }}>
           <div className="grid gap-1">
             <DialogTitle>New worksheet</DialogTitle>

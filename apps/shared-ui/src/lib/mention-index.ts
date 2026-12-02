@@ -47,7 +47,10 @@ export function backlinks(notes: { id: string; name: string; note: MentionNote }
   return notes.flatMap(source => source.note.mentions.filter(mention => targetKey(mention.target) === key).map(mention => ({ moduleId: source.id, moduleName: source.name, ...mention })));
 }
 
-export type MentionBankItem = { kind: "question" | "worksheet"; moduleId: string; id: string; title: string };
+export type MentionBankItem = { moduleId: string; id: string; title: string } & (
+  | { kind: "question"; sourcePdfFileId?: string }
+  | { kind: "worksheet" }
+);
 
 /** Display label computed live so it follows target renames and deletions. */
 export function mentionLabel(notes: { id: string; name: string; note: MentionNote }[], files: { id: string; name: string }[], target: Target, bankItems: MentionBankItem[] = []): string | undefined {

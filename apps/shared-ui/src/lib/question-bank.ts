@@ -66,7 +66,7 @@ type BankEditFields = {
 };
 export const bankKey = (moduleId: string) => ["question-bank", moduleId] as const;
 export type BankIndex = {
-  questions: { id: string; title: string; order: number }[];
+  questions: { id: string; title: string; order: number; sourcePdfFileId?: string }[];
   worksheets: { id: string; title: string }[];
 };
 const bankIndexKey = (moduleId: string) => ["question-bank-index", moduleId] as const;
