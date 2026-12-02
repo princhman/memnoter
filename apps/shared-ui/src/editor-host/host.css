@@ -369,6 +369,12 @@ html .image-preview-dialog [data-slot="dialog-close"] {
 
 .native-phone .native-questions .bank-disclosure { flex: 0 0 44px; width: 44px; }
 .native-phone .native-questions :is([data-bank-drag-label], .worksheet-question-label) { margin-inline: 0; }
+.native-phone .native-questions .bank-reorder-outline .group\/part + .group\/part > .bank-drag-row {
+  flex-wrap: wrap;
+}
+.native-phone .native-questions .bank-reorder-outline .group\/part + .group\/part > .bank-drag-row > [data-bank-drag-label] {
+  max-width: 100%;
+}
 .native-phone .native-questions .group\/part.grid {
   grid-template-columns: fit-content(30%) minmax(0, 1fr);
   column-gap: 4px;
