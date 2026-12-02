@@ -189,6 +189,17 @@ function rememberWorksheet(moduleId: string, id: string | null) {
   catch { /* Storage may be unavailable; the worksheet just won't reopen. */ }
 }
 
+const fileFoldKey = (moduleId: string, source: string) => `file:${moduleId}:${source}`;
+const foldStorageKey = "bank-folds";
+
+function readFolds(): Record<string, boolean> {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(foldStorageKey) || "{}");
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+    return Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+  } catch { return {}; }
+}
+
 export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hideWhenEmpty = false, questionReference, worksheetReference, onCloseWorksheetReference }: { questionReference?: string; worksheetReference?: string; onCloseWorksheetReference?: () => void; moduleId: string; onOpenSource?: (documentId: string) => void; nativeToolbar?: boolean; hideWhenEmpty?: boolean }) {
   const { data: savedBank, error, isLoading, refetch } = useBank(moduleId, true);
   const [pendingBank, setPendingBank] = useState<{ moduleId: string; bank: Bank; received?: boolean } | null>(null);
@@ -238,11 +249,14 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
   const [dragging, setDragging] = useState<BankDrag | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
   const [busy, setBusy] = useState(false); const [failure, setFailure] = useState("");
-  const [folds, setFolds] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem("bank-folds") || "{}"); } catch { return {}; } });
+  const [folds, setFolds] = useState(readFolds);
   const visibleFolds = reordering ? reorderFolds : folds;
   const toggle = (key: string) => {
     if (reordering) { setReorderFolds(previous => ({ ...previous, [key]: !previous[key] })); return; }
-    setFolds(previous => { const next = { ...previous, [key]: !previous[key] }; try { localStorage.setItem("bank-folds", JSON.stringify(next)); } catch {} return next; });
+    const folded = !folds[key];
+    setFolds(previous => ({ ...previous, [key]: folded }));
+    // All modules can have several banks open at once, each with its own state.
+    try { localStorage.setItem(foldStorageKey, JSON.stringify({ ...readFolds(), [key]: folded })); } catch {}
   };
   const questions = Object.entries(bank?.questions ?? {}).filter(([, q]) => !q.deleted).sort((a, b) => a[1].order - b[1].order || a[0].localeCompare(b[0]));
   const [allWorksheets, setAllWorksheets] = useState(false);
@@ -257,13 +271,6 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
     else questionsBySource.set(source, [entry]);
   }
   const shownQuestions = reordering ? questions : [...questionsBySource.values()].flat();
-  const groupHeadings = new Map<string, string>();
-  if (!reordering) {
-    for (const [source, [[firstId]]] of questionsBySource) {
-      if (source) groupHeadings.set(firstId, documents.find(doc => doc.id === source)?.name ?? "Deleted file");
-      else if (questionsBySource.size > 1) groupHeadings.set(firstId, "No source file");
-    }
-  }
   useEffect(() => { setFailure(""); setReordering(false); setReorderFolds({}); setPicking(false); setSelectedQuestions(new Set()); setWorksheetTitle(""); setActiveAttemptState(openWorksheet(moduleId)); }, [moduleId]);
   useEffect(() => {
     if (!savedBank) return;
@@ -272,8 +279,13 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
     } else if (questionReference && savedBank.questions[questionReference] && !savedBank.questions[questionReference].deleted) {
       setActiveAttempt(null);
       const question = savedBank.questions[questionReference];
-      const rootPartId = savedBank.revisions[question.revisionId]?.rootPartId;
-      setFolds(previous => ({ ...previous, [`${moduleId}:${questionReference}:${rootPartId}`]: false }));
+      const revision = savedBank.revisions[question.revisionId];
+      const source = questionSource(revision);
+      setFolds(previous => ({
+        ...previous,
+        [`${moduleId}:${questionReference}:${revision?.rootPartId}`]: false,
+        ...(source ? { [fileFoldKey(moduleId, source)]: false } : {}),
+      }));
     }
   }, [moduleId, questionReference, worksheetReference, !!savedBank]);
   useEffect(() => {
@@ -401,18 +413,17 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
       saving.current = false; setBusy(false);
     }
   };
-  const startWorksheet = async () => {
-    if (busy) return;
-    const questionIds = questions.filter(([id]) => selectedQuestions.has(id)).map(([id]) => id);
-    if (!questionIds.length) return;
+  const startWorksheet = async (title: string, questionIds: string[]) => {
+    if (busy || saving.current || !questionIds.length) return;
+    saving.current = true;
     setBusy(true); setFailure("");
     try {
-      const id = await createWorksheet(worksheetTitle.trim() || "Worksheet", questionIds);
+      const id = await createWorksheet(title.trim() || "Worksheet", questionIds);
       setPendingBank(null);
       setPicking(false); setSelectedQuestions(new Set()); setWorksheetTitle(""); setNamingWorksheet(false);
       setActiveAttempt({ moduleId, id });
     } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
+    finally { saving.current = false; setBusy(false); }
   };
   if (activeAttempt?.moduleId === moduleId) {
     if (!savedBank) return <section className="space-y-3"><Button variant="ghost" onClick={() => setActiveAttempt(null)}>Back to questions</Button><p role={error ? "alert" : "status"}>{error ? `Could not load worksheet: ${error.message}` : "Loading worksheet…"}</p></section>;
@@ -537,7 +548,10 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
     })()}
     <Dialog open={namingWorksheet} onOpenChange={open => { if (!busy) setNamingWorksheet(open); }}>
       <DialogContent>
-        <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void startWorksheet(); }}>
+        <form className="grid gap-4" onSubmit={event => {
+          event.preventDefault();
+          void startWorksheet(worksheetTitle, questions.filter(([id]) => selectedQuestions.has(id)).map(([id]) => id));
+        }}>
           <div className="grid gap-1">
             <DialogTitle>New worksheet</DialogTitle>
             <p className="text-sm text-muted-foreground">{(() => { const n = questions.filter(([id]) => selectedQuestions.has(id)).length; return `${n} ${n === 1 ? "question" : "questions"}`; })()}</p>
@@ -568,10 +582,35 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, hi
     <div className="space-y-2">{shownQuestions.map(([qid, question]) => {
       const index = questionOrder.get(qid) ?? 0;
       const revision = bank!.revisions[question.revisionId];
+      const source = questionSource(revision);
+      const group = reordering ? undefined : questionsBySource.get(source);
+      const foldKey = !reordering && source ? fileFoldKey(moduleId, source) : undefined;
+      const fileFolded = !!foldKey && !!folds[foldKey];
+      let header: React.ReactNode;
+      if (group && group[0]?.[0] === qid) {
+        const headingClass = "flex min-w-0 items-center gap-2 text-sm font-medium text-muted-foreground";
+        if (foldKey) {
+          const name = documents.find(doc => doc.id === source)?.name ?? "Deleted file";
+          header = <div className="mt-6 mb-2 flex items-center justify-between gap-2 first:mt-0">
+            <h3 aria-label={name} className={headingClass}>
+              <button type="button" aria-label={`${fileFolded ? "Expand" : "Fold"} ${name}`} aria-expanded={!fileFolded} className="flex h-7 min-w-0 items-center gap-2 hover:text-foreground" onClick={() => toggle(foldKey)}>
+                <ChevronRight size={14} className={cn("w-4 shrink-0", !fileFolded && "rotate-90")} />
+                <FileText size={14} className="shrink-0" />
+                <span className="min-w-0 truncate">{name}</span>
+              </button>
+            </h3>
+            {!picking && <ToolButton label={`Create worksheet from ${name}`} disabled={worksheetDisabled} className="shrink-0" onClick={() => {
+              const title = Array.from(name.replace(/\.pdf$/i, "").trim()).slice(0, 120).join("");
+              void startWorksheet(title, group.map(([id]) => id));
+            }}><FilePlus2 /></ToolButton>}
+          </div>;
+        } else if (questionsBySource.size > 1) {
+          header = <h3 className={cn("mt-6 mb-2 first:mt-0", headingClass)}><FileText size={14} className="shrink-0" />No source file</h3>;
+        }
+      }
+      if (fileFolded) return header ? <Fragment key={qid}>{header}</Fragment> : null;
       const label = questionLabel(question.title, index + 1);
       const outline = partOutline(revision, label);
-      const sourceHeading = groupHeadings.get(qid);
-      const header = sourceHeading && <h3 className="bank-source-heading mt-6 mb-2 flex items-center gap-2 text-sm font-medium text-muted-foreground first:mt-0"><FileText size={14} className="shrink-0" /><span className="min-w-0 truncate">{sourceHeading}</span></h3>;
       return <Fragment key={qid}>{header}<article data-question-id={qid} aria-label={`Question ${label}`} className={cn("group/question last:pb-0", !reordering && !visibleFolds[`${moduleId}:${qid}:${revision.rootPartId}`] && "pb-4")}>
         {outline.map((part, position) => {
           const ancestors: typeof outline = [];
