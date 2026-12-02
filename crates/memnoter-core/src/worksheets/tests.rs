@@ -705,7 +705,12 @@ fn question_bank_index_keeps_questions_during_compaction() {
             index["questions"]
                 .as_array()
                 .is_some_and(|questions| questions.contains(
-                    &json!({"id": id, "title": question.title, "order": question.order})
+                    &json!({
+                        "id": id,
+                        "title": question.title,
+                        "order": question.order,
+                        "sourcePdfFileId": "00000000-0000-0000-0000-000000000015",
+                    })
                 )),
             "question {id} disappeared during compaction: {index}"
         );
@@ -768,7 +773,12 @@ fn finish_retains_answers_and_pins_and_rejects_further_writes() {
         &core, "question_bank_index", &json!({"moduleId": module}).to_string(),
     ).unwrap()).unwrap();
     let questions: Vec<_> = saved.questions.iter().filter(|(_, question)| !question.deleted)
-        .map(|(id, question)| json!({"id": id, "title": question.title, "order": question.order}))
+        .map(|(id, question)| json!({
+            "id": id,
+            "title": question.title,
+            "order": question.order,
+            "sourcePdfFileId": "00000000-0000-0000-0000-000000000015",
+        }))
         .collect();
     assert_eq!(index, json!({
         "questions": questions,

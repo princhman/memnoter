@@ -36,7 +36,7 @@ export function MentionProvider({ children }: { children: ReactNode }) {
       const moduleId = modules[index].id;
       const questions = [...(bank?.questions ?? [])].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
       return [
-        ...questions.map(({ id, title }, number) => ({ kind: "question" as const, moduleId, id, title: questionLabel(title, number + 1) })),
+        ...questions.map(({ id, title, sourcePdfFileId }, number) => ({ kind: "question" as const, moduleId, id, title: questionLabel(title, number + 1), sourcePdfFileId })),
         ...(bank?.worksheets ?? []).map(({ id, title }) => ({ kind: "worksheet" as const, moduleId, id, title: title || "Worksheet" })),
       ];
     }),
@@ -202,11 +202,14 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
         id: `pdf:${file.id}`, title: `${file.name} pages`, group: "PDF pages", expandable: true,
       });
       const noteNames = new Map(notes.map(note => [note.id, note.name]));
+      const fileNames = new Map(catalog.files.map(file => [file.id, file.name]));
       for (const kind of ["question", "worksheet"] as const) for (const item of catalog.bankItems) {
         if (item.kind !== kind) continue;
         const moduleName = noteNames.get(item.moduleId) ?? "";
+        const sourceName = item.kind === "question" && item.sourcePdfFileId ? fileNames.get(item.sourcePdfFileId) : undefined;
+        const detail = [moduleName, sourceName].filter(Boolean).join(" / ");
         if (matches([moduleName, item.title, kind])) candidates.push({
-          id: `${kind}:${item.moduleId}:${item.id}`, title: item.title, detail: moduleName,
+          id: `${kind}:${item.moduleId}:${item.id}`, title: item.title, detail,
           group: kind === "question" ? "Questions" : "Worksheets",
           target: { kind, id: item.moduleId, nodeId: item.id, locator: null },
         });

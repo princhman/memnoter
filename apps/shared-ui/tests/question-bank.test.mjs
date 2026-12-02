@@ -19,7 +19,7 @@ test('PDF crops create nested revisioned questions through the gated real core a
     // Intrinsic 90-degree rotation: selection coordinates must remain in the
     // displayed page frame, rather than being rotated a second time.
     const source=pdfBytes(2,90).toString();
-    const pdf=await call('add_document_bytes',{moduleId:module,name:'Mechanics.pdf',bytes:[...Buffer.from(source)]});
+    const pdf=await call('add_document_bytes',{moduleId:module,name:'Motion.pdf',bytes:[...Buffer.from(source)]});
     server=await createServer({server:{port:0,strictPort:false},logLevel:'error'});await server.listen();
     browser=await webkit.launch(); const page=await browser.newPage({viewport:{width:1220,height:900},deviceScaleFactor:2});
     await page.exposeFunction('bankCall',async(command,args={})=>{
@@ -86,11 +86,13 @@ test('PDF crops create nested revisioned questions through the gated real core a
     const label=page.locator('article[aria-label="Question 1"] button[title="Right-click to rename"]').first();
     await label.click({button:'right'});
     await page.getByRole('menuitem',{name:'Rename question',exact:true}).click();await page.getByRole('textbox',{name:'Name'}).fill('Quantum mechanics');await page.keyboard.press('Enter');
-    await page.locator('article[aria-label="Question 1"]').getByRole('button',{name:/^Add next crops to Quantum mechanics/}).first().waitFor();
+    await page.getByRole('article', { name: 'Question Quantum mechanics', exact: true }).getByRole('button',{name:/^Add next crops to Quantum mechanics/}).first().waitFor();
     bank=await call('question_bank_get',{moduleId:module});assert.equal(bank.questions[qid].title,'Quantum mechanics');
     await page.reload();await page.locator('article img').first().waitFor();
-    await crop();await page.keyboard.press('q');
-    await page.getByRole('article',{name:'Question 2',exact:true}).getByRole('img').waitFor();
+    await crop();
+    await page.getByRole('button',{name:/^Question 1\b/}).waitFor();
+    await page.keyboard.press('q');
+    await page.getByRole('article',{name:'Question 1',exact:true}).getByRole('img').waitFor();
     await crop();
     const dialog = page.getByRole('dialog', { name: 'Add crop to question bank' });
     await dialog.getByRole('button', { name: /^Target .*change$/ }).click();
@@ -98,7 +100,7 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await destinations.waitFor();
     await page.keyboard.press('End');
     await page.keyboard.press('q');
-    await destinations.getByRole('menuitem', { name: 'Quantum mechanics', exact: true })
+    await destinations.getByRole('menuitem', { name: 'Quantum mechanics Motion.pdf', exact: true })
       .and(page.locator(':focus')).waitFor({ timeout: 5000 });
     await page.keyboard.press('Escape');
     await destinations.waitFor({ state: 'hidden' });
@@ -111,5 +113,65 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await page.context().setOffline(true);
     assert.equal(await page.locator('article img').evaluateAll(images=>images.every(img=>img.naturalWidth>0)),true);
     assert.ok(await call('question_bank_enabled'));await assert.rejects(call('sync_enable',{account:'no-sync'}),/cannot sync/);
+    await page.context().setOffline(false);
+
+    const forces = await call('add_document_bytes', { moduleId: module, name: 'Forces.pdf', bytes: [...Buffer.from(source)] });
+    const cropPath = await call('resolve_card_image', { fileId: firstCrop.assetId });
+    const { pageIndex, rect, rotation, pixelSize } = firstCrop;
+    const { questionId: forcesQuestion, bank: withForces } = await call('question_bank_edit', {
+      moduleId: module,
+      edit: { kind: 'newQuestion', crop: { sourcePdfFileId: forces.id, pageIndex, rect, rotation, pixelSize, bytes: [...await readFile(cropPath)] } },
+    });
+    await call('question_bank_edit', {
+      moduleId: module,
+      edit: { kind: 'moveQuestion', questionId: forcesQuestion, expectedRevisionId: withForces.questions[forcesQuestion].revisionId, index: 1 },
+    });
+    await page.evaluate(moduleId => {
+      localStorage.setItem('app-state', JSON.stringify({ modulePageByModule: { [moduleId]: 'questions' } }));
+    }, module);
+    await page.goto(new URL(`/${module}`, url).href);
+
+    const questionBank = page.getByRole('region', { name: 'Question bank', exact: true });
+    await questionBank.getByRole('heading', { name: 'Motion.pdf', exact: true }).waitFor();
+    const bankRows = questionBank.getByRole('article');
+    await bankRows.nth(2).waitFor();
+    const [firstMotion, secondMotion] = await bankRows.evaluateAll(rows => rows.slice(0, 2).map(row => row.dataset.questionId));
+    const forcesRow = questionBank.locator(`article[data-question-id="${forcesQuestion}"]`);
+    await forcesRow.getByRole('img').waitFor();
+    const fold = questionBank.getByRole('button', { name: 'Fold Motion.pdf', exact: true });
+    const expand = questionBank.getByRole('button', { name: 'Expand Motion.pdf', exact: true });
+    await fold.click({ timeout: 5000 });
+    await page.reload();
+    await expand.waitFor();
+    await forcesRow.getByRole('img').waitFor();
+    assert.equal(await bankRows.count(), 1);
+    await expand.click();
+    await bankRows.nth(2).waitFor();
+    await fold.click();
+
+    await questionBank.getByRole('button', { name: 'Create worksheet from Motion.pdf', exact: true }).click();
+    const worksheet = page.getByRole('region', { name: 'Motion', exact: true });
+    await worksheet.getByRole('img').first().waitFor();
+    const saved = await call('question_bank_get', { moduleId: module });
+    const [attempt] = Object.values(saved.attempts);
+    assert.equal(attempt.title, 'Motion');
+    assert.deepEqual(attempt.questions.map(pin => pin.questionId), [firstMotion, secondMotion]);
+
+    await page.getByRole('button', { name: 'Back to questions', exact: true }).click();
+    await expand.click();
+    await page.getByRole('button', { name: 'New worksheet', exact: true }).click();
+    const choices = questionBank.getByRole('checkbox');
+    await choices.nth(2).waitFor();
+    assert.deepEqual(await choices.evaluateAll(inputs => inputs.map(input => input.closest('article').dataset.questionId)),
+      [firstMotion, secondMotion, forcesQuestion]);
+    await questionBank.getByRole('button', { name: 'Select all', exact: true }).click();
+    await questionBank.getByRole('button', { name: 'Create worksheet', exact: true }).click();
+    const naming = page.getByRole('dialog', { name: 'New worksheet', exact: true });
+    await naming.getByRole('textbox', { name: 'Worksheet title' }).fill('Mixed practice');
+    await naming.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('region', { name: 'Mixed practice', exact: true }).waitFor();
+    const updated = await call('question_bank_get', { moduleId: module });
+    const mixed = Object.values(updated.attempts).find(attempt => attempt.title === 'Mixed practice');
+    assert.deepEqual(mixed.questions.map(pin => pin.questionId), [firstMotion, secondMotion, forcesQuestion]);
   } finally {await browser?.close();await server?.close();child.stdin.end();await new Promise(resolve=>child.on('exit',resolve));}
 });
