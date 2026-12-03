@@ -171,7 +171,10 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     const scope = trail[0];
     const parent = trail.length > 1 ? trail[trail.length - 1] : null;
     const enter = new Map<string, string[]>();
-    const candidates: { id: string; title: string; group: string; detail?: string; expandable?: boolean; target?: MentionTarget }[] = [];
+    const candidates: (Pick<InsertItem, "title" | "group" | "label" | "detail" | "expandable"> & {
+      id: string;
+      target?: MentionTarget;
+    })[] = [];
     let header = "";
     let initialIndex = 0;
     const maxResults = MAX_MENTION_RESULTS + Number(!!pdf);
@@ -179,7 +182,12 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       header = pdf.name;
       const pageQuery = props.query.startsWith(pdfScope.query) ? props.query.slice(pdfScope.query.length) : props.query;
       const prefix = pageQuery.trim().toLocaleLowerCase().replace(/^p(?:age)?[. ]*/, "");
-      candidates.push({ id: `whole:${pdf.id}`, title: "Whole document", group: "",
+      const wholeDocumentTitle = "Whole document";
+      candidates.push({ id: `whole:${pdf.id}`, title: wholeDocumentTitle, group: "",
+        label: <span className="flex items-center gap-1.5 font-medium">
+          <FileText aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          {wholeDocumentTitle}
+        </span>,
         target: { kind: "file", id: pdf.id, nodeId: null, locator: null } });
       for (let page = 1; page <= pageCount && candidates.length < maxResults; page++) {
         const locator = String(page);
