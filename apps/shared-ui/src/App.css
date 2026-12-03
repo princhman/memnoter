@@ -310,12 +310,12 @@ body {
 }
 
 /* Headings, Notion-ish */
-:is(.tiptap, .release-notes) h1,
-:is(.tiptap, .release-notes) h2,
-:is(.tiptap, .release-notes) h3,
-:is(.tiptap, .release-notes) h4,
-:is(.tiptap, .release-notes) h5,
-:is(.tiptap, .release-notes) h6 {
+.tiptap h1,
+.tiptap h2,
+.tiptap h3,
+.tiptap h4,
+.tiptap h5,
+.tiptap h6 {
     color: var(--foreground);
     font-family: "Arrows", var(--font-heading);
     font-weight: 700;
@@ -324,40 +324,44 @@ body {
     text-wrap: pretty;
 }
 
-:is(.tiptap, .release-notes) h1 {
+.tiptap h1 {
     margin-top: 1rem;
     margin-bottom: 0.5rem;
     font-size: 2rem;
 }
 
-:is(.tiptap, .release-notes) h2 {
+.tiptap h2 {
     margin-top: 0.8rem;
     margin-bottom: 0.35rem;
     font-size: 1.65rem;
 }
 
-:is(.tiptap, .release-notes) h3 {
+.tiptap h3 {
     margin-top: 0.6rem;
     margin-bottom: 0.25rem;
     font-size: 1.25rem;
 }
 
-:is(.tiptap, .release-notes) h4,
-:is(.tiptap, .release-notes) h5,
-:is(.tiptap, .release-notes) h6 {
+.tiptap h4,
+.tiptap h5,
+.tiptap h6 {
     margin-top: 0.5rem;
     margin-bottom: 0.2rem;
 }
 
-:is(.tiptap, .release-notes) h6 {
+.tiptap h6 {
     font-size: 1.1rem;
 }
 
-:is(.tiptap, .release-notes) h4 {
+.tiptap h4 {
     font-size: 1.2rem;
 }
-:is(.tiptap, .release-notes) h5 {
+.tiptap h5 {
     font-size: 1.15rem;
+}
+
+.release-notes :is(h1, h2, h3, h4, h5, h6) {
+    @apply mt-3 mb-1 text-sm font-medium;
 }
 
 /* Lists */
