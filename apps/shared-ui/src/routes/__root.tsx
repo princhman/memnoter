@@ -166,7 +166,7 @@ const RootLayout = () => {
 
       <SaveStatus />
 
-      <TanStackRouterDevtools />
+      {!("__MEMNOTER_TEST__" in window) && <TanStackRouterDevtools />}
     </>
   );
 };
