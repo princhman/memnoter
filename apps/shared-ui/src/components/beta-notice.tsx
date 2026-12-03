@@ -9,19 +9,21 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+export const feedbackEmail = "hello@memnoter.com";
+
 export function BetaNotice() {
   return (
     <>
       Memnoter is in beta, so bugs are expected. Please send a report or message to{" "}
       <a
-        href="mailto:hello@memnoter.com"
+        href={`mailto:${feedbackEmail}`}
         className="underline underline-offset-3 hover:text-foreground"
         onClick={(event) => {
           event.preventDefault();
           openLink(event.currentTarget.href);
         }}
       >
-        hello@memnoter.com
+        {feedbackEmail}
       </a>{" "}
       or{" "}
       <a

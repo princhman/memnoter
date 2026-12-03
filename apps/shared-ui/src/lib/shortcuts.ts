@@ -109,3 +109,19 @@ export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Eleme
   const editable = target.closest('[contenteditable="true"]');
   return !editable || editable.matches('.ProseMirror') && !!editable.closest('[data-pdf-note]');
 }
+
+const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';
+const FIELDS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .ProseMirror, [role="textbox"], [role="searchbox"]';
+
+export function acceptsAppShortcut(event: KeyboardEvent, allowNoteEditor = false) {
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return false;
+  const blocked = (target: Element) => {
+    if (target.closest(OVERLAYS)) return true;
+    const field = target.closest(FIELDS);
+    return !!field && !(allowNoteEditor && field.matches('.ProseMirror') && field.closest('[data-pdf-note]'));
+  };
+  if (event.composedPath().some(target => target instanceof Element && blocked(target))) return false;
+  if (document.activeElement && blocked(document.activeElement)) return false;
+  // Portalled menus/dialogs can be open before they receive keyboard focus.
+  return !Array.from(document.querySelectorAll(OVERLAYS)).some(element => element.getClientRects().length > 0);
+}
