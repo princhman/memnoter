@@ -44,7 +44,7 @@ export default function LocalBackupSection() {
           onCheckedChange={enabled => save.mutate({ kind: "toggle", enabled })} />
       </label>
       <label className="flex items-center justify-between gap-4 text-sm">
-        <span>Split notes into files by heading</span>
+        <span>Split notes into files at top-level (H1) headings</span>
         <Switch checked={data?.splitByHeading ?? false} disabled={isPending || !!loadError || save.isPending || check.isPending}
           onCheckedChange={splitByHeading => save.mutate({ kind: "layout", splitByHeading })} />
       </label>

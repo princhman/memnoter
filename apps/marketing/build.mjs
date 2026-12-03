@@ -1,5 +1,45 @@
-import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { renderChangelog } from './changelog.mjs';
+
+const releasesUrl = 'https://api.github.com/repos/princhman/memnoter/releases';
+
+async function fetchReleases(url, description) {
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      ...(process.env.GITHUB_TOKEN && { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` }),
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`Cannot resolve ${description}: HTTP ${response.status}`);
+  return response;
+}
+
+async function listPublishedReleases(latest) {
+  const releases = new Map([[latest.tag_name, latest]]);
+  let incomplete = false;
+  const url = new URL(releasesUrl);
+  url.searchParams.set('per_page', '100');
+  for (let page = 1; ; page += 1) {
+    url.searchParams.set('page', String(page));
+    try {
+      const response = await fetchReleases(url, `release history page ${page}`);
+      for (const release of await response.json()) {
+        if (!release.draft && release.published_at) releases.set(release.tag_name, release);
+      }
+      if (!response.headers.get('link')?.includes('rel="next"')) break;
+    } catch (error) {
+      console.warn(`Could not load release history page ${page}: ${error.message}`);
+      incomplete = true;
+      break;
+    }
+  }
+  return {
+    releases: [...releases.values()].sort((a, b) => b.published_at.localeCompare(a.published_at)),
+    incomplete,
+  };
+}
 
 const root = new URL('./', import.meta.url);
 const output = new URL('./dist/', root);
@@ -26,16 +66,7 @@ for (const [source, target] of [
 await cp(new URL('../shared-ui/src/assets/fonts/InterVariable.woff2', root), new URL('assets/inter.woff2', output));
 // Refresh at build time: shipped pages have real links even with JavaScript disabled.
 // Fail rather than publish stale or invented installer URLs.
-const response = await fetch('https://api.github.com/repos/princhman/memnoter/releases/latest', {
-  headers: {
-    Accept: 'application/vnd.github+json',
-    ...(process.env.GITHUB_TOKEN && { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` }),
-  },
-  signal: AbortSignal.timeout(15000),
-});
-if (!response.ok) throw new Error(`Cannot resolve latest release: HTTP ${response.status}`);
-const release = await response.json();
-const { readFile } = await import('node:fs/promises');
+const release = await fetchReleases(`${releasesUrl}/latest`, 'latest release').then((response) => response.json());
 const formats = { 'mac-arm': /_aarch64\.dmg$/, 'mac-intel': /_x64\.dmg$/, windows: /_x64-setup\.exe$/, linux: /_amd64\.AppImage$/ };
 const installers = {};
 for (const [platform, pattern] of Object.entries(formats)) {
@@ -55,4 +86,12 @@ for (const name of ['index.html', 'download.html']) {
   html = html.replaceAll('{{version}}', release.tag_name.replace(/^v/, ''));
   await writeFile(new URL(name, output), html);
 }
+const changelog = await readFile(new URL('changelog.html', root), 'utf8');
+const { releases, incomplete } = await listPublishedReleases(release);
+const olderReleases = incomplete
+  ? '<p class="prose release"><a href="https://github.com/princhman/memnoter/releases">See older release notes on GitHub</a></p>'
+  : '';
+await writeFile(new URL('changelog.html', output), changelog
+  .replace('{{older-releases}}', olderReleases)
+  .replace('{{releases}}', () => renderChangelog(releases)));
 console.log(`Built ${release.tag_name} → ${fileURLToPath(output)}`);

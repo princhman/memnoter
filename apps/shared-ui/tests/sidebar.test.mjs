@@ -10,6 +10,133 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.close(); });
 
+const appOrigin = () => `http://localhost:${server.httpServer.address().port}`;
+const help = page => page.getByRole('button', { name: 'Help', exact: true });
+const updateDot = page => help(page).and(page.locator('[aria-description]'));
+const shortcuts = page => page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+const moduleId = '737989f6-8649-4de5-bc1f-64723df5431c';
+
+async function launchDesktop(version, existing = false) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, colorScheme: 'light' });
+  await page.addInitScript(({ version, existing, moduleId }) => {
+    if (existing && !localStorage.getItem('app-state')) localStorage.setItem('app-state', '{}');
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command === 'plugin:app|version') return localStorage.getItem('test-installed-version') ?? version;
+      if (command === 'plugin:updater|check') return null;
+      if (command === 'plugin:opener|open_url') {
+        window.openedHelpLink = args.url;
+        return;
+      }
+      if (command.startsWith('plugin:')) return 1;
+      if (command === 'modules') return [{ id: moduleId, name: 'Algebra', heading_numbering: false }];
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      if (command === 'add_update') return { id: 1, bytes: args.bytes };
+      return [];
+    } } });
+  }, { version, existing, moduleId });
+  return page;
+}
+
+test('Help shows an update dot until the menu is opened once per version', async () => {
+  const page = await launchDesktop('0.1.14');
+  const goToVersion = async version => {
+    await page.goto(`${appOrigin()}/settings`);
+    await page.getByText(`Memnoter v${version}, build`).waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  };
+  const updateTo = version => page.evaluate(version => localStorage.setItem('test-installed-version', version), version);
+  try {
+    await goToVersion('0.1.14');
+    assert.equal(await updateDot(page).count(), 0, 'no dot on first launch');
+    await goToVersion('0.1.14');
+    assert.equal(await updateDot(page).count(), 0, 'no dot on another launch of the initial version');
+
+    await updateTo('0.2.0');
+    await goToVersion('0.2.0');
+    await updateDot(page).waitFor();
+    await goToVersion('0.2.0');
+    await updateDot(page).waitFor();
+    await help(page).click();
+    await page.getByRole('menu').waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await updateDot(page).count(), 0, 'opening the menu clears the dot');
+    await goToVersion('0.2.0');
+    assert.equal(await updateDot(page).count(), 0, 'the acknowledgement survives reload');
+
+    await updateTo('0.2.1');
+    await goToVersion('0.2.1');
+    await updateDot(page).waitFor();
+  } finally { await page.close(); }
+});
+
+test('desktop Help opens shortcuts and sends links to the external opener', async () => {
+  const page = await launchDesktop('0.2.0', true);
+  const menu = page.getByRole('menu');
+  const item = name => menu.getByRole('menuitem', { name, exact: true });
+  const proof = process.env.SIDEBAR_PROOF_DIR;
+  const screenshot = async name => {
+    assert.equal(await page.getByRole('button', { name: 'Open TanStack Router Devtools', includeHidden: true }).isVisible(), false);
+    if (proof) await page.screenshot({ path: `${proof}/${name}.png`, animations: 'disabled' });
+  };
+  try {
+    await page.goto(appOrigin());
+    await updateDot(page).waitFor();
+    const expectedShortcuts = await page.getByRole('region', { name: 'Shortcuts' }).locator('dl').innerText();
+    assert.match(expectedShortcuts, /Search modules and commands/);
+    await help(page).hover();
+    await page.getByRole('tooltip', { name: 'Help', exact: true }).waitFor();
+    await help(page).click();
+    await menu.waitFor();
+    assert.deepEqual((await menu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
+      ['Keyboard shortcuts', "What's new", 'Changelog', 'Send feedback', 'Download apps']);
+    const [buttonBox, menuBox] = await Promise.all([help(page).boundingBox(), menu.boundingBox()]);
+    assert.ok(menuBox.y + menuBox.height < buttonBox.y, 'Help opens above its button');
+    await screenshot('help-menu-light');
+    if (proof) {
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.locator('html.dark').waitFor();
+      await screenshot('help-menu-dark');
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.locator('html:not(.dark)').waitFor();
+    }
+
+    await item('Keyboard shortcuts').click();
+    await shortcuts(page).waitFor();
+    assert.equal(await shortcuts(page).locator('dl').innerText(), expectedShortcuts);
+    await screenshot('keyboard-shortcuts');
+    await page.keyboard.press('Escape');
+    await shortcuts(page).waitFor({ state: 'hidden' });
+    await page.keyboard.press('?');
+    await shortcuts(page).waitFor();
+    await shortcuts(page).getByRole('button', { name: 'Close' }).click();
+    await shortcuts(page).waitFor({ state: 'hidden' });
+
+    for (const [name, url] of [
+      ["What's new", 'https://memnoter.com/changelog#v0.2.0'],
+      ['Changelog', 'https://memnoter.com/changelog'],
+      ['Send feedback', 'mailto:hello@memnoter.com'],
+      ['Download apps', 'https://memnoter.com/#download'],
+    ]) {
+      await help(page).click();
+      await item(name).click();
+      await page.waitForFunction(url => window.openedHelpLink === url, url);
+      await menu.waitFor({ state: 'hidden' });
+    }
+
+    await page.getByRole('button', { name: 'New module', exact: true }).click();
+    const name = page.getByRole('textbox', { name: 'Name', exact: true });
+    await name.press('?');
+    assert.equal(await name.inputValue(), '?');
+    assert.equal(await shortcuts(page).isVisible(), false);
+
+    await page.goto(`${appOrigin()}/${moduleId}`);
+    const editor = page.locator('.tiptap[contenteditable="true"]');
+    await editor.press('?');
+    assert.equal(await editor.innerText(), '?');
+    assert.equal(await shortcuts(page).isVisible(), false);
+  } finally { await page.close(); }
+});
+
 // Hold saves explicitly when testing the optimistic layout before persistence.
 const useSidebarStore = (page, seed = [], holdSaves = false) => page.addInitScript(([seed, holdSaves]) => {
   if (localStorage.getItem('sidebar') === null && seed.length) localStorage.setItem('sidebar', JSON.stringify(seed));

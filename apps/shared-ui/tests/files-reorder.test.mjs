@@ -110,7 +110,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
   }
 });
 
-test("Files keeps nested folders and per-folder folds after reload", async () => {
+test("Files keeps nested folders and folds after reload, and confirms deletion of a folder's contents", async t => {
   const workspace = fileURLToPath(new URL("../../../", import.meta.url));
   execFileSync("cargo", ["build", "-p", "memnoter-core", "--example", "command-harness"], {
     cwd: workspace, env: { ...process.env, CARGO_BUILD_JOBS: "4" }, stdio: "pipe",
@@ -121,7 +121,7 @@ test("Files keeps nested folders and per-folder folds after reload", async () =>
   createInterface({ input: core.stdout }).on("line", line => {
     const { value, error } = JSON.parse(line);
     const { resolve, reject } = pending.shift();
-    if (error) reject(new Error(error));
+    if (error) reject(new Error(error.message));
     else resolve(value);
   });
   const call = (command, args) => new Promise((resolve, reject) => {
@@ -169,17 +169,36 @@ test("Files keeps nested folders and per-folder folds after reload", async () =>
       await page.getByRole("button", { name: "New folder", exact: true }).click();
       await saveName(name);
     };
+    const contextNewFolder = async name => {
+      await page.getByRole("menuitem", { name: "New folder", exact: true }).click();
+      await saveName(name);
+    };
+    const files = page.getByRole("list", { name: "Files", exact: true });
     await newRoot("Linear Algebra");
-    await action("Linear Algebra", "New folder");
-    await saveName("Week 1");
+    await folderButton("Linear Algebra", true).click({ button: "right" });
+    const folderMenu = page.getByRole("menu");
+    await folderMenu.getByRole("menuitem", { name: "Rename", exact: true }).waitFor();
+    if (process.env.FILES_CONTEXT_PROOF_DIR) {
+      await page.screenshot({ animations: "disabled", path: `${process.env.FILES_CONTEXT_PROOF_DIR}/files-context-light.png` });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("html.dark").waitFor();
+      await page.screenshot({ animations: "disabled", path: `${process.env.FILES_CONTEXT_PROOF_DIR}/files-context-dark.png` });
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.locator("html:not(.dark)").waitFor();
+    }
+    await contextNewFolder("Week 1");
     await action("Week 1", "Rename");
     await saveName("Lecture PDFs");
-    await newRoot("Archive");
+    const bounds = await files.boundingBox();
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height + 50, { button: "right" });
+    await contextNewFolder("Archive");
 
-    const files = page.getByRole("list", { name: "Files", exact: true });
     const nested = files.getByRole("list", { name: "Linear Algebra", exact: true });
     const lectures = nested.getByRole("list", { name: "Lecture PDFs", exact: true });
     const link = (within, name) => within.getByRole("link", { name: new RegExp(name) });
+    await link(files, "Problem set").click({ button: "right" });
+    await contextNewFolder("Loose PDFs");
+    await files.locator(":scope > li").getByRole("button", { name: "Loose PDFs", exact: true }).waitFor();
     const drag = async (source, target) => {
       await source.waitFor();
       const from = await source.boundingBox();
@@ -203,11 +222,13 @@ test("Files keeps nested folders and per-folder folds after reload", async () =>
     await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
     await link(lectures, "Lecture notes").waitFor();
 
-    await action("Lecture PDFs", "New folder");
-    await saveName("Temporary");
+    await link(lectures, "Lecture notes").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open", exact: true }).waitFor();
+    await contextNewFolder("Temporary");
+    await lectures.getByRole("button", { name: "Temporary", exact: true }).waitFor();
     await drag(link(files, "Problem set"), folderTarget("Temporary"));
     await link(page.getByRole("list", { name: "Temporary", exact: true }), "Problem set").waitFor();
-    await action("Temporary", "Delete folder (keep contents)");
+    await action("Temporary", "Delete folder only");
     await folderButton("Temporary", true).waitFor({ state: "detached" });
     await link(lectures, "Problem set").waitFor();
     await drag(link(files, "Exam review"), folderTarget("Archive"));
@@ -231,6 +252,144 @@ test("Files keeps nested folders and per-folder folds after reload", async () =>
       await page.locator("html.dark").waitFor();
       await page.screenshot({ animations: "disabled", path: `${process.env.FILES_PROOF_DIR}/file-folders-dark.png` });
     }
+
+    await action("Lecture PDFs", "New folder");
+    await saveName("Week 1");
+    await action("Week 1", "New folder");
+    await saveName("Exercises");
+    await drag(link(lectures, "Problem set"), folderTarget("Exercises"));
+    const exercises = page.getByRole("list", { name: "Exercises", exact: true });
+    await link(exercises, "Problem set").waitFor();
+
+    const geometry = await call("create_module", { name: "Geometry" });
+    const { id: extraPdf } = await call("add_document_bytes", {
+      moduleId: geometry, name: "Worked examples.pdf", bytes: [...Buffer.from("%PDF-1.7")],
+    });
+    const folders = await call("file_folder_items");
+    const exercisesId = folders.find(item => item.kind === "folder" && item.name === "Exercises").id;
+    await call("save_file_folder_item", { item: {
+      kind: "placement", id: extraPdf, folder_id: exercisesId, sort_order: 0,
+    } });
+    await page.goto(`${url}?module=${moduleId}`);
+    await link(exercises, "Problem set").waitFor();
+    await folderButton("Week 1", true).click();
+    await folderButton("Week 1", false).waitFor();
+
+    const deleteLabel = "Delete with contents";
+    const confirmation = page.getByRole("dialog", { name: "Delete “Lecture PDFs” and its contents?" });
+    const capture = async name => {
+      if (!process.env.FILES_PROOF_DIR) return;
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.locator(colorScheme === "dark" ? "html.dark" : "html:not(.dark)").waitFor();
+        await page.screenshot({ animations: "disabled", path: `${process.env.FILES_PROOF_DIR}/${name}-${colorScheme}.png` });
+      }
+    };
+    const deletion = page.getByRole("menuitem", { name: deleteLabel, exact: true });
+    await folderButton("Lecture PDFs", true).click({ button: "right" });
+    await deletion.waitFor();
+    await capture("delete-folder-menu");
+    await deletion.click();
+    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await capture("delete-folder-confirmation");
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await folderButton("Week 1", false).click();
+    await link(exercises, "Problem set").waitFor();
+    await link(lectures, "Lecture notes").waitFor();
+
+    await action("Lecture PDFs", deleteLabel);
+    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await confirmation.getByRole("button", { name: "Delete folder and contents" }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await page.goto(url);
+    await folderButton("Archive", false).click();
+    await link(files, "Exam review").waitFor();
+    assert.deepEqual(await files.getByRole("link").allTextContents(), ["Exam reviewAlgebra12 pages"]);
+    const deletedNames = ["Exercises", "Lecture PDFs", "Week 1"];
+    assert.deepEqual((await call("file_folder_items"))
+      .filter(item => item.kind === "folder" && item.deleted && deletedNames.includes(item.name))
+      .map(item => item.name).sort(), deletedNames);
+    await folderButton("Linear Algebra", true).waitFor();
+
+    const addPdf = async name => (await call("add_document_bytes", {
+      moduleId, name: name + ".pdf", bytes: [...Buffer.from("%PDF-1.7")],
+    })).id;
+    const addFolder = (id, name, parent_id = null) => call("save_file_folder_item", {
+      item: { kind: "folder", id, name, parent_id, sort_order: 0, deleted: false },
+    });
+    const placePdf = (id, folder_id) => call("save_file_folder_item", {
+      item: { kind: "placement", id, folder_id, sort_order: 0 },
+    });
+    const confirmDeletion = async folder => {
+      await page.goto(url);
+      await action(folder, deleteLabel);
+      return page.getByRole("dialog", { name: `Delete “${folder}” and its contents?` });
+    };
+    const submitDeletion = dialog => dialog.getByRole("button", { name: "Delete folder and contents" }).click();
+    const deletionState = async () => ({
+      pdfs: (await call("list_documents")).map(doc => doc.id),
+      folders: await call("file_folder_items"),
+    });
+
+    await t.test("a worksheet-retained PDF blocks deletion of the entire folder", async () => {
+      await addFolder("retained", "Worksheet PDFs");
+      await addFolder("retained-subfolder", "Worksheet sources", "retained");
+      const loose = await addPdf("Unreferenced source");
+      const retained = await addPdf("Worksheet source");
+      await placePdf(loose, "retained");
+      await placePdf(retained, "retained-subfolder");
+      await call("question_bank_edit", {
+        moduleId,
+        edit: { kind: "newQuestion", crop: {
+          sourcePdfFileId: retained, pageIndex: 0, rect: [0.1, 0.2, 0.3, 0.4], rotation: 0, pixelSize: [1, 1],
+          bytes: [...Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1cAAAAASUVORK5CYII=", "base64")],
+        } },
+      });
+      const before = await deletionState();
+      const dialog = await confirmDeletion("Worksheet PDFs");
+      await dialog.getByText(/2 PDFs and 1 subfolder/).waitFor();
+      await submitDeletion(dialog);
+      const alert = dialog.getByRole("alert");
+      await alert.filter({ hasText: /retained by module content/ }).waitFor();
+      assert.deepEqual(await deletionState(), before, "all PDFs and folders survive a retention error");
+      await alert.filter({ hasText: /Worksheet source\.pdf/ }).waitFor();
+      assert.ok(await call("document_path", { id: loose }));
+    });
+
+    await t.test("a same-count membership swap requires a new confirmation before deleting", async () => {
+      await addFolder("changing", "Changing folder");
+      const outgoing = await addPdf("Outgoing source");
+      const incoming = await addPdf("Incoming source");
+      await placePdf(outgoing, "changing");
+      const dialog = await confirmDeletion("Changing folder");
+      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+      await placePdf(outgoing, null);
+      await placePdf(incoming, "changing");
+      const before = await deletionState();
+      await submitDeletion(dialog);
+      await page.waitForFunction(() => {
+        const openDialog = document.querySelector('[role="dialog"]');
+        return !openDialog || openDialog.textContent.includes("Review the updated counts");
+      });
+      assert.deepEqual(await deletionState(), before, "the stale confirmation deletes nothing");
+      await dialog.getByText(/Review the updated counts/).waitFor();
+      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+
+      await addFolder("incoming-subfolder", "Incoming subfolder", "changing");
+      const beforeSubfolderChange = await deletionState();
+      await submitDeletion(dialog);
+      await dialog.getByText(/1 PDF and 1 subfolder/).waitFor();
+      assert.deepEqual(await deletionState(), beforeSubfolderChange, "a subfolder change also deletes nothing");
+
+      await submitDeletion(dialog);
+      await dialog.waitFor({ state: "hidden" });
+      const after = await deletionState();
+      assert.ok(after.pdfs.includes(outgoing));
+      assert.ok(!after.pdfs.includes(incoming));
+      assert.equal(after.folders.find(item => item.id === "changing").deleted, true);
+      assert.equal(after.folders.find(item => item.id === "incoming-subfolder").deleted, true);
+    });
   } finally {
     await server?.close();
     core.stdin.end();

@@ -518,7 +518,7 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
         const node = new Y.XmlElement(level ? "heading" : "paragraph");
         if (level) {
           node.setAttribute("level", level);
-          node.setAttribute("data-toc-id", `maps-${level}`);
+          node.setAttribute("data-toc-id", value.toLowerCase());
         }
         const text = new Y.XmlText();
         text.insert(0, value);
@@ -526,7 +526,8 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
         return node;
       };
       doc.getXmlFragment("default").insert(0, [
-        block("Map notes"), block("Maps", 1), block("Keep the first section."), block("Maps", 2), block(original),
+        block("Map notes"), block("Maps", 1), block("Keep the first section."),
+        block("Routes", 2), block("Dates", 3), block(original), block("Travel", 1),
       ]);
       await call("add_update", { moduleId: source, bytes: Array.from(Y.encodeStateAsUpdate(doc)) });
       doc.destroy();
@@ -548,18 +549,18 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
       assert.ok((await readdir(backupFolder)).includes(filename));
       assert.ok((await readFile(join(backupFolder, filename), "utf8")).includes(original));
       await page.getByRole("link", { name: "Settings", exact: true }).click();
-      const split = page.getByRole("switch", { name: "Split notes into files by heading" });
+      const split = page.getByRole("switch", { name: "Split notes into files at top-level (H1) headings" });
       await split.scrollIntoViewIfNeeded();
       await pace();
       await split.click();
       await scan(2, true);
       const noteFolder = join(backupFolder, filename.slice(0, -3));
-      assert.deepEqual((await readdir(noteFolder)).sort(), ["0000 - Preamble.md", "0001 - Maps.md", "0002 - Maps.md"]);
+      assert.deepEqual((await readdir(noteFolder)).sort(), ["0000 - Preamble.md", "0001 - Maps.md", "0002 - Travel.md"]);
       assert.equal(await readFile(join(noteFolder, "0000 - Preamble.md"), "utf8"), "Map notes\n");
-      assert.equal(await readFile(join(noteFolder, "0001 - Maps.md"), "utf8"), "# Maps\n\nKeep the first section.\n");
-      const path = join(noteFolder, "0002 - Maps.md");
+      assert.equal(await readFile(join(noteFolder, "0002 - Travel.md"), "utf8"), "# Travel\n");
+      const path = join(noteFolder, "0001 - Maps.md");
       const exported = await readFile(path, "utf8");
-      assert.equal(exported, `## Maps\n\n${original}\n`);
+      assert.equal(exported, `# Maps\n\nKeep the first section.\n\n## Routes\n\n### Dates\n\n${original}\n`);
       const switchNote = page.getByRole("link", { name: "NUL.txt", exact: true });
       await switchNote.click();
       await editor.click();
@@ -589,7 +590,7 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
       await pace();
       if (process.env.PROOF_DIR) await page.screenshot({ path: join(process.env.PROOF_DIR, "backup-toast-dark.png") });
       await notice.getByRole("button", { name: "Review", exact: true }).click();
-      const relativePath = `${filename.slice(0, -3)}/0002 - Maps.md`;
+      const relativePath = `${filename.slice(0, -3)}/0001 - Maps.md`;
       await dialog.getByText(relativePath, { exact: true }).waitFor();
       if (process.env.PROOF_DIR) await dialog.screenshot({ path: join(process.env.PROOF_DIR, "backup-split-dark.png") });
       await pace();
@@ -618,6 +619,8 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
 for (const [name, change] of [
   ["a split backup edit applies to an unchanged note with a unique heading ID", "unchanged"],
   ["split backup files apply together with one undo and preserve card review history", "batch"],
+  ["pending backup edits from the all-heading layout apply to both H1 and H2", "old-layout"],
+  ["mixed-layout backup edits with the same section number apply together", "mixed-layout"],
   ["a split backup edit rejects an identical replacement with the same heading ID", "replace"],
   ["a split backup edit rejects a delete-only update with the same editor content", "delete-only"],
   ["a split backup edit without a Yjs revision stays visible and read-only", "legacy"],
@@ -626,20 +629,23 @@ for (const [name, change] of [
   ["a split backup edit cannot target a copy that inherits the original heading ID", "copy"],
 ]) {
   test(name, async () => {
+    const mixedLayout = change === "mixed-layout";
+    const startWithOldLayout = change === "old-layout" || mixedLayout;
     const folder = await mkdtemp(join(await realpath(tmpdir()), "memnoter-backup-"));
     let enabled = true;
+    let h1Export;
     let finishExport;
     const exportFinished = new Promise(resolve => { finishExport = resolve; });
     try {
       await withCore(async ({ page, source, call, open, editor, schedules, grade, log }) => {
         const doc = new Y.Doc();
         const fragment = doc.getXmlFragment("default");
-        for (const id of ["original", "sibling"]) {
+        for (const id of mixedLayout ? ["original", "sibling", "travel"] : ["original", "sibling"]) {
           const heading = new Y.XmlElement("heading");
-          heading.setAttribute("level", 1);
+          heading.setAttribute("level", startWithOldLayout && id === "sibling" ? 2 : 1);
           heading.setAttribute("data-toc-id", id);
           const text = new Y.XmlText();
-          text.insert(0, "Maps");
+          text.insert(0, id === "travel" ? "Travel" : "Maps");
           heading.insert(0, [text]);
           fragment.push([heading]);
         }
@@ -662,9 +668,14 @@ for (const [name, change] of [
         const firstEdit = change === "batch"
           ? "# Maps\n\nFirst edit\n\nCapital of France? :: Paris\n"
           : "# Maps\n\nExternal edit\n";
-        const secondEdit = "# Maps\n\nSecond edit\n";
-        await writeFile(file, firstEdit);
-        if (change === "batch") await writeFile(secondFile, secondEdit);
+        const secondEdit = startWithOldLayout ? "## Maps\n\nSecond edit\n" : "# Maps\n\nSecond edit\n";
+        if (!mixedLayout) await writeFile(file, firstEdit);
+        if (change === "batch" || startWithOldLayout) await writeFile(secondFile, secondEdit);
+        const travelPath = `geography - ${source}/0002 - Travel.md`;
+        if (mixedLayout) {
+          assert.deepEqual(await call("write_local_backup", h1Export), []);
+          await writeFile(join(folder, "Memnoter Backup", travelPath), "# Travel\n\nTravel edit\n");
+        }
         enabled = false;
         const before = await editor.evaluate(el => el.editor.getJSON());
         if (change === "legacy") {
@@ -682,7 +693,7 @@ for (const [name, change] of [
           assert.equal(ids[0], "original", "the inserted copy inherited the original ID");
           assert.notEqual(ids[1], "original", "TipTap gave the original heading a different ID");
           assert.equal(ids[2], "sibling");
-        } else if (change !== "unchanged" && change !== "batch") {
+        } else if (change !== "unchanged" && change !== "batch" && !startWithOldLayout) {
           const since = Y.encodeStateVector(doc);
           if (change === "delete-only") {
             fragment.get(0).removeAttribute("level");
@@ -712,7 +723,7 @@ for (const [name, change] of [
         await page.getByRole("link", { name: "Settings", exact: true }).click();
         await page.getByRole("button", { name: "Check backup for edits", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: "Backup edits" });
-        await dialog.getByText(relativePath, { exact: true }).waitFor();
+        await dialog.getByText(mixedLayout ? travelPath : relativePath, { exact: true }).waitFor();
         const apply = dialog.getByRole("button", { name: `Apply ${relativePath}`, exact: true });
         if (change === "unchanged") {
           await apply.click();
@@ -720,6 +731,29 @@ for (const [name, change] of [
           assert.deepEqual(await editor.evaluate(el => el.editor.getJSON().content.map(node =>
             node.attrs?.["data-toc-id"] ?? node.content?.[0]?.text
           ).filter(Boolean)), ["original", "External edit", "sibling"]);
+        } else if (startWithOldLayout) {
+          await dialog.getByText(secondPath, { exact: true }).waitFor();
+          const applyBoth = dialog.getByRole("button", { name: "Apply all 2 files for Geography", exact: true });
+          assert.equal(await applyBoth.count(), 1, "both original sections should still be applicable");
+          await applyBoth.click();
+          const alert = dialog.getByRole("alert");
+          const lastEdit = editor.getByText(mixedLayout ? "Travel edit" : "Second edit", { exact: true });
+          await lastEdit.or(alert).first().waitFor();
+          assert.equal(await alert.count() ? await alert.textContent() : null, null);
+          await dialog.waitFor({ state: "hidden" });
+          assert.deepEqual(await editor.evaluate(el => el.editor.getJSON().content.map(node =>
+            node.content?.[0]?.text
+          ).filter(Boolean)), mixedLayout
+            ? ["Maps", "Maps", "Second edit", "Travel", "Travel edit"]
+            : ["Maps", "External edit", "Maps", "Second edit"]);
+          assert.deepEqual(await call("read_local_backup_edits", { folder }), []);
+          if (mixedLayout) {
+            await assert.rejects(readFile(secondFile), { code: "ENOENT" });
+            assert.equal(await readFile(join(folder, "Memnoter Backup", travelPath), "utf8"), "# Travel\n\nTravel edit\n");
+          } else {
+            assert.equal(await readFile(file, "utf8"), "# Maps\n\nExternal edit\n\n## Maps\n\nSecond edit\n");
+          }
+          return;
         } else if (change === "batch") {
           await dialog.getByText(secondPath, { exact: true }).waitFor();
           await dialog.getByRole("button", { name: `Reset backup ${secondPath}`, exact: true }).waitFor();
@@ -749,6 +783,17 @@ for (const [name, change] of [
       }, async (command, args, call) => {
         if (command === "local_backup_settings") return { folder, enabled, splitByHeading: true };
         if (command === "local_backup_image_types") return {};
+        if (command === "write_local_backup" && startWithOldLayout) {
+          if (mixedLayout) h1Export = structuredClone(args);
+          const note = Object.values(args.snapshot.modules).find(note => note.name === "Geography");
+          note.sections = [
+            { filename: "0001 - Maps.md", markdown: "# Maps\n", section: 1, heading_id: "original" },
+            { filename: "0002 - Maps.md", markdown: "## Maps\n", section: 2, heading_id: "sibling" },
+          ];
+          if (mixedLayout) {
+            note.sections.push({ filename: "0003 - Travel.md", markdown: "# Travel\n", section: 3, heading_id: "travel" });
+          }
+        }
         const result = await call(command, args);
         if (command === "write_local_backup") finishExport();
         return result;

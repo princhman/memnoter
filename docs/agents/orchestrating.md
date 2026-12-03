@@ -234,6 +234,7 @@ compare before recording; preserve local edits when updating the checkout.
   entry page, not a fixture or demo wrapper ("Demo recordings" in `AGENTS.md`).
   It uses test data, so it proves the shared-ui layout and behaviour, not the
   native shell.
+  Proof screenshots and recordings must not show dev-only overlays such as the TanStack Router devtools; the test harness hides them.
 - **Simulator build:** `xcodebuild -project apps/ios/Memnoter.xcodeproj -scheme
   Memnoter -destination id=<udid> -derivedDataPath apps/ios/build build`, then
   `agent-device install com.vladyslavnalyvaiko.memnoter.ipad

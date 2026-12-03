@@ -94,6 +94,18 @@ h1 { margin: 0; font-size: clamp(44px, 5.4vw, 68px); font-weight: 600; line-heig
 code { font-family: ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace; font-size: .92em; }
 code { padding: 1px 6px; border-radius: 6px; background: #f0eef4; color: var(--ink); }
 
+.release { margin-top: 48px; }
+.release + .release { margin-top: 64px; }
+.release-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; }
+.release-heading h2 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -.02em; scroll-margin-top: 88px; }
+.release-heading time { color: var(--muted); font-size: 14px; }
+.release-notes { overflow-wrap: anywhere; }
+.release-notes :is(h3, h4, h5, h6) { margin: 24px 0 8px; color: var(--ink); font-size: 16px; font-weight: 600; }
+.release-notes :is(ul, ol) { margin: 8px 0 16px; padding-inline-start: 24px; }
+.release-notes li + li { margin-top: 6px; }
+.release-notes pre { overflow-x: auto; }
+.release-notes img { max-width: 100%; height: auto; }
+
 /* Homepage */
 .landing .bar, main.home {
   width: min(1248px, calc(100% - 48px));
