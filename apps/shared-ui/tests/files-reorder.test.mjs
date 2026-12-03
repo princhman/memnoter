@@ -110,7 +110,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
   }
 });
 
-test("Files keeps nested folders and folds after reload, and confirms deletion of a folder's contents", async () => {
+test("Files keeps nested folders and folds after reload, and confirms deletion of a folder's contents", async t => {
   const workspace = fileURLToPath(new URL("../../../", import.meta.url));
   execFileSync("cargo", ["build", "-p", "memnoter-core", "--example", "command-harness"], {
     cwd: workspace, env: { ...process.env, CARGO_BUILD_JOBS: "4" }, stdio: "pipe",
@@ -121,7 +121,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
   createInterface({ input: core.stdout }).on("line", line => {
     const { value, error } = JSON.parse(line);
     const { resolve, reject } = pending.shift();
-    if (error) reject(new Error(error));
+    if (error) reject(new Error(error.message));
     else resolve(value);
   });
   const call = (command, args) => new Promise((resolve, reject) => {
@@ -311,6 +311,85 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       .filter(item => item.kind === "folder" && item.deleted && deletedNames.includes(item.name))
       .map(item => item.name).sort(), deletedNames);
     await folderButton("Linear Algebra", true).waitFor();
+
+    const addPdf = async name => (await call("add_document_bytes", {
+      moduleId, name: name + ".pdf", bytes: [...Buffer.from("%PDF-1.7")],
+    })).id;
+    const addFolder = (id, name, parent_id = null) => call("save_file_folder_item", {
+      item: { kind: "folder", id, name, parent_id, sort_order: 0, deleted: false },
+    });
+    const placePdf = (id, folder_id) => call("save_file_folder_item", {
+      item: { kind: "placement", id, folder_id, sort_order: 0 },
+    });
+    const confirmDeletion = async folder => {
+      await page.goto(url);
+      await action(folder, deleteLabel);
+      return page.getByRole("dialog", { name: `Delete “${folder}” and its contents?` });
+    };
+    const submitDeletion = dialog => dialog.getByRole("button", { name: "Delete folder and contents" }).click();
+    const deletionState = async () => ({
+      pdfs: (await call("list_documents")).map(doc => doc.id),
+      folders: await call("file_folder_items"),
+    });
+
+    await t.test("a worksheet-retained PDF blocks deletion of the entire folder", async () => {
+      await addFolder("retained", "Worksheet PDFs");
+      await addFolder("retained-subfolder", "Worksheet sources", "retained");
+      const loose = await addPdf("Unreferenced source");
+      const retained = await addPdf("Worksheet source");
+      await placePdf(loose, "retained");
+      await placePdf(retained, "retained-subfolder");
+      await call("question_bank_edit", {
+        moduleId,
+        edit: { kind: "newQuestion", crop: {
+          sourcePdfFileId: retained, pageIndex: 0, rect: [0.1, 0.2, 0.3, 0.4], rotation: 0, pixelSize: [1, 1],
+          bytes: [...Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1cAAAAASUVORK5CYII=", "base64")],
+        } },
+      });
+      const before = await deletionState();
+      const dialog = await confirmDeletion("Worksheet PDFs");
+      await dialog.getByText(/2 PDFs and 1 subfolder/).waitFor();
+      await submitDeletion(dialog);
+      const alert = dialog.getByRole("alert");
+      await alert.filter({ hasText: /retained by module content/ }).waitFor();
+      assert.deepEqual(await deletionState(), before, "all PDFs and folders survive a retention error");
+      await alert.filter({ hasText: /Worksheet source\.pdf/ }).waitFor();
+      assert.ok(await call("document_path", { id: loose }));
+    });
+
+    await t.test("a same-count membership swap requires a new confirmation before deleting", async () => {
+      await addFolder("changing", "Changing folder");
+      const outgoing = await addPdf("Outgoing source");
+      const incoming = await addPdf("Incoming source");
+      await placePdf(outgoing, "changing");
+      const dialog = await confirmDeletion("Changing folder");
+      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+      await placePdf(outgoing, null);
+      await placePdf(incoming, "changing");
+      const before = await deletionState();
+      await submitDeletion(dialog);
+      await page.waitForFunction(() => {
+        const openDialog = document.querySelector('[role="dialog"]');
+        return !openDialog || openDialog.textContent.includes("Review the updated counts");
+      });
+      assert.deepEqual(await deletionState(), before, "the stale confirmation deletes nothing");
+      await dialog.getByText(/Review the updated counts/).waitFor();
+      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+
+      await addFolder("incoming-subfolder", "Incoming subfolder", "changing");
+      const beforeSubfolderChange = await deletionState();
+      await submitDeletion(dialog);
+      await dialog.getByText(/1 PDF and 1 subfolder/).waitFor();
+      assert.deepEqual(await deletionState(), beforeSubfolderChange, "a subfolder change also deletes nothing");
+
+      await submitDeletion(dialog);
+      await dialog.waitFor({ state: "hidden" });
+      const after = await deletionState();
+      assert.ok(after.pdfs.includes(outgoing));
+      assert.ok(!after.pdfs.includes(incoming));
+      assert.equal(after.folders.find(item => item.id === "changing").deleted, true);
+      assert.equal(after.folders.find(item => item.id === "incoming-subfolder").deleted, true);
+    });
   } finally {
     await server?.close();
     core.stdin.end();

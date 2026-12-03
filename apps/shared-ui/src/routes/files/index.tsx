@@ -5,7 +5,7 @@ import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, us
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Ellipsis, FileText, Folder, FolderPlus } from "lucide-react";
 import { documentsKey, useDocuments } from "@/lib/use-documents";
-import { deleteDocument, moveDocument, type DocumentRecord } from "@/lib/documents";
+import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
 import { documentName } from "@/lib/pdf-state";
 import { writeOperation } from "@/lib/write-lifecycle";
@@ -168,13 +168,14 @@ function groupByParent<T>(items: T[], parentOf: (item: T) => string | null) {
   return groups;
 }
 
+type FolderContents = { documentIds: string[]; subfolderIds: string[] };
+type FolderDeletion = { kind: "deleteContents"; folder: FileFolder; contents: FolderContents };
+
 type FolderDialog =
   | { kind: "create"; folderId: string | null }
   | { kind: "rename"; folder: FileFolder }
   | { kind: "move"; source: FileFolderSource }
-  | { kind: "deleteContents"; folder: FileFolder };
-
-type FolderDeletion = { documentIds: string[]; folders: Extract<FileFolderItem, { kind: "folder" }>[] };
+  | FolderDeletion;
 
 function Files() {
   const native = isNativeHost();
@@ -249,12 +250,8 @@ function Files() {
     onSettled: () => client.invalidateQueries({ queryKey: documentsKey, exact: true }),
   });
   const deleteMutation = useMutation({
-    mutationFn: ({ documentIds, folders }: FolderDeletion) => writeOperation(async () => {
-      for (const id of documentIds) await deleteDocument({ id });
-      for (const folder of folders) {
-        await call<void>("save_file_folder_item", { item: { ...folder, deleted: true } });
-      }
-    }),
+    mutationFn: ({ folder, contents }: FolderDeletion) => writeOperation(() =>
+      call<FolderContents | null>("delete_file_folder_contents", { folderId: folder.id, expected: contents })),
     onSettled: () => client.invalidateQueries({ queryKey: documentsKey }),
   });
   const busy = folderMutation.isPending || reorderMutation.isPending || deleteMutation.isPending;
@@ -293,6 +290,21 @@ function Files() {
     return folder.folderId !== null || foldersByParent.get(null)?.some(root => root.id !== folder.id)
       ? () => openDialog({ kind: "move", source }) : undefined;
   };
+  const confirmDeletion = (folder: FileFolder) => {
+    const descendants = [folder];
+    for (const current of descendants) {
+      descendants.push(...(foldersByParent.get(current.id) ?? []));
+    }
+    const folderIds = new Set(descendants.map(({ id }) => id));
+    const documentIds = allDocs.filter(doc => {
+      const parent = fileParent(doc.id);
+      return parent !== null && folderIds.has(parent);
+    }).map(doc => doc.id);
+    openDialog({
+      kind: "deleteContents", folder,
+      contents: { documentIds, subfolderIds: descendants.slice(1).map(({ id }) => id) },
+    });
+  };
   const itemRows = (parent: string | null, depth: number): ReactNode => {
     const indent = Math.min(depth, 8) * 16;
     return <>
@@ -302,7 +314,7 @@ function Files() {
         onRename={() => openDialog({ kind: "rename", folder })}
         onMove={folderMove(folder)}
         onDeleteContents={!native && !loadingDocs && !error
-          ? () => openDialog({ kind: "deleteContents", folder }) : undefined}
+          ? () => confirmDeletion(folder) : undefined}
         onDelete={() => {
           const saved = savedItems.get(folder.id);
           if (saved?.kind === "folder") folderMutation.mutate({ ...saved, deleted: true });
@@ -316,27 +328,9 @@ function Files() {
     </>;
   };
   const moving = dialog?.kind === "move" ? dialog.source : null;
-  const deleting = dialog?.kind === "deleteContents" ? dialog.folder : null;
-  const collectDeletion = (folder: FileFolder): FolderDeletion => {
-    const descendants = [folder];
-    for (const current of descendants) {
-      for (const child of foldersByParent.get(current.id) ?? []) descendants.push(child);
-    }
-    const ids = new Set(descendants.map(({ id }) => id));
-    const documentIds = allDocs.filter(doc => {
-      const parent = fileParent(doc.id);
-      return parent !== null && ids.has(parent);
-    }).map(doc => doc.id);
-    // Delete children first so a failed folder write leaves the parent available for retry.
-    const folders = descendants.reverse().flatMap(({ id }) => {
-      const saved = savedItems.get(id);
-      return saved?.kind === "folder" && !saved.deleted ? [saved] : [];
-    });
-    return { documentIds, folders };
-  };
-  const deletion = deleting && byId.has(deleting.id) ? collectDeletion(deleting) : null;
-  const pdfCount = deletion?.documentIds.length ?? 0;
-  const subfolderCount = deletion ? deletion.folders.length - 1 : 0;
+  const deletion = dialog?.kind === "deleteContents" ? dialog : null;
+  const pdfCount = deletion?.contents.documentIds.length ?? 0;
+  const subfolderCount = deletion?.contents.subfolderIds.length ?? 0;
   const deleteError = deleteMutation.error ?? error ?? folderError;
   const destinations = (parent: string | null, depth: number): ReactNode => foldersByParent.get(parent)?.map(folder => {
     if (moving?.kind === "folder" && folder.id === moving.id) return null;
@@ -439,18 +433,23 @@ function Files() {
       {moving && folderMutation.error && <p role="alert" className="text-sm text-destructive">{folderMutation.error.message}</p>}
       <DialogFooter><DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} /></DialogFooter>
     </DialogContent></Dialog>
-    <Dialog open={!!deleting} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent showCloseButton={false}>
-      {deleting && <DialogHeader>
-        <DialogTitle>Delete “{deleting.name}” and its contents?</DialogTitle>
+    <Dialog open={!!deletion} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent showCloseButton={false}>
+      {deletion && <DialogHeader>
+        <DialogTitle>Delete “{deletion.folder.name}” and its contents?</DialogTitle>
         <DialogDescription>
           This removes {pdfCount} {pdfCount === 1 ? "PDF" : "PDFs"} and {subfolderCount} {subfolderCount === 1 ? "subfolder" : "subfolders"} from every device. This cannot be undone.
         </DialogDescription>
       </DialogHeader>}
-      {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError.message}</p>}
+      {deleteMutation.data && <p role="status" className="text-sm text-muted-foreground">Folder contents changed. Review the updated counts and confirm again.</p>}
+      {deleteError && <p role="alert" className="whitespace-pre-line text-sm text-destructive">{deleteError.message}</p>}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} />
-        <Button variant="destructive" disabled={busy || !deletion || loadingDocs || !!(error ?? folderError)}
-          onClick={() => { if (deletion) deleteMutation.mutate(deletion, { onSuccess: () => setDialog(null) }); }}>
+        <Button variant="destructive" disabled={busy || !deletion || !byId.has(deletion.folder.id) || loadingDocs || !!(error ?? folderError)}
+          onClick={() => {
+            if (deletion) deleteMutation.mutate(deletion, {
+              onSuccess: contents => setDialog(contents ? { ...deletion, contents } : null),
+            });
+          }}>
           Delete folder and contents
         </Button>
       </DialogFooter>

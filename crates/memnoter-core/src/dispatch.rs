@@ -41,6 +41,7 @@ commands! { core;
     create_module(name: String) => crate::create_module(&core.db, name);
     file_folder_items() => crate::file_folders::file_folder_items(&core.db);
     save_file_folder_item(item: crate::file_folders::FileFolderItem) => crate::file_folders::save_file_folder_item(&core.db, item);
+    delete_file_folder_contents(folder_id: String, expected: crate::file_folders::FolderContents) => crate::file_folders::delete_file_folder_contents(core.data_dir(), &core.db, folder_id, expected);
     sidebar_items() => crate::sidebar::sidebar_items(&core.db);
     save_sidebar_items(items: Vec<crate::sidebar::SidebarItem>) => crate::sidebar::save_sidebar_items(&core.db, items);
     modules() => crate::modules(&core.db);

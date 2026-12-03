@@ -198,6 +198,9 @@ pub fn announce(
     if app.webview_windows().len() < 2 {
         return;
     }
+    if command == "delete_file_folder_contents" && !result.is_null() {
+        return;
+    }
     let event = match command {
         "add_update" => (
             "note-update-saved",
@@ -228,6 +231,7 @@ pub fn announce(
         | "add_document_bytes"
         | "rename_document"
         | "delete_document"
+        | "delete_file_folder_contents"
         | "save_file_folder_item" => {
             ("desktop-documents-changed", serde_json::Value::Null)
         }
