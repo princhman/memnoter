@@ -15,6 +15,7 @@ import { FILES_ACTIONS_ID } from "@/components/pdf-header-actions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ToolButton } from "@/components/ui/tool-button";
 import { dropPdfs, pickPdfs } from "@/components/add-pdf";
 import { call, isTauri } from "@/lib/backend";
 
@@ -300,8 +301,8 @@ function Files() {
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   }} onDrop={event => receivePdfs(event, moduleId)}>
-    {toolbar && createPortal(<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={busy || loadingFolders || !!folderError}
-      onClick={() => openDialog({ kind: "create", folderId: null })}><FolderPlus />New folder</Button>, toolbar)}
+    {toolbar && createPortal(<ToolButton label="New folder" disabled={busy || loadingFolders || !!folderError}
+      onClick={() => openDialog({ kind: "create", folderId: null })}><FolderPlus /></ToolButton>, toolbar)}
     <div className="mx-auto grid w-full max-w-md grid-cols-1 gap-6 px-4 py-8">
       {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
       {!docs.length && !folders.length && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
