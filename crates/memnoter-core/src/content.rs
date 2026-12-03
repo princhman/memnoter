@@ -142,8 +142,9 @@ fn delete_module_data_inner(
         }
         tx.execute(
             "update files set module_id=?2 where module_id=?1 and file_type='application/pdf'
-            and exists(select 1 from shared_image_refs where module_id=?2 and file_id=files.id)",
-            params![module_id, survivor],
+            and exists(select 1 from shared_image_refs where module_id=?2 and file_id=files.id)
+            and (?3 or not exists(select 1 from documents where id=files.id))",
+            params![module_id, survivor, local],
         )
         .map_err(db_err)?;
     }
@@ -167,10 +168,14 @@ fn delete_module_data_inner(
     sync::publish_file_owners(&tx)?;
     let files = {
         let mut stmt = tx
-            .prepare("select id from files where module_id = ?1 union select id from documents where module_id = ?1")
+            .prepare(
+                "select id from files where module_id=?1
+                    and (?2 or not exists(select 1 from documents where id=files.id))
+                 union select id from documents where module_id=?1 and ?2",
+            )
             .map_err(db_err)?;
         let rows = stmt
-            .query_map([module_id], |row| row.get::<_, String>(0))
+            .query_map(params![module_id, local], |row| row.get::<_, String>(0))
             .map_err(db_err)?;
         rows.collect::<Result<Vec<_>>>().map_err(db_err)?
     };
@@ -193,11 +198,21 @@ fn delete_module_data_inner(
         .iter()
         .map(|id| files::assets::path(files_dir.parent().ok_or("Invalid files directory")?, id))
         .collect::<CommandResult<Vec<_>>>()?;
-    tx.execute("delete from files where module_id = ?1", [module_id])
-        .map_err(db_err)?;
+    // Live synced PDFs whose note disappeared remain available in All Files.
+    // Explicit PDF tombstones were processed before remote note removal.
+    tx.execute(
+        "delete from files where module_id=?1
+         and (?2 or not exists(select 1 from documents where id=files.id))",
+        params![module_id, local],
+    )
+    .map_err(db_err)?;
+    if local {
+        tx.execute("delete from documents where module_id=?1", [module_id])
+            .map_err(db_err)?;
+    }
     tx.execute("delete from search_index where module_id = ?1", [module_id])
         .map_err(db_err)?;
-    // Foreign keys cascade to the document snapshot and all pending updates.
+    // Foreign keys cascade to the note snapshot and all pending note updates.
     tx.execute("delete from modules where id = ?1", [module_id])
         .map_err(db_err)?;
     crate::documents::remember_arrivals(&tx)?;

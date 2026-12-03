@@ -829,34 +829,25 @@ fn file_folder_document_survives_backup_restore_without_becoming_a_note() {
 }
 
 const RECOVERY_ACCOUNT: &str = r#"{"server":"https://sync.example","userId":"legacy-user"}"#;
+const LEGACY_PDF_BYTES: &[u8] = b"%PDF-legacy";
 
-#[test]
-fn legacy_folder_attachments_converge_on_one_deletable_owner_per_pdf() {
-    for legacy_version in [12, 13] {
-        for (second_account, names) in [
-            (None, &["Legacy.pdf"][..]),
-            (Some(RECOVERY_ACCOUNT), &["Legacy.pdf"]),
-            (Some("legacy-user"), &["Legacy.pdf"]),
-            (Some(RECOVERY_ACCOUNT), &["Legacy.pdf", "Other.pdf"]),
-        ] {
-            check_legacy_folder_attachments(legacy_version, second_account, names);
-        }
-    }
-}
-
-fn check_legacy_folder_attachments(
-    legacy_version: i64,
-    second_account: Option<&str>,
-    names: &[&str],
-) {
-    let mut source = Fixture::new();
-    source.call(
-        "edit_file_folders",
-        json!({"edit":{"kind":"create","id":"drafts","name":"Drafts"}}),
-    );
-    let layout = source.call("file_folders", json!({}));
+fn legacy_pdf_fixture(names: &[&str]) -> (Fixture, Vec<Value>) {
+    let device = Fixture::new();
+    let owner = device.call("create_module", json!({"name":"Import fixture"}));
+    let pdfs = names
+        .iter()
+        .map(|name| {
+            device.call(
+                "add_document_bytes",
+                json!({
+                    "moduleId":owner,"name":name,"bytes":LEGACY_PDF_BYTES
+                }),
+            )["id"]
+                .clone()
+        })
+        .collect();
     {
-        let conn = source.core.db.lock().unwrap();
+        let conn = device.core.db.lock().unwrap();
         conn.execute(
             "insert into modules (id,name) values (?1,'Untitled')",
             [FOLDER_DOC],
@@ -867,209 +858,281 @@ fn check_legacy_folder_attachments(
             [FOLDER_DOC],
         )
         .unwrap();
+        // Model the rows v0.1.13 writes when attaching to its Untitled note.
+        conn.execute("update documents set module_id=?1", [FOLDER_DOC])
+            .unwrap();
+        conn.execute("update files set module_id=?1", [FOLDER_DOC])
+            .unwrap();
     }
-    let pdfs: Vec<_> = names
+    device.call("delete_module", json!({"moduleId":owner}));
+    (device, pdfs)
+}
+
+fn upgrade_legacy_pdf_fixture(device: &mut Fixture, version: i64) {
+    {
+        let conn = device.core.db.lock().unwrap();
+        if version == 12 {
+            conn.execute(
+                "update contents set state = (select state from file_folder_document) where module_id = ?1",
+                [FOLDER_DOC],
+            ).unwrap();
+            conn.execute_batch("drop table file_folder_document")
+                .unwrap();
+        }
+        conn.pragma_update(None, "user_version", version).unwrap();
+        conn.execute(
+            "insert into sync_outbox (doc,bytes) values (?1,X'')",
+            [FOLDER_DOC],
+        )
+        .unwrap();
+    }
+    device.core = Core::open(&device.dir).unwrap();
+}
+
+fn expect_pdf(device: &Fixture, id: &Value, name: &str, owner: &Value, available: bool) {
+    let docs = device.call("list_documents", json!({}));
+    let doc = docs
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|name| {
-            source.call(
-                "add_document_bytes",
-                json!({
-                    "moduleId":FOLDER_DOC,"name":name,"bytes":b"%PDF-"
-                }),
-            )["id"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect();
-    source.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
-    let legacy_vault = vault_snapshot(&source);
-    let uploaded = read_outbox(&source);
-    let generation = source.call("sync_status", json!({}))["generation"].clone();
-    source.call(
-        "sync_ack",
+        .find(|doc| doc["id"] == *id)
+        .unwrap_or_else(|| panic!("PDF {id} missing from All Files: {docs}"));
+    assert_eq!(doc["moduleId"], *owner);
+    assert_eq!(doc["name"], name);
+    assert_eq!(doc["available"], available);
+}
+
+fn download_pdf(device: &Fixture, id: &Value) {
+    let generation = device.call("sync_status", json!({}))["generation"].clone();
+    let missing = device.call("sync_missing_files", json!({"generation":generation}));
+    let file = missing
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["fileId"] == *id)
+        .unwrap_or_else(|| panic!("PDF {id} missing from download queue: {missing}"));
+    device.call(
+        "sync_store_file",
         json!({
-            "maxId":uploaded.as_array().unwrap().last().unwrap()["id"],"generation":generation
+            "generation":generation,"fileId":id,"moduleId":file["moduleId"],
+            "fileType":file["fileType"],"bytes":LEGACY_PDF_BYTES
         }),
     );
+    let path = device.call("document_path", json!({"id":id}));
+    assert_eq!(
+        std::fs::read(path.as_str().unwrap()).unwrap(),
+        LEGACY_PDF_BYTES
+    );
+}
 
-    let second_dir = source.dir.join("second-device");
-    std::fs::create_dir(&second_dir).unwrap();
-    source
+#[test]
+fn legacy_folder_pdfs_stay_unfiled_on_every_device() {
+    for (version, account, names) in [
+        (12, None, &["Legacy.pdf"][..]),
+        (12, Some(RECOVERY_ACCOUNT), &["Legacy.pdf"]),
+        (13, Some("legacy-user"), &["Legacy.pdf"]),
+        (13, Some(RECOVERY_ACCOUNT), &["Legacy.pdf", "Other.pdf"]),
+    ] {
+        let (mut device, pdfs) = legacy_pdf_fixture(names);
+        device.call(
+            "set_document_page_count",
+            json!({"id":pdfs[0],"pageCount":4}),
+        );
+        device.call(
+            "edit_file_folders",
+            json!({"edit":{"kind":"create","id":"drafts","name":"Drafts"}}),
+        );
+        device.call(
+            "sync_enable",
+            json!({"account":account.unwrap_or(RECOVERY_ACCOUNT)}),
+        );
+        let vault = Fixture::new();
+        vault.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+        apply_sign_in_uploads(&device, &vault);
+        let prior_vault = vault_snapshot(&vault);
+        let outbox = read_outbox(&device);
+        let generation = device.call("sync_status", json!({}))["generation"].clone();
+        device.call(
+            "sync_ack",
+            json!({
+                "generation":generation,"maxId":outbox.as_array().unwrap().last().unwrap()["id"]
+            }),
+        );
+        if account.is_none() {
+            device.call("sync_disable", json!({}));
+        }
+        upgrade_legacy_pdf_fixture(&mut device, version);
+        assert_eq!(
+            device.call("sync_status", json!({}))["account"],
+            json!(account)
+        );
+        assert_eq!(
+            device.call("list_documents", json!({"moduleId":FOLDER_DOC})),
+            json!([])
+        );
+        for (pdf, name) in pdfs.iter().zip(names) {
+            expect_pdf(&device, pdf, name, &json!(""), true);
+        }
+        assert_eq!(device.call("list_documents", json!({}))[0]["pageCount"], 4);
+
+        device.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+        transfer_vault(&vault, &device, 10);
+        assert!(read_outbox(&device)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["bytes"] != json!([])));
+        apply_sign_in_uploads(&device, &vault);
+        assert_eq!(
+            vault_snapshot(&vault),
+            prior_vault,
+            "upgrade must not publish a PDF owner"
+        );
+        let fresh = Fixture::new();
+        fresh.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+        transfer_vault(&vault, &fresh, 20);
+        transfer_folders(&vault, &fresh, 21);
+        for peer in [&device, &fresh] {
+            assert_eq!(peer.call("modules", json!({})), json!([]));
+            assert_eq!(
+                peer.call("search_notes", json!({"query":"Untitled","limit":10})),
+                json!([])
+            );
+        }
+        for (pdf, name) in pdfs.iter().zip(names) {
+            expect_pdf(&fresh, pdf, name, &json!(""), false);
+        }
+        download_pdf(&fresh, &pdfs[0]);
+        fresh.call(
+            "rename_document",
+            json!({"id":pdfs[0],"name":"Renamed.pdf"}),
+        );
+        fresh.call(
+            "edit_file_folders",
+            json!({"edit":{
+                "kind":"moveDocument","id":pdfs[0],"folderId":"drafts"
+            }}),
+        );
+        transfer_folders(&fresh, &device, 22);
+        transfer_vault(&fresh, &device, 23);
+        assert_eq!(
+            device.call("file_folders", json!({}))["locations"][pdfs[0].as_str().unwrap()],
+            "drafts"
+        );
+        expect_pdf(&device, &pdfs[0], "Renamed.pdf", &json!(""), true);
+
+        fresh.call("delete_document", json!({"id":pdfs[0]}));
+        transfer_vault(&fresh, &device, 24);
+        let remaining = device.call("list_documents", json!({}));
+        assert_eq!(remaining.as_array().unwrap().len(), pdfs.len() - 1);
+        if pdfs.len() == 2 {
+            expect_pdf(&device, &pdfs[1], names[1], &json!(""), true);
+        }
+        for (command, args) in [
+            ("delete_module", json!({"moduleId":FOLDER_DOC})),
+            ("get_content", json!({"moduleId":FOLDER_DOC})),
+            (
+                "add_document_bytes",
+                json!({"moduleId":FOLDER_DOC,"name":"New.pdf","bytes":LEGACY_PDF_BYTES}),
+            ),
+        ] {
+            assert!(dispatch(&device.core, command, &args.to_string()).is_err());
+        }
+    }
+}
+
+// Model a PDF owner received from an earlier dev build.
+fn historical_pdf_owner(device: &Fixture, pdf: &Value, owner: &Value) -> Value {
+    use yrs::{updates::decoder::Decode, Doc, Map, Transact, Update};
+
+    let vault = Doc::new();
+    let bytes: Vec<u8> = serde_json::from_value(vault_snapshot(device)).unwrap();
+    vault
+        .transact_mut()
+        .apply_update(Update::decode_v1(&bytes).unwrap())
+        .unwrap();
+    let documents = vault.get_or_insert_map("documents");
+    let mut txn = vault.transact_mut();
+    documents.insert(
+        &mut txn,
+        pdf.as_str().unwrap(),
+        json!({
+            "module":owner,"name":"Legacy.pdf","size":LEGACY_PDF_BYTES.len()
+        })
+        .to_string(),
+    );
+    json!(txn.encode_update_v1())
+}
+
+#[test]
+fn a_stale_legacy_pdf_cannot_undo_an_explicit_owner_move() {
+    use yrs::{Doc, Map, Transact};
+
+    let (mut stale, pdfs) = legacy_pdf_fixture(&["Legacy.pdf"]);
+    let pdf = &pdfs[0];
+    stale.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+    let mut device = Fixture::new();
+    device.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+    apply_sign_in_uploads(&stale, &device);
+    stale.call("sync_disable", json!({}));
+    upgrade_legacy_pdf_fixture(&mut stale, 13);
+    expect_pdf(&stale, pdf, "Legacy.pdf", &json!(""), true);
+
+    let previous_owner = device.call("create_module", json!({"name":"Earlier recovery note"}));
+    apply_vault(
+        &device,
+        historical_pdf_owner(&device, pdf, &previous_owner),
+        10,
+    );
+    download_pdf(&device, pdf);
+    // Upgrading ed6482c leaves its already-created recovery note intact.
+    device
         .core
         .db
         .lock()
         .unwrap()
-        .execute(
-            "vacuum into ?1",
-            [second_dir.join("main.db").to_str().unwrap()],
-        )
+        .pragma_update(None, "user_version", 14)
         .unwrap();
-    let mut second = Fixture {
-        core: Core::open(&second_dir).unwrap(),
-        dir: second_dir,
+    device.core = Core::open(&device.dir).unwrap();
+    expect_pdf(&device, pdf, "Legacy.pdf", &previous_owner, true);
+
+    // Deleting the old note explicitly transfers the PDF to a surviving worksheet.
+    let destination = device.call("create_module", json!({"name":"Worksheet"}));
+    let worksheet = Doc::new();
+    let update = {
+        let root = worksheet.get_or_insert_map("futureRoot");
+        let mut txn = worksheet.transact_mut();
+        root.insert(&mut txn, "pdf", pdf.as_str().unwrap());
+        txn.encode_update_v1()
     };
-    {
-        let second_conn = second.core.db.lock().unwrap();
-        // This device received metadata but never downloaded the bytes. In
-        // the multi-PDF case it had only materialized the first PDF locally.
-        second_conn
-            .execute("delete from files where module_id = ?1", [FOLDER_DOC])
-            .unwrap();
-        second_conn
-            .execute(
-                "delete from documents where module_id = ?1 and id <> ?2",
-                rusqlite::params![FOLDER_DOC, pdfs[0]],
-            )
-            .unwrap();
-        if let Some(account) = second_account {
-            second_conn
-                .execute(
-                    "update sync_state set value = ?1 where key = 'account'",
-                    [account],
-                )
-                .unwrap();
-        }
-    }
-    if second_account.is_none() {
-        second.call("sync_disable", json!({}));
-    }
-    for device in [&mut source, &mut second] {
-        {
-            let conn = device.core.db.lock().unwrap();
-            // Version 13 already moved the folder state and cleared the old note.
-            if legacy_version == 12 {
-                conn.execute(
-                    "update contents set state = (select state from file_folder_document) where module_id = ?1",
-                    [FOLDER_DOC],
-                ).unwrap();
-                conn.execute_batch("drop table file_folder_document")
-                    .unwrap();
-            }
-            conn.pragma_update(None, "user_version", legacy_version)
-                .unwrap();
-            conn.execute(
-                "insert into sync_outbox (doc,bytes) values (?1,X'')",
-                [FOLDER_DOC],
-            )
-            .unwrap();
-        }
-        device.core = Core::open(&device.dir).unwrap();
-    }
-    assert_eq!(
-        second.call("sync_status", json!({}))["account"],
-        json!(second_account)
-    );
-    second.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+    apply_doc(&device, destination.as_str().unwrap(), json!(update), 11);
+    device.call("delete_module", json!({"moduleId":previous_owner}));
+    expect_pdf(&device, pdf, "Legacy.pdf", &destination, true);
 
-    let peer = Fixture::new();
-    peer.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
-    apply_vault(&peer, legacy_vault, 1);
-    assert_eq!(peer.call("list_documents", json!({})), json!([]));
-    let mut seq = 2;
-    for entry in read_outbox(&source).as_array().unwrap() {
-        assert_ne!(entry["bytes"], json!([]));
-        apply_doc(
-            &peer,
-            entry["doc"].as_str().unwrap(),
-            entry["bytes"].clone(),
-            seq,
-        );
-        seq += 1;
-    }
-
-    transfer_vault(&second, &source, seq);
-    transfer_vault(&source, &second, seq + 1);
-    // A fresh peer sees the merged vault without either device's local rows.
+    stale.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+    transfer_vault(&device, &stale, 12);
+    apply_sign_in_uploads(&stale, &device);
     let fresh = Fixture::new();
     fresh.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
-    transfer_vault(&source, &fresh, seq + 1);
-    let source_documents = source.call("list_documents", json!({}));
-    let owners: Vec<_> = pdfs
-        .iter()
-        .map(|id| {
-            let doc = source_documents
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|doc| doc["id"] == *id)
-                .unwrap();
-            assert_eq!(doc["available"], true);
-            let owner = doc["moduleId"].as_str().unwrap();
-            assert!(uuid::Uuid::parse_str(owner).is_ok());
-            owner
-        })
-        .collect();
-    assert_eq!(
-        owners
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len(),
-        pdfs.len()
-    );
-    let check_recovered = |device: &Fixture, first: usize| {
-        let modules = device.call("modules", json!({}));
-        let modules = modules.as_array().unwrap();
-        assert_eq!(modules.len(), pdfs.len() - first,
-            "schema {legacy_version}, second account {second_account:?}, PDFs {names:?}: {modules:?}");
-        let documents = device.call("list_documents", json!({}));
-        let documents = documents.as_array().unwrap();
-        assert_eq!(documents.len(), pdfs.len() - first);
-        for ((id, name), owner) in pdfs.iter().zip(names).zip(&owners).skip(first) {
-            assert!(
-                documents.iter().any(|doc| {
-                    doc["id"] == *id && doc["moduleId"] == *owner && doc["name"] == *name
-                }),
-                "{documents:?}"
-            );
-            assert!(
-                modules.contains(&json!({"id":owner,"name":name,"heading_numbering":false})),
-                "{modules:?}"
-            );
-        }
-    };
-    for device in [&source, &second, &peer, &fresh] {
-        check_recovered(device, 0);
-    }
-    for (command, args) in [
-        (
-            "rename_module",
-            json!({"moduleId":FOLDER_DOC,"name":"Renamed"}),
-        ),
-        ("delete_module", json!({"moduleId":FOLDER_DOC})),
-        ("get_content", json!({"moduleId":FOLDER_DOC})),
-    ] {
-        assert!(dispatch(&source.core, command, &args.to_string()).is_err());
-    }
+    transfer_vault(&device, &fresh, 13);
+    expect_pdf(&fresh, pdf, "Legacy.pdf", &destination, false);
+    download_pdf(&fresh, pdf);
+    expect_pdf(&stale, pdf, "Legacy.pdf", &destination, true);
+    assert_eq!(fresh.call("modules", json!({}))[0]["id"], destination);
 
-    source.call("delete_module", json!({"moduleId":owners[0]}));
-    assert_eq!(source.call("file_folders", json!({})), layout);
-    let outbox = read_outbox(&source);
-    let drops: Vec<_> = outbox
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|entry| entry["bytes"] == json!([]))
-        .map(|entry| entry["doc"].as_str().unwrap())
-        .collect();
-    assert!(drops.contains(&owners[0]));
-    assert!(!drops.contains(&FOLDER_DOC));
-    source.call(
-        "sync_ack",
-        json!({
-            "maxId":outbox.as_array().unwrap().last().unwrap()["id"],"generation":generation
-        }),
+    // A device that already received a stale write from an earlier build
+    // still sees the PDF even though the recorded owner note was deleted.
+    apply_vault(
+        &fresh,
+        historical_pdf_owner(&fresh, pdf, &previous_owner),
+        14,
     );
-    assert_eq!(
-        source.call("sync_pending_deletes", json!({"generation":generation})),
-        json!([pdfs[0]])
-    );
-    for device in [&second, &peer, &fresh] {
-        transfer_vault(&source, device, seq + 2);
-    }
-    for device in [&source, &second, &peer, &fresh] {
-        check_recovered(device, 1);
-    }
+    expect_pdf(&fresh, pdf, "Legacy.pdf", &json!(""), true);
+    let another = Fixture::new();
+    another.call("sync_enable", json!({"account":RECOVERY_ACCOUNT}));
+    transfer_vault(&fresh, &another, 15);
+    expect_pdf(&another, pdf, "Legacy.pdf", &json!(""), false);
+    download_pdf(&another, pdf);
 }
 
 #[test]

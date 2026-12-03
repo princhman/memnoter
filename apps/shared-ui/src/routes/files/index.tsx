@@ -71,7 +71,7 @@ function FileLabel({ doc, showModule }: { doc: DocumentRecord; showModule: boole
   return <>
     <FileText className="size-4 shrink-0 text-muted-foreground" />
     <span className="min-w-0 flex-1 truncate">{documentName(doc.name)}</span>
-    {showModule && <span className="max-w-[30%] truncate text-xs text-muted-foreground">{doc.moduleName}</span>}
+    {showModule && doc.moduleName && <span className="max-w-[30%] truncate text-xs text-muted-foreground">{doc.moduleName}</span>}
     <span className="shrink-0 text-xs text-muted-foreground">{!doc.available ? "Downloading" : doc.pageCount === null ? "PDF" : `${doc.pageCount} pages`}</span>
   </>;
 }
@@ -104,7 +104,7 @@ function FileRow({ doc, showModule, disabled, indent, onMove }: {
   doc: DocumentRecord; showModule: boolean; disabled: boolean; indent: number; onMove?: () => void;
 }) {
   const { setNodeRef, listeners, isDragging } = useDraggable({ id: `document:${doc.id}`, disabled });
-  return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId)}>
+  return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId || undefined)}>
     <div ref={setNodeRef} className={`relative ${isDragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} onMove={onMove}>
         <Link to="/files/$documentId" params={{ documentId: doc.id }} draggable={false}

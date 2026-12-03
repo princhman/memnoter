@@ -106,7 +106,9 @@ const sameList = (a: number[], b: number[]) => a.length === b.length && a.every(
 
 /** With `nativeTools`, the host draws the reader's tools (pdfReaderControls). */
 export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialPage, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
-  const bankEnabled = useBankGate() && !worksheetReference;
+  const hasNote = Boolean(doc.moduleId);
+  const canQuote = hasNote && !worksheetReference;
+  const bankEnabled = useBankGate() && canQuote;
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
   useEffect(() => () => { if (questionDraft) URL.revokeObjectURL(questionDraft.url); }, [questionDraft]);
@@ -167,7 +169,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       setAnnotationEditor({ kind: "area", anchorPage: page, anchors: [{ page, regions: [region] }], ...annotationPosition(new DOMRect(bounds.left + region.x * bounds.width, bounds.top + region.y * bounds.height, region.width * bounds.width, region.height * bounds.height)) });
       setSelecting(false); setAnnotationArea(false); setShowHighlightColors(false); return;
     }
-    if (cropBusy.current || pendingPdfQuote.state) return;
+    if (!canQuote || cropBusy.current || pendingPdfQuote.state) return;
     cropBusy.current = true; setCropping(true); setQuoteError(""); setSelecting(false);
     try {
       const blob = await cropPdfCanvas(canvas, region);
@@ -184,7 +186,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
         source: { documentId: doc.id, name: doc.name, page, region }, status: "draft" }));
     } catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); setSelecting(!pendingPdfQuote.state); }
     finally { cropBusy.current = false; setCropping(false); }
-  }, [doc.id, doc.moduleId, doc.name, annotationArea, annotationPosition, questionCropping, bankEnabled]);
+  }, [doc.id, doc.moduleId, doc.name, annotationArea, annotationPosition, questionCropping, bankEnabled, canQuote]);
   const navigate = useNavigate();
   const [saved] = useState(() => readPdfView(doc.id));
   const [zoom, setZoom] = useState(saved.zoom);
@@ -667,7 +669,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); }
   };
   const quoteText = () => {
-    if (selecting || cropping || pinching || pendingPdfQuote.state || !content.current) return;
+    if (!canQuote || selecting || cropping || pinching || pendingPdfQuote.state || !content.current) return;
     const selected = readPdfTextSelection(content.current, doc) ?? (nativeSelectionMenu ? savedTextSelection.current : null);
     if (!selected) { setTextAction(null); return; }
     pendingPdfQuote.setState(previous => previous ?? ({ id: crypto.randomUUID(), kind: "text", moduleId: doc.moduleId, status: "draft", parts: selected.parts }));
@@ -700,7 +702,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       if (selected) savedTextSelection.current = selected;
       const active = !!selected;
       const writable = active && annotations.ready && !writeBlocked;
-      const state = { active, canQuote: active, canHighlight: writable, canComment: writable, lastColor: highlightColor === "primary" ? "purple" : highlightColor };
+      const state = { active, canQuote: canQuote && active, canHighlight: writable, canComment: writable, lastColor: highlightColor === "primary" ? "purple" : highlightColor };
       const json = JSON.stringify(state);
       if (json !== previous) { previous = json; postNativeEvent("pdfSelectionChanged", state); }
     };
@@ -715,15 +717,15 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       document.removeEventListener("pointerdown", invalidate);
       postNativeEvent("pdfSelectionChanged", { active: false, canQuote: false, canHighlight: false, canComment: false, lastColor: "purple" });
     };
-  }, [nativeSelectionMenu, doc.id, doc.name, selecting, cropping, pinching, pending?.id, annotationEditor, annotations.ready, writeBlocked, highlightColor]);
+  }, [nativeSelectionMenu, doc.id, doc.name, selecting, cropping, pinching, pending?.id, annotationEditor, annotations.ready, writeBlocked, highlightColor, canQuote]);
   const pageRequest = useSelector(pdfPageRequest, state => state);
   useEffect(() => {
     if (pageRequest?.id === doc.id && pages.length) { jump(Math.max(1, Math.min(pages.length, pageRequest.page))); pdfPageRequest.setState(() => null); }
   }, [pageRequest, doc.id, pages.length]);
   const toggleSelection = useCallback(() => {
-    if (cropBusy.current || pendingPdfQuote.state || !pdf) return;
+    if (!canQuote || cropBusy.current || pendingPdfQuote.state || !pdf) return;
     setQuoteError(""); setQuestionCropping(false); setAnnotationArea(false); setSelecting(value => questionCropping || annotationArea || !value);
-  }, [pdf, questionCropping, annotationArea]);
+  }, [canQuote, pdf, questionCropping, annotationArea]);
   const toggleQuestionCrop = useCallback(() => {
     if (!bankEnabled || writeBlocked || cropBusy.current || pendingPdfQuote.state || !pdf || questionDraft) return;
     setQuestionCropping(!questionCropping); setAnnotationArea(false); setSelecting(!questionCropping);
@@ -735,6 +737,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     void navigate({ to: "/files/$documentId", params: { documentId: doc.id } }).catch(error => setQuoteError(String(error)));
   }, [doc.id, navigate]);
   const openBeside = useCallback(() => {
+    if (!doc.moduleId) return;
     const finalZoom = finishPinch.current?.() ?? zoomValue.current;
     writePdfView(doc.id, { page: shownPage.current, zoom: finalZoom });
     openPdfPane(doc.moduleId, doc.id);
@@ -744,13 +747,13 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }).catch(error => setQuoteError(String(error)));
   }, [doc.moduleId, navigate]);
   useEffect(() => {
-    if (worksheetReference || !pdf || pending || cropping) return;
+    if (!canQuote || !pdf || pending || cropping) return;
     return registerCommand({ ...action("pdf.select-region"), keywords: ["pdf", "quote"], run: toggleSelection });
-  }, [worksheetReference, pdf, pending, cropping, toggleSelection]);
+  }, [canQuote, pdf, pending, cropping, toggleSelection]);
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!fullscreen || !hasNote) return;
     return registerCommand({ ...action("pdf.open-beside"), keywords: ["pdf", "note"], run: openBeside });
-  }, [fullscreen, openBeside]);
+  }, [fullscreen, hasNote, openBeside]);
   useEffect(() => {
     if (!textAction || annotationEditor || !annotations.ready || writeBlocked) return;
     return registerCommand({ ...action("text.highlight"), id: "pdf.highlight", title: "Highlight selected PDF text", shortcut: formatKeys(action("text.highlight").keys), run: () => annotateText("highlight") });
@@ -778,9 +781,9 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
         if (annotationEditor || selecting || cropping || pinching || pending || writeBlocked || !annotations.ready || !content.current || !readPdfTextSelection(content.current, doc)) return;
         event.preventDefault(); event.stopPropagation(); annotateText("highlight");
       } else if (matchesShortcut(event, action("pdf.select-region").keys)) {
-        if (worksheetReference || !pdf || pending || cropping) return;
+        if (!canQuote || !pdf || pending || cropping) return;
         event.preventDefault(); event.stopPropagation(); toggleSelection();
-      } else if (fullscreen && matchesShortcut(event, action("pdf.open-beside").keys)) {
+      } else if (fullscreen && hasNote && matchesShortcut(event, action("pdf.open-beside").keys)) {
         event.preventDefault(); event.stopPropagation(); openBeside();
       } else if (fullscreen && pending?.moduleId === doc.moduleId && pending.status === "draft" && matchesShortcut(event, action("pdf.quote.insert").keys)) {
         event.preventDefault(); event.stopPropagation(); showCursorAction();
@@ -788,7 +791,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     };
     window.addEventListener("keydown", handle, true);
     return () => window.removeEventListener("keydown", handle, true);
-  }, [fullscreen, worksheetReference, pdf, pending, cropping, doc.moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, openFullscreen, openBeside, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom]);
+  }, [fullscreen, worksheetReference, canQuote, hasNote, pdf, pending, cropping, doc.moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, openFullscreen, openBeside, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom]);
   useEffect(() => {
     if (!fullscreen || pending?.moduleId !== doc.moduleId || pending.status !== "draft") return;
     return registerCommand({ ...action("pdf.quote.insert"), keywords: ["pdf", "quote", "cursor"], run: showCursorAction });
@@ -813,7 +816,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     page: current, pageCount, zoom: Math.round(zoom * 100),
     selecting: selecting && !annotationArea && !questionCropping, annotating: annotationArea,
     questionCropping, canCropQuestion: bankEnabled && canSelect && !questionDraft && !writeBlocked,
-    canSelect, canAnnotate: canSelect && annotations.ready && !writeBlocked, canZoomIn: zoom < 3, canZoomOut: zoom > 0.25,
+    canSelect: canQuote && canSelect, canAnnotate: canSelect && annotations.ready && !writeBlocked, canZoomIn: zoom < 3, canZoomOut: zoom > 0.25,
   }) : null;
   useEffect(() => {
     if (!nativeState) return;
@@ -875,7 +878,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       <span className="min-w-8 text-center text-[11px] tabular-nums text-muted-foreground" aria-label="Zoom level">{Math.round(zoom * 100)}%</span>
       <ToolButton label="Zoom in" hint={formatKeys(action("pdf.zoom-in").keys)} disabled={zoom >= 3} onClick={() => changeZoom((finishPinch.current?.() ?? zoom) + 0.1)}><ZoomIn /></ToolButton>
       <span aria-hidden="true" className="pdf-tool-divider hidden" />
-      {!worksheetReference && <ToolButton hint={formatKeys(action("pdf.select-region").keys)} label="Quote region" pressed={selecting && !annotationArea && !questionCropping} disabled={!!pending || cropping || !pdf} onClick={toggleSelection}><SquareDashedMousePointer /></ToolButton>}
+      {canQuote && <ToolButton hint={formatKeys(action("pdf.select-region").keys)} label="Quote region" pressed={selecting && !annotationArea && !questionCropping} disabled={!!pending || cropping || !pdf} onClick={toggleSelection}><SquareDashedMousePointer /></ToolButton>}
       {bankEnabled && <ToolButton label="Crop question" hint={formatKeys(action("pdf.crop-question").keys)} pressed={questionCropping} disabled={!!pending || cropping || !pdf || !!questionDraft} onClick={toggleQuestionCrop}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3" />
@@ -885,7 +888,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       </ToolButton>}
       <ToolButton label="Annotate area" hint={formatKeys(action("pdf.annotate-area").keys)} pressed={annotationArea} disabled={!!pending || cropping || !pdf || !annotations.ready || writeBlocked} onClick={toggleAnnotate}><Highlighter /></ToolButton>
       {find.button}
-      {fullscreen && <ToolButton label="Open beside note" hint={formatKeys(action("pdf.open-beside").keys)} onClick={openBeside}>
+      {fullscreen && hasNote && <ToolButton label="Open beside note" hint={formatKeys(action("pdf.open-beside").keys)} onClick={openBeside}>
         {/* The small arrow says this moves the PDF into the note's side panel. */}
         <span className="relative"><PanelRight /><ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>
       </ToolButton>}
@@ -905,7 +908,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
         <div ref={content} className="grid min-w-full w-max justify-items-center gap-4 pb-4">{sizes.map((size, index) => <PdfPage find={find} key={index} page={pages[index]} pageNumber={index + 1} width={size.width} height={size.height} zoom={zoom} active={activeSet.has(index)} annotations={annotations.annotations} onAnnotationOpen={openAnnotation} quoteRegions={worksheetReference ? undefined : quoteRegions.get(index + 1)} onQuoteNavigate={navigateToQuote} quoteNavigationDisabled={selecting || cropping || pinching} selecting={selecting && !pending && !cropping && !pinching} onCancel={cancelSelection} onSelect={selectRegion} />)}</div>
         {!nativeSelectionMenu && textAction && !annotationEditor && !pending && !selecting && !cropping && !pinching && <div ref={textMenu} role="group" aria-label="PDF text actions" className="pdf-floating-menu absolute z-30 w-max max-w-[calc(100%-1rem)] rounded-lg floating-surface p-1 text-foreground shadow-md" style={textAction}>
           <div className="flex items-center gap-0.5 overflow-x-auto">
-            {!worksheetReference && <Button size="xs" variant="ghost" className="px-1.5" aria-label="Quote text" onPointerDown={event => event.preventDefault()} onClick={quoteText}><Quote aria-hidden="true" />Quote</Button>}
+            {canQuote && <Button size="xs" variant="ghost" className="px-1.5" aria-label="Quote text" onPointerDown={event => event.preventDefault()} onClick={quoteText}><Quote aria-hidden="true" />Quote</Button>}
             <IconTooltip label="Highlight" hint={formatKeys(action("text.highlight").keys)}><Button size="xs" variant="ghost" className="px-1.5" aria-keyshortcuts="Meta+Shift+H Control+Shift+H" disabled={!annotations.ready || writeBlocked} onPointerDown={event => event.preventDefault()} onClick={() => annotateText("highlight")}><Highlighter aria-hidden="true" />Highlight</Button></IconTooltip>
             <ToolButton size="icon-xs" label="Highlight colour" pressed={showHighlightColors} aria-expanded={showHighlightColors} disabled={!annotations.ready || writeBlocked} onPointerDown={event => event.preventDefault()} onClick={() => setShowHighlightColors(value => !value)}>
               <span className="size-2 rounded-full" style={{ backgroundColor: pdfHighlightColors[highlightColor].value }} /><ChevronDown className="size-3" />

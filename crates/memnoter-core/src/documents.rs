@@ -32,6 +32,27 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     .map_err(db_err)
 }
 
+pub(crate) fn migrate_unfiled(conn: &Connection) -> CommandResult<()> {
+    // Keep the raw owner when the note is missing. The vault may deliver the
+    // note later, or the owner may be the reserved legacy placeholder.
+    conn.execute_batch(
+        "create table documents_unfiled (
+            id TEXT PRIMARY KEY,
+            module_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            page_count INTEGER NULL,
+            created_at INTEGER NOT NULL
+         );
+         insert into documents_unfiled (id,module_id,name,size,page_count,created_at)
+             select id,module_id,name,size,page_count,created_at from documents;
+         drop table documents;
+         alter table documents_unfiled rename to documents;
+         create index documents_module on documents(module_id);",
+    )
+    .map_err(db_err)
+}
+
 fn max_file_bytes() -> u64 {
     let contract: serde_json::Value = serde_json::from_str(include_str!(
         "../../../apps/sync/test/fixtures/protocol.json"
@@ -77,6 +98,7 @@ pub fn add_document_bytes(
     name: String,
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
+    file_folders::ensure_note_id(&module_id)?;
     validate_size(bytes.len() as u64)?;
     if !bytes.starts_with(b"%PDF-") {
         return Err("This file is not a PDF".into());
@@ -127,9 +149,10 @@ pub fn add_document_bytes(
     document_record(data_dir, &conn, &id)
 }
 
+// An empty module id represents a PDF shown only in All Files.
 const SELECT_DOCUMENT: &str =
-    "select d.id,d.module_id,m.name,d.name,d.size,d.page_count,d.created_at
-    from documents d join modules m on m.id=d.module_id";
+    "select d.id,coalesce(m.id,''),coalesce(m.name,''),d.name,d.size,d.page_count,d.created_at
+    from documents d left join modules m on m.id=d.module_id and m.id<>?1";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
     Ok(DocumentRecord {
@@ -155,11 +178,11 @@ fn records(
     module_id: Option<&str>,
 ) -> CommandResult<Vec<DocumentRecord>> {
     conn.prepare(&format!(
-        "{SELECT_DOCUMENT} where ?1 is null or d.module_id=?1
+        "{SELECT_DOCUMENT} where ?2 is null or m.id=?2
         order by d.created_at,d.id"
     ))
     .map_err(db_err)?
-    .query_map([module_id], from_row)
+    .query_map(params![file_folders::DOC_ID, module_id], from_row)
     .map_err(db_err)?
     .map(|row| with_availability(data_dir, row.map_err(db_err)?))
     .collect()
@@ -167,7 +190,11 @@ fn records(
 
 fn document_record(data_dir: &Path, conn: &Connection, id: &str) -> CommandResult<DocumentRecord> {
     let record = conn
-        .query_row(&format!("{SELECT_DOCUMENT} where d.id=?1"), [id], from_row)
+        .query_row(
+            &format!("{SELECT_DOCUMENT} where d.id=?2"),
+            [file_folders::DOC_ID, id],
+            from_row,
+        )
         .optional()
         .map_err(db_err)?
         .ok_or("Document not found")?;
@@ -348,9 +375,6 @@ pub fn set_document_page_count(db: &Db, id: String, page_count: i64) -> CommandR
 
 pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> CommandResult<()> {
     let path = files::assets::path(data_dir, id)?;
-    if crate::asset_refs::is_leased(conn, id)? {
-        return Ok(());
-    }
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     crate::pdf_annotations::retire(&tx, id)?;
     if tx
@@ -360,9 +384,12 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
     {
         remember_arrivals(&tx)?;
     }
-    tx.execute("delete from files where id=?1", [id])
-        .map_err(db_err)?;
     tx.execute("delete from sync_file_uploads where file_id=?1", [id])
+        .map_err(db_err)?;
+    if crate::asset_refs::is_leased(&tx, id)? {
+        return tx.commit().map_err(db_err);
+    }
+    tx.execute("delete from files where id=?1", [id])
         .map_err(db_err)?;
     tx.commit().map_err(db_err)?;
     match std::fs::remove_file(path) {

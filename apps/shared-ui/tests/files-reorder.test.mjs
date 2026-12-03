@@ -107,7 +107,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
   }
 });
 
-test("nested Files items can be dragged to root and folder folds follow other windows", async () => {
+test("a nested unfiled PDF can be dragged to root and folder folds follow other windows", async () => {
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   try {
     await server.listen();
@@ -130,7 +130,7 @@ test("nested Files items can be dragged to root and folder folds follow other wi
       }
       const result = command === "file_folders" ? { folders, locations }
         : command === "list_documents" ? [{
-          id: "book", name: "Course book.pdf", moduleId: "algebra", moduleName: "Algebra",
+          id: "book", name: "Course book.pdf", moduleId: "", moduleName: "",
           size: 1000, pageCount: 18, available: true,
         }]
         : command.startsWith("plugin:") ? 0
@@ -163,7 +163,14 @@ test("nested Files items can be dragged to root and folder folds follow other wi
       await root.and(page.locator("[data-file-folder-drop]")).waitFor();
       await page.mouse.up();
     };
-    await dragToRoot(review.getByRole("link", { name: /Course book/ }));
+    const book = review.getByRole("link", { name: /Course book/ });
+    await book.click({ button: "right" });
+    const open = page.getByRole("menuitem", { name: "Open", exact: true });
+    await open.waitFor();
+    assert.equal(await page.getByRole("menuitem", { name: "Open beside note" }).count(), 0);
+    await page.keyboard.press("Escape");
+    await open.waitFor({ state: "hidden" });
+    await dragToRoot(book);
     await list.locator(":scope > li").getByRole("link", { name: /Course book/ }).waitFor();
     await review.getByRole("link", { name: /Course book/ }).waitFor({ state: "detached" });
     await dragToRoot(term.getByRole("button", { name: "Review", exact: true }));

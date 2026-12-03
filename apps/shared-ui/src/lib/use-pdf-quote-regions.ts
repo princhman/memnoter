@@ -73,7 +73,7 @@ export function usePdfQuoteRegions(moduleId: string, documentId: string): PdfQuo
   const { data } = useQuery({
     ...contentQueryOptions(moduleId),
     queryFn: () => call<GetContentResponse>("get_content", { moduleId }),
-    enabled: !editor,
+    enabled: Boolean(moduleId) && !editor,
     staleTime: Infinity,
   });
   const saveStatus = useSelector(saveStatusStore, state => state);

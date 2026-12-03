@@ -1,13 +1,11 @@
 //! Files layout is an independent Yjs document, separate from PDF ownership.
 use crate::{db_err, sync, CommandResult, Db};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use uuid::Uuid;
 use yrs::{updates::decoder::Decode, Doc, Map, ReadTxn, StateVector, Transact, Update};
 
 pub(crate) const DOC_ID: &str = "file-folders";
-const LEGACY_OWNER_NAMESPACE: Uuid = Uuid::from_u128(0x97310074_7d72_4829_bc6f_50053f6d711e);
 
 pub(crate) fn ensure_note_id(id: &str) -> CommandResult<()> {
     if id == DOC_ID {
@@ -134,7 +132,7 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     .map_err(db_err)
 }
 
-pub(crate) fn migrate_legacy_note(conn: &Connection) -> CommandResult<()> {
+pub(crate) fn migrate_legacy_folder_state(conn: &Connection) -> CommandResult<()> {
     // A device that received the folder document as a note may already
     // have advanced past its updates. Keep the local folder history.
     if snapshot(conn)?.is_none() {
@@ -148,53 +146,10 @@ pub(crate) fn migrate_legacy_note(conn: &Connection) -> CommandResult<()> {
             }
         }
     }
-    // A document's id is its synced file id, even before its bytes arrive.
-    let attachments = conn
-        .prepare(
-            "select id, coalesce(nullif(name, ''), 'Recovered PDF')
-             from documents where module_id = ?1
-             union all
-             select f.id, case f.file_type when 'application/pdf' then 'Recovered PDF'
-                                          else 'Recovered attachment' end
-             from files f where f.module_id = ?1
-                 and not exists (select 1 from documents d where d.id = f.id and d.module_id = ?1)",
-        )
-        .map_err(db_err)?
-        .query_map([DOC_ID], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(db_err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_err)?;
-    for (id, name) in &attachments {
-        let key = format!("{DOC_ID}-owner:{id}");
-        let owner = Uuid::new_v5(&LEGACY_OWNER_NAMESPACE, key.as_bytes()).to_string();
-        let existing = conn
-            .query_row("select 1 from modules where id = ?1", [&owner], |_| Ok(()))
-            .optional()
-            .map_err(db_err)?;
-        if existing.is_none() {
-            crate::content::module_rows::insert(conn, &owner, name, &[])?;
-            sync::record_module(conn, &owner, sync::VaultChange::Name(name))?;
-        }
-        conn.execute(
-            "update files set module_id = ?3 where module_id = ?1 and id = ?2",
-            params![DOC_ID, id, owner],
-        )
-        .map_err(db_err)?;
-        let moved_document = conn
-            .execute(
-                "update documents set module_id = ?3 where module_id = ?1 and id = ?2",
-                params![DOC_ID, id, owner],
-            )
-            .map_err(db_err)?;
-        if moved_document != 0 {
-            sync::record_document(conn, id, false)?;
-        }
-    }
-    if !attachments.is_empty() {
-        sync::publish_file_owners(conn)?;
-    }
+    Ok(())
+}
+
+pub(crate) fn remove_legacy_note(conn: &Connection) -> CommandResult<()> {
     // The legacy note may have queued a drop before the upgrade.
     conn.execute(
         "delete from sync_outbox where doc = ?1 and length(bytes) = 0",

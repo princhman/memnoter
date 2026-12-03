@@ -20,7 +20,7 @@ export function DocumentActions({ doc, children, onMove }: { doc: DocumentRecord
   return <>
     <ContextMenu><ContextMenuTrigger render={<div />}>{children}</ContextMenuTrigger><ContextMenuContent>
       <ContextMenuItem onClick={() => void navigate({ to: "/files/$documentId", params: { documentId: doc.id } })}>Open</ContextMenuItem>
-      <ContextMenuItem onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Open beside note</ContextMenuItem>
+      {doc.moduleId && <ContextMenuItem onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Open beside note</ContextMenuItem>}
       <ContextMenuItem onClick={() => { mutation.reset(); setName(documentName(doc.name)); setAction("rename"); }}>Rename</ContextMenuItem>
       {onMove && <ContextMenuItem onClick={onMove}>Move to folder…</ContextMenuItem>}
       <ContextMenuItem variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}>Delete</ContextMenuItem>

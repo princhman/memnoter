@@ -295,8 +295,14 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     documents::migrate_arrival_order,
     migrate_legacy_file_folders,
     crate::file_folders::migrate,
-    crate::file_folders::migrate_legacy_note,
+    crate::file_folders::migrate_legacy_folder_state,
+    migrate_unfiled_documents,
 ];
+
+fn migrate_unfiled_documents(conn: &Connection) -> CommandResult<()> {
+    documents::migrate_unfiled(conn)?;
+    crate::file_folders::remove_legacy_note(conn)
+}
 
 fn migrate_legacy_file_folders(conn: &Connection) -> CommandResult<()> {
     conn.execute_batch(

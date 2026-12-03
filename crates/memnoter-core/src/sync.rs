@@ -343,6 +343,7 @@ pub(crate) fn retain_deleted_files(conn: &Connection, ids: &[String]) -> Command
 }
 
 const DOCUMENTS_MAP: &str = "documents";
+const SEED_UNFILED_DOCUMENTS: &str = "seed_unfiled_documents";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DocumentMetadata {
@@ -354,26 +355,42 @@ struct DocumentMetadata {
     created_at: i64,
 }
 
-fn document_entries(conn: &Connection) -> CommandResult<Vec<(String, String)>> {
-    conn.prepare("select id,module_id,name,size,created_at from documents")
-        .map_err(db_err)?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                DocumentMetadata {
-                    module: r.get(1)?,
-                    name: r.get(2)?,
-                    size: r.get(3)?,
-                    created_at: r.get(4)?,
-                },
-            ))
+fn document_metadata(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentMetadata> {
+    Ok(DocumentMetadata {
+        module: row.get(1)?,
+        name: row.get(2)?,
+        size: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
+fn seed_documents(conn: &Connection, doc: &Doc, unfiled: bool) -> CommandResult<Vec<u8>> {
+    let mut stmt = conn
+        .prepare(
+            "select d.id,d.module_id,d.name,d.size,d.created_at
+             from documents d left join modules m on m.id=d.module_id and m.id<>?1
+             where (m.id is null)=?2",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![file_folders::DOC_ID, unfiled], |r| {
+            Ok((r.get::<_, String>(0)?, document_metadata(r)?))
         })
-        .map_err(db_err)?
-        .map(|row| {
-            let (id, record) = row.map_err(db_err)?;
-            Ok((id, serde_json::to_string(&record).map_err(db_err)?))
-        })
-        .collect()
+        .map_err(db_err)?;
+    let map = doc.get_or_insert_map(DOCUMENTS_MAP);
+    let mut txn = doc.transact_mut();
+    for row in rows {
+        let (id, record) = row.map_err(db_err)?;
+        if file_gone(conn, &id)? || (unfiled && map.contains_key(&txn, &id)) {
+            continue;
+        }
+        map.insert(
+            &mut txn,
+            id,
+            serde_json::to_string(&record).map_err(db_err)?,
+        );
+    }
+    Ok(txn.encode_update_v1())
 }
 
 pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> CommandResult<()> {
@@ -386,11 +403,14 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
     let record = if deleted {
         "{\"deleted\":true}".to_owned()
     } else {
-        document_entries(conn)?
-            .into_iter()
-            .find(|(key, _)| key == id)
-            .ok_or("Document not found")?
-            .1
+        let record = conn
+            .query_row(
+                "select id,module_id,name,size,created_at from documents where id=?1",
+                [id],
+                document_metadata,
+            )
+            .map_err(db_err)?;
+        serde_json::to_string(&record).map_err(db_err)?
     };
     let doc = load_vault(conn)?;
     let map = doc.get_or_insert_map(DOCUMENTS_MAP);
@@ -418,31 +438,16 @@ pub(crate) fn deleted_annotation_documents(
     doc: &Doc,
 ) -> CommandResult<Vec<String>> {
     let mut ids: Vec<_> = deleted_documents(doc).into_iter().collect();
-    let modules = vault_modules(doc);
-    for (id, record) in string_entries(doc, DOCUMENTS_MAP) {
-        if serde_json::from_str::<DocumentMetadata>(&record)
-            .is_ok_and(|r| modules.get(&r.module).is_some_and(|m| m.deleted))
-        {
-            ids.push(id);
-        }
-    }
     let mut stmt = conn
-        .prepare("select id,module_id from documents")
+        .prepare("select d.id from documents d join sync_files_gone g on g.file_id=d.id")
         .map_err(db_err)?;
-    for row in stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(db_err)?
-    {
-        let (id, module) = row.map_err(db_err)?;
-        if file_gone(conn, &id)? || modules.get(&module).is_some_and(|m| m.deleted) {
-            ids.push(id);
-        }
+    for id in stmt.query_map([], |r| r.get(0)).map_err(db_err)? {
+        ids.push(id.map_err(db_err)?);
     }
     Ok(ids)
 }
 
 fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
-    let modules = vault_modules(doc);
     for (id, record) in string_entries(doc, DOCUMENTS_MAP) {
         if uuid::Uuid::parse_str(&id).is_err() {
             continue;
@@ -450,16 +455,12 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         let Ok(record) = serde_json::from_str::<DocumentMetadata>(&record) else {
             continue;
         };
-        if record.size < 0
-            || file_gone(conn, &id)?
-            || modules.get(&record.module).is_some_and(|m| m.deleted)
-            || !module_exists(conn, &record.module)?
-        {
+        if record.size < 0 || file_gone(conn, &id)? {
             continue;
         }
         conn.execute(
             "insert into documents(id,module_id,name,size,created_at) values (?1,?2,?3,?4,?5)
-            on conflict(id) do update set name=excluded.name,size=excluded.size",
+            on conflict(id) do update set module_id=excluded.module_id,name=excluded.name,size=excluded.size",
             params![
                 id,
                 record.module,
@@ -467,6 +468,11 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
                 record.size,
                 record.created_at
             ],
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "update files set module_id=?2 where id=?1 and file_type='application/pdf' and module_id<>?2",
+            params![id, record.module],
         )
         .map_err(db_err)?;
     }
@@ -966,16 +972,10 @@ fn seed(conn: &Connection) -> CommandResult<()> {
             files_map.insert(&mut txn, id.as_str(), file_record(module_id, file_type));
         }
     }
-    {
-        let map = doc.get_or_insert_map(DOCUMENTS_MAP);
-        let mut txn = doc.transact_mut();
-        for (id, record) in document_entries(conn)? {
-            if file_gone(conn, &id)? {
-                continue;
-            }
-            map.insert(&mut txn, id, record);
-        }
-    }
+    seed_documents(conn, &doc, false)?;
+    // A signed-out device may hold a stale owner. Only announce an unfiled PDF
+    // if the vault is still missing its record after catch-up.
+    set_value(conn, SEED_UNFILED_DOCUMENTS, true)?;
     conn.execute_batch("delete from sync_file_uploads; insert into sync_file_uploads (file_id) select id from files where id not in (select file_id from sync_files_gone);")
         .map_err(db_err)?;
     crate::pdf_annotations::seed(conn, &doc)?;
@@ -1486,8 +1486,7 @@ fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
             });
         }
     }
-    // PDFs whose synced metadata arrived before their bytes. Deleted ones have
-    // no row, and the documents row cascades with its module.
+    // PDFs can be downloaded even when their synced owner is missing.
     let mut stmt = conn
         .prepare(
             "select id, module_id from documents d
@@ -1546,7 +1545,24 @@ fn store_file(
     file_type: &str,
     bytes: &[u8],
 ) -> CommandResult<crate::FileType> {
-    if !module_exists(conn, module_id)? {
+    if file_type == "application/pdf"
+        && (file_gone(conn, file_id)? || deleted_documents(&load_vault(conn)?).contains(file_id))
+    {
+        return Err("This PDF has been deleted".into());
+    }
+    let pdf_owner: Option<String> = if file_type == "application/pdf" {
+        conn.query_row(
+            "select module_id from documents where id=?1",
+            [file_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
+    } else {
+        None
+    };
+    let module_id = pdf_owner.as_deref().unwrap_or(module_id);
+    if pdf_owner.is_none() && !module_exists(conn, module_id)? {
         return Err("The image's note no longer exists".into());
     }
     let data_dir = files_dir.parent().ok_or("Invalid files directory")?;
@@ -1602,6 +1618,21 @@ pub fn sync_outbox(
     let conn = db.lock()?;
     check_generation(&conn, &generation)?;
     // Both clients start draining the outbox after catching up on remote changes.
+    if get_value::<bool>(&conn, SEED_UNFILED_DOCUMENTS)?.unwrap_or(false) {
+        let tx = conn.unchecked_transaction().map_err(db_err)?;
+        let doc = load_vault(&tx)?;
+        let update = seed_documents(&tx, &doc, true)?;
+        if update != Update::EMPTY_V1 {
+            save_vault(&tx, &doc)?;
+            push_outbox(&tx, VAULT_DOC, &update)?;
+        }
+        tx.execute(
+            "delete from sync_state where key = ?1",
+            [SEED_UNFILED_DOCUMENTS],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+    }
     if get_value::<bool>(&conn, SEED_DOCUMENT_ORDER)?.unwrap_or(false) {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
         let doc = load_vault(&tx)?;
