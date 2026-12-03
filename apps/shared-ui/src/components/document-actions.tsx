@@ -10,7 +10,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Button } from "./ui/button";
-export function DocumentActions({ doc, children, onMove }: { doc: DocumentRecord; children: ReactNode; onMove?: () => void }) {
+export function DocumentActions({ doc, children, onMove, onNewFolder }: {
+  doc: DocumentRecord; children: ReactNode; onMove?: () => void; onNewFolder?: () => void;
+}) {
   const navigate = useNavigate();
   const client = useQueryClient();
   const [action, setAction] = useState<"rename" | "delete" | null>(null);
@@ -23,6 +25,7 @@ export function DocumentActions({ doc, children, onMove }: { doc: DocumentRecord
       <ContextMenuItem onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Open beside note</ContextMenuItem>
       <ContextMenuItem onClick={() => { mutation.reset(); setName(documentName(doc.name)); setAction("rename"); }}>Rename</ContextMenuItem>
       {onMove && <ContextMenuItem onClick={onMove}>Move to folder…</ContextMenuItem>}
+      {onNewFolder && <ContextMenuItem onClick={onNewFolder}>New folder</ContextMenuItem>}
       <ContextMenuItem variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}>Delete</ContextMenuItem>
     </ContextMenuContent></ContextMenu>
     <Dialog open={action !== null} onOpenChange={open => { if (!open && !mutation.isPending) setAction(null); }}><DialogContent>

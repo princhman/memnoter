@@ -169,17 +169,36 @@ test("Files keeps nested folders and per-folder folds after reload", async () =>
       await page.getByRole("button", { name: "New folder", exact: true }).click();
       await saveName(name);
     };
+    const contextNewFolder = async name => {
+      await page.getByRole("menuitem", { name: "New folder", exact: true }).click();
+      await saveName(name);
+    };
+    const files = page.getByRole("list", { name: "Files", exact: true });
     await newRoot("Linear Algebra");
-    await action("Linear Algebra", "New folder");
-    await saveName("Week 1");
+    await folderButton("Linear Algebra", true).click({ button: "right" });
+    const folderMenu = page.getByRole("menu");
+    await folderMenu.getByRole("menuitem", { name: "Rename", exact: true }).waitFor();
+    if (process.env.FILES_CONTEXT_PROOF_DIR) {
+      await page.screenshot({ animations: "disabled", path: `${process.env.FILES_CONTEXT_PROOF_DIR}/files-context-light.png` });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("html.dark").waitFor();
+      await page.screenshot({ animations: "disabled", path: `${process.env.FILES_CONTEXT_PROOF_DIR}/files-context-dark.png` });
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.locator("html:not(.dark)").waitFor();
+    }
+    await contextNewFolder("Week 1");
     await action("Week 1", "Rename");
     await saveName("Lecture PDFs");
-    await newRoot("Archive");
+    const bounds = await files.boundingBox();
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height + 50, { button: "right" });
+    await contextNewFolder("Archive");
 
-    const files = page.getByRole("list", { name: "Files", exact: true });
     const nested = files.getByRole("list", { name: "Linear Algebra", exact: true });
     const lectures = nested.getByRole("list", { name: "Lecture PDFs", exact: true });
     const link = (within, name) => within.getByRole("link", { name: new RegExp(name) });
+    await link(files, "Problem set").click({ button: "right" });
+    await contextNewFolder("Loose PDFs");
+    await files.locator(":scope > li").getByRole("button", { name: "Loose PDFs", exact: true }).waitFor();
     const drag = async (source, target) => {
       await source.waitFor();
       const from = await source.boundingBox();
@@ -203,8 +222,10 @@ test("Files keeps nested folders and per-folder folds after reload", async () =>
     await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
     await link(lectures, "Lecture notes").waitFor();
 
-    await action("Lecture PDFs", "New folder");
-    await saveName("Temporary");
+    await link(lectures, "Lecture notes").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open", exact: true }).waitFor();
+    await contextNewFolder("Temporary");
+    await lectures.getByRole("button", { name: "Temporary", exact: true }).waitFor();
     await drag(link(files, "Problem set"), folderTarget("Temporary"));
     await link(page.getByRole("list", { name: "Temporary", exact: true }), "Problem set").waitFor();
     await action("Temporary", "Delete folder (keep contents)");
