@@ -49,6 +49,8 @@ import DeleteModule from "./delete-module";
 import UpdateStatus from "./update-status";
 import { SyncNowButton } from "./sync-now-button";
 import { BetaBadge } from "./beta-notice";
+import { SidebarHelp, ShortcutsDialog, useReleaseNotice } from "./sidebar-help";
+import { useAppVersion } from "@/lib/app-version";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { useEffect, useState, useRef, type ReactNode } from "react";
@@ -188,14 +190,18 @@ const AppSidebar = () => {
     { id: "review", label: "Review", icon: Layers, active: !moduleId && !!matchRoute({ to: "/review" }) },
   ];
 
-  // Narrow windows show the sidebar as a sheet with its own open state.
   const { toggleSidebar } = useSidebar();
+  const version = useAppVersion();
+  const { hasUpdate, acknowledge } = useReleaseNotice(version);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const helpTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
     return () => window.removeEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
   }, [toggleSidebar]);
 
   return (
+    <>
     <Sidebar>
       {sidebarSections && <SidebarSectionNavigation />}
       <div data-tauri-drag-region="deep" className="h-8 shrink-0" />
@@ -242,17 +248,23 @@ const AppSidebar = () => {
         </SidebarGroup>
       </SidebarContent>
 
-      <SidebarFooter>
-        <UpdateStatus>
-          <BetaBadge />
-          {/* Sync runs only in the main window; another window would start a second engine. */}
-          {isTauri() && !isSecondaryWindow() && <SyncNowButton />}
-          <IconTooltip label="Settings" hint={formatKeys(action("settings.open").keys)} side="top">
-            <Button variant="ghost" size="icon-sm" className="text-muted-foreground aria-[current=page]:text-foreground" aria-label="Settings" render={<Link to="/settings" />}><Settings /></Button>
-          </IconTooltip>
-        </UpdateStatus>
+      <SidebarFooter className="flex-row items-center">
+        {isTauri() && <SidebarHelp triggerRef={helpTrigger} version={version} hasUpdate={hasUpdate}
+          onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)} />}
+        <div className="ml-auto">
+          <UpdateStatus>
+            <BetaBadge />
+            {/* Sync runs only in the main window; another window would start a second engine. */}
+            {isTauri() && !isSecondaryWindow() && <SyncNowButton />}
+            <IconTooltip label="Settings" hint={formatKeys(action("settings.open").keys)} side="top">
+              <Button variant="ghost" size="icon-sm" className="text-muted-foreground aria-[current=page]:text-foreground" aria-label="Settings" render={<Link to="/settings" />}><Settings /></Button>
+            </IconTooltip>
+          </UpdateStatus>
+        </div>
       </SidebarFooter>
     </Sidebar>
+    {isTauri() && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} helpTrigger={helpTrigger} />}
+    </>
   );
 };
 

@@ -1,7 +1,7 @@
 import { IconTooltip } from "@/components/ui/icon-tooltip";
-import { Kbd } from "@/components/ui/kbd";
 import { MiddleTruncate } from "@/components/middle-truncate";
-import { action, formatKeys, HOME_ACTION_IDS } from "@/lib/shortcuts";
+import { ShortcutList } from "@/components/shortcut-list";
+import { action, formatKeys } from "@/lib/shortcuts";
 import { useModules } from "@/lib/modules";
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { isSecondaryWindow, call as invoke } from "../lib/backend.ts";
@@ -12,8 +12,6 @@ import { NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { appStore, setOpenedModule } from "@/lib/store";
 import type { Module } from "@/lib/types";
 import appIcon from "../../../../brand/icon-purple-256.png";
-
-const HOME_ACTIONS = HOME_ACTION_IDS.map(action);
 
 const RECENT_SHOWN = 5;
 
@@ -102,18 +100,7 @@ function Index() {
         >
           Shortcuts
         </h2>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 px-2 text-sm">
-          {HOME_ACTIONS.map(({ keys, title }) => (
-            <div key={title} className="contents">
-              <dt>
-                <Kbd>
-                  {formatKeys(keys)}
-                </Kbd>
-              </dt>
-              <dd>{title}</dd>
-            </div>
-          ))}
-        </dl>
+        <ShortcutList />
       </section>
     </div>
   );

@@ -7,6 +7,7 @@ import { chromium, webkit as playwrightWebkit } from 'playwright';
 // Serialized into each page before test-specific setup. Call this with just the
 // command handler; platform bookkeeping lives here rather than in each fake.
 export function installTestBridge({ tauri, native } = {}) {
+  window.__MEMNOTER_TEST__ = true;
   if (tauri) {
     let callback = 0;
     window.__TAURI_INTERNALS__ = {
@@ -71,7 +72,7 @@ export function browserHarness(file) {
           }
           const addInitScript = target.addInitScript.bind(target);
           const bridge = `window.installTestBridge = ${installTestBridge.toString()};`;
-          await addInitScript(bridge);
+          await addInitScript(`${bridge}window.installTestBridge();`);
           // Playwright does not promise ordering between separate init scripts.
           // Include the builder in each callback so setup never races its definition.
           target.addInitScript = (script, arg) => typeof script === 'function'
