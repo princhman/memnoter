@@ -15,7 +15,7 @@ import { FILES_ACTIONS_ID } from "@/components/pdf-header-actions";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ToolButton } from "@/components/ui/tool-button";
 import { dropPdfs, pickPdfs } from "@/components/add-pdf";
 import { call, isNativeHost, isTauri } from "@/lib/backend";
@@ -30,7 +30,6 @@ const rowInteraction = "hover:bg-accent hover:text-accent-foreground focus-visib
 const fileFoldersKey = [...documentsKey, "folders"];
 const folderFoldPrefix = "file-folders-collapsed:";
 const folderDropHighlight = "bg-primary/15";
-const deleteFolderContentsLabel = "Delete folder and contents";
 
 function readCollapsedFolders() {
   const collapsed = new Set<string>();
@@ -131,9 +130,10 @@ function FolderRow({ folder, open, indent, disabled, onOpen, onNew, onRename, on
   const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) => <>
     <Item onClick={onNew}>New folder</Item>
     <Item onClick={onRename}>Rename</Item>
-    {onMove && <Item onClick={onMove}>Move to folder…</Item>}
-    <Item variant="destructive" onClick={onDelete}>Delete folder (keep contents)</Item>
-    {onDeleteContents && <Item variant="destructive" onClick={onDeleteContents}>{deleteFolderContentsLabel}</Item>}
+    {onMove && <Item onClick={onMove}>Move to…</Item>}
+    <DropdownMenuSeparator />
+    <Item variant="destructive" onClick={onDelete}>Delete folder only</Item>
+    {onDeleteContents && <Item variant="destructive" onClick={onDeleteContents}>Delete with contents</Item>}
   </>;
   return <li>
     <div style={{ paddingInlineStart: indent }}>
@@ -451,7 +451,7 @@ function Files() {
         <DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} />
         <Button variant="destructive" disabled={busy || !deletion || loadingDocs || !!(error ?? folderError)}
           onClick={() => { if (deletion) deleteMutation.mutate(deletion, { onSuccess: () => setDialog(null) }); }}>
-          {deleteFolderContentsLabel}
+          Delete folder and contents
         </Button>
       </DialogFooter>
     </DialogContent></Dialog>

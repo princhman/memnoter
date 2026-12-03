@@ -6,6 +6,7 @@ import { documentName } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
 import { openPdfPane } from "@/lib/pdf-pane";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu";
+import { DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -24,8 +25,9 @@ export function DocumentActions({ doc, children, onMove, onNewFolder }: {
       <ContextMenuItem onClick={() => void navigate({ to: "/files/$documentId", params: { documentId: doc.id } })}>Open</ContextMenuItem>
       <ContextMenuItem onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Open beside note</ContextMenuItem>
       <ContextMenuItem onClick={() => { mutation.reset(); setName(documentName(doc.name)); setAction("rename"); }}>Rename</ContextMenuItem>
-      {onMove && <ContextMenuItem onClick={onMove}>Move to folder…</ContextMenuItem>}
+      {onMove && <ContextMenuItem onClick={onMove}>Move to…</ContextMenuItem>}
       {onNewFolder && <ContextMenuItem onClick={onNewFolder}>New folder</ContextMenuItem>}
+      <DropdownMenuSeparator />
       <ContextMenuItem variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}>Delete</ContextMenuItem>
     </ContextMenuContent></ContextMenu>
     <Dialog open={action !== null} onOpenChange={open => { if (!open && !mutation.isPending) setAction(null); }}><DialogContent>

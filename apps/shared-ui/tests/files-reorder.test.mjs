@@ -228,7 +228,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await lectures.getByRole("button", { name: "Temporary", exact: true }).waitFor();
     await drag(link(files, "Problem set"), folderTarget("Temporary"));
     await link(page.getByRole("list", { name: "Temporary", exact: true }), "Problem set").waitFor();
-    await action("Temporary", "Delete folder (keep contents)");
+    await action("Temporary", "Delete folder only");
     await folderButton("Temporary", true).waitFor({ state: "detached" });
     await link(lectures, "Problem set").waitFor();
     await drag(link(files, "Exam review"), folderTarget("Archive"));
@@ -275,7 +275,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await folderButton("Week 1", true).click();
     await folderButton("Week 1", false).waitFor();
 
-    const deleteLabel = "Delete folder and contents";
+    const deleteLabel = "Delete with contents";
     const confirmation = page.getByRole("dialog", { name: "Delete “Lecture PDFs” and its contents?" });
     const capture = async name => {
       if (!process.env.FILES_PROOF_DIR) return;
@@ -300,7 +300,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
 
     await action("Lecture PDFs", deleteLabel);
     await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
-    await confirmation.getByRole("button", { name: deleteLabel }).click();
+    await confirmation.getByRole("button", { name: "Delete folder and contents" }).click();
     await confirmation.waitFor({ state: "hidden" });
     await page.goto(url);
     await folderButton("Archive", false).click();
