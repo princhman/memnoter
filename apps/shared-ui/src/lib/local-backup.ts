@@ -51,7 +51,7 @@ export function backupSections(doc: JSONContent) {
     { offset: 0, content: [], headingId: null },
   ];
   for (const [offset, block] of (doc.content ?? []).entries()) {
-    if (block.type === "heading") {
+    if (block.type === "heading" && Number(block.attrs?.level ?? 1) === 1) {
       const id = block.attrs?.[TOC_ID_ATTRIBUTE];
       sections.push({ offset, content: [], headingId: typeof id === "string" && id ? id : null });
     }

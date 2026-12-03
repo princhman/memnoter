@@ -1053,6 +1053,75 @@ mod tests {
     }
 
     #[test]
+    fn h1_layout_replaces_obsolete_heading_files_only_in_the_backup() {
+        let backup = Backup::new();
+        let snapshot = |sections: &[(&str, &str, &str)]| {
+            with_modules([(
+                "m1",
+                Module::Ready {
+                    name: "Note".into(),
+                    filename: "Note.md".into(),
+                    markdown: String::new(),
+                    sections: Some(
+                        sections
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &(filename, markdown, heading_id))| Section {
+                                filename: filename.into(),
+                                markdown: markdown.into(),
+                                section: Some(index + 1),
+                                heading_id: Some(heading_id.into()),
+                            })
+                            .collect(),
+                    ),
+                    note_revision: None,
+                    attachments: BTreeMap::new(),
+                },
+            )])
+        };
+        let old_h2 = "0002 - Routes.md";
+        let old_h3 = "0003 - Dates.md";
+        let old_h1 = "0004 - Travel.md";
+        let first = "0001 - Maps.md";
+        let second = "0002 - Travel.md";
+        let combined = "# Maps\n\n## Routes\n\n### Dates\n\nFriday\n";
+        assert!(backup
+            .run(snapshot(&[
+                (first, "# Maps\n", "maps"),
+                (old_h2, "## Routes\n", "routes"),
+                (old_h3, "### Dates\n\nFriday\n", "dates"),
+                (old_h1, "# Travel\n", "travel"),
+            ]))
+            .is_empty());
+
+        let note = backup.root.join("Note");
+        let unmanaged = note.join("Personal.md");
+        let outside = backup.destination.join(old_h2);
+        fs::write(&unmanaged, "Unmanaged file").unwrap();
+        fs::write(&outside, "Outside backup").unwrap();
+
+        assert!(backup
+            .run(snapshot(&[
+                (first, combined, "maps"),
+                (second, "# Travel\n", "travel"),
+            ]))
+            .is_empty());
+
+        let files: BTreeSet<_> = fs::read_dir(&note)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            [first, second, "Personal.md"].map(String::from).into()
+        );
+        assert_eq!(fs::read_to_string(note.join(first)).unwrap(), combined);
+        assert_eq!(fs::read_to_string(note.join(second)).unwrap(), "# Travel\n");
+        assert_eq!(fs::read_to_string(unmanaged).unwrap(), "Unmanaged file");
+        assert_eq!(fs::read_to_string(outside).unwrap(), "Outside backup");
+    }
+
+    #[test]
     fn reset_restores_an_attachment_and_removes_a_deleted_note_but_preserves_later_edits() {
         let backup = Backup::new();
         let image = "00000000-0000-0000-0000-000000000001";

@@ -518,7 +518,7 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
         const node = new Y.XmlElement(level ? "heading" : "paragraph");
         if (level) {
           node.setAttribute("level", level);
-          node.setAttribute("data-toc-id", `maps-${level}`);
+          node.setAttribute("data-toc-id", value.toLowerCase());
         }
         const text = new Y.XmlText();
         text.insert(0, value);
@@ -526,7 +526,8 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
         return node;
       };
       doc.getXmlFragment("default").insert(0, [
-        block("Map notes"), block("Maps", 1), block("Keep the first section."), block("Maps", 2), block(original),
+        block("Map notes"), block("Maps", 1), block("Keep the first section."),
+        block("Routes", 2), block("Dates", 3), block(original), block("Travel", 1),
       ]);
       await call("add_update", { moduleId: source, bytes: Array.from(Y.encodeStateAsUpdate(doc)) });
       doc.destroy();
@@ -548,18 +549,18 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
       assert.ok((await readdir(backupFolder)).includes(filename));
       assert.ok((await readFile(join(backupFolder, filename), "utf8")).includes(original));
       await page.getByRole("link", { name: "Settings", exact: true }).click();
-      const split = page.getByRole("switch", { name: "Split notes into files by heading" });
+      const split = page.getByRole("switch", { name: "Split notes into files at top-level (H1) headings" });
       await split.scrollIntoViewIfNeeded();
       await pace();
       await split.click();
       await scan(2, true);
       const noteFolder = join(backupFolder, filename.slice(0, -3));
-      assert.deepEqual((await readdir(noteFolder)).sort(), ["0000 - Preamble.md", "0001 - Maps.md", "0002 - Maps.md"]);
+      assert.deepEqual((await readdir(noteFolder)).sort(), ["0000 - Preamble.md", "0001 - Maps.md", "0002 - Travel.md"]);
       assert.equal(await readFile(join(noteFolder, "0000 - Preamble.md"), "utf8"), "Map notes\n");
-      assert.equal(await readFile(join(noteFolder, "0001 - Maps.md"), "utf8"), "# Maps\n\nKeep the first section.\n");
-      const path = join(noteFolder, "0002 - Maps.md");
+      assert.equal(await readFile(join(noteFolder, "0002 - Travel.md"), "utf8"), "# Travel\n");
+      const path = join(noteFolder, "0001 - Maps.md");
       const exported = await readFile(path, "utf8");
-      assert.equal(exported, `## Maps\n\n${original}\n`);
+      assert.equal(exported, `# Maps\n\nKeep the first section.\n\n## Routes\n\n### Dates\n\n${original}\n`);
       const switchNote = page.getByRole("link", { name: "NUL.txt", exact: true });
       await switchNote.click();
       await editor.click();
@@ -589,7 +590,7 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
       await pace();
       if (process.env.PROOF_DIR) await page.screenshot({ path: join(process.env.PROOF_DIR, "backup-toast-dark.png") });
       await notice.getByRole("button", { name: "Review", exact: true }).click();
-      const relativePath = `${filename.slice(0, -3)}/0002 - Maps.md`;
+      const relativePath = `${filename.slice(0, -3)}/0001 - Maps.md`;
       await dialog.getByText(relativePath, { exact: true }).waitFor();
       if (process.env.PROOF_DIR) await dialog.screenshot({ path: join(process.env.PROOF_DIR, "backup-split-dark.png") });
       await pace();
