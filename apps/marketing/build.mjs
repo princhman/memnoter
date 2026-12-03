@@ -16,19 +16,29 @@ async function fetchReleases(url, description) {
   return response;
 }
 
-async function listPublishedReleases() {
-  const releases = [];
+async function listPublishedReleases(latest) {
+  const releases = new Map([[latest.tag_name, latest]]);
+  let incomplete = false;
   const url = new URL(releasesUrl);
   url.searchParams.set('per_page', '100');
   for (let page = 1; ; page += 1) {
     url.searchParams.set('page', String(page));
-    const response = await fetchReleases(url, `release history page ${page}`);
-    for (const release of await response.json()) {
-      if (!release.draft && release.published_at) releases.push(release);
+    try {
+      const response = await fetchReleases(url, `release history page ${page}`);
+      for (const release of await response.json()) {
+        if (!release.draft && release.published_at) releases.set(release.tag_name, release);
+      }
+      if (!response.headers.get('link')?.includes('rel="next"')) break;
+    } catch (error) {
+      console.warn(`Could not load release history page ${page}: ${error.message}`);
+      incomplete = true;
+      break;
     }
-    if (!response.headers.get('link')?.includes('rel="next"')) break;
   }
-  return releases.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  return {
+    releases: [...releases.values()].sort((a, b) => b.published_at.localeCompare(a.published_at)),
+    incomplete,
+  };
 }
 
 const root = new URL('./', import.meta.url);
@@ -56,10 +66,7 @@ for (const [source, target] of [
 await cp(new URL('../shared-ui/src/assets/fonts/InterVariable.woff2', root), new URL('assets/inter.woff2', output));
 // Refresh at build time: shipped pages have real links even with JavaScript disabled.
 // Fail rather than publish stale or invented installer URLs.
-const [release, releases] = await Promise.all([
-  fetchReleases(`${releasesUrl}/latest`, 'latest release').then((response) => response.json()),
-  listPublishedReleases(),
-]);
+const release = await fetchReleases(`${releasesUrl}/latest`, 'latest release').then((response) => response.json());
 const formats = { 'mac-arm': /_aarch64\.dmg$/, 'mac-intel': /_x64\.dmg$/, windows: /_x64-setup\.exe$/, linux: /_amd64\.AppImage$/ };
 const installers = {};
 for (const [platform, pattern] of Object.entries(formats)) {
@@ -80,5 +87,11 @@ for (const name of ['index.html', 'download.html']) {
   await writeFile(new URL(name, output), html);
 }
 const changelog = await readFile(new URL('changelog.html', root), 'utf8');
-await writeFile(new URL('changelog.html', output), changelog.replace('{{releases}}', () => renderChangelog(releases)));
+const { releases, incomplete } = await listPublishedReleases(release);
+const olderReleases = incomplete
+  ? '<p class="prose release"><a href="https://github.com/princhman/memnoter/releases">See older release notes on GitHub</a></p>'
+  : '';
+await writeFile(new URL('changelog.html', output), changelog
+  .replace('{{older-releases}}', olderReleases)
+  .replace('{{releases}}', () => renderChangelog(releases)));
 console.log(`Built ${release.tag_name} → ${fileURLToPath(output)}`);
