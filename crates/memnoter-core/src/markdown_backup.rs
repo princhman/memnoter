@@ -107,7 +107,7 @@ fn write_unless_changed_since(
     bytes: &[u8],
     seen: Option<Option<&str>>,
 ) -> CommandResult<()> {
-    if regular_file(path)? && fs::read(path).map_err(db_err)? == bytes {
+    if seen != Some(None) && regular_file(path)? && fs::read(path).map_err(db_err)? == bytes {
         return Ok(());
     }
     let temp = path.with_file_name(format!(".memnoter-{}.partial", Uuid::new_v4()));
@@ -781,7 +781,9 @@ fn reconcile(
                 // An edited file still belongs to its original heading.
                 let different_heading =
                     owned.is_some_and(|file| file.heading_id != *heading_id);
-                if existing == *bytes && (matches || !different_heading) {
+                let can_adopt = split_note_path(path).is_none()
+                    || owned.is_some_and(|file| file.hash.is_some());
+                if can_adopt && existing == *bytes && (matches || !different_heading) {
                     // A matching note can be adopted even if a separate
                     // attachment changed and still blocks writes.
                     let file = current.entry(path.clone()).or_default();
@@ -1268,6 +1270,21 @@ mod tests {
             );
         }
         with_modules([("note", module)])
+    }
+
+    #[test]
+    fn a_matching_user_file_at_a_new_split_path_stays_unmanaged() {
+        let backup = Backup::new();
+        assert!(backup.run(reset_layout_snapshot(None)).is_empty());
+        fs::create_dir(backup.root.join("Note")).unwrap();
+        let occupied = backup.root.join("Note/0002.md");
+        fs::write(&occupied, "Second section").unwrap();
+
+        let warnings = backup.run(reset_layout_snapshot(Some(("First section", "Second section"))));
+        assert!(backup.run(with_modules([])).is_empty());
+        assert_eq!(fs::read_to_string(&occupied).unwrap(), "Second section");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Backup would overwrite Note/0002.md"));
     }
 
     #[test]

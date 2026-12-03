@@ -619,6 +619,7 @@ test("Windows scheduled backup notices deduplicate file contents and Review appl
 for (const [name, change] of [
   ["a split backup edit applies to an unchanged note with a unique heading ID", "unchanged"],
   ["split backup files apply together with one undo and preserve card review history", "batch"],
+  ["pending backup edits from the all-heading layout apply to both H1 and H2", "old-layout"],
   ["a split backup edit rejects an identical replacement with the same heading ID", "replace"],
   ["a split backup edit rejects a delete-only update with the same editor content", "delete-only"],
   ["a split backup edit without a Yjs revision stays visible and read-only", "legacy"],
@@ -637,7 +638,7 @@ for (const [name, change] of [
         const fragment = doc.getXmlFragment("default");
         for (const id of ["original", "sibling"]) {
           const heading = new Y.XmlElement("heading");
-          heading.setAttribute("level", 1);
+          heading.setAttribute("level", change === "old-layout" && id === "sibling" ? 2 : 1);
           heading.setAttribute("data-toc-id", id);
           const text = new Y.XmlText();
           text.insert(0, "Maps");
@@ -663,9 +664,9 @@ for (const [name, change] of [
         const firstEdit = change === "batch"
           ? "# Maps\n\nFirst edit\n\nCapital of France? :: Paris\n"
           : "# Maps\n\nExternal edit\n";
-        const secondEdit = "# Maps\n\nSecond edit\n";
+        const secondEdit = change === "old-layout" ? "## Maps\n\nSecond edit\n" : "# Maps\n\nSecond edit\n";
         await writeFile(file, firstEdit);
-        if (change === "batch") await writeFile(secondFile, secondEdit);
+        if (change === "batch" || change === "old-layout") await writeFile(secondFile, secondEdit);
         enabled = false;
         const before = await editor.evaluate(el => el.editor.getJSON());
         if (change === "legacy") {
@@ -683,7 +684,7 @@ for (const [name, change] of [
           assert.equal(ids[0], "original", "the inserted copy inherited the original ID");
           assert.notEqual(ids[1], "original", "TipTap gave the original heading a different ID");
           assert.equal(ids[2], "sibling");
-        } else if (change !== "unchanged" && change !== "batch") {
+        } else if (change !== "unchanged" && change !== "batch" && change !== "old-layout") {
           const since = Y.encodeStateVector(doc);
           if (change === "delete-only") {
             fragment.get(0).removeAttribute("level");
@@ -721,6 +722,18 @@ for (const [name, change] of [
           assert.deepEqual(await editor.evaluate(el => el.editor.getJSON().content.map(node =>
             node.attrs?.["data-toc-id"] ?? node.content?.[0]?.text
           ).filter(Boolean)), ["original", "External edit", "sibling"]);
+        } else if (change === "old-layout") {
+          await dialog.getByText(secondPath, { exact: true }).waitFor();
+          const applyBoth = dialog.getByRole("button", { name: "Apply all 2 files for Geography", exact: true });
+          assert.equal(await applyBoth.count(), 1, "both original sections should still be applicable");
+          await applyBoth.click();
+          await dialog.waitFor({ state: "hidden" });
+          assert.deepEqual(await editor.evaluate(el => el.editor.getJSON().content.map(node =>
+            node.content?.[0]?.text
+          ).filter(Boolean)), ["Maps", "External edit", "Maps", "Second edit"]);
+          assert.deepEqual(await call("read_local_backup_edits", { folder }), []);
+          assert.equal(await readFile(file, "utf8"), "# Maps\n\nExternal edit\n\n## Maps\n\nSecond edit\n");
+          return;
         } else if (change === "batch") {
           await dialog.getByText(secondPath, { exact: true }).waitFor();
           await dialog.getByRole("button", { name: `Reset backup ${secondPath}`, exact: true }).waitFor();
@@ -750,6 +763,13 @@ for (const [name, change] of [
       }, async (command, args, call) => {
         if (command === "local_backup_settings") return { folder, enabled, splitByHeading: true };
         if (command === "local_backup_image_types") return {};
+        if (command === "write_local_backup" && change === "old-layout") {
+          const note = Object.values(args.snapshot.modules).find(note => note.name === "Geography");
+          note.sections = [
+            { filename: "0001 - Maps.md", markdown: "# Maps\n", section: 1, heading_id: "original" },
+            { filename: "0002 - Maps.md", markdown: "## Maps\n", section: 2, heading_id: "sibling" },
+          ];
+        }
         const result = await call(command, args);
         if (command === "write_local_backup") finishExport();
         return result;

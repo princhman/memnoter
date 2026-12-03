@@ -9,7 +9,7 @@ import { applySavedContent, type GetContentResponse } from "./content";
 import { listDocuments } from "./documents";
 import { isNoteFromNewerVersion, noteSchema } from "./editor-schema";
 import { isSchemaReadOnly } from "./guarded-collaboration";
-import { backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionMarkdown, backupSections, noteFilename } from "./local-backup";
+import { backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
 import { applyPendingSaves, saveQueue } from "./saves";
 import type { Module } from "./types";
 import { assertWritable } from "./write-lifecycle";
@@ -28,7 +28,7 @@ type EditedFile = {
 
 type SectionRef = { index: number; headingId: string | null };
 
-type DiffInput = Pick<Parameters<typeof diffBackupNote>[0], "imagePath" | "pdfAppendix"> & { edited: string; section?: SectionRef & { original: string; baselineHash: string; revision: string; revisionHash: string } };
+type DiffInput = Pick<Parameters<typeof diffBackupNote>[0], "imagePath" | "pdfAppendix"> & { edited: string; section?: SectionRef & { layout: BackupSectionLayout; original: string; baselineHash: string; revision: string; revisionHash: string } };
 
 export type BackupReviewFile = { path: string; title: string; hash: string } & (
   | { kind: "read-only"; reason: string }
@@ -42,8 +42,8 @@ function ownsNote(file: EditedFile, module: Module) {
   return path === filename || path.startsWith(filename.slice(0, -3) + " - ");
 }
 
-function findSection(doc: ProseMirrorNode, { index, headingId }: SectionRef) {
-  const sections = backupSections(doc.toJSON());
+function findSection(doc: ProseMirrorNode, { index, headingId }: SectionRef, layout: BackupSectionLayout) {
+  const sections = backupSections(doc.toJSON(), layout);
   if (index === 0) return sections[0];
   if (!headingId) return;
   const matches = sections.filter(section => section.headingId === headingId);
@@ -54,7 +54,7 @@ function reviewedHunks(doc: ProseMirrorNode, input: DiffInput) {
   if (!input.section) {
     return { offset: 0, hunks: protectBackupHunks(doc, diffBackupNote({ ...input, current: doc.toJSON() })) };
   }
-  const section = findSection(doc, input.section);
+  const section = findSection(doc, input.section, input.section.layout);
   if (!section || backupSectionMarkdown(section.content, input.imagePath) !== input.section.original) {
     throw new Error("The note section changed. Check for edits again.");
   }
@@ -111,14 +111,26 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
           return readOnly("The note no longer matches its backup snapshot. The edit is still in the backup file.");
         }
         const ref = { index: file.section, headingId: file.headingId ?? null };
-        const section = findSection(doc, ref);
-        if (!section) return readOnly("The original heading could not be identified. The edit is still in the backup file.");
-        const original = backupSectionMarkdown(section.content, input.imagePath);
-        if (!file.baselineHash ||
-          (original !== file.markdown && await call<string>("local_backup_markdown_hash", { markdown: original }) !== file.baselineHash)) {
+        const baselineHash = file.baselineHash;
+        let foundHeading = false;
+        for (const layout of ["h1", "all-headings"] satisfies BackupSectionLayout[]) {
+          const section = findSection(doc, ref, layout);
+          if (!section) continue;
+          foundHeading = true;
+          if (!baselineHash) break;
+          const original = backupSectionMarkdown(section.content, input.imagePath);
+          if ((layout === "h1" && original === file.markdown) ||
+            await call<string>("local_backup_markdown_hash", { markdown: original }) === baselineHash) {
+            input.section = { ...ref, layout, original, baselineHash, revision, revisionHash: file.noteRevisionHash };
+            break;
+          }
+        }
+        if (!input.section) {
+          if (!foundHeading) {
+            return readOnly("The original heading could not be identified. The edit is still in the backup file.");
+          }
           return readOnly("This section has changed in Memnoter since it was backed up.");
         }
-        input.section = { ...ref, original, baselineHash: file.baselineHash, revision, revisionHash: file.noteRevisionHash };
       }
       const { hunks } = reviewedHunks(doc, input);
       return { kind: "note", path: file.path, title, moduleId: module.id, hash: file.hash, hunks, input };
@@ -178,7 +190,11 @@ export function applyBackupHunks(editor: Editor, notes: readonly NoteFile[]) {
       return latest.filter(hunk => !hunk.reason).map(hunk => ({
         ...hunk, from: hunk.from + offset, to: hunk.to + offset,
       }));
-    });
+    })
+    .sort((a, b) => a.from - b.from || a.to - b.to);
+  if (hunks.some((hunk, index) => index > 0 && hunk.from < hunks[index - 1].to)) {
+    throw new Error("The selected backup files edit overlapping parts of the note.");
+  }
   const tr = backupChangeTransaction(editor.state, hunks);
   if (!tr.docChanged) return;
   const undo = yUndoPluginKey.getState(editor.state)?.undoManager;
