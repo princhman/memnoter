@@ -279,7 +279,7 @@ pub(crate) fn store_order(conn: &Connection, order: &[String]) -> CommandResult<
     .map_err(db_err)
 }
 
-fn document_ids(conn: &Connection) -> CommandResult<Vec<String>> {
+pub(crate) fn document_ids(conn: &Connection) -> CommandResult<Vec<String>> {
     let mut stmt = conn
         .prepare("select id from documents order by created_at,id")
         .map_err(db_err)?;
@@ -352,19 +352,27 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
         return Ok(());
     }
     let tx = conn.unchecked_transaction().map_err(db_err)?;
-    crate::pdf_annotations::retire(&tx, id)?;
-    if tx
-        .execute("delete from documents where id=?1", [id])
-        .map_err(db_err)?
-        != 0
-    {
+    if remove_rows(&tx, id)? {
         remember_arrivals(&tx)?;
     }
-    tx.execute("delete from files where id=?1", [id])
-        .map_err(db_err)?;
-    tx.execute("delete from sync_file_uploads where file_id=?1", [id])
-        .map_err(db_err)?;
     tx.commit().map_err(db_err)?;
+    remove_bytes(&path)
+}
+
+pub(crate) fn remove_rows(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<bool> {
+    crate::pdf_annotations::retire(conn, id)?;
+    let removed = conn
+        .execute("delete from documents where id=?1", [id])
+        .map_err(db_err)?
+        != 0;
+    conn.execute("delete from files where id=?1", [id])
+        .map_err(db_err)?;
+    conn.execute("delete from sync_file_uploads where file_id=?1", [id])
+        .map_err(db_err)?;
+    Ok(removed)
+}
+
+pub(crate) fn remove_bytes(path: &Path) -> CommandResult<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -372,17 +380,30 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
     }
 }
 
-pub fn delete_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<()> {
-    files::assets::path(data_dir, &id)?;
-    let conn = db.lock()?;
-    document_record(data_dir, &conn, &id)?;
-    if crate::asset_refs::is_leased(&conn, &id)? {
-        return Err("This PDF is retained by module content".into());
+pub(crate) fn validate_deletion(
+    data_dir: &Path,
+    conn: &Connection,
+    id: &str,
+) -> CommandResult<PathBuf> {
+    let path = files::assets::path(data_dir, id)?;
+    let record = document_record(data_dir, conn, id)?;
+    if crate::asset_refs::is_leased(conn, id)? {
+        return Err(format!("“{}” is retained by module content", record.name));
     }
+    Ok(path)
+}
+
+pub(crate) fn queue_deletion(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<()> {
+    sync::record_document(conn, id, true)?;
+    sync::queue_file_delete(conn, id)
+}
+
+pub fn delete_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<()> {
+    let conn = db.lock()?;
+    validate_deletion(data_dir, &conn, &id)?;
     // Persist the tombstone first; reconcile can retry disk cleanup after a crash.
     let tx = conn.unchecked_transaction().map_err(db_err)?;
-    sync::record_document(&tx, &id, true)?;
-    sync::queue_file_delete(&tx, &id)?;
+    queue_deletion(&tx, &id)?;
     tx.commit().map_err(db_err)?;
     remove_local(data_dir, &conn, &id)
 }

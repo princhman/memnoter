@@ -13,10 +13,12 @@ import { DocumentActions } from "@/components/document-actions";
 import { FolderNameDialog } from "@/components/folder-name-dialog";
 import { FILES_ACTIONS_ID } from "@/components/pdf-header-actions";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ToolButton } from "@/components/ui/tool-button";
 import { dropPdfs, pickPdfs } from "@/components/add-pdf";
-import { call, isTauri } from "@/lib/backend";
+import { call, isNativeHost, isTauri } from "@/lib/backend";
 
 export const Route = createFileRoute("/files/")({
   validateSearch: (search: Record<string, unknown>): { module?: string } => typeof search.module === "string" ? { module: search.module } : {},
@@ -90,13 +92,14 @@ function receivePdfs(event: DragEvent, moduleId?: string) {
   dropPdfs(Array.from(event.dataTransfer.files), moduleId);
 }
 
-function FileRow({ doc, showModule, disabled, indent, onMove }: {
-  doc: DocumentRecord; showModule: boolean; disabled: boolean; indent: number; onMove?: () => void;
+function FileRow({ doc, showModule, disabled, indent, onMove, onNewFolder }: {
+  doc: DocumentRecord; showModule: boolean; disabled: boolean; indent: number;
+  onMove?: () => void; onNewFolder?: () => void;
 }) {
   const { setNodeRef, listeners, isDragging } = useDraggable({ id: `document:${doc.id}`, disabled });
   return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId || undefined)}>
     <div ref={setNodeRef} className={`relative ${isDragging ? "opacity-40" : ""}`}>
-      <DocumentActions doc={doc} onMove={onMove}>
+      <DocumentActions doc={doc} onMove={onMove} onNewFolder={onNewFolder}>
         <Link to="/files/$documentId" params={{ documentId: doc.id }} draggable={false}
           onPointerDown={event => listeners?.onPointerDown?.(event)}
           className={`${rowClass} ${rowInteraction}`}>
@@ -109,10 +112,11 @@ function FileRow({ doc, showModule, disabled, indent, onMove }: {
   </li>;
 }
 
-function FolderRow({ folder, open, indent, disabled, onOpen, onNew, onRename, onMove, onDelete, children }: {
+function FolderRow({ folder, open, indent, disabled, onOpen, onNew, onRename, onMove, onDelete, onDeleteContents, children }: {
   folder: FileFolder; open: boolean; indent: number; disabled: boolean;
   onOpen: (id: string, open: boolean) => void;
-  onNew: () => void; onRename: () => void; onMove?: () => void; onDelete: () => void; children: ReactNode;
+  onNew: () => void; onRename: () => void; onMove?: () => void;
+  onDelete: () => void; onDeleteContents?: () => void; children: ReactNode;
 }) {
   const { setNodeRef: setDragRef, listeners, isDragging } = useDraggable({ id: `folder:${folder.id}`, disabled });
   const { setNodeRef: setDropRef, isOver } = useDroppable({ id: `inside:${folder.id}`, data: { kind: "folder", id: folder.id } });
@@ -122,24 +126,33 @@ function FolderRow({ folder, open, indent, disabled, onOpen, onNew, onRename, on
     return () => window.clearTimeout(timer);
   }, [folder.id, isOver, open, onOpen]);
 
+  const RowTrigger = isNativeHost() ? "div" : ContextMenuTrigger;
+  const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) => <>
+    <Item onClick={onNew}>New folder</Item>
+    <Item onClick={onRename}>Rename</Item>
+    {onMove && <Item onClick={onMove}>Move to…</Item>}
+    <DropdownMenuSeparator />
+    <Item variant="destructive" onClick={onDelete}>Delete folder only</Item>
+    {onDeleteContents && <Item variant="destructive" onClick={onDeleteContents}>Delete with contents</Item>}
+  </>;
   return <li>
     <div style={{ paddingInlineStart: indent }}>
-      <div ref={setDropRef} data-file-folder-drop={isOver || undefined} className={`flex items-center rounded-md ${isOver ? folderDropHighlight : ""}`}>
-        <button ref={setDragRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
-          onPointerDown={event => listeners?.onPointerDown?.(event)}
-          className={`${rowClass} ${isOver ? "" : rowInteraction} flex-1 select-none text-left ${isDragging ? "opacity-40" : ""}`}>
-          <FolderLabel folder={folder} open={open} />
-        </button>
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Actions for ${folder.name}`} className="text-muted-foreground" />}><Ellipsis /></DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-max max-w-(--available-width)">
-            <DropdownMenuItem onClick={onNew}>New folder</DropdownMenuItem>
-            <DropdownMenuItem onClick={onRename}>Rename</DropdownMenuItem>
-            {onMove && <DropdownMenuItem onClick={onMove}>Move to folder…</DropdownMenuItem>}
-            <DropdownMenuItem variant="destructive" onClick={onDelete}>Delete folder (keep contents)</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+      <ContextMenu disabled={disabled || isNativeHost()}>
+        <RowTrigger ref={setDropRef} data-file-folder-drop={isOver || undefined} className={`flex items-center rounded-md ${isOver ? folderDropHighlight : ""}`}>
+          <button ref={setDragRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
+            onPointerDown={event => listeners?.onPointerDown?.(event)}
+            className={`${rowClass} ${isOver ? "" : rowInteraction} flex-1 select-none text-left ${isDragging ? "opacity-40" : ""}`}>
+            <FolderLabel folder={folder} open={open} />
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Actions for ${folder.name}`} className="text-muted-foreground" />}><Ellipsis /></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-max max-w-(--available-width)">
+              {menuItems(DropdownMenuItem)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </RowTrigger>
+        <ContextMenuContent>{menuItems(ContextMenuItem)}</ContextMenuContent>
+      </ContextMenu>
     </div>
     {open && <ul aria-label={folder.name}>{children}</ul>}
   </li>;
@@ -155,11 +168,19 @@ function groupByParent<T>(items: T[], parentOf: (item: T) => string | null) {
   return groups;
 }
 
-type FolderDialog = { kind: "create"; folderId: string | null } | { kind: "rename"; folder: FileFolder } | { kind: "move"; source: FileFolderSource };
+type FolderContents = { documentIds: string[]; subfolderIds: string[] };
+type FolderDeletion = { kind: "deleteContents"; folder: FileFolder; contents: FolderContents };
+
+type FolderDialog =
+  | { kind: "create"; folderId: string | null }
+  | { kind: "rename"; folder: FileFolder }
+  | { kind: "move"; source: FileFolderSource }
+  | FolderDeletion;
 
 function Files() {
+  const native = isNativeHost();
   const { module: moduleId } = Route.useSearch();
-  const { data: allDocs = [], error } = useDocuments();
+  const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
   const docs = moduleId ? allDocs.filter(doc => doc.moduleId === moduleId) : allDocs;
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
@@ -228,12 +249,20 @@ function Files() {
     onError: (_error, _move, previous) => { if (previous) client.setQueryData(documentsKey, previous); },
     onSettled: () => client.invalidateQueries({ queryKey: documentsKey, exact: true }),
   });
-  const busy = folderMutation.isPending || reorderMutation.isPending;
+  const deleteMutation = useMutation({
+    mutationFn: ({ folder, contents }: FolderDeletion) => writeOperation(() =>
+      call<FolderContents | null>("delete_file_folder_contents", { folderId: folder.id, expected: contents })),
+    onSettled: () => client.invalidateQueries({ queryKey: documentsKey }),
+  });
+  const busy = folderMutation.isPending || reorderMutation.isPending || deleteMutation.isPending;
+  const createDisabled = busy || loadingFolders || !!folderError;
   const openDialog = (next: FolderDialog) => {
     folderMutation.reset();
+    deleteMutation.reset();
     setName(next.kind === "rename" ? next.folder.name : "");
     setDialog(next);
   };
+  const createFolder = (folderId: string | null) => openDialog({ kind: "create", folderId });
   const move = (source: FileFolderSource, folderId: string | null, closeDialog = false) => {
     if (busy || !canMoveTo(source, folderId, byId)) return;
     const saved = savedItems.get(source.id);
@@ -261,14 +290,31 @@ function Files() {
     return folder.folderId !== null || foldersByParent.get(null)?.some(root => root.id !== folder.id)
       ? () => openDialog({ kind: "move", source }) : undefined;
   };
+  const confirmDeletion = (folder: FileFolder) => {
+    const descendants = [folder];
+    for (const current of descendants) {
+      descendants.push(...(foldersByParent.get(current.id) ?? []));
+    }
+    const folderIds = new Set(descendants.map(({ id }) => id));
+    const documentIds = allDocs.filter(doc => {
+      const parent = fileParent(doc.id);
+      return parent !== null && folderIds.has(parent);
+    }).map(doc => doc.id);
+    openDialog({
+      kind: "deleteContents", folder,
+      contents: { documentIds, subfolderIds: descendants.slice(1).map(({ id }) => id) },
+    });
+  };
   const itemRows = (parent: string | null, depth: number): ReactNode => {
     const indent = Math.min(depth, 8) * 16;
     return <>
       {foldersByParent.get(parent)?.map(folder => <FolderRow key={folder.id} folder={folder} indent={indent}
         open={!collapsed.has(folder.id)} onOpen={setFolderOpen} disabled={busy}
-        onNew={() => openDialog({ kind: "create", folderId: folder.id })}
+        onNew={() => createFolder(folder.id)}
         onRename={() => openDialog({ kind: "rename", folder })}
         onMove={folderMove(folder)}
+        onDeleteContents={!native && !loadingDocs && !error
+          ? () => confirmDeletion(folder) : undefined}
         onDelete={() => {
           const saved = savedItems.get(folder.id);
           if (saved?.kind === "folder") folderMutation.mutate({ ...saved, deleted: true });
@@ -277,10 +323,15 @@ function Files() {
       </FolderRow>)}
       {docsByParent.get(parent)?.map(doc => <FileRow key={doc.id} doc={doc} showModule={!moduleId} disabled={busy}
         indent={indent + (folders.length ? 20 : 0)}
+        onNewFolder={!native && !createDisabled ? () => createFolder(parent) : undefined}
         onMove={!busy && folders.length ? () => openDialog({ kind: "move", source: { kind: "document", id: doc.id, folderId: parent } }) : undefined} />)}
     </>;
   };
   const moving = dialog?.kind === "move" ? dialog.source : null;
+  const deletion = dialog?.kind === "deleteContents" ? dialog : null;
+  const pdfCount = deletion?.contents.documentIds.length ?? 0;
+  const subfolderCount = deletion?.contents.subfolderIds.length ?? 0;
+  const deleteError = deleteMutation.error ?? error ?? folderError;
   const destinations = (parent: string | null, depth: number): ReactNode => foldersByParent.get(parent)?.map(folder => {
     if (moving?.kind === "folder" && folder.id === moving.id) return null;
     return <div key={folder.id}>
@@ -295,13 +346,15 @@ function Files() {
   const draggedFolder = dragged?.kind === "folder" ? byId.get(dragged.id) : undefined;
   const problem = error ?? folderError ?? (!dialog ? folderMutation.error : null) ?? reorderMutation.error;
 
-  return <div className="min-h-full" onDragOver={event => {
+  const ListTrigger = native ? "div" : ContextMenuTrigger;
+  return <ContextMenu disabled={native}>
+    {toolbar && createPortal(<ToolButton label="New folder" disabled={createDisabled}
+      onClick={() => createFolder(null)}><FolderPlus /></ToolButton>, toolbar)}
+    <ListTrigger className="min-h-full select-auto" onDragOver={(event: DragEvent) => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
-  }} onDrop={event => receivePdfs(event, moduleId)}>
-    {toolbar && createPortal(<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={busy || loadingFolders || !!folderError}
-      onClick={() => openDialog({ kind: "create", folderId: null })}><FolderPlus />New folder</Button>, toolbar)}
+  }} onDrop={(event: DragEvent) => receivePdfs(event, moduleId)}>
     <div className="mx-auto grid w-full max-w-md grid-cols-1 gap-6 px-4 py-8">
       {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
       {!docs.length && !folders.length && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
@@ -348,6 +401,8 @@ function Files() {
         </div>}</DragOverlay>, document.body)}
       </DndContext>
     </div>
+    </ListTrigger>
+    <ContextMenuContent><ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}>New folder</ContextMenuItem></ContextMenuContent>
     <FolderNameDialog open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={dialog?.kind === "rename"}
       name={name} onNameChange={setName} onClose={() => setDialog(null)} pending={folderMutation.isPending} error={folderMutation.error?.message}
       onSave={() => {
@@ -378,5 +433,26 @@ function Files() {
       {moving && folderMutation.error && <p role="alert" className="text-sm text-destructive">{folderMutation.error.message}</p>}
       <DialogFooter><DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} /></DialogFooter>
     </DialogContent></Dialog>
-  </div>;
+    <Dialog open={!!deletion} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent showCloseButton={false}>
+      {deletion && <DialogHeader>
+        <DialogTitle>Delete “{deletion.folder.name}” and its contents?</DialogTitle>
+        <DialogDescription>
+          This removes {pdfCount} {pdfCount === 1 ? "PDF" : "PDFs"} and {subfolderCount} {subfolderCount === 1 ? "subfolder" : "subfolders"} from every device. This cannot be undone.
+        </DialogDescription>
+      </DialogHeader>}
+      {deleteMutation.data && <p role="status" className="text-sm text-muted-foreground">Folder contents changed. Review the updated counts and confirm again.</p>}
+      {deleteError && <p role="alert" className="whitespace-pre-line text-sm text-destructive">{deleteError.message}</p>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} />
+        <Button variant="destructive" disabled={busy || !deletion || !byId.has(deletion.folder.id) || loadingDocs || !!(error ?? folderError)}
+          onClick={() => {
+            if (deletion) deleteMutation.mutate(deletion, {
+              onSuccess: contents => setDialog(contents ? { ...deletion, contents } : null),
+            });
+          }}>
+          Delete folder and contents
+        </Button>
+      </DialogFooter>
+    </DialogContent></Dialog>
+  </ContextMenu>;
 }
