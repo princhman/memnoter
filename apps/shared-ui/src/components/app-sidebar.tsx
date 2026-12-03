@@ -49,6 +49,7 @@ import DeleteModule from "./delete-module";
 import UpdateStatus from "./update-status";
 import { SyncNowButton } from "./sync-now-button";
 import { BetaBadge } from "./beta-notice";
+import { useWhatsNew, WhatsNewCard } from "./whats-new";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { useEffect, useState, useRef, type ReactNode } from "react";
@@ -189,7 +190,8 @@ const AppSidebar = () => {
   ];
 
   // Narrow windows show the sidebar as a sheet with its own open state.
-  const { toggleSidebar } = useSidebar();
+  const { toggleSidebar, isMobile, openMobile, open } = useSidebar();
+  const whatsNew = useWhatsNew(isMobile ? openMobile : open);
   useEffect(() => {
     window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
     return () => window.removeEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
@@ -243,6 +245,7 @@ const AppSidebar = () => {
       </SidebarContent>
 
       <SidebarFooter>
+        {whatsNew.announcement && <WhatsNewCard announcement={whatsNew.announcement} dismiss={whatsNew.dismiss} />}
         <UpdateStatus>
           <BetaBadge />
           {/* Sync runs only in the main window; another window would start a second engine. */}

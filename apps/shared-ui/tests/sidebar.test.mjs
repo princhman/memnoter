@@ -4,11 +4,91 @@ import { browserHarness } from './support/browser.mjs';
 const { createServer, webkit } = browserHarness(import.meta.url);
 let browser, server;
 before(async () => {
-  server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  server = await createServer({
+    server: { port: 0, strictPort: false },
+    logLevel: 'error',
+    define: {
+      'import.meta.env.VITE_RELEASE_TAG': JSON.stringify('v0.2.0'),
+      'import.meta.env.VITE_RELEASE_NOTES': JSON.stringify(
+        '## Improvements\n\n- Group **questions** by their source PDF (494).\n- Review due learning cards first (435).\n\n## Fixes\n\n- Keep menu items on one line.',
+      ),
+    },
+  });
   await server.listen();
   browser = await webkit.launch();
 });
 after(async () => { await browser?.close(); await server?.close(); });
+
+test('release notes are offered once after an update and skipped on a fresh install', async () => {
+  const origin = `http://localhost:${server.httpServer.address().port}`;
+  const launch = async version => {
+    const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, colorScheme: 'light' });
+    await page.addInitScript(version => {
+      window.installTestBridge({ tauri: { invoke: async command => {
+        if (command === 'plugin:app|version') return localStorage.getItem('test-installed-version') ?? version;
+        if (command === 'plugin:updater|check') return null;
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'algebra', name: 'Algebra', heading_numbering: false }];
+        return [];
+      } } });
+    }, version);
+    return page;
+  };
+  const card = page => page.getByRole('button', { name: /^What's new / });
+  const waitForVersion = async (page, version) => {
+    await page.getByText(`Memnoter v${version}, build`).waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+
+  const fresh = await launch('0.2.0');
+  try {
+    await fresh.goto(`${origin}/settings`);
+    await waitForVersion(fresh, '0.2.0');
+    assert.equal(await card(fresh).count(), 0);
+    await fresh.reload();
+    await waitForVersion(fresh, '0.2.0');
+    assert.equal(await card(fresh).count(), 0);
+  } finally { await fresh.close(); }
+
+  const updated = await launch('0.1.14');
+  try {
+    await updated.goto(`${origin}/settings`);
+    await waitForVersion(updated, '0.1.14');
+    assert.equal(await card(updated).count(), 0);
+    await updated.evaluate(() => localStorage.setItem('test-installed-version', '0.2.0'));
+    await updated.goto(origin);
+    const announcement = card(updated);
+    await announcement.waitFor();
+    assert.match(await announcement.innerText(), /Group questions by their source PDF\.$/);
+    await updated.context().setOffline(true);
+    await announcement.click();
+    const dialog = updated.getByRole('dialog', { name: "What's new in Memnoter v0.2.0" });
+    await dialog.getByRole('heading', { name: 'Fixes', exact: true }).waitFor();
+    assert.equal(await dialog.getByRole('strong').innerText(), 'questions');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await announcement.hover();
+    await updated.getByRole('button', { name: "Dismiss what's new", exact: true }).click();
+    assert.equal(await announcement.count(), 0);
+    await updated.context().setOffline(false);
+    await updated.goto(`${origin}/settings`);
+    await waitForVersion(updated, '0.2.0');
+    assert.equal(await announcement.count(), 0);
+  } finally { await updated.close(); }
+
+  const existing = await launch('0.2.0');
+  try {
+    // Prior releases already persisted the sidebar's view state.
+    await existing.addInitScript(() => {
+      if (!localStorage.getItem('app-state')) localStorage.setItem('app-state', '{}');
+    });
+    await existing.goto(origin);
+    await card(existing).waitFor();
+    await existing.goto(`${origin}/settings`);
+    await waitForVersion(existing, '0.2.0');
+    assert.equal(await card(existing).count(), 0, 'reopening the same version does not present the card again');
+  } finally { await existing.close(); }
+});
 
 // Hold saves explicitly when testing the optimistic layout before persistence.
 const useSidebarStore = (page, seed = [], holdSaves = false) => page.addInitScript(([seed, holdSaves]) => {

@@ -293,11 +293,11 @@ body {
     }
 }
 
-.tiptap > *:first-child {
+:is(.tiptap, .release-notes) > *:first-child {
     margin-top: 0;
 }
 
-.tiptap p {
+:is(.tiptap, .release-notes) p {
     margin: 0.35rem 0;
 }
 
@@ -310,12 +310,12 @@ body {
 }
 
 /* Headings, Notion-ish */
-.tiptap h1,
-.tiptap h2,
-.tiptap h3,
-.tiptap h4,
-.tiptap h5,
-.tiptap h6 {
+:is(.tiptap, .release-notes) h1,
+:is(.tiptap, .release-notes) h2,
+:is(.tiptap, .release-notes) h3,
+:is(.tiptap, .release-notes) h4,
+:is(.tiptap, .release-notes) h5,
+:is(.tiptap, .release-notes) h6 {
     color: var(--foreground);
     font-family: "Arrows", var(--font-heading);
     font-weight: 700;
@@ -324,67 +324,67 @@ body {
     text-wrap: pretty;
 }
 
-.tiptap h1 {
+:is(.tiptap, .release-notes) h1 {
     margin-top: 1rem;
     margin-bottom: 0.5rem;
     font-size: 2rem;
 }
 
-.tiptap h2 {
+:is(.tiptap, .release-notes) h2 {
     margin-top: 0.8rem;
     margin-bottom: 0.35rem;
     font-size: 1.65rem;
 }
 
-.tiptap h3 {
+:is(.tiptap, .release-notes) h3 {
     margin-top: 0.6rem;
     margin-bottom: 0.25rem;
     font-size: 1.25rem;
 }
 
-.tiptap h4,
-.tiptap h5,
-.tiptap h6 {
+:is(.tiptap, .release-notes) h4,
+:is(.tiptap, .release-notes) h5,
+:is(.tiptap, .release-notes) h6 {
     margin-top: 0.5rem;
     margin-bottom: 0.2rem;
 }
 
-.tiptap h6 {
+:is(.tiptap, .release-notes) h6 {
     font-size: 1.1rem;
 }
 
-.tiptap h4 {
+:is(.tiptap, .release-notes) h4 {
     font-size: 1.2rem;
 }
-.tiptap h5 {
+:is(.tiptap, .release-notes) h5 {
     font-size: 1.15rem;
 }
 
 /* Lists */
-.tiptap ul,
-.tiptap ol {
+:is(.tiptap, .release-notes) ul,
+:is(.tiptap, .release-notes) ol {
     margin: 0.55rem 0;
     padding-left: 1.6rem;
 }
 
-.tiptap ul {
+:is(.tiptap, .release-notes) ul {
     list-style: disc;
 }
 
-.tiptap ol {
+:is(.tiptap, .release-notes) ol {
     list-style: decimal;
 }
 
-.tiptap li {
+:is(.tiptap, .release-notes) li {
     margin: 0.18rem 0;
     padding-left: 0.15rem;
 }
 
-.tiptap li p {
+:is(.tiptap, .release-notes) li p {
     margin: 0.15rem 0;
 }
 
-.tiptap li::marker {
+:is(.tiptap, .release-notes) li::marker {
     color: var(--muted-foreground);
 }
 
@@ -400,7 +400,7 @@ body {
 }
 
 /* Inline code */
-.tiptap code {
+:is(.tiptap, .release-notes) code {
     border-radius: 0.35rem;
     background: var(--muted);
     color: var(--foreground);
@@ -411,7 +411,7 @@ body {
 }
 
 /* Code blocks */
-.tiptap pre {
+:is(.tiptap, .release-notes) pre {
     margin: 1.25rem 0;
     border-radius: 0.75rem;
     background: var(--secondary);
@@ -420,7 +420,7 @@ body {
     padding: 1rem 1.1rem;
 }
 
-.tiptap pre code {
+:is(.tiptap, .release-notes) pre code {
     background: transparent;
     border-radius: 0;
     color: inherit;
@@ -534,7 +534,7 @@ body {
 .note-code-block :is(.hljs-comment, .hljs-quote) { color: var(--code-comment); }
 
 /* Quote block */
-.tiptap blockquote {
+:is(.tiptap, .release-notes) blockquote {
     /* Keep wrapped images inside the quote and its bar. Text after the quote
        must start below the image rather than flow beside it. */
     display: flow-root;
@@ -545,14 +545,14 @@ body {
 }
 
 /* Divider */
-.tiptap hr {
+:is(.tiptap, .release-notes) hr {
     margin: 2rem 0;
     border: none;
     border-top: 1px solid var(--border);
 }
 
 /* Links */
-.tiptap a {
+:is(.tiptap, .release-notes) a {
     color: var(--link);
     text-decoration: underline;
     text-underline-offset: 0.18em;
@@ -600,7 +600,7 @@ body {
 }
 
 /* Dark mode tuning */
-.dark .tiptap pre {
+.dark :is(.tiptap, .release-notes) pre {
     background: oklch(0.25 0 0);
 }
 
