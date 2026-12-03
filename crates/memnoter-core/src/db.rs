@@ -293,8 +293,16 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     crate::card_moves::migrate,
     documents::migrate_order,
     documents::migrate_arrival_order,
+    migrate_legacy_file_folders,
     crate::file_folders::migrate,
 ];
+
+fn migrate_legacy_file_folders(conn: &Connection) -> CommandResult<()> {
+    conn.execute_batch(
+        "create table if not exists file_folder_items (id TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    )
+    .map_err(db_err)
+}
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {
     conn.execute(

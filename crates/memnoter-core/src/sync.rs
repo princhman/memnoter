@@ -19,8 +19,8 @@
 //!   until the vault outbox is acknowledged.
 //! - An outbox entry with empty bytes asks the server to forget the document.
 //!
-//! Turning sync on seeds the outbox from local data, including the vault and
-//! note documents whose Yjs history survives sign-out.
+//! Nothing is recorded while sync is off; turning it on seeds the outbox with
+//! everything stored locally.
 pub mod crypto;
 pub mod session;
 
@@ -741,10 +741,6 @@ fn cursor(conn: &Connection) -> CommandResult<i64> {
     Ok(get_value::<i64>(conn, "cursor")?.unwrap_or(0))
 }
 
-// A separate vault map keeps older builds from treating PDF folders as module folders.
-const FILE_FOLDERS_MAP: &str = "file-folders";
-const SEED_FILE_FOLDERS: &str = "seed_file_folders";
-
 pub(crate) fn record_sidebar(
     conn: &Connection,
     items: &[crate::sidebar::SidebarItem],
@@ -752,91 +748,21 @@ pub(crate) fn record_sidebar(
     if !is_enabled(conn)? {
         return Ok(());
     }
-    record_vault_layout(
-        conn,
-        &load_vault(conn)?,
-        "sidebar",
-        items.iter().map(|item| {
-            Ok((
-                item.id.clone(),
-                serde_json::to_string(item).map_err(db_err)?,
-            ))
-        }),
-    )
-}
-
-pub(crate) fn record_file_folders(
-    conn: &Connection,
-    entries: &[file_folders::Entry],
-) -> CommandResult<()> {
-    write_file_folders(conn, &load_vault(conn)?, entries.iter())
-}
-
-fn write_file_folders<'a>(
-    conn: &Connection,
-    doc: &Doc,
-    entries: impl Iterator<Item = &'a file_folders::Entry>,
-) -> CommandResult<()> {
-    record_vault_layout(
-        conn,
-        doc,
-        FILE_FOLDERS_MAP,
-        entries.map(|entry| Ok((entry.key(), serde_json::to_string(entry).map_err(db_err)?))),
-    )
-}
-
-fn reconcile_file_folders(conn: &Connection, doc: &Doc) -> CommandResult<()> {
-    for (key, data) in string_entries(doc, FILE_FOLDERS_MAP) {
-        match serde_json::from_str::<file_folders::Entry>(&data) {
-            Ok(entry) if entry.key() == key => {
-                file_folders::store(conn, &entry)?;
-            }
-            _ => eprintln!("Unrecognized synced file folder entry"),
-        }
-    }
-    Ok(())
-}
-
-// Earlier builds of Files folders kept some rows only in SQLite. Import
-// missing keys after catch-up so existing Yjs history wins over those rows.
-fn seed_legacy_file_folders(conn: &Connection) -> CommandResult<()> {
     let doc = load_vault(conn)?;
-    let map = doc.get_or_insert_map(FILE_FOLDERS_MAP);
-    let entries = file_folders::read(conn)?;
-    let missing: Vec<_> = {
-        let txn = doc.transact();
-        entries
-            .iter()
-            .filter(|entry| map.get(&txn, &entry.key()).is_none())
-            .collect()
-    };
-    write_file_folders(conn, &doc, missing.into_iter())?;
-    conn.execute("delete from sync_state where key = ?1", [SEED_FILE_FOLDERS])
-        .map_err(db_err)?;
-    Ok(())
-}
-
-fn record_vault_layout(
-    conn: &Connection,
-    doc: &Doc,
-    map_name: &str,
-    entries: impl Iterator<Item = CommandResult<(String, String)>>,
-) -> CommandResult<()> {
-    let mut entries = entries.peekable();
-    if entries.peek().is_none() {
-        return Ok(());
-    }
+    let map = doc.get_or_insert_map("sidebar");
     let update = {
-        let map = doc.get_or_insert_map(map_name);
         let mut txn = doc.transact_mut();
-        for entry in entries {
-            let (key, value) = entry?;
-            map.insert(&mut txn, key, value);
+        for item in items {
+            map.insert(
+                &mut txn,
+                item.id.as_str(),
+                serde_json::to_string(item).map_err(db_err)?,
+            );
         }
         txn.encode_update_v1()
     };
-    save_vault(conn, doc)?;
-    record_update(conn, VAULT_DOC, &update)?;
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)?;
     Ok(())
 }
 
@@ -847,22 +773,22 @@ const DOCUMENT_ORDER_KEY: &str = "ids";
 const SEED_DOCUMENT_ORDER: &str = "seed_document_order";
 
 pub(crate) fn record_document_order(conn: &Connection, order: &[String]) -> CommandResult<()> {
-    let doc = load_vault(conn)?;
-    let map = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
-    // On first sync, catch up before publishing a local order. Once Yjs has an
-    // order, signed-out edits must replace it before it can be reseeded.
-    if !is_enabled(conn)? && map.get(&doc.transact(), DOCUMENT_ORDER_KEY).is_none() {
+    if !is_enabled(conn)? {
         return Ok(());
     }
-    record_vault_layout(
-        conn,
-        &doc,
-        DOCUMENT_ORDER_MAP,
-        std::iter::once(Ok((
-            DOCUMENT_ORDER_KEY.to_owned(),
+    let doc = load_vault(conn)?;
+    let update = {
+        let map = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
+        let mut txn = doc.transact_mut();
+        map.insert(
+            &mut txn,
+            DOCUMENT_ORDER_KEY,
             serde_json::to_string(order).map_err(db_err)?,
-        ))),
-    )
+        );
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
 }
 
 pub(crate) fn load_vault(conn: &Connection) -> CommandResult<Doc> {
@@ -895,6 +821,10 @@ fn vault_modules(doc: &Doc) -> BTreeMap<String, VaultModule> {
         let Some((id, field)) = key.rsplit_once('.') else {
             continue;
         };
+        // Older clients can announce the folder document as an Untitled note.
+        if id == file_folders::DOC_ID {
+            continue;
+        }
         let module = modules.entry(id.to_string()).or_default();
         match (field, value) {
             ("name", Out::Any(Any::String(name))) => module.name = Some(name.to_string()),
@@ -967,7 +897,6 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             Err(error) => eprintln!("Invalid synced document order: {error}"),
         }
     }
-    reconcile_file_folders(tx, doc)?;
     reconcile_documents(tx, doc)?;
     Ok((changed, deleted))
 }
@@ -988,17 +917,9 @@ fn seed(conn: &Connection) -> CommandResult<()> {
             .map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
-    let known = vault_modules(&doc);
-    let local_modules: HashSet<_> = modules.iter().map(|(id, _)| id.as_str()).collect();
     {
+        let known = vault_modules(&doc);
         let mut txn = doc.transact_mut();
-        // Since sign-out retains the vault, discard names whose local notes
-        // were removed. Keep existing sync tombstones.
-        for (id, module) in &known {
-            if !module.deleted && module.name.is_some() && !local_modules.contains(id.as_str()) {
-                map.remove(&mut txn, &format!("{id}.name"));
-            }
-        }
         for (id, name) in &modules {
             let recorded = known.get(id).and_then(|module| module.name.as_deref());
             if recorded != Some(name.as_str()) {
@@ -1017,22 +938,8 @@ fn seed(conn: &Connection) -> CommandResult<()> {
             );
         }
     }
-    set_value(conn, SEED_FILE_FOLDERS, true)?;
-    let order = crate::documents::read_order(conn)?;
-    if !order.is_empty() {
-        let map = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
-        let mut txn = doc.transact_mut();
-        match map.get(&txn, DOCUMENT_ORDER_KEY) {
-            None => set_value(conn, SEED_DOCUMENT_ORDER, true)?,
-            Some(Out::Any(Any::String(retained))) => {
-                // Earlier folder builds could leave a signed-out reorder only in SQLite.
-                let current = serde_json::to_string(&order).map_err(db_err)?;
-                if retained.as_ref() != current {
-                    map.insert(&mut txn, DOCUMENT_ORDER_KEY, current);
-                }
-            }
-            _ => {}
-        }
+    if !crate::documents::read_order(conn)?.is_empty() {
+        set_value(conn, SEED_DOCUMENT_ORDER, true)?;
     }
     let files: Vec<(String, String, String)> = {
         // PDFs are announced through the documents map only; see record_document.
@@ -1056,26 +963,9 @@ fn seed(conn: &Connection) -> CommandResult<()> {
         }
     }
     {
-        let documents = document_entries(conn)?;
-        let local_ids: HashSet<_> = documents.iter().map(|(id, _)| id.as_str()).collect();
-        let records = string_entries(&doc, DOCUMENTS_MAP);
         let map = doc.get_or_insert_map(DOCUMENTS_MAP);
         let mut txn = doc.transact_mut();
-        for (id, record) in records {
-            let Ok(record) = serde_json::from_str::<DocumentMetadata>(&record) else {
-                continue;
-            };
-            // An unknown owner can arrive in a later sync batch, so absence of
-            // its PDF's local row does not yet tell us the PDF was removed.
-            let known_owner = local_modules.contains(record.module.as_str())
-                || known
-                    .get(&record.module)
-                    .is_some_and(|module| module.name.is_some());
-            if known_owner && !local_ids.contains(id.as_str()) {
-                map.remove(&mut txn, &id);
-            }
-        }
-        for (id, record) in documents {
+        for (id, record) in document_entries(conn)? {
             if file_gone(conn, &id)? {
                 continue;
             }
@@ -1102,6 +992,7 @@ fn seed(conn: &Connection) -> CommandResult<()> {
         [],
     )
     .map_err(db_err)?;
+    file_folders::seed(conn)?;
     seed_reviews(conn, &modules)?;
     crate::card_moves::seed(conn)
 }
@@ -1301,12 +1192,8 @@ pub(crate) fn reconcile_restored_account(
 }
 
 pub(crate) fn disable(conn: &Connection) -> CommandResult<()> {
-    // Keep local Yjs history, like the note snapshots and updates. The next
-    // sign-in seeds from it under a new sync generation.
-    conn.execute("delete from sync_state where key != ?1", [VAULT_DOC])
-        .map_err(db_err)?;
     conn.execute_batch(
-        "delete from sync_outbox; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
+        "delete from sync_outbox; delete from sync_state; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
     )
     .map_err(db_err)?;
     rotate_generation(conn)
@@ -1362,6 +1249,10 @@ pub(crate) fn apply_remote(
     let (review_entries, content_entries): (Vec<_>, Vec<_>) = rest
         .into_iter()
         .partition(|entry| entry.doc.starts_with(REVIEW_PREFIX));
+    let (folder_entries, content_entries): (Vec<_>, Vec<_>) = content_entries
+        .into_iter()
+        .partition(|entry| entry.doc == file_folders::DOC_ID);
+    file_folders::receive(&tx, folder_entries)?;
     let doc = load_vault(&tx)?;
     if !vault_entries.is_empty() {
         {
@@ -1481,6 +1372,9 @@ pub(crate) fn apply_remote(
 }
 
 pub(crate) fn snapshot(conn: &Connection, doc_id: &str) -> CommandResult<Option<Vec<u8>>> {
+    if doc_id == file_folders::DOC_ID {
+        return file_folders::snapshot(conn);
+    }
     if doc_id == VAULT_DOC {
         let doc = load_vault(conn)?;
         return Ok(Some(
@@ -1501,6 +1395,10 @@ pub(crate) fn snapshot(conn: &Connection, doc_id: &str) -> CommandResult<Option<
             .optional()
             .map_err(db_err);
     }
+    note_snapshot(conn, doc_id)
+}
+
+pub(crate) fn note_snapshot(conn: &Connection, doc_id: &str) -> CommandResult<Option<Vec<u8>>> {
     let Some(state) = conn
         .query_row(
             "select state from contents where module_id = ?1",
@@ -1689,10 +1587,7 @@ pub fn sync_enable(db: &Db, account: String) -> CommandResult<()> {
 }
 
 pub fn sync_disable(db: &Db) -> CommandResult<()> {
-    let mut conn = db.lock()?;
-    let tx = conn.transaction().map_err(db_err)?;
-    disable(&tx)?;
-    tx.commit().map_err(db_err)
+    disable(&*db.lock()?)
 }
 
 pub fn sync_outbox(
@@ -1717,11 +1612,6 @@ pub fn sync_outbox(
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
     }
-    if get_value::<bool>(&conn, SEED_FILE_FOLDERS)?.unwrap_or(false) {
-        let tx = conn.unchecked_transaction().map_err(db_err)?;
-        seed_legacy_file_folders(&tx)?;
-        tx.commit().map_err(db_err)?;
-    }
     outbox(&conn, limit_bytes)
 }
 
@@ -1729,8 +1619,8 @@ pub fn sync_ack(db: &Db, max_id: i64, generation: String) -> CommandResult<()> {
     let conn = db.lock()?;
     check_generation(&conn, &generation)?;
     conn.execute("delete from sync_outbox where id <= ?1", [max_id])
-        .map_err(db_err)?;
-    Ok(())
+        .map(|_| ())
+        .map_err(db_err)
 }
 
 pub fn sync_set_cursor(db: &Db, cursor: i64, generation: String) -> CommandResult<()> {

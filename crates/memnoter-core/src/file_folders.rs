@@ -1,8 +1,11 @@
-//! PDF organization belongs to the vault, independently of module ownership.
-use crate::{db_err, CommandResult, Db};
-use rusqlite::{params, Connection};
+//! Files layout is an independent Yjs document, separate from PDF ownership.
+use crate::{db_err, sync, CommandResult, Db};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use yrs::{updates::decoder::Decode, Doc, Map, ReadTxn, StateVector, Transact, Update};
+
+pub(crate) const DOC_ID: &str = "file-folders";
 
 #[derive(Deserialize, Serialize)]
 #[serde(
@@ -10,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub(crate) enum Entry {
+enum Entry {
     Folder {
         id: String,
         name: String,
@@ -33,7 +36,7 @@ pub(crate) enum Entry {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct FolderLocation {
+struct FolderLocation {
     folder_id: Option<String>,
     #[serde(default)]
     clock: u64,
@@ -50,7 +53,7 @@ struct DetachedEdge {
 }
 
 impl Entry {
-    pub(crate) fn key(&self) -> String {
+    fn key(&self) -> String {
         let (kind, id) = match self {
             Self::Folder { id, .. } => ("folder", id),
             Self::FolderLocation { id, .. } => ("location", id),
@@ -105,31 +108,140 @@ pub(crate) enum Edit {
 }
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
+    // The unreleased vault map and its SQLite projection are superseded.
+    // Do not edit the old map inside a live vault: it shares Yjs clocks.
+    // Earlier folder builds also retained a vault cache after sign-out.
+    // Discard that signed-out cache as the normal sign-out path does.
     conn.execute_batch(
-        "create table if not exists file_folder_items (id TEXT PRIMARY KEY, data TEXT NOT NULL)",
+        "drop table if exists file_folder_items;
+         delete from sync_state where key = 'seed_file_folders';
+         delete from sync_state where key = 'vault'
+             and not exists (select 1 from sync_state where key = 'account');
+         create table if not exists file_folder_document (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             state BLOB NOT NULL
+         );",
     )
+    .map_err(db_err)?;
+
+    // A device upgrading from a build that received the document as a note
+    // may already have advanced past its updates. Keep its local Yjs history.
+    if let Some(state) = sync::note_snapshot(conn, DOC_ID)? {
+        if state != Update::EMPTY_V1 {
+            conn.execute(
+                "insert into file_folder_document (id, state) values (1, ?1)",
+                [&state],
+            )
+            .map_err(db_err)?;
+        }
+        // If an older build attached files to the placeholder, keep their
+        // owner as a regular note. Its content no longer carries the layout.
+        let owns_files: bool = conn
+            .query_row(
+                "select exists(select 1 from files where module_id = ?1)
+                 or exists(select 1 from documents where module_id = ?1)",
+                [DOC_ID],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if owns_files {
+            conn.execute(
+                "update contents set state = X'' where module_id = ?1",
+                [DOC_ID],
+            )
+            .map_err(db_err)?;
+            conn.execute(
+                "delete from contents_updates where module_id = ?1",
+                [DOC_ID],
+            )
+            .map_err(db_err)?;
+        } else {
+            conn.execute("delete from search_index where module_id = ?1", [DOC_ID])
+                .map_err(db_err)?;
+            conn.execute("delete from modules where id = ?1", [DOC_ID])
+                .map_err(db_err)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn snapshot(conn: &Connection) -> CommandResult<Option<Vec<u8>>> {
+    conn.query_row(
+        "select state from file_folder_document where id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
     .map_err(db_err)
 }
 
-pub(crate) fn read(conn: &Connection) -> CommandResult<Vec<Entry>> {
-    let mut stmt = conn
-        .prepare("select data from file_folder_items")
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(db_err)?;
-    rows.map(|row| serde_json::from_str(&row.map_err(db_err)?).map_err(db_err))
-        .collect()
+fn load(conn: &Connection) -> CommandResult<Doc> {
+    let doc = Doc::new();
+    if let Some(state) = snapshot(conn)? {
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(&state).map_err(db_err)?)
+            .map_err(db_err)?;
+    }
+    Ok(doc)
 }
 
-pub(crate) fn store(conn: &Connection, entry: &Entry) -> CommandResult<bool> {
+fn save(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    if state == Update::EMPTY_V1 {
+        return Ok(());
+    }
     conn.execute(
-        "insert into file_folder_items(id, data) values (?1, ?2)
-         on conflict(id) do update set data = excluded.data where data != excluded.data",
-        params![entry.key(), serde_json::to_string(entry).map_err(db_err)?],
+        "insert into file_folder_document (id, state) values (1, ?1)
+         on conflict(id) do update set state = excluded.state",
+        [&state],
     )
-    .map(|count| count > 0)
-    .map_err(db_err)
+    .map_err(db_err)?;
+    Ok(())
+}
+
+pub(crate) fn seed(conn: &Connection) -> CommandResult<()> {
+    // As with a note, reseed from persisted Yjs history, retaining update
+    // identities even if an earlier upload was stored without acknowledgment.
+    if let Some(state) = snapshot(conn)? {
+        sync::push_outbox(conn, DOC_ID, &state)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn receive(conn: &Connection, entries: Vec<sync::RemoteEntry>) -> CommandResult<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let doc = load(conn)?;
+    {
+        let mut txn = doc.transact_mut();
+        for entry in entries {
+            // A malformed folder payload must not stop unrelated documents in
+            // the same sync batch from applying.
+            if let Err(error) = Update::decode_v1(&entry.bytes)
+                .map_err(db_err)
+                .and_then(|update| txn.apply_update(update).map_err(db_err))
+            {
+                eprintln!("Invalid synced file folder update: {error}");
+            }
+        }
+    }
+    save(conn, &doc)
+}
+
+fn read(doc: &Doc) -> Vec<Entry> {
+    sync::string_entries(doc, DOC_ID)
+        .into_iter()
+        .filter_map(|(key, data)| match serde_json::from_str::<Entry>(&data) {
+            Ok(entry) if entry.key() == key => Some(entry),
+            _ => {
+                eprintln!("Unrecognized synced file folder entry");
+                None
+            }
+        })
+        .collect()
 }
 
 struct DetachedCycle {
@@ -264,13 +376,14 @@ fn resolve_layout(entries: &[Entry]) -> (Layout, BTreeMap<String, DetachedCycle>
 
 pub(crate) fn list(db: &Db) -> CommandResult<Layout> {
     let conn = db.lock()?;
-    Ok(resolve_layout(&read(&conn)?).0)
+    Ok(resolve_layout(&read(&load(&conn)?)).0)
 }
 
 pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let entries = read(&tx)?;
+    let doc = load(&tx)?;
+    let entries = read(&doc);
     if let Edit::Create { id, .. } = &edit {
         if id.is_empty()
             || entries
@@ -344,7 +457,6 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
                         keep_detached: None,
                     },
                 };
-                store(&tx, &location)?;
                 changed.push(location);
             }
             Entry::Folder {
@@ -443,11 +555,24 @@ pub(crate) fn edit(db: &Db, edit: Edit) -> CommandResult<()> {
             Entry::Document { id, folder_id }
         }
     };
-    if store(&tx, &entry)? {
-        changed.push(entry);
-    }
-    if !changed.is_empty() {
-        crate::sync::record_file_folders(&tx, &changed)?;
+    changed.push(entry);
+    let update = {
+        let map = doc.get_or_insert_map(DOC_ID);
+        let mut txn = doc.transact_mut();
+        for entry in changed {
+            let key = entry.key();
+            let value = serde_json::to_string(&entry).map_err(db_err)?;
+            if matches!(map.get(&txn, &key), Some(yrs::Out::Any(yrs::Any::String(old))) if old.as_ref() == value)
+            {
+                continue;
+            }
+            map.insert(&mut txn, key, value);
+        }
+        txn.encode_update_v1()
+    };
+    if update != Update::EMPTY_V1 {
+        save(&tx, &doc)?;
+        sync::record_update(&tx, DOC_ID, &update)?;
     }
     tx.commit().map_err(db_err)
 }
