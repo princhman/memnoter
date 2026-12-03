@@ -148,63 +148,51 @@ pub(crate) fn migrate_legacy_note(conn: &Connection) -> CommandResult<()> {
             }
         }
     }
-    let documents = conn
-        .prepare("select id from documents where module_id = ?1")
+    // A document's id is its synced file id, even before its bytes arrive.
+    let attachments = conn
+        .prepare(
+            "select id, coalesce(nullif(name, ''), 'Recovered PDF')
+             from documents where module_id = ?1
+             union all
+             select f.id, case f.file_type when 'application/pdf' then 'Recovered PDF'
+                                          else 'Recovered attachment' end
+             from files f where f.module_id = ?1
+                 and not exists (select 1 from documents d where d.id = f.id and d.module_id = ?1)",
+        )
         .map_err(db_err)?
-        .query_map([DOC_ID], |row| row.get::<_, String>(0))
+        .query_map([DOC_ID], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(db_err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
-    let first_file: Option<String> = conn
-        .query_row(
-            "select min(id) from files where module_id = ?1",
-            [DOC_ID],
-            |row| row.get(0),
-        )
-        .map_err(db_err)?;
-    if let Some(attachment) = documents.iter().min().or(first_file.as_ref()) {
-        let account: Option<String> = conn
-            .query_row("select value from sync_state where key = 'account'", [], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(db_err)?;
-        // The reserved placeholder is shared within a vault. For local-only
-        // notes, scope recovery to an attachment so unrelated vaults stay distinct.
-        let key = match account {
-            Some(account) => format!("{DOC_ID}:account:{account}"),
-            None => format!("{DOC_ID}:attachment:{attachment}"),
-        };
-        // Created and imported notes use UUIDv4.
+    for (id, name) in &attachments {
+        let key = format!("{DOC_ID}-owner:{id}");
         let owner = Uuid::new_v5(&LEGACY_OWNER_NAMESPACE, key.as_bytes()).to_string();
         let existing = conn
             .query_row("select 1 from modules where id = ?1", [&owner], |_| Ok(()))
             .optional()
             .map_err(db_err)?;
         if existing.is_none() {
-            let name = conn
-                .query_row("select name from modules where id = ?1", [DOC_ID], |row| {
-                    row.get::<_, String>(0)
-                })
-                .optional()
-                .map_err(db_err)?
-                .unwrap_or_else(|| "Untitled".into());
-            crate::content::module_rows::insert(conn, &owner, &name, &[])?;
-            sync::record_module(conn, &owner, sync::VaultChange::Name(&name))?;
+            crate::content::module_rows::insert(conn, &owner, name, &[])?;
+            sync::record_module(conn, &owner, sync::VaultChange::Name(name))?;
         }
         conn.execute(
-            "update files set module_id = ?2 where module_id = ?1",
-            params![DOC_ID, owner],
+            "update files set module_id = ?3 where module_id = ?1 and id = ?2",
+            params![DOC_ID, id, owner],
         )
         .map_err(db_err)?;
-        conn.execute(
-            "update documents set module_id = ?2 where module_id = ?1",
-            params![DOC_ID, owner],
-        )
-        .map_err(db_err)?;
-        for id in documents {
-            sync::record_document(conn, &id, false)?;
+        let moved_document = conn
+            .execute(
+                "update documents set module_id = ?3 where module_id = ?1 and id = ?2",
+                params![DOC_ID, id, owner],
+            )
+            .map_err(db_err)?;
+        if moved_document != 0 {
+            sync::record_document(conn, id, false)?;
         }
+    }
+    if !attachments.is_empty() {
         sync::publish_file_owners(conn)?;
     }
     // The legacy note may have queued a drop before the upgrade.
