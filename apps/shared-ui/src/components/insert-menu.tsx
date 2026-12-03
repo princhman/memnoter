@@ -231,6 +231,7 @@ export type InsertMenuProps = {
   // A muted line above the list, such as where the user is.
   header?: string;
   preview?: (item: InsertItem | undefined) => ReactNode;
+  onHighlight?: (item: InsertItem | undefined) => void;
   empty?: string;
   // Sees each key first with the highlighted item; return true to claim it.
   onKey?: (event: KeyboardEvent, item: InsertItem | undefined) => boolean;
@@ -240,7 +241,7 @@ export type InsertMenuHandle = {
 };
 
 export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
-  ({ items, command, editor, embedded = false, wide = false, focusTarget, header, preview, empty, onKey }, ref) => {
+  ({ items, command, editor, embedded = false, wide = false, focusTarget, header, preview, onHighlight, empty, onKey }, ref) => {
     const [selected, setSelected] = useState(0);
     const listRef = useRef<HTMLDivElement>(null);
     const listboxId = useId();
@@ -248,6 +249,8 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
     useActiveDescendant(editor, listboxId, items.length ? optionId(selected) : null, focusTarget);
 
     useLayoutEffect(() => setSelected(0), [items]);
+    const highlighted = items[selected];
+    useEffect(() => onHighlight?.(highlighted), [onHighlight, highlighted]);
 
     useEffect(() => {
       const list = listRef.current;
@@ -280,17 +283,17 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
       },
     }));
 
-    const side = preview?.(items[selected]);
+    const side = preview?.(highlighted);
     if (!items.length && !empty && !side) return null;
 
     return (
       <div
-        className={cn(!embedded && surfaceClass, wide ? (side ? "w-[min(44rem,calc(100vw-1rem))]" : "w-[min(22rem,calc(100vw-1rem))]") : !embedded && "w-56", "py-1 pl-1", embedded && "flex min-h-0 flex-col")}
+        className={cn(!embedded && surfaceClass, wide ? (side ? "w-[min(30rem,calc(100vw-1rem))]" : "w-[min(18rem,calc(100vw-1rem))]") : !embedded && "w-56", wide ? "p-1" : "py-1 pl-1", embedded && "flex min-h-0 flex-col")}
         // Keep the editor focused while clicking items.
         onMouseDown={(event) => event.preventDefault()}
       >
-        {header && <div data-menu-header="" className="truncate px-2 pb-1 pt-0.5 text-xs text-muted-foreground">{header}</div>}
-        <div className={side ? "grid grid-cols-2 gap-1" : "contents"}>
+        {header && <div data-menu-header="" className="truncate px-1.5 pb-1 text-xs text-muted-foreground">{header}</div>}
+        <div className={side ? "grid grid-cols-[minmax(0,1fr)_min(12rem,42%)] items-start gap-1" : "contents"}>
           <div
             ref={listRef}
             id={listboxId}
@@ -298,7 +301,8 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
             aria-label="Insert"
             // A stable gutter keeps the rows the same width whether or not
             // filtering leaves enough items to scroll.
-            className="min-h-0 min-w-0 max-h-[min(18rem,var(--suggestion-max-height,18rem))] overflow-y-auto pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin]"
+            className={cn("min-h-0 min-w-0 overflow-y-auto pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin]",
+              wide ? "max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))]" : "max-h-[min(18rem,var(--suggestion-max-height,18rem))]")}
           >
             {empty && <div role="status" className="px-2 py-1 text-sm text-muted-foreground">{empty}</div>}
             {items.map((item, index) => (
@@ -308,8 +312,9 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                   <div
                     aria-hidden="true"
                     className={cn(
-                      "px-2 pb-0.5 text-xs text-muted-foreground",
-                      index === 0 ? "pt-1" : wide ? "mt-1 pt-1" : "mt-1 border-t pt-1.5",
+                      "text-xs text-muted-foreground",
+                      wide ? "px-1.5 pt-0.5" : "px-2 pb-0.5",
+                      !wide && (index === 0 ? "pt-1" : "mt-1 border-t pt-1.5"),
                     )}
                   >
                     {item.group}
@@ -323,7 +328,8 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                   data-index={index}
                   aria-selected={index === selected}
                   className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-sm",
+                    "flex w-full items-center justify-between rounded-md py-1 text-left text-sm",
+                    wide ? "gap-1.5 px-1.5 whitespace-nowrap" : "gap-3 px-2",
                     index === selected && "bg-accent text-accent-foreground",
                   )}
                   onMouseEnter={() => setSelected(index)}

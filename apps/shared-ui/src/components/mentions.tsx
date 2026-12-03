@@ -22,12 +22,16 @@ import { setModulePage } from "@/lib/store";
 import type { DocumentRecord } from "@/lib/documents";
 import { IS_MAC } from "@/lib/platform";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
-import { NoteMentionPreview, PdfMentionPreview } from "./mention-preview";
+import { NoteMentionPreview, PdfMentionPreview, usePdfMentionDocument } from "./mention-preview";
 import { InsertMenu, type InsertMenuHandle, type InsertItem } from "./insert-menu";
 
 type Target = NonNullable<ReturnType<typeof mentionTarget>>;
 const EMPTY_FILES: DocumentRecord[] = [];
 const MAX_MENTION_RESULTS = 100;
+function previewFileId(item: InsertItem | undefined, target: MentionTarget | undefined) {
+  if (target?.kind === "file") return target.id;
+  if (item?.id?.startsWith("pdf:")) return item.id.slice(4);
+}
 const Context = createContext<Omit<ReturnType<typeof useMentionNotes>, "modules"> & { files: DocumentRecord[]; bankItems: MentionBankItem[] } | null>(null);
 export function MentionProvider({ children }: { children: ReactNode }) {
   const { modules, ...notes } = useMentionNotes();
@@ -138,9 +142,18 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
   const [pdfScope, setPdfScope] = useState<{ id: string; query: string } | null>(null);
   const pdf = catalog.files.find(file => file.id === pdfScope?.id);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [loadedPages, setLoadedPages] = useState<{ id: string; count: number }>();
-  const onPdfLoad = useCallback((id: string, count: number) => setLoadedPages({ id, count }), []);
-  const pageCount = pdf ? (loadedPages?.id === pdf.id ? loadedPages.count : pdf.pageCount ?? 0) : 0;
+  const [highlightedFileId, setHighlightedFileId] = useState<string>();
+  const [warmFileId, setWarmFileId] = useState<string>();
+  useEffect(() => {
+    if (!highlightedFileId) return;
+    // Give a highlight time to settle before starting a PDF worker.
+    const timeout = window.setTimeout(() => setWarmFileId(highlightedFileId), 80);
+    return () => window.clearTimeout(timeout);
+  }, [highlightedFileId]);
+  const activeFileId = pdf?.id ?? (previewOpen ? highlightedFileId : undefined) ?? warmFileId;
+  const activeFile = catalog.files.find(file => file.id === activeFileId);
+  const { document: pdfDocument, retry } = usePdfMentionDocument(activeFile?.available ? activeFile.id : undefined);
+  const pageCount = pdf ? (pdfDocument?.kind === "ready" ? pdfDocument.pdf.numPages : pdf.pageCount ?? 0) : 0;
   const model = useMemo(() => {
     // The module being edited comes first; the rest keep their order.
     const notes = [...catalog.notes].sort((a, b) => Number(b.id === editingModule) - Number(a.id === editingModule));
@@ -252,7 +265,14 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     return { items, enter, header, targets };
   }, [catalog.notes, catalog.files, catalog.bankItems, pageCount, pdf, pdfScope, props.query, trail]);
   const targetFor = (item: InsertItem | undefined) => model.targets.get(item?.id ?? "");
+  const onHighlight = useCallback((item: InsertItem | undefined) => {
+    setHighlightedFileId(previewFileId(item, model.targets.get(item?.id ?? "")));
+  }, [model.targets]);
+  const retryPreview = (id: string) => {
+    if (pdfDocument?.id === id && pdfDocument.kind === "error") retry();
+  };
   const browsePdf = (id: string) => {
+    retryPreview(id);
     setPreviewOpen(false);
     setPdfScope({ id, query: props.query });
   };
@@ -271,7 +291,10 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       else if (item?.id?.startsWith("pdf:")) browsePdf(item.id.slice(4));
       else {
         const target = targetFor(item);
-        if (!previewOpen && (target?.kind === "module" || target?.kind === "file")) setPreviewOpen(true);
+        if (!previewOpen && (target?.kind === "module" || target?.kind === "file")) {
+          if (target.kind === "file") retryPreview(target.id);
+          setPreviewOpen(true);
+        }
         else if (target?.kind === "file") browsePdf(target.id);
         else {
           const next = item?.id ? model.enter.get(item.id) : undefined;
@@ -288,19 +311,20 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
   };
   const preview = (item: InsertItem | undefined) => {
     const target = targetFor(item);
-    const fileId = target?.kind === "file" ? target.id : item?.id?.startsWith("pdf:") ? item.id.slice(4) : undefined;
+    const fileId = previewFileId(item, target);
     const file = pdf ?? catalog.files.find(file => file.id === fileId);
     const page = target?.kind === "pdf-page" ? mentionPage(target.locator) ?? 1 : 1;
     if (!file && target?.kind !== "module") return null;
-    return <section aria-label="Mention preview" className="min-w-0 max-h-[min(18rem,var(--suggestion-max-height,18rem))] overflow-auto p-2">
-      {file ? <PdfMentionPreview key={`${file.id}:${file.available}`} file={file} page={page} onLoad={onPdfLoad} />
+    return <section aria-label="Mention preview" className="min-w-0 max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))] overflow-auto p-1">
+      {file ? <PdfMentionPreview key={file.id} file={file} page={page} browsePages={!!pdf}
+        pdfDocument={pdfDocument?.id === file.id ? pdfDocument : undefined} />
         : target?.kind === "module" && <NoteMentionPreview id={target.id} editor={target.id === editingModule ? props.editor : undefined} />}
     </section>;
   };
   useImperativeHandle(ref, () => ({ onKeyDown: args => menu.current ? menu.current.onKeyDown(args) : onKey(args.event, undefined) }));
   if (!model.items.length && !pdf && catalog.loading) return null;
   const empty = model.items.length || (pdf && !pageCount) ? undefined : catalog.error ? "Could not load references" : "No matches";
-  return <InsertMenu ref={menu} editor={props.editor} items={model.items} header={model.header} onKey={onKey} wide
+  return <InsertMenu ref={menu} editor={props.editor} items={model.items} header={model.header} onKey={onKey} onHighlight={onHighlight} wide
     empty={empty} preview={previewOpen || pdf ? preview : undefined}
     command={item => { if (item.id?.startsWith("pdf:")) browsePdf(item.id.slice(4)); else props.command(item); }} />;
 });
