@@ -4,14 +4,12 @@ import { browserHarness } from './support/browser.mjs';
 const { createServer, webkit } = browserHarness(import.meta.url);
 let browser, server;
 before(async () => {
+  process.env.MEMNOTER_RELEASE_NOTES = '## Improvements\n\n- Group **questions** by their source PDF (494).\n- Review due learning cards first (435).\n\n## Fixes\n\n- Keep menu items on one line.\n\nSee the assets below to download and install this version. \t\n';
   server = await createServer({
     server: { port: 0, strictPort: false },
     logLevel: 'error',
     define: {
       'import.meta.env.VITE_RELEASE_TAG': JSON.stringify('v0.2.0'),
-      'import.meta.env.VITE_RELEASE_NOTES': JSON.stringify(
-        '## Improvements\n\n- Group **questions** by their source PDF (494).\n- Review due learning cards first (435).\n\n## Fixes\n\n- Keep menu items on one line.\n\nSee the assets below to download and install this version. \t\n',
-      ),
     },
   });
   await server.listen();
@@ -24,9 +22,13 @@ test('release notes are offered once after an update and skipped on a fresh inst
   const launch = async version => {
     const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, colorScheme: 'light' });
     await page.addInitScript(version => {
-      window.installTestBridge({ tauri: { invoke: async command => {
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command === 'plugin:app|version') return localStorage.getItem('test-installed-version') ?? version;
         if (command === 'plugin:updater|check') return null;
+        if (command === 'plugin:opener|open_url') {
+          window.openedChangelog = args.url;
+          return;
+        }
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return [{ id: 'algebra', name: 'Algebra', heading_numbering: false }];
         return [];
@@ -60,18 +62,9 @@ test('release notes are offered once after an update and skipped on a fresh inst
     const announcement = card(updated);
     await announcement.waitFor();
     assert.match(await announcement.innerText(), /Group questions by their source PDF\.$/);
-    await updated.context().setOffline(true);
-    await announcement.click();
-    const dialog = updated.getByRole('dialog', { name: "What's new in Memnoter v0.2.0" });
-    await dialog.getByRole('heading', { name: 'Fixes', exact: true }).waitFor();
-    assert.equal(await dialog.getByRole('strong').innerText(), 'questions');
-    assert.doesNotMatch(await dialog.innerText(), /See the assets below to download and install this version\./);
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-    await dialog.waitFor({ state: 'hidden' });
     await announcement.hover();
     await updated.getByRole('button', { name: "Dismiss what's new", exact: true }).click();
     assert.equal(await announcement.count(), 0);
-    await updated.context().setOffline(false);
     await updated.goto(`${origin}/settings`);
     await waitForVersion(updated, '0.2.0');
     assert.equal(await announcement.count(), 0);
@@ -84,7 +77,10 @@ test('release notes are offered once after an update and skipped on a fresh inst
       if (!localStorage.getItem('app-state')) localStorage.setItem('app-state', '{}');
     });
     await existing.goto(origin);
-    await card(existing).waitFor();
+    await card(existing).click();
+    await existing.waitForFunction(() => window.openedChangelog, null, { timeout: 3000 });
+    assert.equal(await existing.evaluate(() => window.openedChangelog), 'https://memnoter.com/changelog#v0.2.0');
+    await card(existing).waitFor({ state: 'hidden' });
     await existing.goto(`${origin}/settings`);
     await waitForVersion(existing, '0.2.0');
     assert.equal(await card(existing).count(), 0, 'reopening the same version does not present the card again');

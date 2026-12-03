@@ -293,11 +293,11 @@ body {
     }
 }
 
-:is(.tiptap, .release-notes) > *:first-child {
+.tiptap > *:first-child {
     margin-top: 0;
 }
 
-:is(.tiptap, .release-notes) p {
+.tiptap p {
     margin: 0.35rem 0;
 }
 
@@ -360,35 +360,31 @@ body {
     font-size: 1.15rem;
 }
 
-.release-notes :is(h1, h2, h3, h4, h5, h6) {
-    @apply mt-3 mb-1 text-sm font-medium;
-}
-
 /* Lists */
-:is(.tiptap, .release-notes) ul,
-:is(.tiptap, .release-notes) ol {
+.tiptap ul,
+.tiptap ol {
     margin: 0.55rem 0;
     padding-left: 1.6rem;
 }
 
-:is(.tiptap, .release-notes) ul {
+.tiptap ul {
     list-style: disc;
 }
 
-:is(.tiptap, .release-notes) ol {
+.tiptap ol {
     list-style: decimal;
 }
 
-:is(.tiptap, .release-notes) li {
+.tiptap li {
     margin: 0.18rem 0;
     padding-left: 0.15rem;
 }
 
-:is(.tiptap, .release-notes) li p {
+.tiptap li p {
     margin: 0.15rem 0;
 }
 
-:is(.tiptap, .release-notes) li::marker {
+.tiptap li::marker {
     color: var(--muted-foreground);
 }
 
@@ -404,7 +400,7 @@ body {
 }
 
 /* Inline code */
-:is(.tiptap, .release-notes) code {
+.tiptap code {
     border-radius: 0.35rem;
     background: var(--muted);
     color: var(--foreground);
@@ -415,7 +411,7 @@ body {
 }
 
 /* Code blocks */
-:is(.tiptap, .release-notes) pre {
+.tiptap pre {
     margin: 1.25rem 0;
     border-radius: 0.75rem;
     background: var(--secondary);
@@ -424,7 +420,7 @@ body {
     padding: 1rem 1.1rem;
 }
 
-:is(.tiptap, .release-notes) pre code {
+.tiptap pre code {
     background: transparent;
     border-radius: 0;
     color: inherit;
@@ -538,7 +534,7 @@ body {
 .note-code-block :is(.hljs-comment, .hljs-quote) { color: var(--code-comment); }
 
 /* Quote block */
-:is(.tiptap, .release-notes) blockquote {
+.tiptap blockquote {
     /* Keep wrapped images inside the quote and its bar. Text after the quote
        must start below the image rather than flow beside it. */
     display: flow-root;
@@ -549,14 +545,14 @@ body {
 }
 
 /* Divider */
-:is(.tiptap, .release-notes) hr {
+.tiptap hr {
     margin: 2rem 0;
     border: none;
     border-top: 1px solid var(--border);
 }
 
 /* Links */
-:is(.tiptap, .release-notes) a {
+.tiptap a {
     color: var(--link);
     text-decoration: underline;
     text-underline-offset: 0.18em;
@@ -604,7 +600,7 @@ body {
 }
 
 /* Dark mode tuning */
-.dark :is(.tiptap, .release-notes) pre {
+.dark .tiptap pre {
     background: oklch(0.25 0 0);
 }
 

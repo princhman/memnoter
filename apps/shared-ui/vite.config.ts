@@ -1,5 +1,7 @@
 import { pdfAssets } from "./pdf-assets.mjs";
 import { defineConfig } from "vite";
+import MarkdownIt from "markdown-it";
+import { env } from "node:process";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
@@ -20,6 +22,26 @@ function buildStamp() {
   }
 }
 
+function releaseHeadline(notes: string) {
+  const tokens = new MarkdownIt({ html: false }).parse(notes, {});
+  const heading = tokens.findIndex((token, index) =>
+    token.type === "heading_open" && token.tag === "h2" && tokens[index + 1]?.content === "Improvements");
+  if (heading === -1) return "";
+  for (let index = heading + 3; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.level !== 0) continue;
+    if (token.type === "heading_open" && (token.tag === "h1" || token.tag === "h2")) break;
+    if (token.type !== "bullet_list_open") continue;
+    const inline = tokens[index + 3];
+    if (inline?.type !== "inline") break;
+    return inline.children?.map(child => {
+      if (child.type === "softbreak" || child.type === "hardbreak") return " ";
+      return child.type === "text" || child.type === "code_inline" || child.type === "image" ? child.content : "";
+    }).join("").trim().replace(/\s*\(\d+(?:,\s*\d+)*\)([.!?]?)$/, "$1") ?? "";
+  }
+  return "";
+}
+
 // Device mode deliberately omits React Refresh and the Vite client. Reloads
 // must drain native writes first; neither HMR nor an unguarded reload is safe.
 const deviceDev = process.env.MEMNOTER_DEVICE_DEV === "1";
@@ -30,6 +52,7 @@ export default defineConfig(async ({ mode }) => ({
   // WKWebView loads editor.html from the bundled dist directory.
   base: "./",
   define: {
+    "import.meta.env.VITE_RELEASE_HEADLINE": JSON.stringify(releaseHeadline(env.MEMNOTER_RELEASE_NOTES ?? "")),
     "import.meta.env.VITE_BUILD_STAMP": JSON.stringify(buildStamp()),
   },
   plugins: [
