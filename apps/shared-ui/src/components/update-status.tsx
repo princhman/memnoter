@@ -32,6 +32,10 @@ const UpdateStatus = ({ children }: { children?: ReactNode }) => {
       label = `Restart to update to v${status.version}`;
       onClick = () => void restartToUpdate();
       break;
+    case "available":
+      icon = <Download className="text-sidebar-primary" />;
+      label = `Download update to v${status.version}`;
+      break;
     case "up-to-date":
       icon = <Check />;
       label = "Up to date. Check again";

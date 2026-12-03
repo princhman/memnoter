@@ -170,6 +170,65 @@ test("cutoff reloads preserve the current answer, reviewed count and undo/redo",
   }
 });
 
+test("Redo replaces the current card when a learning card becomes due during the reload", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.clock.install({ time: new Date("2026-11-05T12:00:00") });
+    await page.addInitScript(() => {
+      const card = (id, text, dueAt) => ({
+        id, moduleId: "a", moduleName: "Alpha", section: [], kind: "basic",
+        front: [{ type: "text", text }], back: [{ type: "text", text: "answer" }],
+        dueAt, stability: 0, stabilityFast: 0, difficulty: 0, scheduledDays: 0, learningStep: 0,
+        state: 0, scheduleStatus: "new", lastReviewAt: null, reps: 0, lapses: 0, fsrsModel: null,
+      });
+      const cards = [
+        card("new", "New question", Date.now() - 1000),
+        { ...card("learn", "Learning question", Date.now() + 300_000), state: 1, scheduleStatus: "learning", reps: 1 },
+      ];
+      let undone = false;
+      let pauseQueueRead = false;
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command === "modules") return [{ id: "a", name: "Alpha" }];
+        if (command === "due_cards") {
+          if (pauseQueueRead) {
+            pauseQueueRead = false;
+            await new Promise(resolve => { window.finishRedoReload = resolve; });
+          }
+          return structuredClone(cards.filter(card => card.dueAt <= args.now));
+        }
+        if (command === "review_card" || command === "undo_review") {
+          Object.assign(cards.find(card => card.id === args.cardId), args.card ?? args.previous);
+          if (command === "undo_review") undone = true;
+          else if (undone) pauseQueueRead = true;
+          return null;
+        }
+        if (command.startsWith("plugin:")) return 1;
+        return [];
+      } } });
+    });
+
+    await page.goto(`${url}/review?module=a`);
+    const newQuestion = page.getByText("New question", { exact: true });
+    await newQuestion.waitFor();
+    await page.getByRole("button", { name: "Show answer" }).click();
+    await page.getByRole("button", { name: /^Easy/ }).click();
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await newQuestion.waitFor();
+
+    await page.getByRole("button", { name: "Redo", exact: true }).click();
+    await page.waitForFunction(() => typeof window.finishRedoReload === "function");
+    await page.clock.fastForward(301_000);
+    await page.locator('[aria-label="1 learn, 0 due, 1 new, reviewing new"]').waitFor();
+    await page.evaluate(() => window.finishRedoReload());
+
+    const counts = page.locator('[aria-label^="1 learn, 0 due, 0 new"]');
+    assert.equal(await counts.getAttribute("aria-label"), "1 learn, 0 due, 0 new, reviewing learn");
+    await page.getByText("Learning question", { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
 test("cutoff consumers update together across midnight and catch up after sleep", async () => {
   const page = await browser.newPage();
   await page.route("**/clock-probe", (route) => route.fulfill({ contentType: "text/html", body: '<div id="probe"></div>' }));

@@ -1,162 +1,111 @@
 import SwiftUI
 import StoreKit
 
-private enum UpdateChannel {
-    case appStore, testFlight
+enum AppStoreUpdate {
+    static let page = URL(string: "itms-apps://apps.apple.com/app/id6830285669")!
 
-    private static let appStoreAppID = 6830285669
-
-    static func installed() async -> Self {
-        #if DEBUG || targetEnvironment(simulator)
-        return .appStore
-        #else
-        if case .verified(let transaction)? = try? await AppTransaction.shared {
-            return transaction.environment == .sandbox ? .testFlight : .appStore
-        }
-        // A beta receipt also identifies an offline TestFlight install.
-        return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" ? .testFlight : .appStore
-        #endif
-    }
-
-    var name: String { self == .testFlight ? "TestFlight" : "the App Store" }
-    var buttonTitle: String { self == .testFlight ? "Open TestFlight" : "Open App Store" }
-    var updateURL: URL {
-        switch self {
-        case .testFlight: URL(string: "itms-beta://")!
-        case .appStore: URL(string: "itms-apps://apps.apple.com/app/id\(Self.appStoreAppID)")!
-        }
-    }
-
-    var releaseURL: URL {
-        switch self {
-        case .testFlight: URL(string: "https://api.github.com/repos/princhman/memnoter/releases/latest")!
-        case .appStore: URL(string: "https://itunes.apple.com/lookup?id=\(Self.appStoreAppID)")!
-        }
-    }
-
-    func version(from data: Data) throws -> String? {
-        switch self {
-        case .testFlight:
-            guard let release = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  release["draft"] as? Bool != true, release["prerelease"] as? Bool != true else { return nil }
-            return release["tag_name"] as? String
-        case .appStore:
-            struct Lookup: Decodable {
-                struct Listing: Decodable { let bundleId: String; let version: String }
-                let results: [Listing]
+    static func availableVersion(
+        bundleID: String, currentVersion: String, country: String?, session: URLSession = .shared
+    ) async -> String? {
+        struct Lookup: Decodable {
+            struct Listing: Decodable {
+                let bundleId: String
+                let version: String
             }
-            return try JSONDecoder().decode(Lookup.self, from: data).results
-                .first { $0.bundleId == Bundle.main.bundleIdentifier }?.version
+            let results: [Listing]
         }
-    }
-}
 
-@MainActor @Observable final class ReleaseNotice {
-    var available: String?
-    fileprivate func check(channel: UpdateChannel) async {
-        let defaults = UserDefaults.standard
-        let now = Date().timeIntervalSince1970
-        // A promoted build can have a newer TestFlight release cached locally.
-        let tagKey = channel == .testFlight ? "releaseTag" : "appStoreReleaseVersion"
-        let checkedKey = channel == .testFlight ? "releaseChecked" : "appStoreReleaseChecked"
-        let cached = defaults.string(forKey: tagKey)
-        if now - defaults.double(forKey: checkedKey) < 86_400 {
-            show(cached); return
+        var lookup = URLComponents(string: "https://itunes.apple.com/lookup")!
+        lookup.queryItems = [URLQueryItem(name: "bundleId", value: bundleID)]
+        if let country {
+            lookup.queryItems?.append(URLQueryItem(name: "country", value: country))
         }
-        defaults.set(now, forKey: checkedKey)
-        // A failed refresh must not revive a stale notice.
-        defaults.removeObject(forKey: tagKey)
-        do {
-            var request = URLRequest(url: channel.releaseURL)
-            request.timeoutInterval = 10
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  let tag = try channel.version(from: data) else { return }
-            defaults.set(tag, forKey: tagKey); show(tag)
-        } catch { /* Offline and rate limits need no user action. */ }
+        guard let url = lookup.url else { return nil }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let result = try? JSONDecoder().decode(Lookup.self, from: data),
+              let version = result.results.first(where: { $0.bundleId == bundleID })?.version,
+              isNewer(current: currentVersion, latest: version) else { return nil }
+        return version
     }
-    private func show(_ tag: String?) {
-        guard let tag, tag != UserDefaults.standard.string(forKey: "dismissedRelease"),
-              let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              Self.isNewer(current: current, latest: tag) else { return }
-        available = tag
-    }
+
     static func isNewer(current: String, latest: String) -> Bool {
         func parts(_ value: String) -> [Int]? {
-            let value = value.hasPrefix("v") ? String(value.dropFirst()) : value
-            let core = String(value.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)[0])
-            let parts = core.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) && ($0 == "0" || !$0.hasPrefix("0")) }) else { return nil }
+            let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+            guard (1...3).contains(parts.count) else { return nil }
             let numbers = parts.compactMap { Int($0) }
-            return numbers.count == 3 ? numbers : nil
+            guard numbers.count == parts.count, parts.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return nil }
+            return numbers + Array(repeating: 0, count: 3 - numbers.count)
         }
-        guard let a = parts(current), let b = parts(latest) else { return false }
-        return a.lexicographicallyPrecedes(b)
-    }
-    func dismiss() {
-        UserDefaults.standard.set(available, forKey: "dismissedRelease")
-        available = nil
+        guard let installed = parts(current), let store = parts(latest) else { return false }
+        return installed.lexicographicallyPrecedes(store)
     }
 }
 
 struct UpdateNoticeView: View {
     let required: Bool
-    @State private var release = ReleaseNotice()
-    @State private var channel: UpdateChannel?
+    @State private var availableVersion: String?
     @State private var showing = false
     @State private var requiredShown = false
     @State private var optionalShown = false
-    @State private var replacingOptional = false
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
             .alert(required ? "Memnoter needs an update to keep syncing" : "Update available", isPresented: $showing) {
-                if let channel {
-                    Button(channel.buttonTitle) {
-                        if !required { release.dismiss() }
-                        UIApplication.shared.open(channel.updateURL)
-                    }
+                Button("Open App Store") {
+                    dismissOptional()
+                    UIApplication.shared.open(AppStoreUpdate.page)
                 }
-                Button("Later", role: .cancel) {
-                    if !required { release.dismiss() }
-                }
+                Button("Later", role: .cancel, action: dismissOptional)
             } message: {
                 Text(required
-                     ? "Your notes are still available on this device. Update Memnoter in \(channel?.name ?? "the App Store") to resume syncing."
-                     : "A newer version of Memnoter is available in \(channel?.name ?? "the App Store").")
+                     ? "Your notes are still available on this device. Update Memnoter in the App Store to resume syncing."
+                     : "A newer version of Memnoter is available in the App Store.")
             }
             .tint(Color("BrandAccent"))
             .task {
-                let installed = await UpdateChannel.installed()
+                guard let bundleID = Bundle.main.bundleIdentifier,
+                      let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+                else { return }
+                // StoreKit returns a three-letter country code. iTunes lookup expects two.
+                let storefrontCountry = await Storefront.current?.countryCode
+                let country = storefrontCountry.flatMap { Locale(identifier: "und_\($0)").region?.identifier }
+                    ?? Locale.current.region?.identifier
+                let version = await AppStoreUpdate.availableVersion(
+                    bundleID: bundleID, currentVersion: installed, country: country?.count == 2 ? country : nil
+                )
                 guard !Task.isCancelled else { return }
-                channel = installed
-                presentIfNeeded()
-                await release.check(channel: installed)
+                availableVersion = version
                 presentIfNeeded()
             }
             .onChange(of: required) { _, _ in presentIfNeeded() }
-            .onChange(of: release.available) { _, _ in presentIfNeeded() }
+    }
+
+    private func dismissOptional() {
+        if !required, let availableVersion {
+            UserDefaults.standard.set(availableVersion, forKey: "dismissedRelease")
+        }
     }
 
     private func presentIfNeeded() {
-        guard channel != nil else { return }
+        guard let availableVersion else { return }
         if required {
             guard !requiredShown else { return }
             requiredShown = true
             if showing {
                 // Replace the optional alert after its native dismissal finishes.
                 showing = false
-                replacingOptional = true
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(400))
-                    replacingOptional = false
                     showing = true
                 }
             } else { showing = true }
-        } else if !requiredShown && !optionalShown && !replacingOptional && release.available != nil {
+        } else if !requiredShown && !optionalShown {
             let now = Date().timeIntervalSince1970
             let defaults = UserDefaults.standard
-            guard now - defaults.double(forKey: "releasePopupShown") >= 86_400 else { return }
+            guard availableVersion != defaults.string(forKey: "dismissedRelease"),
+                  now - defaults.double(forKey: "releasePopupShown") >= 86_400 else { return }
             defaults.set(now, forKey: "releasePopupShown")
             optionalShown = true
             showing = true

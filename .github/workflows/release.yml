@@ -110,7 +110,11 @@ jobs:
           releaseBody: ${{ needs.release-notes.outputs.body }}
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          # Without an updater key, publish the regular installers.
+          includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          args: >-
+            ${{ matrix.args }}
+            --config '{"bundle":{"createUpdaterArtifacts":${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}}}'
 
   linear-release:
     needs: [release-notes, build]

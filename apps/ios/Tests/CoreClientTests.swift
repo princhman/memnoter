@@ -184,10 +184,64 @@ final class UpdateNoticeTests: XCTestCase {
             XCTAssertTrue(sync.updateRequired)
         }
     }
-    @MainActor func testReleaseComparison() {
-        XCTAssertTrue(ReleaseNotice.isNewer(current: "0.1.9", latest: "v0.1.10"))
-        XCTAssertFalse(ReleaseNotice.isNewer(current: "1.0.0", latest: "v0.99.99"))
-        XCTAssertFalse(ReleaseNotice.isNewer(current: "0.1.5", latest: "v0.1.5"))
-        XCTAssertFalse(ReleaseNotice.isNewer(current: "0.1.5", latest: "v0.1.6-beta.1"))
+    func testReleaseComparison() {
+        XCTAssertTrue(AppStoreUpdate.isNewer(current: "0.1.9", latest: "0.1.10"))
+        XCTAssertTrue(AppStoreUpdate.isNewer(current: "0.9.9", latest: "1.0"))
+        XCTAssertFalse(AppStoreUpdate.isNewer(current: "1.0.0", latest: "0.99.99"))
+        XCTAssertFalse(AppStoreUpdate.isNewer(current: "1.0.0", latest: "1.0"))
+        XCTAssertFalse(AppStoreUpdate.isNewer(current: "0.1.5", latest: "0.1.6-beta.1"))
     }
+
+    @MainActor func testOnlyNewerMatchingAppStoreListingOffersAnUpdate() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AppStoreLookupServer.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        for (bundleID, installed, expected): (String, String, String?) in [
+            ("test.memnoter", "0.1.9", "0.1.10"),
+            ("test.memnoter", "0.1.10", nil),
+            ("test.memnoter", "0.1.11", nil),
+            ("test.other-app", "0.1.9", nil),
+            ("test.no-listing", "0.1.9", nil),
+            ("test.invalid-json", "0.1.9", nil),
+            ("test.http-error", "0.1.9", nil),
+            ("test.offline", "0.1.9", nil),
+        ] {
+            let version = await AppStoreUpdate.availableVersion(
+                bundleID: bundleID, currentVersion: installed, country: "GB", session: session
+            )
+            XCTAssertEqual(version, expected, "\(bundleID), installed \(installed)")
+        }
+    }
+}
+
+private final class AppStoreLookupServer: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              url.host == "itunes.apple.com", url.path == "/lookup",
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              query.contains(URLQueryItem(name: "country", value: "GB")),
+              let bundleID = query.first(where: { $0.name == "bundleId" })?.value,
+              bundleID != "test.offline" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let status = bundleID == "test.http-error" ? 503 : 200
+        let body = switch bundleID {
+        case "test.no-listing": #"{"results":[]}"#
+        case "test.invalid-json": "invalid"
+        case "test.http-error": #"{"results":[{"bundleId":"test.http-error","version":"0.1.10"}]}"#
+        default: #"{"results":[{"bundleId":"test.unrelated","version":"99.0.0"},{"bundleId":"test.memnoter","version":"0.1.10"}]}"#
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

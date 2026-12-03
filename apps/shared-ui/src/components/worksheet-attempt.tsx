@@ -55,7 +55,7 @@ function WorksheetCropImage({ assetId, label }: { assetId: string; label: string
   if (failed || image.isError) return <p role="alert" className="text-sm text-destructive">Question crop unavailable on this device.</p>;
   return image.data ? <figure className="relative w-fit max-w-full"><img src={image.data} alt={label} className={questionCropClass} onError={() => setFailed(true)} /></figure> : <p className="text-sm text-muted-foreground">Loading question crop…</p>;
 }
-export function WorksheetAttempt({ moduleId, attemptId, bank, onBack }: { moduleId: string; attemptId: string; bank: Bank; onBack: () => void }) {
+export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onBack }: { moduleId: string; attemptId: string; bank: Bank; nativeToolbar: boolean; onBack: () => void }) {
   const answers = useWorksheetAnswers(moduleId, attemptId);
   const [index, setIndex] = useState(0);
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
@@ -145,7 +145,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, onBack }: { module
   const actions = useRef({ close, goToQuestion, finish: () => setConfirmFinish(true), retry: () => { void answers.flush(); } });
   actions.current = { close, goToQuestion, finish: () => { if (!finished) setConfirmFinish(true); }, retry: () => { void answers.flush(); } };
   useEffect(() => {
-    if (!isNativeHost()) return;
+    if (!isNativeHost() || !nativeToolbar) return;
     const back = () => actions.current.close();
     const finish = () => actions.current.finish();
     const retry = () => actions.current.retry();
@@ -164,10 +164,10 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, onBack }: { module
       window.removeEventListener("worksheet-retry", retry);
       postNativeEvent("worksheetState", { title: null, answered: 0, total: 0, status: "", index: 0, count: 0 });
     };
-  }, []);
+  }, [nativeToolbar]);
   useEffect(() => {
-    if (isNativeHost()) postNativeEvent("worksheetState", { title: attempt?.title || "Worksheet", answered: progress.answered, total: progress.total, status: nativeStatus, finished, index: currentIndex, count: questionCount, labels: questionLabels });
-  }, [attempt?.title, progress.answered, progress.total, nativeStatus, finished, currentIndex, questionCount, labelsKey]);
+    if (isNativeHost() && nativeToolbar) postNativeEvent("worksheetState", { title: attempt?.title || "Worksheet", answered: progress.answered, total: progress.total, status: nativeStatus, finished, index: currentIndex, count: questionCount, labels: questionLabels });
+  }, [nativeToolbar, attempt?.title, progress.answered, progress.total, nativeStatus, finished, currentIndex, questionCount, labelsKey]);
   if (!attempt || attempt.deleted) return <section className="space-y-3"><Button variant="ghost" onClick={close}>Back to questions</Button><p role="alert">This worksheet is unavailable.</p></section>;
   const pin = attempt.questions[currentIndex];
   const revision = pin && bank.revisions[pin.revisionId];
@@ -215,7 +215,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, onBack }: { module
             <DropdownMenuTrigger render={<Button size="xs" variant="ghost" className="gap-1 tabular-nums" aria-label={`Choose question, ${currentIndex + 1} of ${questionCount}`}>{currentIndex + 1}/{questionCount}<ChevronDown className="size-3" /></Button>} />
             <DropdownMenuContent align="end" className="max-h-80 min-w-36">
               <DropdownMenuRadioGroup value={String(currentIndex)} onValueChange={value => goToQuestion(Number(value))}>
-                {attempt.questions.map((question, number) => <DropdownMenuRadioItem key={`${question.revisionId}:${number}`} value={String(number)} showIndicator={false} closeOnClick>{describeQuestion(question.questionId, number)}</DropdownMenuRadioItem>)}
+                {attempt.questions.map((question, number) => <DropdownMenuRadioItem key={`${question.revisionId}:${number}`} value={String(number)} showIndicator={false} closeOnClick><span className="min-w-0 truncate">{describeQuestion(question.questionId, number)}</span></DropdownMenuRadioItem>)}
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>}

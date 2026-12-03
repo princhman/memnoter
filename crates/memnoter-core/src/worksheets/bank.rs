@@ -22,14 +22,17 @@ struct IndexLabel {
     title: String,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct IndexedQuestion {
     #[serde(flatten)]
     label: IndexLabel,
     order: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_pdf_file_id: Option<String>,
 }
 
-/// Read browse labels directly from the shared maps without materializing the
-/// revision graph, worksheet pins, or answer documents.
+/// Read browse labels and current question sources without materializing
+/// historical revisions, worksheet pins, or answer documents.
 pub fn index(core: &Core, module: String) -> CommandResult<Option<BankIndex>> {
     let updates = {
         let conn = core.db.lock()?;
@@ -67,12 +70,25 @@ pub fn index(core: &Core, module: String) -> CommandResult<Option<BankIndex>> {
         }
         Ok(labels)
     };
+    let revisions = match root.get(&txn, "revisions") {
+        Some(Out::YMap(revisions)) => Some(revisions),
+        _ => None,
+    };
     let questions = labels("questions")?
         .into_iter()
         .map(|(label, record)| {
             let order = u32::try_from(record.get(&txn, "order").ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
-            Ok(IndexedQuestion { label, order })
+            let source_pdf_file_id = revisions.as_ref().and_then(|revisions| {
+                let id: String = record.get_as(&txn, "revisionId").ok()?;
+                let revision: Revision = revisions.get_as(&txn, &id).ok()?;
+                question_source(&revision).map(str::to_owned)
+            });
+            Ok(IndexedQuestion {
+                label,
+                order,
+                source_pdf_file_id,
+            })
         })
         .collect::<CommandResult<Vec<_>>>()?;
     let mut worksheets: Vec<_> = labels("attempts")?.into_iter().map(|(label, _)| label).collect();
@@ -157,14 +173,47 @@ fn freeze_question_labels(bank: &mut Bank) -> Vec<String> {
     }
     touched
 }
+/// The first crop in reading order owns the group, even if later crops came from another PDF.
+fn question_source(revision: &Revision) -> Option<&str> {
+    if let Some(crop) = revision.parts.get(&revision.root_part_id)?.crop_ids.first() {
+        return Some(&revision.crops.get(crop)?.source_pdf_file_id);
+    }
+    let mut children: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (id, part) in &revision.parts {
+        if let Some(parent) = &part.parent_id {
+            children.entry(parent).or_default().push((part.order, id));
+        }
+    }
+    let mut pending = vec![&revision.root_part_id];
+    while let Some(id) = pending.pop() {
+        if let Some(crop) = revision.parts.get(id)?.crop_ids.first() {
+            return Some(&revision.crops.get(crop)?.source_pdf_file_id);
+        }
+        if let Some(mut siblings) = children.remove(id) {
+            siblings.sort_unstable();
+            pending.extend(siblings.into_iter().rev().map(|(_, child)| child));
+        }
+    }
+    None
+}
+
+fn numeric_question_label(title: &str) -> Option<&str> {
+    let title = title.trim();
+    if title.is_empty() || !title.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = title.trim_start_matches('0');
+    Some(if number.is_empty() { "0" } else { number })
+}
+
 /// Decimal strings avoid overflow for manually entered numeric names.
-/// Include tombstones so deleting the last question does not reuse its number.
-fn next_question_label(bank: &Bank) -> String {
+/// Include tombstones so deleting the last question in a file does not reuse its number.
+fn next_question_label(bank: &Bank, source: Option<&str>) -> String {
     let maximum = bank.questions.values().filter_map(|question| {
-        let title = question.title.trim();
-        if title.is_empty() || !title.bytes().all(|b| b.is_ascii_digit()) { return None; }
-        let number = title.trim_start_matches('0');
-        Some(if number.is_empty() { "0" } else { number })
+        if question_source(&bank.revisions[&question.revision_id]) != source {
+            return None;
+        }
+        numeric_question_label(&question.title)
     }).max_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b))).unwrap_or("0");
     let mut digits = maximum.as_bytes().to_vec();
     for digit in digits.iter_mut().rev() {
@@ -177,6 +226,34 @@ fn next_question_label(bank: &Bank) -> String {
     digits.insert(0, b'1');
     String::from_utf8(digits).expect("decimal label")
 }
+
+fn renumber_moved_question(bank: &mut Bank, previous: &Bank, id: &str) {
+    let question = &bank.questions[id];
+    let Some(old_question) = previous.questions.get(id) else {
+        return;
+    };
+    if question.deleted || question.revision_id == old_question.revision_id {
+        return;
+    }
+    let Some(number) = numeric_question_label(&question.title) else {
+        return;
+    };
+    let source = question_source(&bank.revisions[&question.revision_id]);
+    if source == question_source(&previous.revisions[&old_question.revision_id]) {
+        return;
+    }
+    let collides = bank.questions.iter().any(|(other_id, other)| {
+        other_id != id
+            && !other.deleted
+            && numeric_question_label(&other.title) == Some(number)
+            && question_source(&bank.revisions[&other.revision_id]) == source
+    });
+    if collides {
+        let title = next_question_label(bank, source);
+        bank.questions.get_mut(id).unwrap().title = title;
+    }
+}
+
 pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreError> {
     let mut conn = core.db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
@@ -600,24 +677,26 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
             }
         } else {
             let rid = uuid::Uuid::new_v4().to_string();
-            let order = bank
-                .questions
-                .values()
-                .map(|q| q.order)
-                .max()
-                .map_or(0, |n| n + 1);
-            let title = edit.title.as_deref().filter(|title| !title.trim().is_empty())
-                .map(str::to_owned).unwrap_or_else(|| next_question_label(&bank));
-            let question = bank
-                .questions
-                .entry(qid.clone())
-                .or_insert_with(|| Question {
-                    title,
-                    order,
-                    revision_id: rid.clone(),
-                    deleted: false,
-                });
-            question.revision_id = rid.clone();
+            if let Some(question) = bank.questions.get_mut(&qid) {
+                question.revision_id = rid.clone();
+            } else {
+                let order = bank.questions.values().map(|q| q.order).max().map_or(0, |n| n + 1);
+                let title = edit
+                    .title
+                    .as_deref()
+                    .filter(|title| !title.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| next_question_label(&bank, question_source(&revision)));
+                bank.questions.insert(
+                    qid.clone(),
+                    Question {
+                        title,
+                        order,
+                        revision_id: rid.clone(),
+                        deleted: false,
+                    },
+                );
+            }
             bank.revisions.insert(rid, revision);
         }
         if let Some((target_qid, target_revision)) = destination {
@@ -629,7 +708,11 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                 let position = edit.index.ok_or_else(invalid)?.min(live.len());
                 live.insert(position, (0, target_qid.clone()));
                 let title = target_revision.parts[&target_revision.root_part_id].label.trim();
-                let title = if title.is_empty() { next_question_label(&bank) } else { title.to_owned() };
+                let title = if title.is_empty() {
+                    next_question_label(&bank, question_source(&target_revision))
+                } else {
+                    title.to_owned()
+                };
                 bank.questions.insert(target_qid.clone(), Question { title, order: 0, revision_id: rid.clone(), deleted: false });
                 for (order, (_, id)) in live.iter().enumerate() {
                     bank.questions.get_mut(id).unwrap().order = order as _;
@@ -640,6 +723,11 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                 if !touched.contains(&target_qid) { touched.push(target_qid); }
             }
             bank.revisions.insert(rid, target_revision);
+        }
+        if let Some(previous) = &old {
+            for id in &touched {
+                renumber_moved_question(&mut bank, previous, id);
+            }
         }
         bank.validate()?;
         let admitted = admitted_assets(&doc);
@@ -742,6 +830,77 @@ mod tests {
             serde_json::from_value(value).unwrap(),
         )
     }
+    #[test]
+    fn automatic_question_numbers_are_independent_for_each_pdf() {
+        let dir = std::env::temp_dir().join(format!("bank-numbering-{}", uuid::Uuid::new_v4()));
+        let _vault = TestVault(dir.clone(), vec![]);
+        let core = Core::open(&dir).unwrap();
+        let module = crate::create_module(&core.db, "Physics".into()).unwrap();
+        let add_pdf = |name: &str| {
+            crate::add_document_bytes(
+                &dir,
+                &core.db,
+                module.clone(),
+                name.into(),
+                b"%PDF-1.7".to_vec(),
+            )
+            .unwrap()
+            .id
+        };
+        let first_pdf = add_pdf("Practice A.pdf");
+        let second_pdf = add_pdf("Practice B.pdf");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1cAAAAASUVORK5CYII=")
+            .unwrap();
+        let crop = |source: &str, page: u32| {
+            json!({
+                "sourcePdfFileId":source,"pageIndex":page,"rect":[0.1,0.2,0.3,0.4],
+                "rotation":0,"pixelSize":[1,1],"bytes":png
+            })
+        };
+        let add_question = |source: &str, page: u32| {
+            apply(
+                &core,
+                &module,
+                None,
+                json!({"kind":"newQuestion","crop":crop(source, page)}),
+            )
+            .unwrap()
+        };
+        let first_a = add_question(&first_pdf, 0);
+        let first_b = add_question(&second_pdf, 0);
+        let second_a = add_question(&first_pdf, 1);
+        apply(&core, &module, Some(&first_b), json!({"kind":"deleteQuestion"})).unwrap();
+        let second_b = add_question(&second_pdf, 1);
+
+        let saved = get(&core, module.clone()).unwrap().unwrap();
+        assert_eq!(saved.questions[&first_a.question_id].title, "1");
+        assert_eq!(saved.questions[&first_b.question_id].title, "1");
+        assert_eq!(saved.questions[&second_a.question_id].title, "2");
+        assert_eq!(saved.questions[&second_b.question_id].title, "2");
+
+        let mixed = apply(
+            &core,
+            &module,
+            Some(&second_a),
+            json!({"kind":"addCrop","crop":crop(&second_pdf, 1)}),
+        )
+        .unwrap();
+        let revision = &mixed.bank.revisions[&mixed.bank.questions[&mixed.question_id].revision_id];
+        let first_crop = &revision.parts[&revision.root_part_id].crop_ids[0];
+        apply(
+            &core,
+            &module,
+            Some(&mixed),
+            json!({"kind":"removeCrop","cropId":first_crop}),
+        )
+        .unwrap();
+
+        let saved = get(&core, module).unwrap().unwrap();
+        assert_eq!(saved.questions[&second_a.question_id].title, "3");
+        assert_eq!(saved.questions[&second_b.question_id].title, "2");
+    }
+
     #[test]
     fn release_authoring_revisioned_edits_and_synced_crop_retention() {
         let _lock = super::super::DEV_TEST_LOCK.lock().unwrap();

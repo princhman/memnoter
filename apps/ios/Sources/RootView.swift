@@ -681,12 +681,7 @@ struct RootView: View {
                                     .padding(.horizontal, 14).frame(height: 34)
                                     .background(DrawingStyle.accent, in: Capsule())
                             }
-                            Button { session?.worksheetAction("worksheet-open-beside") } label: {
-                                Image(systemName: "sidebar.right")
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Open beside")
+                            worksheetOpenBesideButton()
                         }.fixedSize()
                     }
 
@@ -717,7 +712,10 @@ struct RootView: View {
                         .accessibilityLabel("Show Sidebar")
                 }
             }
-            if let session, module != nil || selected == "questions", !session.questionsOpen || session.questionsModuleId != nil || session.pdfReader != nil, session.worksheetDrawing.request == nil {
+            if let session, module != nil || selected == "questions",
+               !session.questionsOpen || session.questionsModuleId != nil || session.pdfReader != nil
+                   || (isPhone && selected == "questions" && session.worksheetChrome != nil),
+               session.worksheetDrawing.request == nil {
                 // The open PDF's tools sit in their own glass group, above the pane.
                 if isPhone, let reader = session.pdfReader {
                     ToolbarItem(placement: .topBarLeading) {
@@ -783,16 +781,19 @@ struct RootView: View {
                             }
                         }
                         ToolbarItem(placement: .topBarTrailing) {
-                            if chrome.status == "Save failed" {
-                                Button { session.worksheetAction("worksheet-retry") } label: { Image(systemName: "exclamationmark.triangle") }
-                                    .accessibilityLabel("Save failed. Retry")
-                            } else if chrome.finished == true {
-                                Button { session.worksheetAction() } label: { Image(systemName: "xmark") }
-                                    .accessibilityLabel("Close worksheet")
-                            } else {
-                                Button("Finish") { session.worksheetAction("worksheet-finish") }
-                                    .font(.subheadline.weight(.semibold))
-                            }
+                            HStack(spacing: 4) {
+                                if chrome.status == "Save failed" {
+                                    Button { session.worksheetAction("worksheet-retry") } label: { Image(systemName: "exclamationmark.triangle") }
+                                        .accessibilityLabel("Save failed. Retry")
+                                } else if chrome.finished == true {
+                                    Button { session.worksheetAction() } label: { Image(systemName: "xmark") }
+                                        .accessibilityLabel("Close worksheet")
+                                } else {
+                                    Button("Finish") { session.worksheetAction("worksheet-finish") }
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                worksheetOpenBesideButton()
+                            }.fixedSize()
                         }
                     } else if selected == "questions" {
                         ToolbarItem(placement: .topBarTrailing) { phoneFilesToggle(session) }
@@ -808,6 +809,15 @@ struct RootView: View {
             }
         }
         .rootViewBoundary()
+    }
+
+    private func worksheetOpenBesideButton() -> some View {
+        Button { session?.worksheetAction("worksheet-open-beside") } label: {
+            Image(systemName: "sidebar.right")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Open beside")
     }
 
     private func tabletTrailingControls(_ session: WebSession) -> some View {

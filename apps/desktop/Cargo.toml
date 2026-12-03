@@ -1,6 +1,6 @@
 [package]
 name = "memnoter"
-version = "0.1.13"
+version = "0.1.14"
 description = "A local notes app"
 authors = ["Vladyslav Nalyvaiko"]
 license = "MIT"

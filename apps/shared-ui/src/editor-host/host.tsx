@@ -42,7 +42,7 @@ async function flushHostWrites() {
 
 // Use the desktop /questions data source and components without its app shell.
 // QuestionBank owns the worksheet picker and renders WorksheetAttempt itself.
-function NativeQuestions({ scope, onOpenSource, visible, tablet, worksheetModule }: { scope: string | null; onOpenSource(documentId: string): void; visible: boolean; tablet: boolean; worksheetModule: string | null }) {
+function NativeQuestions({ scope, onOpenSource, visible, tablet, phone, worksheetModule }: { scope: string | null; onOpenSource(documentId: string): void; visible: boolean; tablet: boolean; phone: boolean; worksheetModule: string | null }) {
   const enabled = useBankGate();
   const { data: modules = [], isPending, error } = useModules();
   if (!enabled) return <p className="text-center text-sm text-muted-foreground">Questions are not available.</p>;
@@ -55,7 +55,8 @@ function NativeQuestions({ scope, onOpenSource, visible, tablet, worksheetModule
     {tablet && !selectedModule && !isPending && !error && scopedModules.length > 0 && <p className="questions-all-empty text-sm text-muted-foreground">Open a PDF and choose <span className="text-foreground">Crop question</span> to add questions.</p>}
     {scopedModules.map(module => <section key={module.id} className="questions-module" aria-label={module.name || "Untitled module"}>
       {!selectedModule && <h2 className="bank-module-heading mb-4 text-sm font-medium text-muted-foreground">{module.name || "Untitled module"}</h2>}
-      <QuestionBank moduleId={module.id} onOpenSource={onOpenSource} hideWhenEmpty={tablet && !scope} nativeToolbar={visible && !!scope && tablet} />
+      <QuestionBank moduleId={module.id} onOpenSource={onOpenSource} hideWhenEmpty={tablet && !scope} nativeToolbar={visible && !!scope && tablet}
+        nativeWorksheetToolbar={!phone || selectedModule === module.id} />
     </section>)}
   </div>;
 }
@@ -71,8 +72,9 @@ export function Host() {
   const [questions, setQuestions] = useState<{ open: boolean; moduleId: string | null; mounted: boolean }>({ open: false, moduleId: null, mounted: false });
   const [questionSourceOpen, setQuestionSourceOpen] = useState<string | null>(null);
   const tablet = document.documentElement.classList.contains("native-tablet");
+  const phone = document.documentElement.classList.contains("native-phone");
   const openWorksheetModule = useAnyWorksheetOpen();
-  const worksheetModule = tablet && (!questions.moduleId || questions.moduleId === openWorksheetModule) ? openWorksheetModule : null;
+  const worksheetModule = (tablet || phone) && (!questions.moduleId || questions.moduleId === openWorksheetModule) ? openWorksheetModule : null;
   const questionSurface = useRef(questions);
   const showQuestions = (open: boolean, scope: string | null = questionSurface.current.moduleId) => {
     if (!open || scope !== questionSurface.current.moduleId) setQuestionSourceOpen(null);
@@ -429,6 +431,6 @@ export function Host() {
     <main ref={container} style={questions.open ? { display: "none" } : undefined} className="app-scroll-container h-full overflow-y-auto p-4">
       {moduleId && <Tiptap key={moduleId} moduleId={moduleId} sidebarSectionsEnabled={() => tracksSidebarSections.current} />}
     </main>
-    {questions.mounted && <main aria-label={worksheetModule ? "Worksheet" : "Questions"} style={!questions.open ? { display: "none" } : undefined} className="app-scroll-container native-questions h-full overflow-y-auto p-4"><NativeQuestions visible={questions.open} scope={questions.moduleId} onOpenSource={openQuestionSource} tablet={tablet} worksheetModule={worksheetModule} /></main>}
+    {questions.mounted && <main aria-label={worksheetModule ? "Worksheet" : "Questions"} style={!questions.open ? { display: "none" } : undefined} className="app-scroll-container native-questions h-full overflow-y-auto p-4"><NativeQuestions visible={questions.open} scope={questions.moduleId} onOpenSource={openQuestionSource} tablet={tablet} phone={phone} worksheetModule={worksheetModule} /></main>}
   </NativePdfWorkspace></EditorHostProvider>;
 }
