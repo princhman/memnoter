@@ -295,6 +295,7 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     documents::migrate_arrival_order,
     migrate_legacy_file_folders,
     crate::file_folders::migrate,
+    crate::file_folders::migrate_legacy_note,
 ];
 
 fn migrate_legacy_file_folders(conn: &Connection) -> CommandResult<()> {

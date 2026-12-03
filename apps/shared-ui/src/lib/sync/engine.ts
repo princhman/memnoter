@@ -13,7 +13,7 @@ import { reportSyncRefusal } from "../update-required.ts";
 import { decryptBlob, encryptBlob } from "./crypto";
 import {
   CLOSE_SIGNED_OUT, CLOSE_POLICY, PUSH_BATCH_BYTES, SYNC_CONTRACT, MAX_LARGE_BLOB_BYTES,
-  MAX_BLOB_BYTES,
+  FILE_FOLDERS_DOC, MAX_BLOB_BYTES,
   makeBlobRef,
   newBlobId,
   readBlobRef,
@@ -300,7 +300,7 @@ export function createSyncEngine({
     if (cursor < upTo) return;
     const state = await store.snapshot(doc);
     if (!state) {
-      send({ t: "drop", doc });
+      if (doc !== FILE_FOLDERS_DOC) send({ t: "drop", doc });
       return;
     }
     const blob = await storable(await encryptBlob(key, doc, state));

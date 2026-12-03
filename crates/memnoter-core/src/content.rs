@@ -3,7 +3,8 @@ use crate::*;
 pub(crate) mod module_rows {
     use crate::*;
     use rusqlite::Transaction;
-    pub fn insert(tx: &Transaction<'_>, id: &str, name: &str, state: &[u8]) -> CommandResult<()> {
+    pub fn insert(tx: &Connection, id: &str, name: &str, state: &[u8]) -> CommandResult<()> {
+        file_folders::ensure_note_id(id)?;
         tx.execute(
             "insert into modules (id, name) values (?1, ?2)",
             params![id, name],
@@ -22,6 +23,7 @@ pub(crate) mod module_rows {
         Ok(())
     }
     pub fn rename(tx: &Transaction<'_>, id: &str, name: &str) -> CommandResult<()> {
+        file_folders::ensure_note_id(id)?;
         tx.execute(
             "update modules set name = ?2 where id = ?1",
             params![id, name],
@@ -109,6 +111,7 @@ fn delete_module_data_inner(
     module_id: &str,
     local: bool,
 ) -> CommandResult<()> {
+    file_folders::ensure_note_id(module_id)?;
     let tx = conn.transaction().map_err(db_err)?;
     // Only surviving notes can retain files; the deleted history may be corrupt.
     asset_refs::retain_all(&tx, Some(module_id))?;
@@ -218,6 +221,7 @@ fn delete_module_data_inner(
 }
 
 pub fn delete_module(data_dir: &Path, db: &Db, module_id: String) -> CommandResult<()> {
+    file_folders::ensure_note_id(&module_id)?;
     let files_dir = data_dir.join("files");
     let mut conn = db.lock()?;
     crate::worksheets::read(&crate::worksheets::load(&conn, &module_id)?)?;
@@ -229,6 +233,7 @@ pub fn delete_module(data_dir: &Path, db: &Db, module_id: String) -> CommandResu
 }
 
 pub fn get_content(db: &Db, module_id: String) -> CommandResult<GetContentResponse> {
+    file_folders::ensure_note_id(&module_id)?;
     let conn = db.lock()?;
     let state = conn
         .query_one(

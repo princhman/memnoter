@@ -10,6 +10,8 @@ export { contract as SYNC_CONTRACT };
 //
 // Frames are JSON text; `data` fields are base64.
 
+export const FILE_FOLDERS_DOC = "file-folders";
+
 export const PROTOCOL_VERSION = contract.version;
 // The server goes live on merge, before the matching app release reaches
 // users, so it keeps accepting every version from this one up. When

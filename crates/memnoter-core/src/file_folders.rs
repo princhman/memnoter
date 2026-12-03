@@ -1,11 +1,18 @@
 //! Files layout is an independent Yjs document, separate from PDF ownership.
 use crate::{db_err, sync, CommandResult, Db};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use yrs::{updates::decoder::Decode, Doc, Map, ReadTxn, StateVector, Transact, Update};
 
 pub(crate) const DOC_ID: &str = "file-folders";
+
+pub(crate) fn ensure_note_id(id: &str) -> CommandResult<()> {
+    if id == DOC_ID {
+        return Err("The Files folder document is reserved".into());
+    }
+    Ok(())
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(
@@ -122,46 +129,73 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
              state BLOB NOT NULL
          );",
     )
-    .map_err(db_err)?;
+    .map_err(db_err)
+}
 
-    // A device upgrading from a build that received the document as a note
-    // may already have advanced past its updates. Keep its local Yjs history.
-    if let Some(state) = sync::note_snapshot(conn, DOC_ID)? {
-        if state != Update::EMPTY_V1 {
-            conn.execute(
-                "insert into file_folder_document (id, state) values (1, ?1)",
-                [&state],
-            )
-            .map_err(db_err)?;
-        }
-        // If an older build attached files to the placeholder, keep their
-        // owner as a regular note. Its content no longer carries the layout.
-        let owns_files: bool = conn
-            .query_row(
-                "select exists(select 1 from files where module_id = ?1)
-                 or exists(select 1 from documents where module_id = ?1)",
-                [DOC_ID],
-                |row| row.get(0),
-            )
-            .map_err(db_err)?;
-        if owns_files {
-            conn.execute(
-                "update contents set state = X'' where module_id = ?1",
-                [DOC_ID],
-            )
-            .map_err(db_err)?;
-            conn.execute(
-                "delete from contents_updates where module_id = ?1",
-                [DOC_ID],
-            )
-            .map_err(db_err)?;
-        } else {
-            conn.execute("delete from search_index where module_id = ?1", [DOC_ID])
+pub(crate) fn migrate_legacy_note(conn: &Connection) -> CommandResult<()> {
+    // A device that received the folder document as a note may already
+    // have advanced past its updates. Keep the local folder history.
+    if snapshot(conn)?.is_none() {
+        if let Some(state) = sync::note_snapshot(conn, DOC_ID)? {
+            if state != Update::EMPTY_V1 {
+                conn.execute(
+                    "insert into file_folder_document (id, state) values (1, ?1)",
+                    [&state],
+                )
                 .map_err(db_err)?;
-            conn.execute("delete from modules where id = ?1", [DOC_ID])
-                .map_err(db_err)?;
+            }
         }
     }
+    let documents = conn
+        .prepare("select id from documents where module_id = ?1")
+        .map_err(db_err)?
+        .query_map([DOC_ID], |row| row.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    let owns_files: bool = conn
+        .query_row(
+            "select exists(select 1 from files where module_id = ?1)",
+            [DOC_ID],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if owns_files || !documents.is_empty() {
+        let owner = uuid::Uuid::new_v4().to_string();
+        let name = conn
+            .query_row("select name from modules where id = ?1", [DOC_ID], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(db_err)?
+            .unwrap_or_else(|| "Untitled".into());
+        crate::content::module_rows::insert(conn, &owner, &name, &[])?;
+        conn.execute(
+            "update files set module_id = ?2 where module_id = ?1",
+            params![DOC_ID, owner],
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "update documents set module_id = ?2 where module_id = ?1",
+            params![DOC_ID, owner],
+        )
+        .map_err(db_err)?;
+        sync::record_module(conn, &owner, sync::VaultChange::Name(&name))?;
+        for id in documents {
+            sync::record_document(conn, &id, false)?;
+        }
+        sync::publish_file_owners(conn)?;
+    }
+    // The legacy note may have queued a drop before the upgrade.
+    conn.execute(
+        "delete from sync_outbox where doc = ?1 and length(bytes) = 0",
+        [DOC_ID],
+    )
+    .map_err(db_err)?;
+    conn.execute("delete from search_index where module_id = ?1", [DOC_ID])
+        .map_err(db_err)?;
+    conn.execute("delete from modules where id = ?1", [DOC_ID])
+        .map_err(db_err)?;
     Ok(())
 }
 

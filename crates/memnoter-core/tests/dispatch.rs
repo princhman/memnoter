@@ -829,6 +829,87 @@ fn file_folder_document_survives_backup_restore_without_becoming_a_note() {
 }
 
 #[test]
+fn legacy_folder_attachments_sync_under_a_note_that_can_be_deleted_safely() {
+    for legacy_version in [12, 13] {
+        check_legacy_folder_attachments(legacy_version);
+    }
+}
+
+fn check_legacy_folder_attachments(legacy_version: i64) {
+    let mut source = Fixture::new();
+    source.call("edit_file_folders", json!({"edit":{"kind":"create","id":"drafts","name":"Drafts"}}));
+    let layout = source.call("file_folders", json!({}));
+    {
+        let conn = source.core.db.lock().unwrap();
+        conn.execute("insert into modules (id,name) values (?1,'Untitled')", [FOLDER_DOC]).unwrap();
+        conn.execute("insert into contents (module_id,state) values (?1,X'')", [FOLDER_DOC]).unwrap();
+    }
+    let pdf = source.call("add_document_bytes", json!({
+        "moduleId":FOLDER_DOC,"name":"Legacy.pdf","bytes":b"%PDF-"
+    }))["id"].clone();
+    source.call("sync_enable", json!({"account":"{}"}));
+    let legacy_vault = vault_snapshot(&source);
+    let uploaded = read_outbox(&source);
+    let generation = source.call("sync_status", json!({}))["generation"].clone();
+    source.call("sync_ack", json!({
+        "maxId":uploaded.as_array().unwrap().last().unwrap()["id"],"generation":generation
+    }));
+    {
+        let conn = source.core.db.lock().unwrap();
+        // Version 13 already moved the folder state and cleared the old note.
+        if legacy_version == 12 {
+            conn.execute(
+                "update contents set state = (select state from file_folder_document) where module_id = ?1",
+                [FOLDER_DOC],
+            ).unwrap();
+            conn.execute_batch("drop table file_folder_document").unwrap();
+        }
+        conn.pragma_update(None, "user_version", legacy_version).unwrap();
+        conn.execute("insert into sync_outbox (doc,bytes) values (?1,X'')", [FOLDER_DOC]).unwrap();
+    }
+
+    source.core = Core::open(&source.dir).unwrap();
+    let peer = Fixture::new();
+    peer.call("sync_enable", json!({"account":"{}"}));
+    apply_vault(&peer, legacy_vault, 1);
+    assert_eq!(peer.call("list_documents", json!({})), json!([]));
+    let outbox = read_outbox(&source);
+    for (seq, entry) in (2..).zip(outbox.as_array().unwrap()) {
+        if entry["bytes"] != json!([]) {
+            apply_doc(&peer, entry["doc"].as_str().unwrap(), entry["bytes"].clone(), seq);
+        }
+    }
+
+    let peer_pdf = &peer.call("list_documents", json!({}))[0];
+    assert_eq!(peer_pdf["id"], pdf);
+    assert_eq!(peer_pdf["name"], "Legacy.pdf");
+    let owner = peer_pdf["moduleId"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(owner).is_ok());
+    let local_pdf = &source.call("list_documents", json!({}))[0];
+    assert_eq!(local_pdf["moduleId"], owner);
+    assert_eq!(local_pdf["available"], true);
+    assert_eq!(source.call("file_folders", json!({})), layout);
+    for (command, args) in [
+        ("rename_module", json!({"moduleId":FOLDER_DOC,"name":"Renamed"})),
+        ("delete_module", json!({"moduleId":FOLDER_DOC})),
+        ("get_content", json!({"moduleId":FOLDER_DOC})),
+    ] {
+        assert!(dispatch(&source.core, command, &args.to_string()).is_err());
+    }
+
+    source.call("delete_module", json!({"moduleId":owner}));
+    assert_eq!(source.call("list_documents", json!({})), json!([]));
+    assert_eq!(source.call("file_folders", json!({})), layout);
+    let outbox = read_outbox(&source);
+    let drops: Vec<_> = outbox.as_array().unwrap().iter()
+        .filter(|entry| entry["bytes"] == json!([]))
+        .map(|entry| entry["doc"].as_str().unwrap())
+        .collect();
+    assert!(drops.contains(&owner));
+    assert!(!drops.contains(&FOLDER_DOC));
+}
+
+#[test]
 fn malformed_folder_update_does_not_block_notes_or_pdfs() {
     let a = Fixture::new();
     let b = Fixture::new();

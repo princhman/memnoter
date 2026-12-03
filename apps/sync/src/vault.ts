@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   CLOSE_SIGNED_OUT, CLOSE_POLICY,
   COMPACT_HINT_AFTER,
+  FILE_FOLDERS_DOC,
   MAX_BLOB_BYTES,
   MAX_FRAME_BYTES,
   PING,
@@ -252,6 +253,8 @@ export class Vault extends DurableObject<Env> {
   }
 
   private drop(doc: string) {
+    // Older clients can mistake this document for a deleted note.
+    if (doc === FILE_FOLDERS_DOC) return;
     const blobs = this.sql
       .exec<{ data: ArrayBuffer }>(
         "select data from log where doc = ?1 and length(data) = 33 union all select data from snapshots where doc = ?1",

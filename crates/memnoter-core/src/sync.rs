@@ -123,6 +123,9 @@ fn check_generation(conn: &Connection, expected: &str) -> CommandResult<()> {
 }
 
 pub(crate) fn push_outbox(conn: &Connection, doc: &str, bytes: &[u8]) -> CommandResult<()> {
+    if bytes.is_empty() {
+        file_folders::ensure_note_id(doc)?;
+    }
     conn.execute(
         "insert into sync_outbox (doc, bytes) values (?1, ?2)",
         params![doc, bytes],
@@ -158,6 +161,7 @@ pub fn record_module(
     module_id: &str,
     change: VaultChange,
 ) -> CommandResult<bool> {
+    file_folders::ensure_note_id(module_id)?;
     if !is_enabled(conn)? {
         return Ok(false);
     }

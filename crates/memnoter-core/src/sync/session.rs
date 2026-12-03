@@ -259,6 +259,8 @@ impl Session {
             let blob =
                 self.storable(crypto::encrypt_blob(&self.key, doc, &bytes)?, &mut actions)?;
             json!({"t":"compact","doc":doc,"upTo":cursor,"data":B64.encode(blob)})
+        } else if doc == crate::file_folders::DOC_ID {
+            return Ok(actions);
         } else {
             json!({"t":"drop","doc":doc})
         };

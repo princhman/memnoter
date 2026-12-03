@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { deriveKey, encryptBlob, newSalt } from "../../shared-ui/src/lib/sync/crypto";
 import { createSyncEngine, type SyncEngine } from "../../shared-ui/src/lib/sync/engine";
-import { PROTOCOL_VERSION, toBase64, type ServerMessage } from "../../shared-ui/src/lib/sync/protocol";
+import { OLDEST_PROTOCOL_VERSION, PROTOCOL_VERSION, toBase64, type ServerMessage } from "../../shared-ui/src/lib/sync/protocol";
 import { BASE, MemoryDevice, blobStore, connector, signIn, waitFor } from "./helpers";
 import contract from "./fixtures/protocol.json";
 
@@ -409,6 +409,41 @@ describe("vault protocol", () => {
     await waitFor(() => four.received.some((m) => m.t === "ready"));
     expect(four.received.flatMap((m) => (m.t === "entries" ? m.entries : [])).map((e) => e.doc)).toEqual(["y"]);
     for (const socket of [one, two, three, four]) socket.ws.close();
+  });
+
+  it("acknowledges legacy drops without removing the Files folder snapshot or log", async () => {
+    const { token } = await signIn("folder-drop@example.com");
+    const folders = "file-folders";
+    const one = await rawSocket(token);
+    one.send({ t: "hello", cursor: 0, v: OLDEST_PROTOCOL_VERSION });
+    await waitFor(() => one.received.some((m) => m.t === "ready"));
+    one.send({ t: "push", id: 1, entries: [{ doc: folders, data: "AA==" }] });
+    await waitFor(() => one.received.some((m) => m.t === "ack" && m.id === 1));
+    const ack = one.received.find((m) => m.t === "ack" && m.id === 1);
+    expect(ack?.t).toBe("ack");
+    const upTo = ack?.t === "ack" ? ack.seq : 0;
+    one.send({ t: "compact", doc: folders, upTo, data: "AQ==" });
+    one.send({ t: "push", id: 2, entries: [
+      { doc: folders, data: "Ag==" },
+      { doc: "deleted", data: "AA==" },
+    ] });
+    await waitFor(() => one.received.some((m) => m.t === "ack" && m.id === 2));
+    one.send({ t: "drop", doc: folders });
+    one.send({ t: "push", id: 3, entries: [
+      { doc: folders, drop: true },
+      { doc: "deleted", drop: true },
+    ] });
+    await waitFor(() => one.received.some((m) => m.t === "ack" && m.id === 3));
+
+    const peer = await rawSocket(token);
+    peer.send({ t: "hello", cursor: 0, v: PROTOCOL_VERSION });
+    await waitFor(() => peer.received.some((m) => m.t === "ready"));
+    expect(peer.received.flatMap((m) => m.t === "entries" ? m.entries : [])).toEqual([
+      { seq: upTo, doc: folders, data: "AQ==" },
+      { seq: upTo + 1, doc: folders, data: "Ag==" },
+    ]);
+    one.ws.close();
+    peer.ws.close();
   });
 
   it("rejects pushes before hello and old protocol versions", async () => {
