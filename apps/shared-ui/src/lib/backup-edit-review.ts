@@ -52,7 +52,7 @@ function findSection(doc: ProseMirrorNode, { index, headingId }: SectionRef, lay
 
 function reviewedHunks(doc: ProseMirrorNode, input: DiffInput) {
   if (!input.section) {
-    return { offset: 0, hunks: protectBackupHunks(doc, diffBackupNote({ ...input, current: doc.toJSON() })) };
+    return { offset: 0, end: doc.childCount, hunks: protectBackupHunks(doc, diffBackupNote({ ...input, current: doc.toJSON() })) };
   }
   const section = findSection(doc, input.section, input.section.layout);
   if (!section || backupSectionMarkdown(section.content, input.imagePath) !== input.section.original) {
@@ -63,7 +63,7 @@ function reviewedHunks(doc: ProseMirrorNode, input: DiffInput) {
   const protectedHunks = protectBackupHunks(doc, hunks.map(hunk => ({
     ...hunk, from: hunk.from + offset, to: hunk.to + offset,
   })));
-  return { offset, hunks: protectedHunks.map(hunk => ({
+  return { offset, end: offset + section.content.length, hunks: protectedHunks.map(hunk => ({
     ...hunk, from: hunk.from - offset, to: hunk.to - offset,
   })) };
 }
@@ -172,21 +172,23 @@ export function applyBackupHunks(editor: Editor, notes: readonly NoteFile[]) {
   if (section) {
     const yDoc: unknown = ySyncPluginKey.getState(editor.state)?.doc;
     if (!(yDoc instanceof Y.Doc) || backupNoteRevision(yDoc) !== section.revision ||
-      notes.some(note => note.moduleId !== first.moduleId || note.input.section?.revision !== section.revision) ||
-      new Set(notes.map(note => note.input.section?.index)).size !== notes.length) {
+      notes.some(note => note.moduleId !== first.moduleId || note.input.section?.revision !== section.revision)) {
       throw new Error("The note changed after you checked the backup. Check for edits again.");
     }
   } else if (notes.length !== 1) {
     throw new Error("Only heading files from the same backup can be applied together.");
   }
   const current = editor.state.doc;
+  const seenRanges = new Set<string>();
   const hunks = [...notes]
     .sort((a, b) => (a.input.section?.index ?? 0) - (b.input.section?.index ?? 0))
     .flatMap(note => {
-      const { offset, hunks: latest } = reviewedHunks(current, note.input);
-      if (JSON.stringify(latest) !== JSON.stringify(note.hunks)) {
+      const { offset, end, hunks: latest } = reviewedHunks(current, note.input);
+      const range = `${offset}:${end}`;
+      if (seenRanges.has(range) || JSON.stringify(latest) !== JSON.stringify(note.hunks)) {
         throw new Error("The note changed after you checked the backup. Check for edits again.");
       }
+      seenRanges.add(range);
       return latest.filter(hunk => !hunk.reason).map(hunk => ({
         ...hunk, from: hunk.from + offset, to: hunk.to + offset,
       }));
