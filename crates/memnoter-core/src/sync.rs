@@ -766,6 +766,28 @@ pub(crate) fn record_sidebar(
     Ok(())
 }
 
+pub(crate) fn record_file_folder_item(
+    conn: &Connection,
+    item: &crate::file_folders::FileFolderItem,
+) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map("file_folders");
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(
+            &mut txn,
+            item.id(),
+            serde_json::to_string(item).map_err(db_err)?,
+        );
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
 // The full order is one value so concurrent moves converge without mixed ranks.
 // Keep it separate from document records that older builds replace on rename.
 const DOCUMENT_ORDER_MAP: &str = "document-order";
@@ -886,6 +908,20 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             }
         }
     }
+    {
+        let map = doc.get_or_insert_map("file_folders");
+        let txn = doc.transact();
+        for (id, value) in map.iter(&txn) {
+            if let Out::Any(Any::String(json)) = value {
+                let item: crate::file_folders::FileFolderItem =
+                    serde_json::from_str(&json).map_err(db_err)?;
+                if item.id() != id {
+                    return Err("Invalid file folder entry".into());
+                }
+                changed |= crate::file_folders::store(tx, &item)?;
+            }
+        }
+    }
     let order = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
     if let Some(Out::Any(Any::String(data))) = order.get(&doc.transact(), DOCUMENT_ORDER_KEY) {
         match serde_json::from_str::<Vec<String>>(&data) {
@@ -930,6 +966,17 @@ fn seed(conn: &Connection) -> CommandResult<()> {
             sidebar.insert(
                 &mut txn,
                 item.id.as_str(),
+                serde_json::to_string(&item).map_err(db_err)?,
+            );
+        }
+    }
+    {
+        let file_folders = doc.get_or_insert_map("file_folders");
+        let mut txn = doc.transact_mut();
+        for item in crate::file_folders::read(conn)? {
+            file_folders.insert(
+                &mut txn,
+                item.id(),
                 serde_json::to_string(&item).map_err(db_err)?,
             );
         }

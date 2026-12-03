@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { browserHarness } from "./support/browser.mjs";
 
@@ -33,7 +37,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
       const result = command === "modules" ? modules
         : command === "list_documents" ? documents
         : command.startsWith("plugin:") ? 0
-        : ["sidebar_items", "due_counts", "unindexed_card_modules", "unindexed_modules"].includes(command) ? []
+        : ["file_folder_items", "sidebar_items", "due_counts", "unindexed_card_modules", "unindexed_modules"].includes(command) ? []
         : null;
       await route.fulfill({ json: result });
     });
@@ -81,7 +85,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
       await page.emulateMedia({ colorScheme: "dark" });
       await page.locator("html.dark").waitFor();
       await page.screenshot({ path: `${process.env.PROOF_DIR}/drop-dark.png` });
-      await page.emulateMedia({ colorScheme: "light" });
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
       await page.locator("html:not(.dark)").waitFor();
     }
     await page.mouse.up();
@@ -103,5 +107,133 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
     await page.close();
   } finally {
     await server.close();
+  }
+});
+
+test("Files keeps nested folders and per-folder folds after reload", async () => {
+  const workspace = fileURLToPath(new URL("../../../", import.meta.url));
+  execFileSync("cargo", ["build", "-p", "memnoter-core", "--example", "command-harness"], {
+    cwd: workspace, env: { ...process.env, CARGO_BUILD_JOBS: "4" }, stdio: "pipe",
+  });
+  const core = spawn(`${workspace}/target/debug/examples/command-harness`, [], { stdio: ["pipe", "pipe", "inherit"] });
+  const exited = once(core, "exit");
+  const pending = [];
+  createInterface({ input: core.stdout }).on("line", line => {
+    const { value, error } = JSON.parse(line);
+    const { resolve, reject } = pending.shift();
+    if (error) reject(new Error(error));
+    else resolve(value);
+  });
+  const call = (command, args) => new Promise((resolve, reject) => {
+    pending.push({ resolve, reject });
+    core.stdin.write(JSON.stringify({ command, args: args ?? {} }) + "\n");
+  });
+  let server;
+  try {
+    const moduleId = await call("create_module", { name: "Algebra" });
+    for (const [name, pageCount] of [["Lecture notes", 18], ["Problem set", 6], ["Exam review", 12]]) {
+      const { id } = await call("add_document_bytes", {
+        moduleId, name: name + ".pdf", bytes: [...Buffer.from("%PDF-1.7")],
+      });
+      await call("set_document_page_count", { id, pageCount });
+    }
+    server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+    await server.listen();
+    const browser = await webkit.launch();
+    const context = await browser.newContext({ viewport: { width: 1040, height: 660 }, colorScheme: "light", reducedMotion: "reduce" });
+    await context.exposeFunction("coreCall", call);
+    await context.addInitScript(() => {
+      window.installTestBridge({ tauri: { invoke: (command, args) => {
+        if (command === "plugin:app|version") return "0.0.0";
+        if (command.startsWith("plugin:")) return 0;
+        return window.coreCall(command, args);
+      } } });
+    });
+    const url = `http://localhost:${server.httpServer.address().port}/files`;
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(url);
+    const folderButton = (name, expanded, window = page) => window.getByRole("button", { name, exact: true, expanded });
+    const action = async (folder, name) => {
+      await page.getByRole("button", { name: `Actions for ${folder}`, exact: true }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+    const saveName = async name => {
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Name").fill(name);
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await folderButton(name, true).waitFor();
+    };
+    const newRoot = async name => {
+      await page.getByRole("button", { name: "New folder", exact: true }).click();
+      await saveName(name);
+    };
+    await newRoot("Linear Algebra");
+    await action("Linear Algebra", "New folder");
+    await saveName("Week 1");
+    await action("Week 1", "Rename");
+    await saveName("Lecture PDFs");
+    await newRoot("Archive");
+
+    const files = page.getByRole("list", { name: "Files", exact: true });
+    const nested = files.getByRole("list", { name: "Linear Algebra", exact: true });
+    const lectures = nested.getByRole("list", { name: "Lecture PDFs", exact: true });
+    const link = (within, name) => within.getByRole("link", { name: new RegExp(name) });
+    const drag = async (source, target) => {
+      await source.waitFor();
+      const from = await source.boundingBox();
+      const y = from.y + from.height / 2;
+      await page.mouse.move(from.x + 80, y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 105, y, { steps: 6 });
+      await target.waitFor();
+      const to = await target.boundingBox();
+      await page.mouse.move(to.x + 100, to.y + to.height / 2, { steps: 18 });
+      await page.locator("[data-file-folder-drop]").filter({ hasText: await target.textContent() }).waitFor();
+      await page.mouse.up();
+    };
+    const folderTarget = name => folderButton(name, true).locator("..");
+    const root = files.locator("..").getByText("Files", { exact: true });
+    await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
+    await link(lectures, "Lecture notes").waitFor();
+    await drag(link(lectures, "Lecture notes"), root);
+    await link(lectures, "Lecture notes").waitFor({ state: "detached" });
+    await link(files, "Lecture notes").waitFor();
+    await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
+    await link(lectures, "Lecture notes").waitFor();
+
+    await action("Lecture PDFs", "New folder");
+    await saveName("Temporary");
+    await drag(link(files, "Problem set"), folderTarget("Temporary"));
+    await link(page.getByRole("list", { name: "Temporary", exact: true }), "Problem set").waitFor();
+    await action("Temporary", "Delete folder (keep contents)");
+    await folderButton("Temporary", true).waitFor({ state: "detached" });
+    await link(lectures, "Problem set").waitFor();
+    await drag(link(files, "Exam review"), folderTarget("Archive"));
+    await link(page.getByRole("list", { name: "Archive", exact: true }), "Exam review").waitFor();
+
+    const other = await context.newPage();
+    other.setDefaultTimeout(8000);
+    await other.goto(url);
+    await folderButton("Archive", true, other).waitFor();
+    await folderButton("Archive", true).click();
+    await folderButton("Archive", false, other).waitFor();
+    await page.reload();
+    await folderButton("Archive", false).waitFor();
+    await link(lectures, "Lecture notes").waitFor();
+    await link(lectures, "Problem set").waitFor();
+    assert.equal(await link(files, "Exam review").count(), 0);
+    if (process.env.FILES_PROOF_DIR) {
+      await page.locator("html:not(.dark)").waitFor();
+      await page.screenshot({ animations: "disabled", path: `${process.env.FILES_PROOF_DIR}/file-folders-light.png` });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("html.dark").waitFor();
+      await page.screenshot({ animations: "disabled", path: `${process.env.FILES_PROOF_DIR}/file-folders-dark.png` });
+    }
+  } finally {
+    await server?.close();
+    core.stdin.end();
+    await exited;
   }
 });
