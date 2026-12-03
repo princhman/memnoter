@@ -447,7 +447,7 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
   } finally { await server.close(); }
 });
 
-test('preview mentions, pick a PDF page and open it beside the note or full screen', async () => {
+test('preview and mention a whole PDF, one page, or a page range', async () => {
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   const proof = process.env.PROOF_DIR;
   const colorScheme = process.env.PROOF_THEME === 'dark' ? 'dark' : 'light';
@@ -463,8 +463,19 @@ test('preview mentions, pick a PDF page and open it beside the note or full scre
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return modules;
-        if (command === 'get_content') return { state: args.moduleId === 'm1' ? source : related, updates: [], files: [] };
-        if (command === 'add_update') return { id: Date.now(), bytes: args.bytes };
+        if (command === 'get_content') return {
+          state: args.moduleId === 'm1' ? source : related,
+          updates: JSON.parse(localStorage.getItem(`updates:${args.moduleId}`) ?? '[]'),
+          files: [],
+        };
+        if (command === 'add_update') {
+          const key = `updates:${args.moduleId}`;
+          const updates = JSON.parse(localStorage.getItem(key) ?? '[]');
+          const update = { id: Date.now(), bytes: args.bytes };
+          updates.push(update);
+          localStorage.setItem(key, JSON.stringify(updates));
+          return update;
+        }
         if (command === 'list_documents') return args.moduleId === 'm1' ? [] : [
           { id: 'pdf1', moduleId: 'm2', moduleName: 'Study notes', name: 'Study guide.pdf', pageCount: null, available: true },
         ];
@@ -507,11 +518,15 @@ test('preview mentions, pick a PDF page and open it beside the note or full scre
     await renderedPage(1).waitFor();
     await press('Tab');
     await option('Page 1').waitFor();
+    assert.equal(await page.getByRole('option').first().innerText(), 'Whole document');
+    assert.equal(await option('Whole document').getAttribute('aria-selected'), 'true');
+    await renderedPage(1).waitFor();
     await pause();
+    await screenshot('mention-whole-document');
+    await press('ArrowDown');
     await press('ArrowDown');
     await renderedPage(2).waitFor();
     await pause();
-    await screenshot('mention-pages');
     await press('Shift+Tab');
     await option('Study guide.pdf').waitFor();
     await preview.waitFor({ state: 'hidden' });
@@ -520,6 +535,7 @@ test('preview mentions, pick a PDF page and open it beside the note or full scre
     await renderedPage(1).waitFor();
     await press('Tab');
     await option('Page 1').waitFor();
+    await press('ArrowDown');
     await press('ArrowDown');
     await renderedPage(2).waitFor();
     await press('Enter');
@@ -538,14 +554,72 @@ test('preview mentions, pick a PDF page and open it beside the note or full scre
     await pause();
 
     await page.getByRole('link', { name: 'Reading notes', exact: true }).click();
-    await editor.locator('p').click();
-    await press('End');
-    await page.keyboard.type(' @Study guide', { delay: proof ? 90 : 0 });
-    await option('Study guide.pdf').waitFor();
-    await press('Tab');
-    await renderedPage(1).waitFor();
+    const browsePages = async () => {
+      await editor.locator('p').click();
+      await press('End');
+      await page.waitForFunction(() => {
+        const editor = document.querySelector('.tiptap[contenteditable=true]').editor;
+        const end = editor.state.doc.content.size - 1;
+        const selection = document.getSelection();
+        return editor.state.selection.head === end && selection?.isCollapsed &&
+          editor.view.dom.contains(selection.anchorNode) &&
+          editor.view.posAtDOM(selection.anchorNode, selection.anchorOffset) === end;
+      });
+      await page.keyboard.type(' @Study guide', { delay: proof ? 90 : 0 });
+      await option('Study guide.pdf').waitFor();
+      await press('Tab');
+      await renderedPage(1).waitFor();
+      await press('Tab');
+      await option('Page 4').waitFor();
+    };
+    await browsePages();
     await press('Enter');
+    await chip('@Study guide.pdf').waitFor(); // Same label as inserting the file directly.
+    await browsePages();
+    const selectedRows = () => page.getByRole('option', { selected: true }).allTextContents();
+    await press('ArrowDown');
+    await press('ArrowDown');
+    await press('Shift+ArrowDown');
+    await press('Shift+ArrowDown');
+    assert.deepEqual(await selectedRows(), ['Page 2', 'Page 3', 'Page 4']);
+    await press('Shift+ArrowUp');
+    assert.deepEqual(await selectedRows(), ['Page 2', 'Page 3']);
+    await press('Shift+ArrowUp');
+    assert.deepEqual(await selectedRows(), ['Page 2']);
+    await press('Shift+ArrowUp');
+    await renderedPage(1).waitFor();
+    assert.deepEqual(await selectedRows(), ['Page 1', 'Page 2']);
+    await press('Enter');
+    await chip('@Study guide.pdf pp.1–2').waitFor();
+
+    await browsePages();
+    await press('ArrowDown');
+    await press('ArrowDown');
+    await press('ArrowDown');
+    await press('ArrowDown');
+    await renderedPage(4).waitFor();
+    await page.keyboard.down('Shift');
+    await option('Page 2').click();
+    await page.keyboard.up('Shift');
+    await renderedPage(2).waitFor();
+    assert.deepEqual(await selectedRows(), ['Page 2', 'Page 3', 'Page 4']);
+    await screenshot('mention-range-selected');
+    await press('Enter');
+    const range = chip('@Study guide.pdf pp.2–4');
+    await range.waitFor();
+    await screenshot('mention-range-rendered');
+    await range.click();
+    const pageNumber = pane.getByRole('textbox', { name: 'Page number' });
+    await pane.getByText('Page 2 first line', { exact: true }).waitFor();
+    assert.equal(await pageNumber.inputValue(), '2');
+    assert.equal(page.url(), `${origin}/m1`);
+    await range.click({ modifiers: ['Control'] });
+    await page.waitForURL(`${origin}/files/pdf1?page=2`);
+    await page.getByText('Page 2 first line', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('textbox', { name: 'Page number' }).inputValue(), '2');
+    await page.goto(`${origin}/m1`);
     await chip('@Study guide.pdf').waitFor();
+    await range.waitFor();
     await pause();
     await page.context().close();
   } finally { await server.close(); }

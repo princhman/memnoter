@@ -226,7 +226,9 @@ export type InsertMenuProps = {
   wide?: boolean;
   focusTarget?: RefObject<HTMLElement | null>;
   items: InsertItem[];
-  command: (item: InsertItem) => void;
+  command: (item: InsertItem, anchor?: InsertItem) => void;
+  initialIndex?: number;
+  rangeSelectable?: (item: InsertItem) => boolean;
   editor: Editor;
   // A muted line above the list, such as where the user is.
   header?: string;
@@ -241,15 +243,27 @@ export type InsertMenuHandle = {
 };
 
 export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
-  ({ items, command, editor, embedded = false, wide = false, focusTarget, header, preview, onHighlight, empty, onKey }, ref) => {
-    const [selected, setSelected] = useState(0);
+  ({ items, command, editor, embedded = false, wide = false, focusTarget, header, preview, onHighlight, empty, onKey, initialIndex = 0, rangeSelectable }, ref) => {
+    const [selected, setSelected] = useState(initialIndex);
+    const [anchor, setAnchor] = useState<number | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
     const listboxId = useId();
     const optionId = (index: number) => `${listboxId}-${index}`;
     useActiveDescendant(editor, listboxId, items.length ? optionId(selected) : null, focusTarget);
 
-    useLayoutEffect(() => setSelected(0), [items]);
+    useLayoutEffect(() => {
+      setSelected(initialIndex);
+      setAnchor(null);
+    }, [items, initialIndex]);
     const highlighted = items[selected];
+    const isSelected = (index: number) => index === selected ||
+      (anchor !== null && index >= Math.min(anchor, selected) && index <= Math.max(anchor, selected));
+    const extendSelection = (index: number) => {
+      const item = items[index];
+      if (!item || !rangeSelectable?.(item)) return;
+      if (highlighted && rangeSelectable(highlighted)) setAnchor(anchor ?? selected);
+      setSelected(index);
+    };
     useEffect(() => onHighlight?.(highlighted), [onHighlight, highlighted]);
 
     useEffect(() => {
@@ -266,17 +280,18 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
       onKeyDown: ({ event }) => {
         if (onKey?.(event, items[selected])) return true;
         if (!items.length) return false;
-        if (event.key === "ArrowUp") {
-          setSelected((index) => (index + items.length - 1) % items.length);
-          return true;
-        }
-        if (event.key === "ArrowDown") {
-          setSelected((index) => (index + 1) % items.length);
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          const step = event.key === "ArrowUp" ? -1 : 1;
+          if (rangeSelectable && event.shiftKey) extendSelection(selected + step);
+          else {
+            setAnchor(null);
+            setSelected(index => (index + step + items.length) % items.length);
+          }
           return true;
         }
         if (event.key === "Enter" || event.key === "Tab") {
           const item = items[selected];
-          if (item) command(item);
+          if (item) command(item, anchor === null ? undefined : items[anchor]);
           return true;
         }
         return false;
@@ -299,6 +314,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
             id={listboxId}
             role="listbox"
             aria-label="Insert"
+            aria-multiselectable={rangeSelectable ? true : undefined}
             // A stable gutter keeps the rows the same width whether or not
             // filtering leaves enough items to scroll.
             className={cn("min-h-0 min-w-0 overflow-y-auto pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin]",
@@ -326,14 +342,21 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                   id={optionId(index)}
                   tabIndex={-1}
                   data-index={index}
-                  aria-selected={index === selected}
+                  aria-selected={isSelected(index)}
                   className={cn(
                     "flex w-full items-center justify-between rounded-md py-1 text-left text-sm",
                     wide ? "gap-1.5 px-1.5 whitespace-nowrap" : "gap-3 px-2",
-                    index === selected && "bg-accent text-accent-foreground",
+                    isSelected(index) && "bg-accent text-accent-foreground",
+                    index === selected && anchor !== null && anchor !== selected && "bg-primary/15",
                   )}
-                  onMouseEnter={() => setSelected(index)}
-                  onClick={() => command(item)}
+                  onMouseEnter={event => {
+                    if (rangeSelectable && (event.shiftKey || anchor !== null)) return;
+                    setSelected(index);
+                  }}
+                  onClick={event => {
+                    if (event.shiftKey && rangeSelectable?.(item)) extendSelection(index);
+                    else command(item);
+                  }}
                 >
                   <span className={wide || embedded ? "min-w-0 flex-1 truncate" : item.detail !== undefined ? "min-w-0 break-words" : "shrink-0"}>{item.label ?? item.title}</span>
                   {item.detail && <span className={cn("min-w-0 truncate text-xs text-muted-foreground", wide && "max-w-[45%]")}>{item.detail}</span>}

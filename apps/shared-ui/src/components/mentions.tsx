@@ -3,7 +3,7 @@ import { Popover } from "@base-ui/react/popover";
 import { FileText, ArrowUpRight } from "lucide-react";
 import { createContext, useContext, useCallback, useEffect, useMemo, useState, useRef, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, type NodeViewProps } from "@tiptap/react";
-import { Extension, type Editor } from "@tiptap/core";
+import { Extension, type Editor, type Range } from "@tiptap/core";
 import { NodeSelection, Plugin, PluginKey } from "@tiptap/pm/state";
 import { shift, size } from "@floating-ui/dom";
 import Suggestion, { type SuggestionProps } from "@tiptap/suggestion";
@@ -12,7 +12,7 @@ import { useSelector } from "@tanstack/react-store";
 import { createStore } from "@tanstack/react-store";
 import { getFoldedRanges, getFoldedIds } from "@/lib/heading-fold";
 import { stopScrollRestore } from "@/lib/view-persistence";
-import { Mention, mentionPage, mentionTarget, type MentionTarget } from "@/lib/mention";
+import { Mention, mentionPage, mentionPageRange, mentionTarget, type MentionTarget } from "@/lib/mention";
 import { useMentionNotes } from "@/lib/use-mentions";
 import { useDocuments } from "@/lib/use-documents";
 import { backlinks, mentionLabel, type MentionBankItem } from "@/lib/mention-index";
@@ -64,7 +64,7 @@ function useOpenReference() {
   const navigate = useNavigate();
   return (target: Target, besideModule?: string) => {
     if (target.kind === "file" || target.kind === "pdf-page") {
-      const page = target.kind === "pdf-page" ? mentionPage(target.locator) : undefined;
+      const page = target.kind === "pdf-page" ? mentionPage(target.locator) : mentionPageRange(target.locator)?.start;
       if (besideModule) {
         if (page) requestPdfPage(target.id, page, besideModule);
         openPdfPane(besideModule, target.id);
@@ -134,6 +134,13 @@ function MentionChip({ node }: NodeViewProps) {
 }
 export const MentionView = Mention.extend({ addNodeView: () => ReactNodeViewRenderer(MentionChip) });
 
+function insertMention(editor: Editor, range: Range, target: MentionTarget) {
+  editor.chain().focus().insertContentAt(range, [
+    { type: "mention", attrs: { target, mentionId: crypto.randomUUID() } },
+    { type: "text", text: " " },
+  ]).run();
+}
+
 const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, InsertItem>>((props, ref) => {
   const catalog = useCatalog();
   const menu = useRef<InsertMenuHandle>(null);
@@ -166,17 +173,22 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     const enter = new Map<string, string[]>();
     const candidates: { id: string; title: string; group: string; detail?: string; expandable?: boolean; target?: MentionTarget }[] = [];
     let header = "";
+    let initialIndex = 0;
+    const maxResults = MAX_MENTION_RESULTS + Number(!!pdf);
     if (pdf && pdfScope) {
       header = pdf.name;
       const pageQuery = props.query.startsWith(pdfScope.query) ? props.query.slice(pdfScope.query.length) : props.query;
       const prefix = pageQuery.trim().toLocaleLowerCase().replace(/^p(?:age)?[. ]*/, "");
-      for (let page = 1; page <= pageCount && candidates.length < MAX_MENTION_RESULTS; page++) {
+      candidates.push({ id: `whole:${pdf.id}`, title: "Whole document", group: "",
+        target: { kind: "file", id: pdf.id, nodeId: null, locator: null } });
+      for (let page = 1; page <= pageCount && candidates.length < maxResults; page++) {
         const locator = String(page);
         if (locator.startsWith(prefix)) candidates.push({
           id: `page:${locator}`, title: `Page ${locator}`, group: "",
           target: { kind: "pdf-page", id: pdf.id, nodeId: null, locator },
         });
       }
+      if (prefix && candidates.length > 1) initialIndex = 1;
     } else for (const note of notes) {
       if (scope && note.id !== scope) continue;
       if (!scope && matches([note.name])) {
@@ -237,7 +249,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     const kindOf = (candidate: typeof candidates[number]) => candidate.target?.kind ?? "pdf";
     const counts = new Map<string, number>();
     const kindCount = new Set(ranked.map(kindOf)).size;
-    const share = Math.floor(MAX_MENTION_RESULTS / Math.max(1, kindCount));
+    const share = Math.floor(maxResults / Math.max(1, kindCount));
     const selected = new Set(ranked.filter(candidate => {
       const kind = kindOf(candidate);
       const count = counts.get(kind) ?? 0;
@@ -246,7 +258,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       return true;
     }));
     for (const candidate of ranked) {
-      if (selected.size >= MAX_MENTION_RESULTS) break;
+      if (selected.size >= maxResults) break;
       selected.add(candidate);
     }
     // Keep each group together, ordered by its highest-ranked selected item.
@@ -260,11 +272,15 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     const targets = new Map(rows.map(({ id, target }) => [id, target]));
     const items = rows.map(({ target, ...item }): InsertItem => ({
       ...item, expandable: item.expandable || target?.kind === "module", hint: "", keywords: [],
-      run: (editor, range) => { if (target) editor.chain().focus().insertContentAt(range, [{ type: "mention", attrs: { target, mentionId: crypto.randomUUID() } }, { type: "text", text: " " }]).run(); },
+      run: (editor, range) => { if (target) insertMention(editor, range, target); },
     }));
-    return { items, enter, header, targets };
+    return { items, enter, header, targets, initialIndex };
   }, [catalog.notes, catalog.files, catalog.bankItems, pageCount, pdf, pdfScope, props.query, trail]);
   const targetFor = (item: InsertItem | undefined) => model.targets.get(item?.id ?? "");
+  const pageFor = (item: InsertItem | undefined) => {
+    const target = targetFor(item);
+    return target?.kind === "pdf-page" ? mentionPage(target.locator) : undefined;
+  };
   const onHighlight = useCallback((item: InsertItem | undefined) => {
     setHighlightedFileId(previewFileId(item, model.targets.get(item?.id ?? "")));
   }, [model.targets]);
@@ -287,6 +303,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       return true;
     }
     if (event.key === "Tab") {
+      if (pdfScope) return true;
       if (event.shiftKey) setTrail(current => current.slice(0, -1));
       else if (item?.id?.startsWith("pdf:")) browsePdf(item.id.slice(4));
       else {
@@ -313,7 +330,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     const target = targetFor(item);
     const fileId = previewFileId(item, target);
     const file = pdf ?? catalog.files.find(file => file.id === fileId);
-    const page = target?.kind === "pdf-page" ? mentionPage(target.locator) ?? 1 : 1;
+    const page = pageFor(item) ?? 1;
     if (!file && target?.kind !== "module") return null;
     return <section aria-label="Mention preview" className="min-w-0 max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))] overflow-auto p-1">
       {file ? <PdfMentionPreview key={file.id} file={file} page={page} browsePages={!!pdf}
@@ -325,8 +342,20 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
   if (!model.items.length && !pdf && catalog.loading) return null;
   const empty = model.items.length || (pdf && !pageCount) ? undefined : catalog.error ? "Could not load references" : "No matches";
   return <InsertMenu ref={menu} editor={props.editor} items={model.items} header={model.header} onKey={onKey} onHighlight={onHighlight} wide
+    initialIndex={model.initialIndex} rangeSelectable={pdf ? item => pageFor(item) !== undefined : undefined}
     empty={empty} preview={previewOpen || pdf ? preview : undefined}
-    command={item => { if (item.id?.startsWith("pdf:")) browsePdf(item.id.slice(4)); else props.command(item); }} />;
+    command={(item, anchor) => {
+      if (item.id?.startsWith("pdf:")) {
+        browsePdf(item.id.slice(4));
+        return;
+      }
+      const from = pageFor(anchor);
+      const to = pageFor(item);
+      if (pdf && from && to && from !== to) {
+        const locator = `${Math.min(from, to)}-${Math.max(from, to)}`;
+        props.command({ ...item, run: (editor, range) => insertMention(editor, range, { kind: "file", id: pdf.id, nodeId: null, locator }) });
+      } else props.command(item);
+    }} />;
 });
 export const MentionSuggest = Extension.create({
   name: "mention-suggest", priority: 201,
