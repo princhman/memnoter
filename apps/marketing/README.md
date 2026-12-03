@@ -15,7 +15,7 @@ pnpm --dir apps/marketing preview
 
 The preview uses Wrangler from the workspace's sync package. If needed, install
 it with `pnpm install --filter memnoter-sync`. Open http://127.0.0.1:4173 to
-check the site, including `/support` and `/privacy`. Rebuild after editing source
+check the site, including `/changelog`, `/support`, and `/privacy`. Rebuild after editing source
 files.
 
 The build resolves the latest published GitHub release and matches the macOS
@@ -23,6 +23,11 @@ Apple silicon DMG, macOS Intel DMG, Windows x64 EXE, and Linux x64 AppImage.
 It embeds direct installer URLs in the HTML, so downloads also work without
 JavaScript. The build fails if GitHub is unavailable or a required installer is
 missing. Other formats link to GitHub.
+
+The same build fetches the published GitHub release history and renders the
+Markdown notes at `/changelog`. The page updates on each marketing build. The
+build uses the standalone Markdown-It 15.0.3 bundle and its MIT license in
+`vendor/` so it can run without installing packages.
 
 `worker.js` keeps the page on the newest release without a redeploy: for HTML
 requests it reads the tag that `releases/latest` redirects to (cached for five
