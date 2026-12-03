@@ -46,12 +46,14 @@ export function backupPdfAppendix(pdfs: Awaited<ReturnType<typeof listDocuments>
   return links.length ? ["## PDFs", ...links].join("\n") : "";
 }
 
-export function backupSections(doc: JSONContent) {
+export type BackupSectionLayout = "h1" | "all-headings";
+
+export function backupSections(doc: JSONContent, layout: BackupSectionLayout = "h1") {
   const sections: { offset: number; content: JSONContent[]; headingId: string | null }[] = [
     { offset: 0, content: [], headingId: null },
   ];
   for (const [offset, block] of (doc.content ?? []).entries()) {
-    if (block.type === "heading") {
+    if (block.type === "heading" && (layout === "all-headings" || Number(block.attrs?.level ?? 1) === 1)) {
       const id = block.attrs?.[TOC_ID_ATTRIBUTE];
       sections.push({ offset, content: [], headingId: typeof id === "string" && id ? id : null });
     }

@@ -107,7 +107,7 @@ fn write_unless_changed_since(
     bytes: &[u8],
     seen: Option<Option<&str>>,
 ) -> CommandResult<()> {
-    if regular_file(path)? && fs::read(path).map_err(db_err)? == bytes {
+    if seen != Some(None) && regular_file(path)? && fs::read(path).map_err(db_err)? == bytes {
         return Ok(());
     }
     let temp = path.with_file_name(format!(".memnoter-{}.partial", Uuid::new_v4()));
@@ -706,6 +706,46 @@ fn check_export_folder(root: &Path, folder: Option<&str>) -> CommandResult<()> {
     Ok(())
 }
 
+struct ManifestPaths<'a> {
+    root: &'a Path,
+    exact: &'a BTreeMap<String, OwnedFile>,
+    folded: BTreeMap<String, Vec<(&'a str, &'a OwnedFile)>>,
+}
+
+impl<'a> ManifestPaths<'a> {
+    fn new(root: &'a Path, files: &'a BTreeMap<String, OwnedFile>) -> Self {
+        let mut folded = BTreeMap::<_, Vec<_>>::new();
+        for (path, file) in files {
+            folded
+                .entry(path.to_lowercase())
+                .or_default()
+                .push((path.as_str(), file));
+        }
+        Self {
+            root,
+            exact: files,
+            folded,
+        }
+    }
+
+    fn get(&self, path: &str) -> Option<(&'a str, &'a OwnedFile)> {
+        if let Some((path, file)) = self.exact.get_key_value(path) {
+            return Some((path, file));
+        }
+        // Case folding narrows the candidates. The filesystem decides ownership.
+        let candidates = self.folded.get(&path.to_lowercase())?;
+        let target = self.root.join(path);
+        if !regular_file(&target).unwrap_or(false) {
+            return None;
+        }
+        candidates.iter().copied().find(|(candidate, _)| {
+            let candidate = self.root.join(candidate);
+            regular_file(&candidate).unwrap_or(false)
+                && same_file::is_same_file(&target, &candidate).unwrap_or(false)
+        })
+    }
+}
+
 fn reconcile(
     data_dir: &Path,
     root: &Path,
@@ -713,10 +753,7 @@ fn reconcile(
     previous: BTreeMap<String, OwnedFile>,
 ) -> CommandResult<Vec<BackupWarning>> {
     let mut filenames = note_filenames(&snapshot.modules, &previous);
-    let previous_by_path: BTreeMap<_, _> = previous
-        .iter()
-        .map(|(path, file)| (path.to_lowercase(), file))
-        .collect();
+    let previous_by_path = ManifestPaths::new(root, &previous);
     let mut current = BTreeMap::<String, OwnedFile>::new();
     let mut conflicts = BTreeSet::new();
     let mut warnings = Vec::new();
@@ -768,20 +805,20 @@ fn reconcile(
                 };
                 let hash = content_hash(&existing);
                 seen.insert(path.clone(), Some(hash.clone()));
-                let key = path.to_lowercase();
+                let previous_match = previous_by_path.get(path);
                 let owned = current
                     .get(path)
-                    .or_else(|| previous.get(path))
-                    .or_else(|| previous_by_path.get(&key).copied());
+                    .or_else(|| previous_match.map(|(_, file)| file));
                 let matches = owned
                     .filter(|file| !file.external)
                     .and_then(|file| file.hash.as_ref())
                     .is_some_and(|baseline| *baseline == hash);
                 // A different heading can now occupy this path after a move.
                 // An edited file still belongs to its original heading.
-                let different_heading =
-                    owned.is_some_and(|file| file.heading_id != *heading_id);
-                if existing == *bytes && (matches || !different_heading) {
+                let different_heading = owned.is_some_and(|file| file.heading_id != *heading_id);
+                let can_adopt = split_note_path(path).is_none()
+                    || owned.is_some_and(|file| file.hash.is_some());
+                if can_adopt && existing == *bytes && (matches || !different_heading) {
                     // A matching note can be adopted even if a separate
                     // attachment changed and still blocks writes.
                     let file = current.entry(path.clone()).or_default();
@@ -797,7 +834,9 @@ fn reconcile(
                     continue;
                 }
                 if !matches {
-                    conflicts.insert(key);
+                    if let Some((owned_path, _)) = previous_match {
+                        conflicts.insert(owned_path);
+                    }
                     let can_review = owned.is_some_and(|file| file.external || file.hash.is_some());
                     if blocked.is_none() || !can_review {
                         blocked = Some(path);
@@ -839,17 +878,24 @@ fn reconcile(
         }
     }
 
-    let current_paths: BTreeSet<_> = current.keys().map(|path| path.to_lowercase()).collect();
+    // Check again after writing: replacing an export can change its file identity.
+    let retained_paths: BTreeSet<_> = {
+        let current_by_path = ManifestPaths::new(root, &current);
+        previous
+            .keys()
+            .filter(|path| current_by_path.get(path).is_some())
+            .map(String::as_str)
+            .collect()
+    };
     let mut obsolete = Vec::new();
     for (path, file) in &previous {
-        let key = path.to_lowercase();
-        if conflicts.contains(&key) {
+        if conflicts.contains(path.as_str()) {
             let mut file = file.clone();
             file.external = true;
             current.insert(path.clone(), file);
             continue;
         }
-        if current_paths.contains(&key) {
+        if retained_paths.contains(path.as_str()) {
             continue;
         }
         if file.hash.is_none() && !file.external {
@@ -896,7 +942,7 @@ fn save_cleanup_manifest(
     root: &Path,
     current: &BTreeMap<String, OwnedFile>,
     obsolete: &[(String, String)],
-    previous_by_path: &BTreeMap<String, &OwnedFile>,
+    previous_by_path: &ManifestPaths<'_>,
 ) -> CommandResult<()> {
     if obsolete.is_empty() {
         return save_manifest(root, current);
@@ -915,12 +961,12 @@ fn save_cleanup_manifest(
 
 fn carry_attachment_owners(
     current: &mut BTreeMap<String, OwnedFile>,
-    previous_by_path: &BTreeMap<String, &OwnedFile>,
+    previous_by_path: &ManifestPaths<'_>,
     retained_note_owners: &BTreeSet<String>,
 ) {
     for (path, file) in current {
         if path.starts_with("attachments/") {
-            if let Some(old) = previous_by_path.get(&path.to_lowercase()) {
+            if let Some((_, old)) = previous_by_path.get(path) {
                 file.modules
                     .extend(old.modules.intersection(retained_note_owners).cloned());
             }
@@ -932,7 +978,7 @@ fn clean_obsolete(
     root: &Path,
     mut current: BTreeMap<String, OwnedFile>,
     mut obsolete: Vec<(String, String)>,
-    previous_by_path: &BTreeMap<String, &OwnedFile>,
+    previous_by_path: &ManifestPaths<'_>,
     mut retained_note_owners: BTreeSet<String>,
 ) -> CommandResult<()> {
     let mut old_folders = BTreeSet::new();
@@ -1050,6 +1096,225 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.base).unwrap();
         }
+    }
+
+    fn split_note(sections: &[(&str, &str, &str)]) -> Snapshot {
+        split_note_for("m1", sections)
+    }
+
+    fn split_note_for(id: &str, sections: &[(&str, &str, &str)]) -> Snapshot {
+        with_modules([(
+            id,
+            Module::Ready {
+                name: "Note".into(),
+                filename: "Note.md".into(),
+                markdown: String::new(),
+                sections: Some(
+                    sections
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &(filename, markdown, heading_id))| Section {
+                            filename: filename.into(),
+                            markdown: markdown.into(),
+                            section: Some(index + 1),
+                            heading_id: Some(heading_id.into()),
+                        })
+                        .collect(),
+                ),
+                note_revision: None,
+                attachments: BTreeMap::new(),
+            },
+        )])
+    }
+
+    #[test]
+    fn h1_layout_replaces_obsolete_heading_files_only_in_the_backup() {
+        let backup = Backup::new();
+        let old_h2 = "0002 - Routes.md";
+        let old_h3 = "0003 - Dates.md";
+        let old_h1 = "0004 - Travel.md";
+        let first = "0001 - Maps.md";
+        let second = "0002 - Travel.md";
+        let combined = "# Maps\n\n## Routes\n\n### Dates\n\nFriday\n";
+        assert!(backup
+            .run(split_note(&[
+                (first, "# Maps\n", "maps"),
+                (old_h2, "## Routes\n", "routes"),
+                (old_h3, "### Dates\n\nFriday\n", "dates"),
+                (old_h1, "# Travel\n", "travel"),
+            ]))
+            .is_empty());
+
+        let note = backup.root.join("Note");
+        let unmanaged = note.join("Personal.md");
+        let outside = backup.destination.join(old_h2);
+        fs::write(&unmanaged, "Unmanaged file").unwrap();
+        fs::write(&outside, "Outside backup").unwrap();
+
+        assert!(backup
+            .run(split_note(&[
+                (first, combined, "maps"),
+                (second, "# Travel\n", "travel"),
+            ]))
+            .is_empty());
+
+        let files: BTreeSet<_> = fs::read_dir(&note)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            [first, second, "Personal.md"].map(String::from).into()
+        );
+        assert_eq!(fs::read_to_string(note.join(first)).unwrap(), combined);
+        assert_eq!(fs::read_to_string(note.join(second)).unwrap(), "# Travel\n");
+        assert_eq!(fs::read_to_string(unmanaged).unwrap(), "Unmanaged file");
+        assert_eq!(fs::read_to_string(outside).unwrap(), "Outside backup");
+    }
+
+    #[test]
+    fn h1_layout_preserves_a_user_copy_with_different_case() {
+        let backup = Backup::new();
+        let first = "0001 - Maps.md";
+        let old_h2 = "0002 - travel.md";
+        let new_h1 = "0002 - Travel.md";
+        let old_h1 = "0003 - Travel.md";
+        assert!(backup
+            .run(split_note(&[
+                (first, "# Maps\n", "maps"),
+                (old_h2, "## travel\n", "routes"),
+                (old_h1, "# Travel\n", "travel"),
+            ]))
+            .is_empty());
+
+        let note = backup.root.join("Note");
+        let copy = note.join(new_h1);
+        if copy.exists() {
+            // The two names alias on a case-insensitive volume.
+            return;
+        }
+        fs::copy(note.join(old_h2), &copy).unwrap();
+        let warnings = write(
+            &backup.source,
+            &backup.destination,
+            split_note(&[
+                (first, "# Maps\n\n## travel\n", "maps"),
+                (new_h1, "# Travel\n", "travel"),
+            ]),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "## travel\n");
+        assert_eq!(fs::read_to_string(note.join(first)).unwrap(), "# Maps\n");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains(new_h1));
+        assert!(!warnings[0].reviewable);
+        assert!(edited_files(&backup.source, &backup.destination)
+            .unwrap()
+            .is_empty());
+
+        assert!(backup.run(with_modules([])).is_empty());
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "## travel\n");
+        assert_eq!(fs::read_dir(note).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn case_only_section_rename_retires_the_old_export() {
+        let backup = Backup::new();
+        let old = "0001 - Maps.md";
+        let renamed = "0001 - maps.md";
+        let note = backup.root.join("Note");
+        assert!(backup
+            .run(split_note(&[(old, "# Maps\n", "maps")]))
+            .is_empty());
+        let case_insensitive = note.join(renamed).exists();
+
+        assert!(backup
+            .run(split_note(&[(renamed, "# maps\n", "maps")]))
+            .is_empty());
+        assert_eq!(fs::read_to_string(note.join(renamed)).unwrap(), "# maps\n");
+        if !case_insensitive {
+            assert!(!note.join(old).exists());
+        }
+        assert_eq!(fs::read_dir(&note).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn case_insensitive_reconcile_replaces_an_owned_section_via_its_alias() {
+        let backup = Backup::new();
+        let old = "0001 - Maps.md";
+        let renamed = "0001 - maps.md";
+        let note = backup.root.join("Note");
+        assert!(backup
+            .run(split_note(&[(old, "# Maps\n", "maps")]))
+            .is_empty());
+        let alias = note.join(renamed);
+        if !alias.exists() {
+            fs::hard_link(note.join(old), &alias).unwrap();
+        }
+
+        assert!(backup
+            .run(split_note(&[(renamed, "# maps\n", "maps")]))
+            .is_empty());
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "# maps\n");
+        assert_eq!(fs::read_dir(&note).unwrap().count(), 1);
+        assert!(backup.run(with_modules([])).is_empty());
+        assert!(!alias.exists());
+    }
+
+    #[test]
+    fn a_new_module_claims_the_case_alias_of_a_removed_export() {
+        let backup = Backup::new();
+        let old = "0001 - Maps.md";
+        let renamed = "0001 - maps.md";
+        let note = backup.root.join("Note");
+        assert!(backup
+            .run(split_note(&[(old, "# Maps\n", "old-heading")]))
+            .is_empty());
+        let alias = note.join(renamed);
+        if !alias.exists() {
+            fs::hard_link(note.join(old), &alias).unwrap();
+        }
+
+        assert!(backup
+            .run(split_note_for(
+                "m2",
+                &[(renamed, "# New maps\n", "new-heading")]
+            ))
+            .is_empty());
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "# New maps\n");
+        assert_eq!(fs::read_dir(&note).unwrap().count(), 1);
+
+        assert!(backup.run(with_modules([])).is_empty());
+        assert!(!alias.exists());
+    }
+
+    #[test]
+    fn a_distinct_case_variant_cannot_claim_a_removed_modules_export() {
+        let backup = Backup::new();
+        let old = "0002 - travel.md";
+        let renamed = "0002 - Travel.md";
+        let note = backup.root.join("Note");
+        assert!(backup
+            .run(split_note(&[(old, "## travel\n", "old-heading")]))
+            .is_empty());
+        let copy = note.join(renamed);
+        if copy.exists() {
+            return;
+        }
+        fs::copy(note.join(old), &copy).unwrap();
+
+        let warnings = backup.run(split_note_for(
+            "m2",
+            &[(renamed, "# Travel\n", "new-heading")],
+        ));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(renamed));
+        assert!(!note.join(old).exists());
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "## travel\n");
+
+        assert!(backup.run(with_modules([])).is_empty());
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "## travel\n");
     }
 
     #[test]
@@ -1199,6 +1464,21 @@ mod tests {
             );
         }
         with_modules([("note", module)])
+    }
+
+    #[test]
+    fn a_matching_user_file_at_a_new_split_path_stays_unmanaged() {
+        let backup = Backup::new();
+        assert!(backup.run(reset_layout_snapshot(None)).is_empty());
+        fs::create_dir(backup.root.join("Note")).unwrap();
+        let occupied = backup.root.join("Note/0002.md");
+        fs::write(&occupied, "Second section").unwrap();
+
+        let warnings = backup.run(reset_layout_snapshot(Some(("First section", "Second section"))));
+        assert!(backup.run(with_modules([])).is_empty());
+        assert_eq!(fs::read_to_string(&occupied).unwrap(), "Second section");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Backup would overwrite Note/0002.md"));
     }
 
     #[test]
@@ -1743,10 +2023,7 @@ mod tests {
             .is_empty());
 
         let previous = load_manifest(&backup.root).unwrap();
-        let previous_by_path = previous
-            .iter()
-            .map(|(path, file)| (path.to_lowercase(), file))
-            .collect();
+        let previous_by_path = ManifestPaths::new(&backup.root, &previous);
         let mut staged = previous.clone();
         staged.get_mut(&path).unwrap().modules = BTreeSet::from(["other".into()]);
         let obsolete = vec![("Edited.md".into(), markdown_hash(&markdown))];
