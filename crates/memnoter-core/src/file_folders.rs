@@ -3,9 +3,11 @@ use crate::{db_err, sync, CommandResult, Db};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use uuid::Uuid;
 use yrs::{updates::decoder::Decode, Doc, Map, ReadTxn, StateVector, Transact, Update};
 
 pub(crate) const DOC_ID: &str = "file-folders";
+const LEGACY_OWNER_NAMESPACE: Uuid = Uuid::from_u128(0x97310074_7d72_4829_bc6f_50053f6d711e);
 
 pub(crate) fn ensure_note_id(id: &str) -> CommandResult<()> {
     if id == DOC_ID {
@@ -153,23 +155,43 @@ pub(crate) fn migrate_legacy_note(conn: &Connection) -> CommandResult<()> {
         .map_err(db_err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
-    let owns_files: bool = conn
+    let first_file: Option<String> = conn
         .query_row(
-            "select exists(select 1 from files where module_id = ?1)",
+            "select min(id) from files where module_id = ?1",
             [DOC_ID],
             |row| row.get(0),
         )
         .map_err(db_err)?;
-    if owns_files || !documents.is_empty() {
-        let owner = uuid::Uuid::new_v4().to_string();
-        let name = conn
-            .query_row("select name from modules where id = ?1", [DOC_ID], |row| {
-                row.get::<_, String>(0)
+    if let Some(attachment) = documents.iter().min().or(first_file.as_ref()) {
+        let account: Option<String> = conn
+            .query_row("select value from sync_state where key = 'account'", [], |row| {
+                row.get(0)
             })
             .optional()
-            .map_err(db_err)?
-            .unwrap_or_else(|| "Untitled".into());
-        crate::content::module_rows::insert(conn, &owner, &name, &[])?;
+            .map_err(db_err)?;
+        // The reserved placeholder is shared within a vault. For local-only
+        // notes, scope recovery to an attachment so unrelated vaults stay distinct.
+        let key = match account {
+            Some(account) => format!("{DOC_ID}:account:{account}"),
+            None => format!("{DOC_ID}:attachment:{attachment}"),
+        };
+        // Created and imported notes use UUIDv4.
+        let owner = Uuid::new_v5(&LEGACY_OWNER_NAMESPACE, key.as_bytes()).to_string();
+        let existing = conn
+            .query_row("select 1 from modules where id = ?1", [&owner], |_| Ok(()))
+            .optional()
+            .map_err(db_err)?;
+        if existing.is_none() {
+            let name = conn
+                .query_row("select name from modules where id = ?1", [DOC_ID], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(db_err)?
+                .unwrap_or_else(|| "Untitled".into());
+            crate::content::module_rows::insert(conn, &owner, &name, &[])?;
+            sync::record_module(conn, &owner, sync::VaultChange::Name(&name))?;
+        }
         conn.execute(
             "update files set module_id = ?2 where module_id = ?1",
             params![DOC_ID, owner],
@@ -180,7 +202,6 @@ pub(crate) fn migrate_legacy_note(conn: &Connection) -> CommandResult<()> {
             params![DOC_ID, owner],
         )
         .map_err(db_err)?;
-        sync::record_module(conn, &owner, sync::VaultChange::Name(&name))?;
         for id in documents {
             sync::record_document(conn, &id, false)?;
         }
