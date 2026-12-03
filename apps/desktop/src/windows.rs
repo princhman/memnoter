@@ -224,7 +224,11 @@ pub fn announce(
         | "worksheet_answer_document_save"
         | "worksheet_answer_save"
         | "worksheet_canvas_save" => ("desktop-worksheet-changed", module.clone()),
-        "add_document" | "add_document_bytes" | "rename_document" | "delete_document" => {
+        "add_document"
+        | "add_document_bytes"
+        | "rename_document"
+        | "delete_document"
+        | "save_file_folder_item" => {
             ("desktop-documents-changed", serde_json::Value::Null)
         }
         "save_annotation_update" => ("desktop-annotations-changed", args["documentId"].clone()),

@@ -11,6 +11,7 @@ pub mod backups;
 pub mod markdown_backup;
 mod card_moves;
 mod cards;
+mod file_folders;
 pub mod sidebar;
 pub mod sync;
 use cards::migrate_flashcards;

@@ -916,3 +916,111 @@ fn receiving_an_import_before_its_reorder_does_not_publish_an_order() {
         assert_eq!([&documents[0]["id"], &documents[1]["id"]], [&new, &existing]);
     }
 }
+
+#[test]
+fn file_folder_entries_seed_and_converge_through_the_vault_outbox() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let module = a.call("create_module", json!({"name":"Math"}));
+    let pdf = a.call(
+        "add_document_bytes",
+        json!({"moduleId": module, "name": "Lecture notes.pdf", "bytes": b"%PDF-1.7"}),
+    );
+    let root = json!({"kind":"folder","id":"root","name":"Study","parent_id":null,"sort_order":0,"deleted":false});
+    let child = json!({"kind":"folder","id":"child","name":"Week 1","parent_id":"root","sort_order":1,"deleted":false});
+    let placement = json!({"kind":"placement","id":pdf["id"],"folder_id":"child","sort_order":0});
+    for item in [&root, &child, &placement] {
+        a.call("save_file_folder_item", json!({"item":item}));
+    }
+    let reopened = Core::open(&a.dir).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&dispatch(&reopened, "file_folder_items", "{}").unwrap())
+            .unwrap(),
+        a.call("file_folder_items", json!({}))
+    );
+
+    for fixture in [&a, &b] {
+        fixture.call("sync_enable", json!({"account":"{}"}));
+    }
+    let generation =
+        |fixture: &Fixture| fixture.call("sync_status", json!({}))["generation"].clone();
+    let drain = |fixture: &Fixture| {
+        let generation = generation(fixture);
+        let rows = fixture.call(
+            "sync_outbox",
+            json!({"generation":generation,"limitBytes":1048576}),
+        );
+        if let Some(last) = rows.as_array().unwrap().last() {
+            fixture.call(
+                "sync_ack",
+                json!({"generation":generation,"maxId":last["id"]}),
+            );
+        }
+        rows
+    };
+    let apply = |fixture: &Fixture, rows: Value, cursor: &mut i64| {
+        let entries: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                *cursor += 1;
+                json!({"seq": *cursor, "doc": row["doc"], "bytes":row["bytes"]})
+            })
+            .collect();
+        fixture.call(
+            "sync_apply",
+            json!({"generation":generation(fixture),"entries":entries,"cursor":cursor}),
+        );
+    };
+    let mut cursor = 0;
+    apply(&b, drain(&a), &mut cursor);
+    drain(&b);
+    assert_eq!(
+        b.call("file_folder_items", json!({})),
+        a.call("file_folder_items", json!({}))
+    );
+    assert_eq!(b.call("sidebar_items", json!({})), json!([]));
+
+    let mut left = child.clone();
+    let mut right = child.clone();
+    left["name"] = json!("Left");
+    right["name"] = json!("Right");
+    a.call("save_file_folder_item", json!({"item":left}));
+    b.call("save_file_folder_item", json!({"item":right}));
+    let mut unfiled = placement.clone();
+    unfiled["folder_id"] = Value::Null;
+    a.call("save_file_folder_item", json!({"item":unfiled}));
+    let from_a = drain(&a);
+    let from_b = drain(&b);
+    apply(&b, from_a, &mut cursor);
+    apply(&a, from_b, &mut cursor);
+    let result = a.call("file_folder_items", json!({}));
+    assert_eq!(b.call("file_folder_items", json!({})), result);
+    let result = result.as_array().unwrap();
+    assert!(result.contains(&left) || result.contains(&right));
+    assert_eq!(result.len(), 3);
+    assert!(result.contains(&unfiled));
+
+    let mut deleted = root.clone();
+    deleted["deleted"] = json!(true);
+    a.call("save_file_folder_item", json!({"item":deleted}));
+    apply(&b, drain(&a), &mut cursor);
+    assert!(b
+        .call("file_folder_items", json!({}))
+        .as_array()
+        .unwrap()
+        .contains(&deleted));
+    assert_eq!(b.call("list_documents", json!({}))[0]["id"], pdf["id"]);
+    for invalid in [
+        root,
+        json!({"kind":"placement","id":"root","folder_id":null,"sort_order":0}),
+    ] {
+        assert!(dispatch(
+            &b.core,
+            "save_file_folder_item",
+            &json!({"item":invalid}).to_string()
+        )
+        .is_err());
+    }
+}
