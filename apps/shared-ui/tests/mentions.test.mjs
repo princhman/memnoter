@@ -86,8 +86,14 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide.pdf', 'Field guide.pdf pages']);
     assert.equal(await header.count(), 0);
     await page.keyboard.press('Tab');
-    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide.pdf', 'Field guide.pdf pages'], 'Tab on a module without sections does nothing');
+    const preview = page.getByRole('region', { name: 'Mention preview' });
+    await preview.waitFor();
+    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide.pdf', 'Field guide.pdf pages']);
+    await page.keyboard.press('Shift+Tab');
+    await preview.waitFor({ state: 'hidden' });
     await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Tab');
+    await preview.waitFor();
     await page.keyboard.press('Tab');
     await page.getByRole('option', { name: 'Cells', exact: true }).waitFor();
     assert.deepEqual(await names(), ['Cells']);
@@ -128,6 +134,8 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
         });
       }
       await page.keyboard.press('ArrowDown'); await page.keyboard.press('Tab');
+      await preview.waitFor();
+      await page.keyboard.press('Tab');
       if (immediate) {
         await page.waitForFunction(() => window.mentionHandoff !== null);
         assert.deepEqual(await page.evaluate(() => window.mentionHandoff), {
@@ -217,7 +225,7 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     await page.reload(); await page.getByRole('button', { name: '@Life science › Living cells', exact: true }).waitFor();
     await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.type(' @Field');
     await page.getByRole('option', { name: 'Field guide.pdf', exact: true }).click();
-    await page.getByRole('button', { name: '@Field guide.pdf', exact: true }).click();
+    await page.getByRole('button', { name: '@Field guide.pdf', exact: true }).click({ modifiers: ['Meta'] });
     await page.waitForURL(`${origin}/files/pdf1`);
     await page.locator('.textLayer span').first().waitFor();
     await page.getByRole('button', { name: /^1 incoming reference/, exact: false }).click();
@@ -394,7 +402,7 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
     await option('Page 12').click();
     await chip('@Study guide.pdf p.12').waitFor();
     await pause(page);
-    await chip('@Study guide.pdf p.12').click();
+    await chip('@Study guide.pdf p.12').click({ modifiers: ['Meta'] });
     await page.waitForURL(`${origin}/files/pdf1?page=12`);
     await page.waitForFunction(() => {
       const viewport = document.querySelector('.pdf-viewport')?.getBoundingClientRect();
@@ -439,6 +447,110 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
   } finally { await server.close(); }
 });
 
+test('preview mentions, pick a PDF page and open it beside the note or full screen', async () => {
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  const proof = process.env.PROOF_DIR;
+  const colorScheme = process.env.PROOF_THEME === 'dark' ? 'dark' : 'light';
+  const viewport = { width: 1200, height: 780 };
+  try {
+    await server.listen();
+    const browser = await webkit.launch();
+    const page = await browser.newPage({ viewport, colorScheme });
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(({ source, related }) => {
+      Object.defineProperty(navigator, 'platform', { value: 'Linux x86_64' });
+      const modules = [{ id: 'm1', name: 'Reading notes' }, { id: 'm2', name: 'Study notes' }];
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return modules;
+        if (command === 'get_content') return { state: args.moduleId === 'm1' ? source : related, updates: [], files: [] };
+        if (command === 'add_update') return { id: Date.now(), bytes: args.bytes };
+        if (command === 'list_documents') return args.moduleId === 'm1' ? [] : [
+          { id: 'pdf1', moduleId: 'm2', moduleName: 'Study notes', name: 'Study guide.pdf', pageCount: null, available: true },
+        ];
+        if (command === 'document_path') return '/study-guide.pdf';
+        return [];
+      } } });
+    }, {
+      source: seed([['heading', 'Reading notes'], ['paragraph', 'Compare with ']]),
+      related: seed([['heading', 'Cell structure'], ['paragraph', 'Compare the nucleus and cell membrane.']]),
+    });
+    await page.route('**/study-guide.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes(4) }));
+    const origin = `http://localhost:${server.httpServer.address().port}`;
+    await page.goto(`${origin}/m1`);
+    const editor = page.locator('.tiptap[contenteditable=true]');
+    const paragraph = editor.getByText('Compare with', { exact: true });
+    await paragraph.click();
+    const pause = () => proof ? page.waitForTimeout(950) : Promise.resolve();
+    const press = key => page.keyboard.press(key);
+    const option = name => page.getByRole('option', { name, exact: true });
+    const chip = name => editor.getByRole('button', { name, exact: true });
+    const preview = page.getByRole('region', { name: 'Mention preview' });
+    const renderedPage = number => preview.getByRole('img', { name: `PDF page ${number}` });
+    const screenshot = name => proof && page.screenshot({ path: `${proof}/${name}-${colorScheme}.png` });
+    await press('End');
+    await page.keyboard.type('@Study', { delay: proof ? 120 : 0 });
+    await option('Study notes').waitFor();
+    await pause();
+    await press('Tab');
+    await preview.getByText('Compare the nucleus and cell membrane.').waitFor();
+    await pause();
+    await press('ArrowDown');
+    await renderedPage(1).waitFor();
+    await pause();
+    await screenshot('mention-preview');
+    await press('Escape');
+    await preview.waitFor({ state: 'hidden' });
+    assert.equal(await option('Study guide.pdf').getAttribute('aria-selected'), 'true');
+    assert.equal(await editor.locator('p').innerText(), 'Compare with @Study');
+    await press('Tab');
+    await renderedPage(1).waitFor();
+    await press('Tab');
+    await option('Page 1').waitFor();
+    await pause();
+    await press('ArrowDown');
+    await renderedPage(2).waitFor();
+    await pause();
+    await screenshot('mention-pages');
+    await press('Shift+Tab');
+    await option('Study guide.pdf').waitFor();
+    await preview.waitFor({ state: 'hidden' });
+    await option('Study guide.pdf').hover();
+    await press('Tab');
+    await renderedPage(1).waitFor();
+    await press('Tab');
+    await option('Page 1').waitFor();
+    await press('ArrowDown');
+    await renderedPage(2).waitFor();
+    await press('Enter');
+    await chip('@Study guide.pdf p.2').waitFor();
+    await pause();
+    await chip('@Study guide.pdf p.2').click();
+    const pane = page.getByRole('complementary', { name: 'Files', exact: true });
+    await pane.getByText('Page 2 first line', { exact: true }).waitFor();
+    assert.equal(page.url(), `${origin}/m1`);
+    assert.equal(await pane.getByRole('textbox', { name: 'Page number' }).inputValue(), '2');
+    await pause();
+    await chip('@Study guide.pdf p.2').click({ modifiers: ['Control'] });
+    await page.waitForURL(`${origin}/files/pdf1?page=2`);
+    await page.getByText('Page 2 first line', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('textbox', { name: 'Page number' }).inputValue(), '2');
+    await pause();
+
+    await page.getByRole('link', { name: 'Reading notes', exact: true }).click();
+    await editor.locator('p').click();
+    await press('End');
+    await page.keyboard.type(' @Study guide', { delay: proof ? 90 : 0 });
+    await option('Study guide.pdf').waitFor();
+    await press('Tab');
+    await renderedPage(1).waitFor();
+    await press('Enter');
+    await chip('@Study guide.pdf').waitFor();
+    await pause();
+    await page.context().close();
+  } finally { await server.close(); }
+});
+
 test('a stale PDF page mention reports the missing page', async () => {
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   const note = new Y.Doc();
@@ -467,7 +579,7 @@ test('a stale PDF page mention reports the missing page', async () => {
     }, source);
     await page.route('**/short-guide.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes(10) }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
-    await page.getByRole('button', { name: '@Guide.pdf p.12', exact: true }).click();
+    await page.getByRole('button', { name: '@Guide.pdf p.12', exact: true }).click({ modifiers: ['ControlOrMeta'] });
     const input = page.getByRole('textbox', { name: 'Page number' });
     await page.waitForFunction(() => !document.querySelector('[aria-label="Page number"]')?.disabled &&
       !!document.querySelector('.pdf-viewport'));

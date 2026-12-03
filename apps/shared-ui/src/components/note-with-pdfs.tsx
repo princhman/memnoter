@@ -24,7 +24,8 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const bankEnabled = useBankGate();
   const modulePage = useModulePage(moduleId);
   useEffect(() => { setOpenedModule(moduleId); }, [moduleId]);
-  const { data: docs = [] } = useDocuments(moduleId);
+  const { data: documents = [] } = useDocuments();
+  const docs = documents.filter(doc => doc.moduleId === moduleId);
   const pane = usePdfPane(moduleId);
   const navigate = useNavigate();
   const root = useRef<HTMLDivElement>(null);
@@ -40,7 +41,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   }, [moduleId]);
   useEffect(() => () => finishResize(false), [finishResize, pane.open]);
   // A remembered file that was since deleted falls back to the list.
-  const active = docs.find(doc => doc.id === pane.active);
+  const active = documents.find(doc => doc.id === pane.active);
   const open = pane.open;
   // The pane's width depends on its container (paneWidth uses %), so publish
   // the measured width for page-level overlays positioned beside it.
@@ -117,7 +118,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
         <div ref={guide} hidden aria-hidden="true" className="pointer-events-none absolute inset-0 z-50 bg-primary shadow-sm" style={{ transition: "none", willChange: "transform" }} />
       </div>
       <aside ref={aside} aria-label="Files" className="flex min-h-0 shrink-0 flex-col bg-background" style={{ width: paneWidth(pane.width) }}>
-        {active ? <div className="min-h-0 flex-1"><PdfViewer key={active.id} doc={active}
+        {active ? <div className="min-h-0 flex-1"><PdfViewer key={active.id} doc={active} paneModuleId={moduleId}
           leading={<>
             <ToolButton label="All files" onClick={() => updatePdfPane(moduleId, { active: null })}><ChevronLeft /></ToolButton>
             <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>

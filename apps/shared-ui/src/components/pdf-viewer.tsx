@@ -105,7 +105,7 @@ function ReaderTools({ children, fullscreen, leading, trailing }: { children: Re
 const sameList = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
 /** With `nativeTools`, the host draws the reader's tools (pdfReaderControls). */
-export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialPage, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
+export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialPage, paneModuleId, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; paneModuleId?: string; nativeTools?: boolean; worksheetReference?: boolean }) {
   const bankEnabled = useBankGate() && !worksheetReference;
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
@@ -298,16 +298,18 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     pageJump.current = { page, scrollTop: element.scrollTop };
     measure();
   }
+  function jumpToReference(page: number) {
+    if (page > pages.length) {
+      toast(`Page ${page} is unavailable in this PDF.`, { duration: 6000 });
+      jump(1);
+    } else jump(page);
+  }
   const find = usePdfFind(pdf, root, fullscreen, jump);
   useLayoutEffect(() => {
     if (pages.length && !restored.current) {
       restored.current = true;
-      if (initialPage !== undefined && initialPage > pages.length) {
-        toast(`Page ${initialPage} is unavailable in this PDF.`, { duration: 6000 });
-        jump(1);
-      } else {
-        jump(initialPage ?? Math.min(saved.page, pages.length));
-      }
+      if (initialPage !== undefined) jumpToReference(initialPage);
+      else jump(Math.min(saved.page, pages.length));
     }
     const element = container.current;
     if (!element) return;
@@ -718,8 +720,13 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   }, [nativeSelectionMenu, doc.id, doc.name, selecting, cropping, pinching, pending?.id, annotationEditor, annotations.ready, writeBlocked, highlightColor]);
   const pageRequest = useSelector(pdfPageRequest, state => state);
   useEffect(() => {
-    if (pageRequest?.id === doc.id && pages.length) { jump(Math.max(1, Math.min(pages.length, pageRequest.page))); pdfPageRequest.setState(() => null); }
-  }, [pageRequest, doc.id, pages.length]);
+    if (pageRequest?.id !== doc.id || !pages.length) return;
+    if (pageRequest.paneModuleId !== undefined) {
+      if (pageRequest.paneModuleId !== paneModuleId) return;
+      jumpToReference(pageRequest.page);
+    } else jump(Math.max(1, Math.min(pages.length, pageRequest.page)));
+    pdfPageRequest.setState(() => null);
+  }, [pageRequest, doc.id, pages.length, paneModuleId]);
   const toggleSelection = useCallback(() => {
     if (cropBusy.current || pendingPdfQuote.state || !pdf) return;
     setQuoteError(""); setQuestionCropping(false); setAnnotationArea(false); setSelecting(value => questionCropping || annotationArea || !value);
