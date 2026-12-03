@@ -10,7 +10,7 @@ before(async () => {
     define: {
       'import.meta.env.VITE_RELEASE_TAG': JSON.stringify('v0.2.0'),
       'import.meta.env.VITE_RELEASE_NOTES': JSON.stringify(
-        '## Improvements\n\n- Group **questions** by their source PDF (494).\n- Review due learning cards first (435).\n\n## Fixes\n\n- Keep menu items on one line.',
+        '## Improvements\n\n- Group **questions** by their source PDF (494).\n- Review due learning cards first (435).\n\n## Fixes\n\n- Keep menu items on one line.\n\nSee the assets below to download and install this version. \t\n',
       ),
     },
   });
@@ -65,6 +65,7 @@ test('release notes are offered once after an update and skipped on a fresh inst
     const dialog = updated.getByRole('dialog', { name: "What's new in Memnoter v0.2.0" });
     await dialog.getByRole('heading', { name: 'Fixes', exact: true }).waitFor();
     assert.equal(await dialog.getByRole('strong').innerText(), 'questions');
+    assert.doesNotMatch(await dialog.innerText(), /See the assets below to download and install this version\./);
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
     await announcement.hover();

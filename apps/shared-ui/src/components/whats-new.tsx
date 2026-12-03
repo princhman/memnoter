@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const markdown = new MarkdownIt({ html: false });
-const notes: string | undefined = import.meta.env.VITE_RELEASE_NOTES;
+const bundledNotes: string | undefined = import.meta.env.VITE_RELEASE_NOTES;
+const notes = bundledNotes?.replace(/^See the assets below to download and install this version\.[^\S\r\n]*$/gm, "");
 const releaseTag: string | undefined = import.meta.env.VITE_RELEASE_TAG;
 
 function releaseHeadline(notes: string) {
