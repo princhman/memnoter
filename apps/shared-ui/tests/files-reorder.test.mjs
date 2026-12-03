@@ -110,7 +110,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
   }
 });
 
-test("Files keeps nested folders and per-folder folds after reload", async () => {
+test("Files keeps nested folders and folds after reload, and confirms deletion of a folder's contents", async () => {
   const workspace = fileURLToPath(new URL("../../../", import.meta.url));
   execFileSync("cargo", ["build", "-p", "memnoter-core", "--example", "command-harness"], {
     cwd: workspace, env: { ...process.env, CARGO_BUILD_JOBS: "4" }, stdio: "pipe",
@@ -252,6 +252,65 @@ test("Files keeps nested folders and per-folder folds after reload", async () =>
       await page.locator("html.dark").waitFor();
       await page.screenshot({ animations: "disabled", path: `${process.env.FILES_PROOF_DIR}/file-folders-dark.png` });
     }
+
+    await action("Lecture PDFs", "New folder");
+    await saveName("Week 1");
+    await action("Week 1", "New folder");
+    await saveName("Exercises");
+    await drag(link(lectures, "Problem set"), folderTarget("Exercises"));
+    const exercises = page.getByRole("list", { name: "Exercises", exact: true });
+    await link(exercises, "Problem set").waitFor();
+
+    const geometry = await call("create_module", { name: "Geometry" });
+    const { id: extraPdf } = await call("add_document_bytes", {
+      moduleId: geometry, name: "Worked examples.pdf", bytes: [...Buffer.from("%PDF-1.7")],
+    });
+    const folders = await call("file_folder_items");
+    const exercisesId = folders.find(item => item.kind === "folder" && item.name === "Exercises").id;
+    await call("save_file_folder_item", { item: {
+      kind: "placement", id: extraPdf, folder_id: exercisesId, sort_order: 0,
+    } });
+    await page.goto(`${url}?module=${moduleId}`);
+    await link(exercises, "Problem set").waitFor();
+    await folderButton("Week 1", true).click();
+    await folderButton("Week 1", false).waitFor();
+
+    const deleteLabel = "Delete folder and contents";
+    const confirmation = page.getByRole("dialog", { name: "Delete “Lecture PDFs” and its contents?" });
+    const capture = async name => {
+      if (!process.env.FILES_PROOF_DIR) return;
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.locator(colorScheme === "dark" ? "html.dark" : "html:not(.dark)").waitFor();
+        await page.screenshot({ animations: "disabled", path: `${process.env.FILES_PROOF_DIR}/${name}-${colorScheme}.png` });
+      }
+    };
+    const deletion = page.getByRole("menuitem", { name: deleteLabel, exact: true });
+    await folderButton("Lecture PDFs", true).click({ button: "right" });
+    await deletion.waitFor();
+    await capture("delete-folder-menu");
+    await deletion.click();
+    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await capture("delete-folder-confirmation");
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await folderButton("Week 1", false).click();
+    await link(exercises, "Problem set").waitFor();
+    await link(lectures, "Lecture notes").waitFor();
+
+    await action("Lecture PDFs", deleteLabel);
+    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await confirmation.getByRole("button", { name: deleteLabel }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await page.goto(url);
+    await folderButton("Archive", false).click();
+    await link(files, "Exam review").waitFor();
+    assert.deepEqual(await files.getByRole("link").allTextContents(), ["Exam reviewAlgebra12 pages"]);
+    const deletedNames = ["Exercises", "Lecture PDFs", "Week 1"];
+    assert.deepEqual((await call("file_folder_items"))
+      .filter(item => item.kind === "folder" && item.deleted && deletedNames.includes(item.name))
+      .map(item => item.name).sort(), deletedNames);
+    await folderButton("Linear Algebra", true).waitFor();
   } finally {
     await server?.close();
     core.stdin.end();
