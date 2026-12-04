@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tag a release with its notes: scripts/tag-release.sh v1.2.3 notes.md
-# The tag message becomes the GitHub and Linear release notes (release.yml
+# The tag message becomes the GitHub release notes (release.yml
 # refuses a tag without them). Run on the merged release commit on main.
 set -euo pipefail
 tag=${1:?usage: scripts/tag-release.sh v1.2.3 notes.md}
