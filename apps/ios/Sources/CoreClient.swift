@@ -33,7 +33,7 @@ private final class SyncOutboxObserver: OutboxObserver, @unchecked Sendable {
 /// Actor isolation keeps synchronous Rust work on the cooperative background executor.
 actor CoreClient {
     private let core: MemnoterCore
-    init(dataDirectory: URL) throws {
+    private init(dataDirectory: URL) throws {
         core = try MemnoterCore.open(dataDir: dataDirectory.path)
         core.setOutboxObserver(observer: SyncOutboxObserver())
     }

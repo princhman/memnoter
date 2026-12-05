@@ -13,6 +13,7 @@ esac
 if [ "$#" -gt 1 ]; then echo "usage: $0 [--debug]" >&2; exit 2; fi
 export CARGO_BUILD_JOBS=4
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
+inputs=$(python3 scripts/ios-build-inputs.py hash core)
 package="$PWD/apps/ios/MemnoterCore"
 generated="$PWD/target/ios-bindings"
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
@@ -29,3 +30,4 @@ xcodebuild -create-xcframework \
   -library "target/aarch64-apple-ios-sim/$profile/libmemnoter_ffi.a" -headers "$generated" \
   -output "$package/MemnoterFFI.xcframework"
 printf '%s\n' "$profile" > "$package/MemnoterFFI.xcframework/memnoter-build-profile"
+python3 scripts/ios-build-inputs.py stamp core "$inputs"

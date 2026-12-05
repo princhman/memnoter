@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 node scripts/generate-bridge-protocol.mjs
+inputs=$(python3 scripts/ios-build-inputs.py hash web)
 dist=apps/shared-ui/dist/ios
 case "${1:-}" in
   "") pnpm --filter memnoter-shared-ui build --mode ios ;;
@@ -14,3 +15,4 @@ rsync -a --delete "$dist/" apps/ios/Resources/Web/
 stamp=$(git rev-parse --short HEAD)
 [ -n "$(git status --porcelain --untracked-files=no)" ] && stamp="$stamp-dirty"
 printf '%s\n' "$stamp" > apps/ios/Resources/Web/build-stamp.txt
+python3 scripts/ios-build-inputs.py assert web "$inputs"

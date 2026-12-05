@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn core_rejects_relative_directories_before_creating_database_files() {
+    let relative = PathBuf::from(format!("memnoter-relative-{}", Uuid::new_v4()));
+    let result = Core::open(&relative);
+    let created = relative.exists();
+    let failure = result.err();
+    if created {
+        std::fs::remove_dir_all(&relative).unwrap();
+    }
+    let failure = failure.expect("relative directories must be rejected");
+    assert!(failure.contains("absolute"), "{failure}");
+    assert!(!created);
+}
+
 struct Fixture {
     dir: std::path::PathBuf,
     core: Core,

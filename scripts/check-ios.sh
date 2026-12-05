@@ -1,0 +1,33 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+devices=$(xcrun simctl list devices available --json | python3 -c '
+import json,os,sys
+devices=[d for group in json.load(sys.stdin)["devices"].values() for d in group if d.get("isAvailable",True)]
+for kind,key in [("iPad","IOS_TEST_IPAD_DEVICE"),("iPhone","IOS_TEST_PHONE_DEVICE")]:
+    candidates=[d for d in devices if d["name"].startswith(kind)]
+    requested=os.environ.get(key)
+    if requested: candidates=[d for d in candidates if d["udid"]==requested]
+    if not candidates: raise SystemExit("No available "+kind+" simulator; install one or set "+key)
+    print(sorted(candidates,key=lambda d:(d.get("state")!="Booted",d["name"],d["udid"]))[0]["udid"])
+')
+ipad=$(sed -n '1p' <<<"$devices")
+phone=$(sed -n '2p' <<<"$devices")
+
+./scripts/build-ios-core.sh
+./scripts/build-ios-web.sh
+(cd apps/ios && xcodegen generate)
+./scripts/ensure-sync-vars.sh
+
+node scripts/ios-test-with-worker.mjs xcodebuild test \
+  -project apps/ios/Memnoter.xcodeproj -scheme Memnoter \
+  -destination "id=$ipad" -derivedDataPath apps/ios/build-check \
+  -parallel-testing-enabled NO
+node scripts/ios-test-with-worker.mjs xcodebuild test \
+  -project apps/ios/Memnoter.xcodeproj -scheme Memnoter \
+  -destination "id=$phone" -derivedDataPath apps/ios/build-check \
+  -parallel-testing-enabled NO \
+  -only-testing:MemnoterUITests/PhoneNavigationUITests \
+  -only-testing:MemnoterUITests/SectionFocusUITests \
+  -only-testing:MemnoterUITests/TitleLayoutUITests

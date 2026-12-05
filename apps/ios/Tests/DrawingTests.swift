@@ -142,6 +142,7 @@ final class DrawingTests: XCTestCase {
         let settings = preferences(in: directory)
         let model = DrawingModel(request: DrawingRequest(module: module, imageId: imageId, sourceId: nil), directory: directory, client: client, preferences: settings)
         await model.load()
+        XCTAssertEqual(model.status, "", "An idle drawing has no passive success status")
         let path = PKStrokePath(controlPoints: [
             PKStrokePoint(location: CGPoint(x: 40, y: 60), timeOffset: 0, size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: 1)
         ], creationDate: Date())
@@ -156,6 +157,7 @@ final class DrawingTests: XCTestCase {
         } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteUnknown) }
         let pendingDraft = try await DrawingDraftStore(directory: directory, moduleId: "\(moduleId)/\(imageId)").load()
         XCTAssertNotNil(pendingDraft, "Failed publication must retain recovery data")
+        XCTAssertEqual(model.status, "Unsaved changes", "A checkpoint is still unsaved to its note")
         let uploadedSource = try XCTUnwrap(sourceId)
         try await model.save(asCopy: false) { target, source, preview, expected, copy in
             XCTAssertEqual(target, imageId); XCTAssertNil(expected); XCTAssertFalse(copy)
@@ -166,12 +168,14 @@ final class DrawingTests: XCTestCase {
         }
         let draft = try await DrawingDraftStore(directory: directory, moduleId: "\(moduleId)/\(imageId)").load()
         XCTAssertNil(draft, "Only the acknowledged managed revision is needed after publication")
+        XCTAssertEqual(model.status, "", "A successful save clears pending status")
         let reopened = DrawingModel(request: DrawingRequest(module: module, imageId: imageId, sourceId: try XCTUnwrap(sourceId)), directory: directory, client: client, preferences: settings)
         await reopened.load()
         XCTAssertTrue(reopened.loaded)
         XCTAssertEqual(reopened.canvas.drawing.strokes.count, 1)
         XCTAssertEqual(try XCTUnwrap(reopened.canvas.drawing.strokes.first).path[0].location.x, 40, accuracy: 0.01)
         XCTAssertFalse(reopened.hasLocalEdits)
+        XCTAssertEqual(reopened.status, "")
         try await reopened.flush()
         let uneditedDraft = try await DrawingDraftStore(directory: directory, moduleId: "\(moduleId)/\(imageId)").load()
         XCTAssertNil(uneditedDraft, "Backgrounding an unedited drawing must not manufacture an unsaved draft")

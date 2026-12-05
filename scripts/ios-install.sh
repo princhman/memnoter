@@ -54,11 +54,12 @@ for device in "${devices[@]}"; do
   fi
 done
 
-core_framework=$(ls -d apps/ios/MemnoterCore/*.xcframework 2>/dev/null | head -1 || true)
-if [ "$core" = true ] || [ -z "$core_framework" ]; then
+if [ "$core" = true ] || ! python3 scripts/ios-build-inputs.py check core; then
   ./scripts/build-ios-core.sh
 fi
 ./scripts/build-ios-web.sh
+web_inputs=$(python3 scripts/ios-build-inputs.py hash web)
+native_inputs=$(python3 scripts/ios-build-inputs.py hash native)
 (cd apps/ios && xcodegen generate >/dev/null)
 
 log="${TMPDIR:-/tmp}/memnoter-ios-install.log"
@@ -69,6 +70,10 @@ if ! xcodebuild -project apps/ios/Memnoter.xcodeproj -scheme Memnoter \
   grep -E "error:|BUILD FAILED" "$log" | head -20
   exit 1
 fi
+
+python3 scripts/ios-build-inputs.py check core
+python3 scripts/ios-build-inputs.py assert web "$web_inputs"
+python3 scripts/ios-build-inputs.py assert native "$native_inputs"
 
 for device in "${devices[@]}"; do
   xcrun devicectl device install app --device "$device" \
