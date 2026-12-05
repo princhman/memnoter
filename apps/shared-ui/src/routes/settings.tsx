@@ -1,11 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Switch } from "@/components/ui/switch";
 import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
-import { createFileRoute, useCanGoBack, useRouter } from "@tanstack/react-router";
-import { ArrowLeft } from "lucide-react";
+import { createFileRoute } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
-import { IconTooltip } from "@/components/icon-tooltip";
 import AboutSection from "@/components/settings/about-section";
 import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
@@ -36,47 +34,38 @@ function Settings() {
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set(["sync-backups"]),
   );
+  const contentPane = useRef<HTMLDivElement>(null);
   const selectSection = (id: SettingsSection) => {
+    if (contentPane.current) contentPane.current.scrollTop = 0;
     setActiveSection(id);
     setVisitedSections(visited => visited.has(id) ? visited : new Set([...visited, id]));
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
-  const router = useRouter();
-  const canGoBack = useCanGoBack();
-  const goBack = () => {
-    if (canGoBack) router.history.back();
-    else void router.navigate({ to: "/", replace: true });
-  };
-
   const secondary = isSecondaryWindow();
   return (
-    <div className="@container mx-auto flex max-w-3xl flex-col gap-6 px-4 pb-16">
-      <div className="flex items-center gap-2">
-        <IconTooltip label="Back">
-          <Button variant="ghost" size="icon-sm" aria-label="Back" onClick={goBack}><ArrowLeft /></Button>
-        </IconTooltip>
-        <h1 className="text-xl font-semibold">Settings</h1>
-      </div>
-      <div className="grid gap-6 @min-[36rem]:grid-cols-[9rem_minmax(0,1fr)]">
-        <nav aria-label="Settings sections" className="flex flex-wrap gap-1 self-start @min-[36rem]:sticky @min-[36rem]:top-4 @min-[36rem]:flex-col">
-          {settingsSections.map(({ id, label }) => (
-            <Button
-              key={id}
-              id={`settings-nav-${id}`}
-              type="button"
-              size="sm"
-              variant={activeSection === id ? "pressed" : "ghost"}
-              aria-current={activeSection === id ? "true" : undefined}
-              aria-controls={`settings-section-${id}`}
-              className="justify-start"
-              onClick={() => selectSection(id)}
-            >
-              {label}
-            </Button>
-          ))}
-        </nav>
-        <div className="min-w-0">
+    <div className="@container mx-auto h-full w-full max-w-3xl px-4">
+      <div className="grid items-start gap-6 @min-[36rem]:h-full @min-[36rem]:grid-cols-[11rem_minmax(0,1fr)] @min-[36rem]:grid-rows-[minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-2">
+          <nav aria-label="Settings sections" className="flex flex-wrap gap-1 @min-[36rem]:flex-col">
+            {settingsSections.map(({ id, label }) => (
+              <Button
+                key={id}
+                id={`settings-nav-${id}`}
+                type="button"
+                size="sm"
+                variant={activeSection === id ? "pressed" : "ghost"}
+                aria-current={activeSection === id ? "true" : undefined}
+                aria-controls={`settings-section-${id}`}
+                className="justify-start"
+                onClick={() => selectSection(id)}
+              >
+                {label}
+              </Button>
+            ))}
+          </nav>
+        </div>
+        <div ref={contentPane} className="min-w-0 pb-16 @min-[36rem]:h-full @min-[36rem]:overflow-y-auto @min-[36rem]:overscroll-contain @min-[36rem]:[scrollbar-gutter:stable]">
           <section id="settings-section-sync-backups" aria-labelledby="settings-nav-sync-backups" hidden={activeSection !== "sync-backups"}>
             <div className="flex flex-col gap-8">
               {secondary ? (
