@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, type Modifier, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
+import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Ellipsis, FileText, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
 import { documentsKey, useDocuments } from "@/lib/use-documents";
@@ -38,13 +38,6 @@ function readCollapsedFolders() {
   return collapsed;
 }
 
-const clearDropTarget: Modifier = ({ transform, activeNodeRect, windowRect }) => {
-  if (!activeNodeRect || !windowRect) return transform;
-  const offset = activeNodeRect.height + 6;
-  const below = activeNodeRect.bottom + transform.y + offset <= windowRect.bottom;
-  return { ...transform, y: transform.y + (below ? offset : -offset) };
-};
-
 function FolderLabel({ folder, open }: { folder: FileFolder; open: boolean }) {
   return <>
     <ChevronRight className={`size-3 shrink-0 text-muted-foreground motion-safe:transition-transform ${open ? "rotate-90" : ""}`} />
@@ -64,7 +57,7 @@ function FileLabel({ doc }: { doc: DocumentRecord }) {
 function FileDropTarget({ id, after }: { id: string; after: boolean }) {
   const { setNodeRef, isOver } = useDroppable({ id: `edge:${id}:${after}`, data: { kind: "edge", id, after } });
   return <div ref={setNodeRef} aria-hidden className={`pointer-events-none absolute inset-x-0 h-1/2 ${after ? "bottom-0" : "top-0"}`}>
-    {isOver && <div data-file-drop-indicator className={`absolute inset-x-2 z-[1000] h-0.5 rounded-full bg-primary ${after ? "-bottom-px" : "-top-px"}`} />}
+    {isOver && <div data-file-drop-indicator className={`absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary ${after ? "-bottom-px" : "-top-px"}`} />}
   </div>;
 }
 
@@ -577,7 +570,7 @@ export function FileBrowser({
             })}
           </div>}
         </div>
-        {createPortal(<DragOverlay dropAnimation={null} modifiers={folders.length ? [clearDropTarget] : undefined}>{(draggedDoc || draggedFolder) && <div inert aria-hidden className="relative isolate">
+        {createPortal(<DragOverlay dropAnimation={null} style={{ pointerEvents: "none" }}>{(draggedDoc || draggedFolder) && <div inert aria-hidden className="relative isolate">
           {draggedDocuments.length > 2 && <div className="floating-surface absolute inset-0 -z-20 translate-x-2 translate-y-2 rounded-md shadow-md" />}
           {draggedDocuments.length > 1 && <div className="floating-surface absolute inset-0 -z-10 translate-x-1 translate-y-1 rounded-md shadow-md" />}
           <div className={`${rowClass} floating-surface cursor-grabbing shadow-md`}>
