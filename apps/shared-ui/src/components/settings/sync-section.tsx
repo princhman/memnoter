@@ -1,3 +1,4 @@
+import { settingsCopy } from "./settings-copy";
 import { PASSPHRASE_MIN_LENGTH as MIN_PASSPHRASE } from "@/lib/sync/protocol";
 import { useState, type FormEvent } from "react";
 import { useSelector } from "@tanstack/react-store";
@@ -238,11 +239,11 @@ const SyncSection = () => {
     <section className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="font-medium">Sync</h2>
+          <h2 id={settingsCopy.sync.id} className="font-medium">{settingsCopy.sync.label}</h2>
           <p className="text-sm text-muted-foreground">
             {status.account
               ? `Signed in as ${status.account.email}. ${describe(status)}`
-              : "Keep your notes up to date on your Mac, iPad and iPhone. Notes are end-to-end encrypted."}
+              : settingsCopy.sync.description}
           </p>
         </div>
         {status.account && (

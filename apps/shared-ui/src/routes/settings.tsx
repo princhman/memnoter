@@ -1,13 +1,16 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
+import { SettingSwitch } from "@/components/settings/setting-switch";
+import { settingsCopy, type SettingCopy } from "@/components/settings/settings-copy";
+import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
+import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AboutSection from "@/components/settings/about-section";
 import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
-import { ModulePicker } from "@/components/module-picker";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
 import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
@@ -29,24 +32,82 @@ const settingsSections = [
 
 type SettingsSection = (typeof settingsSections)[number]["id"];
 
+const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCopy.foldable];
+const hasSwipeSetting = IS_MAC && isTauri();
+
+function settingsIndex(secondary: boolean): Record<SettingsSection, SettingCopy[]> {
+  const copy = settingsCopy;
+  return {
+    "sync-backups": [
+      secondary ? copy.mainSync : copy.sync,
+      ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
+      ...(secondary ? [] : [copy.backups, copy.backupNow]),
+    ],
+    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
+    editor: [copy.images, ...(capabilities.spelling ? [copy.spelling] : [])],
+    review: [copy.learnAhead, copy.skipToday],
+    about: [copy.about],
+  };
+}
+
 function Settings() {
   const [activeSection, setActiveSection] = useState<SettingsSection>("sync-backups");
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set(["sync-backups"]),
   );
+  const [query, setQuery] = useState("");
+  const [target, setTarget] = useState<string>();
   const contentPane = useRef<HTMLDivElement>(null);
-  const selectSection = (id: SettingsSection) => {
+  const selectSection = (id: SettingsSection, settingId?: string) => {
     if (contentPane.current) contentPane.current.scrollTop = 0;
+    setQuery("");
+    setTarget(settingId);
     setActiveSection(id);
     setVisitedSections(visited => visited.has(id) ? visited : new Set([...visited, id]));
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
   const secondary = isSecondaryWindow();
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const searching = terms.length > 0;
+  const index = searching ? settingsIndex(secondary) : undefined;
+  const matches = index ? settingsSections.flatMap(section => {
+    const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
+    if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
+    const entries = index[section.id].filter(item => match(`${section.label} ${item.label} ${item.description ?? ""}`));
+    return entries.length ? [{ ...section, entries, matchSection: false }] : [];
+  }) : [];
+
+  const matchedSettings = new Set(matches.flatMap(section => section.entries.map(entry => entry.id)));
+  const showSetting = (...settings: SettingCopy[]) => !searching || settings.some(setting => matchedSettings.has(setting.id));
+  const showSection = (id: SettingsSection) => searching ? matches.some(section => section.id === id) : activeSection === id;
+  const searchHeading = (id: SettingsSection) => searching && <h2 className="mb-4 text-sm font-medium text-muted-foreground">{settingsSections.find(section => section.id === id)?.label}</h2>;
+
+  useEffect(() => {
+    if (!target) return;
+    const element = document.getElementById(target) ?? document.getElementById(`settings-section-${activeSection}`);
+    element?.scrollIntoView({ block: "nearest" });
+    const control = element?.matches("button, input, select") ? element
+      : element?.closest("label")?.querySelector<HTMLElement>("button, input, select, [role=switch]");
+    if (element && !control) element.tabIndex = -1;
+    (control ?? element)?.focus({ preventScroll: true });
+    setTarget(undefined);
+  }, [activeSection, target]);
+
   return (
     <div className="@container mx-auto h-full w-full max-w-3xl px-4">
       <div className="grid items-start gap-6 @min-[36rem]:h-full @min-[36rem]:grid-cols-[11rem_minmax(0,1fr)] @min-[36rem]:grid-rows-[minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-2">
+          <div className="relative w-full max-w-44">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-2 size-4 text-muted-foreground" />
+            <Input type="search" aria-label="Search settings" placeholder="Search settings" value={query}
+              onChange={event => {
+                if (contentPane.current) contentPane.current.scrollTop = 0;
+                setQuery(event.target.value);
+              }}
+              onKeyDown={event => { if (event.key === "Escape" && query) setQuery(""); }}
+              className="bg-muted pl-9" />
+          </div>
           <nav aria-label="Settings sections" className="flex flex-wrap gap-1 @min-[36rem]:flex-col">
             {settingsSections.map(({ id, label }) => (
               <Button
@@ -66,58 +127,44 @@ function Settings() {
           </nav>
         </div>
         <div ref={contentPane} className="min-w-0 pb-16 @min-[36rem]:h-full @min-[36rem]:overflow-y-auto @min-[36rem]:overscroll-contain @min-[36rem]:[scrollbar-gutter:stable]">
-          <section id="settings-section-sync-backups" aria-labelledby="settings-nav-sync-backups" hidden={activeSection !== "sync-backups"}>
+          {searching && matches.length === 0 && <p role="status" className="text-sm text-muted-foreground">No settings match “{query.trim()}”.</p>}
+          <section id="settings-section-sync-backups" aria-labelledby="settings-nav-sync-backups" tabIndex={-1} hidden={!showSection("sync-backups")}>
+            {searchHeading("sync-backups")}
             <div className="flex flex-col gap-8">
-              {secondary ? (
-                <Button variant="outline" className="h-auto min-h-8 self-start whitespace-normal" onClick={() => {
+              <div hidden={!showSetting(settingsCopy.sync, settingsCopy.mainSync)}>{secondary ? (
+                <Button id={settingsCopy.mainSync.id} variant="outline" className="h-auto min-h-8 self-start whitespace-normal" onClick={() => {
                   void call("show_main_settings").catch(error => toast.error(error.message));
                 }}>
-                  Open sync and backups in main window
+                  {settingsCopy.mainSync.label}
                 </Button>
-              ) : <SyncSection />}
-              {capabilities.localBackup && <LocalBackupSection />}
-              {!secondary && <BackupsSection />}
+              ) : <SyncSection />}</div>
+              {capabilities.localBackup && <div hidden={!showSetting(settingsCopy.localBackup, settingsCopy.automaticBackup, settingsCopy.splitBackup, settingsCopy.checkBackup)}><LocalBackupSection /></div>}
+              {!secondary && <div hidden={!showSetting(settingsCopy.backups, settingsCopy.backupNow)}><BackupsSection /></div>}
             </div>
           </section>
-          <section id="settings-section-navigation" aria-labelledby="settings-nav-navigation" hidden={activeSection !== "navigation"}>
-            {visitedSections.has("navigation") && <div className="flex flex-col gap-8">
-              {IS_MAC && isTauri() && (
-                <section>
-                  <label className="flex items-start justify-between gap-4">
-                    <div className="flex flex-col gap-1">
-                      <h2 className="font-medium">Swipe to navigate</h2>
-                      <p className="text-sm text-muted-foreground">
-                        Swipe horizontally on the trackpad to go back or forward.
-                      </p>
-                    </div>
-                    <Switch checked={swipeToNavigate} onCheckedChange={setSwipeToNavigate} />
-                  </label>
-                </section>
-              )}
-              <ModulePicker />
+          <section id="settings-section-navigation" aria-labelledby="settings-nav-navigation" tabIndex={-1} hidden={!showSection("navigation")}>
+            {searchHeading("navigation")}
+            {(visitedSections.has("navigation") || (searching && showSection("navigation"))) && <div className="flex flex-col gap-8">
+              {hasSwipeSetting && showSetting(settingsCopy.swipe) && <SettingSwitch setting={settingsCopy.swipe} checked={swipeToNavigate}
+                onCheckedChange={setSwipeToNavigate} />}
+              {showSetting(...moduleSettings) && <ModulePicker />}
             </div>}
           </section>
-          <section id="settings-section-editor" aria-labelledby="settings-nav-editor" hidden={activeSection !== "editor"}>
-            {visitedSections.has("editor") && <div className="flex flex-col gap-8">
-              <section>
-                <label className="flex items-start justify-between gap-4">
-                  <div className="flex flex-col gap-1">
-                    <h2 className="font-medium">Auto-correct pasted images</h2>
-                    <p className="text-sm text-muted-foreground">
-                      Adjust contrast and white balance when you paste or drop an image into a note.
-                    </p>
-                  </div>
-                  <Switch checked={autoCorrectPastedImages} onCheckedChange={setAutoCorrectPastedImages} />
-                </label>
-              </section>
-              <SpellingSection />
+          <section id="settings-section-editor" aria-labelledby="settings-nav-editor" tabIndex={-1} hidden={!showSection("editor")}>
+            {searchHeading("editor")}
+            {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
+              {showSetting(settingsCopy.images) && <SettingSwitch setting={settingsCopy.images} checked={autoCorrectPastedImages}
+                onCheckedChange={setAutoCorrectPastedImages} />}
+              {showSetting(settingsCopy.spelling) && <SpellingSection />}
             </div>}
           </section>
-          <section id="settings-section-review" aria-labelledby="settings-nav-review" hidden={activeSection !== "review"}>
-            {visitedSections.has("review") && <ReviewSection />}
+          <section id="settings-section-review" aria-labelledby="settings-nav-review" tabIndex={-1} hidden={!showSection("review")}>
+            {searchHeading("review")}
+            {(visitedSections.has("review") || (searching && showSection("review"))) && <ReviewSection settingIds={searching ? matchedSettings : undefined} />}
           </section>
-          <section id="settings-section-about" aria-labelledby="settings-nav-about" hidden={activeSection !== "about"}>
-            {visitedSections.has("about") && <AboutSection />}
+          <section id="settings-section-about" aria-labelledby="settings-nav-about" tabIndex={-1} hidden={!showSection("about")}>
+            {searchHeading("about")}
+            {(visitedSections.has("about") || (searching && showSection("about"))) && <AboutSection />}
           </section>
         </div>
       </div>

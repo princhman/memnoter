@@ -19,6 +19,8 @@ export const settingsCopy = {
     "List each foldable block's title under its heading when you hover the outline."),
   swipe: setting("swipe", "Swipe to navigate",
     "Swipe horizontally on the trackpad to go back or forward."),
+  images: setting("images", "Auto-correct pasted images",
+    "Adjust contrast and white balance when you paste or drop an image into a note."),
   spelling: setting("spelling", "Spelling language",
     "The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter."),
   learnAhead: setting("learn-ahead", "Learn ahead",
