@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a PR description against the template rules in AGENTS.md.
+"""Check live PR policy fields against the pull request template.
 
 Reads the body from PR_BODY. With LINEAR_API_KEY set, it also refuses
 `Fixes PRI-n` for an issue still labelled as waiting on investigation or input,
@@ -19,8 +19,32 @@ def strip_comments(body):
     return re.sub(r'<!--.*?-->', '', body, flags=re.DOTALL)
 
 
+def _active_prose(body):
+    # Consume comments and fences in source order so comment delimiters inside
+    # code cannot hide the closing fence or the prose that follows it.
+    excluded = re.compile(
+        r'<!--.*?-->|^ {0,3}(?P<fence>`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)',
+        re.MULTILINE | re.DOTALL)
+    prose = []
+    offset = 0
+    while match := excluded.search(body, offset):
+        prose.append(body[offset:match.start()])
+        offset = match.end()
+        fence = match.group('fence')
+        if fence:
+            # A block must not join unrelated words into a closing reference.
+            prose.append('\n\0\n')
+            closing = re.compile(
+                r'^ {0,3}' + re.escape(fence[0]) + '{' + str(len(fence))
+                + r',}[ \t]*(?:\r?\n|$)', re.MULTILINE)
+            end = closing.search(body, offset)
+            offset = end.end() if end else len(body)
+    prose.append(body[offset:])
+    return ''.join(prose)
+
+
 def problems(body):
-    body = strip_comments(body)
+    body = _active_prose(body)
     found = []
     acceptance = re.search(r'^Acceptance:[ \t]*(\S.*)$', body, re.MULTILINE)
     if not acceptance:
@@ -29,14 +53,14 @@ def problems(body):
     evidence = re.search(r'^Evidence:[ \t]*(\S.*)$', body, re.MULTILINE)
     if not evidence or not re.match(r'L[1-3]\b', evidence.group(1)):
         found.append('Missing "Evidence: L<1-3> ..." line: the level reached and on which '
-                     'platform (see "Evidence" in AGENTS.md).')
+                     'platform.')
     if re.search(r'^Fixes PRI-\s*$', body, re.MULTILINE):
         found.append('The template\'s empty "Fixes PRI-" line is still there: fill it in or delete it.')
     return found
 
 
 def fixed_issues(body):
-    return sorted(set(m.upper() for m in FIXES.findall(strip_comments(body))), key=lambda i: int(i[4:]))
+    return sorted(set(m.upper() for m in FIXES.findall(_active_prose(body))), key=lambda i: int(i[4:]))
 
 
 def linear_labels(issue, key):

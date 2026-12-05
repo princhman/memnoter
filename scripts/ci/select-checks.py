@@ -48,7 +48,7 @@ def selection(event, base):
             elif path.startswith('apps/shared-ui/'):
                 selected.update(('frontend', 'browser', 'benchmark'))
             elif path.startswith(('apps/ios/', 'apps/apple-shared/')):
-                # iOS builds and tests run locally on the Mac before push (AGENTS.md).
+                # Native builds and tests run on the Mac (apps/ios/README.md).
                 selected.add('frontend')
             elif path.startswith('crates/'):
                 # Browser command harness and sync integration use the real core.

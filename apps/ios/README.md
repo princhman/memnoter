@@ -149,19 +149,3 @@ devices.
 - **Keychain:** unsigned builds (`CODE_SIGNING_ALLOWED=NO`) can lack Keychain
   entitlements. Those tests then skip on `errSecMissingEntitlement` only. Leave
   out that flag for real Keychain coverage.
-
-## Architecture
-
-- `CoreClient` is an actor; all Rust calls run off the main actor.
-- `WebSession` keeps one editor across module switches and serializes
-  open/flush. Navigation waits for the flush.
-- The editor loads from `memnoter-app://localhost/editor.html`. Files are served
-  by the `memnoter-file` handler, which validates paths and sniffs image types.
-- Review renders cards in a small `review-native.html` web view (KaTeX, clozes,
-  masks, ts-fsrs). Swift owns the queue, rating, undo and shortcuts.
-- The formatting row above the keyboard is a UIKit `UIScrollView` hosting
-  SwiftUI buttons, positioned from keyboard frame notifications.
-- Drawings use PencilKit and the same versioned source/preview format as the Mac
-  editor (see `apps/desktop/README.md`). Recovery drafts stay local.
-- iPhone shares everything with iPad. Phone navigation drives the collapsed split
-  view itself so it can wait for the save barrier before opening a note.
