@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { FileBrowser } from "@/components/file-browser";
 import { FILES_ACTIONS_ID } from "@/components/pdf-header-actions";
 import { openPdfPane } from "@/lib/pdf-pane";
@@ -21,5 +21,6 @@ function Files() {
       openPdfPane(doc.moduleId, doc.id);
       void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } });
     } }}
+    renderModuleHeading={(scope, title, className) => <Link to="/files" search={{ module: scope }} className={className}>{title}</Link>}
     renderActions={button => toolbar && createPortal(button, toolbar)} />;
 }

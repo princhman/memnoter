@@ -52,11 +52,10 @@ function FolderLabel({ folder, open }: { folder: FileFolder; open: boolean }) {
   </>;
 }
 
-function FileLabel({ doc, showModule }: { doc: DocumentRecord; showModule?: boolean }) {
+function FileLabel({ doc }: { doc: DocumentRecord }) {
   return <>
     <FileText className="size-4 shrink-0 text-muted-foreground" />
     <span className="min-w-0 flex-1 truncate">{documentName(doc.name)}</span>
-    {showModule && doc.moduleName && <span className="max-w-[30%] truncate text-xs text-muted-foreground">{doc.moduleName}</span>}
     <span className="shrink-0 text-xs text-muted-foreground">{!doc.available ? "Downloading" : doc.pageCount === null ? "PDF" : `${doc.pageCount} pages`}</span>
   </>;
 }
@@ -87,8 +86,8 @@ function receivePdfs(event: DragEvent, moduleId?: string) {
 
 type OpenFile = (doc: DocumentRecord) => void;
 
-function FileRow({ doc, showModule, disabled, indent, onOpen, alternateOpen, onMove, onNewFolder }: {
-  doc: DocumentRecord; showModule: boolean; disabled: boolean; indent: number;
+function FileRow({ doc, disabled, indent, onOpen, alternateOpen, onMove, onNewFolder }: {
+  doc: DocumentRecord; disabled: boolean; indent: number;
   onOpen: OpenFile; alternateOpen?: FileBrowserProps["alternateOpen"];
   onMove?: () => void; onNewFolder?: () => void;
 }) {
@@ -100,7 +99,7 @@ function FileRow({ doc, showModule, disabled, indent, onOpen, alternateOpen, onM
         onMove={onMove} onNewFolder={onNewFolder}>
         <button type="button" draggable={false}
           className={`${rowClass} ${rowInteraction} w-full select-none text-left focus-visible:outline-primary`}
-          onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={() => onOpen(doc)}><FileLabel doc={doc} showModule={showModule} /></button>
+          onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={() => onOpen(doc)}><FileLabel doc={doc} /></button>
       </DocumentActions>
       <FileDropTarget id={doc.id} after={false} />
       <FileDropTarget id={doc.id} after />
@@ -186,13 +185,14 @@ type FileBrowserProps = {
   moduleId?: string;
   onOpen: OpenFile;
   alternateOpen?: { label: string; run: OpenFile };
+  renderModuleHeading?: (moduleId: string, title: string, className: string) => ReactNode;
   renderActions?: (newFolderButton: ReactNode) => ReactNode;
   listClassName?: string;
   compact?: boolean;
 };
 
 export function FileBrowser({
-  moduleId, onOpen, alternateOpen, renderActions,
+  moduleId, onOpen, alternateOpen, renderModuleHeading, renderActions,
   listClassName, compact = false,
 }: FileBrowserProps) {
   const native = isNativeHost();
@@ -208,8 +208,25 @@ export function FileBrowser({
   const fileParent = (id: string) => locations.get(id) ?? null;
   const docsByParent = groupByParent(docs, doc => fileParent(doc.id));
   const docsById = new Map(docs.map(doc => [doc.id, doc]));
-  const visibleFolders = (parent: string | null) => foldersByParent.get(parent) ?? [];
-  const filesIn = (parent: string | null) => docsByParent.get(parent) ?? [];
+  const docsByModule = groupByParent(docs, doc => doc.moduleId);
+  const folderModules = new Map<string, Set<string | null>>();
+  const addFolderScope = (parent: string | null, scope: string | null) => {
+    for (let id = parent; id !== null; id = byId.get(id)?.folderId ?? null) {
+      const scopes = folderModules.get(id) ?? new Set<string | null>();
+      if (scopes.has(scope)) break;
+      scopes.add(scope);
+      folderModules.set(id, scopes);
+    }
+  };
+  for (const doc of allDocs) addFolderScope(fileParent(doc.id), doc.moduleId);
+  const moduleScopes = new Set(docsByModule.keys());
+  const visibleFolders = (parent: string | null, scope?: string | null) =>
+    (foldersByParent.get(parent) ?? []).filter(folder => {
+      const scopes = folderModules.get(folder.id);
+      return !!moduleId || !scopes || (scope !== undefined && scopes.has(scope));
+    });
+  const filesIn = (parent: string | null, scope?: string | null) =>
+    (docsByParent.get(parent) ?? []).filter(doc => doc.moduleId === scope);
   const client = useQueryClient();
   const [dragged, setDragged] = useState<FileFolderSource>();
   const suppressDragClick = useRef(false);
@@ -382,10 +399,10 @@ export function FileBrowser({
       contents: { documentIds, subfolderIds: descendants.slice(1).map(({ id }) => id) },
     });
   };
-  const itemRows = (parent: string | null, depth: number): ReactNode => {
+  const itemRows = (parent: string | null, depth: number, scope?: string | null): ReactNode => {
     const indent = Math.min(depth, 8) * 16;
     return <>
-      {visibleFolders(parent).map(folder => <FolderRow key={folder.id} folder={folder} indent={indent}
+      {visibleFolders(parent, scope).map(folder => <FolderRow key={folder.id} folder={folder} scope={scope} indent={indent}
         open={!collapsed.has(folder.id)} onOpen={setFolderOpen} disabled={busy}
         onNew={() => createFolder(folder.id)}
         onRename={() => openDialog({ kind: "rename", folder })}
@@ -396,9 +413,9 @@ export function FileBrowser({
           const saved = savedItems.get(folder.id);
           if (saved?.kind === "folder") folderMutation.mutate({ ...saved, deleted: true });
         }}>
-        {!collapsed.has(folder.id) && itemRows(folder.id, depth + 1)}
+        {!collapsed.has(folder.id) && itemRows(folder.id, depth + 1, scope)}
       </FolderRow>)}
-      {filesIn(parent).map(doc => <FileRow key={doc.id} doc={doc} showModule={!moduleId} disabled={busy}
+      {filesIn(parent, scope).map(doc => <FileRow key={doc.id} doc={doc} disabled={busy}
           onOpen={onOpen} alternateOpen={alternateOpen}
           indent={indent + (folders.length ? 20 : 0)}
           onNewFolder={!native && !createDisabled ? () => createFolder(parent) : undefined}
@@ -441,7 +458,7 @@ export function FileBrowser({
     <div className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 p-2" : "max-w-md gap-6 px-4 py-8"}`}>
       {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
       {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
-      {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null).length && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
+      {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !moduleScopes.size) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
       <DndContext sensors={sensors} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} collisionDetection={args => pointerWithin({
         ...args, droppableContainers: args.droppableContainers.filter(container => {
           const target = container.data.current;
@@ -477,12 +494,23 @@ export function FileBrowser({
         }}>
         <div className="relative">
           <FilesRootDrop enabled={!!dragged && canMove(dragSources, null)} />
-          <ul aria-label="Files">{itemRows(null, 0)}</ul>
+          {moduleId ? <ul aria-label="Files">{itemRows(null, 0, moduleId)}</ul> : <div className="space-y-5">
+            {[...moduleScopes].map(scope => {
+              const title = docsByModule.get(scope)?.[0]?.moduleName || "Files";
+              return <section key={scope ?? "files"} aria-label={title}>
+                <h2 className="mb-1 text-sm font-semibold">
+                  {(scope && renderModuleHeading?.(scope, title, `${rowInteraction} block truncate rounded-md px-2 py-1.5`))
+                    || <span className="block px-2 py-1.5">{title}</span>}
+                </h2>
+                <ul>{itemRows(null, 0, scope)}</ul>
+              </section>;
+            })}
+          </div>}
         </div>
         {createPortal(<DragOverlay dropAnimation={null} modifiers={folders.length ? [clearDropTarget] : undefined}>{(draggedDoc || draggedFolder) && <div inert aria-hidden className="relative isolate">
           <div className={`${rowClass} floating-surface cursor-grabbing shadow-md`}>
             {draggedFolder && <FolderLabel folder={draggedFolder} open={!collapsed.has(draggedFolder.id)} />}
-            {draggedDoc && <FileLabel doc={draggedDoc} showModule={!moduleId} />}
+            {draggedDoc && <FileLabel doc={draggedDoc} />}
           </div>
         </div>}</DragOverlay>, document.body)}
       </DndContext>
