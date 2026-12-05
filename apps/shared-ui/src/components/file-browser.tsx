@@ -105,8 +105,8 @@ function FileRow({ doc, disabled, indent, selected, dragging, onSelect, onOpen, 
   </li>;
 }
 
-function FolderRow({ folder, scope, open, indent, disabled, onOpen, onNew, onRename, onMove, onDelete, onDeleteContents, children }: {
-  folder: FileFolder; scope?: string | null; open: boolean; indent: number; disabled: boolean;
+function FolderRow({ folder, scope, open, indent, disabled, draggingFolder, onOpen, onNew, onRename, onMove, onDelete, onDeleteContents, children }: {
+  folder: FileFolder; scope?: string | null; open: boolean; indent: number; disabled: boolean; draggingFolder: boolean;
   onOpen: (id: string, open: boolean) => void;
   onNew: () => void; onRename: () => void; onMove?: () => void;
   onDelete: () => void; onDeleteContents?: () => void; children: ReactNode;
@@ -114,6 +114,8 @@ function FolderRow({ folder, scope, open, indent, disabled, onOpen, onNew, onRen
   const rowId = JSON.stringify([scope, folder.id]);
   const { setNodeRef: setDragRef, listeners, isDragging } = useDraggable({ id: `folder:${rowId}`, data: { id: folder.id, kind: "folder", scope }, disabled });
   const { setNodeRef: setDropRef, isOver } = useDroppable({ id: `inside:${rowId}`, data: { kind: "folder", id: folder.id } });
+  const before = useDroppable({ id: `folder-before:${rowId}`, data: { kind: "folder-edge", id: folder.id, scope, after: false } });
+  const after = useDroppable({ id: `folder-after:${rowId}`, data: { kind: "folder-edge", id: folder.id, scope, after: true } });
   useEffect(() => {
     if (!isOver || open) return;
     const timer = window.setTimeout(() => onOpen(folder.id, true), 2000);
@@ -132,7 +134,7 @@ function FolderRow({ folder, scope, open, indent, disabled, onOpen, onNew, onRen
   return <li className="relative">
     <div className="relative" style={{ marginInlineStart: indent }}>
       <ContextMenu disabled={disabled || isNativeHost()}>
-        <RowTrigger ref={setDropRef} data-file-folder-drop={isOver || undefined}
+        <RowTrigger data-file-folder-drop={isOver || undefined}
           className={`flex items-center rounded-md ${isOver ? folderDropHighlight : "hover:bg-accent hover:text-accent-foreground has-[>button:focus-visible]:bg-accent has-[>button:focus-visible]:text-accent-foreground"}`}>
           <button ref={setDragRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
             onPointerDown={event => listeners?.onPointerDown?.(event)}
@@ -148,8 +150,14 @@ function FolderRow({ folder, scope, open, indent, disabled, onOpen, onNew, onRen
         </RowTrigger>
         <ContextMenuContent>{menuItems(ContextMenuItem)}</ContextMenuContent>
       </ContextMenu>
+      <div ref={setDropRef} aria-hidden className={`pointer-events-none absolute inset-x-0 ${draggingFolder ? "inset-y-1/4" : "inset-y-0"}`} />
+      <div ref={before.setNodeRef} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/4" />
+      <div ref={after.setNodeRef} aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-1/4" />
     </div>
     {open && <ul aria-label={folder.name}>{children}</ul>}
+    {(before.isOver || after.isOver) && <div aria-hidden data-file-drop-indicator
+      className={`pointer-events-none absolute end-2 z-10 h-0.5 rounded-full bg-primary ${after.isOver ? "-bottom-px" : "-top-px"}`}
+      style={{ insetInlineStart: indent + 8 }} />}
   </li>;
 }
 
@@ -240,6 +248,7 @@ export function FileBrowser({
     (docsByParent.get(parent) ?? []).filter(doc => doc.moduleId === scope);
   const client = useQueryClient();
   const [dragged, setDragged] = useState<FileFolderSource>();
+  const [draggedFolderScope, setDraggedFolderScope] = useState<string | null>();
   const [draggedDocuments, setDraggedDocuments] = useState<FileFolderSource[]>([]);
   const [selection, setSelection] = useState<{ scope?: string | null; ids: Set<string>; anchor: string }>();
   const suppressDragClick = useRef(false);
@@ -291,16 +300,25 @@ export function FileBrowser({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const folderMutation = useMutation({
     mutationKey: fileFoldersKey,
-    mutationFn: (item: FileFolderItem) => writeOperation(() => call<void>("save_file_folder_item", { item })),
-    onMutate: async item => {
+    mutationFn: (change: FileFolderItem | FileFolderItem[]) => writeOperation(async () => {
+      for (const item of Array.isArray(change) ? change : [change]) {
+        await call<void>("save_file_folder_item", { item });
+      }
+    }),
+    onMutate: async change => {
       await client.cancelQueries({ queryKey: fileFoldersKey });
       const previous = client.getQueryData<FileFolderItem[]>(fileFoldersKey);
+      const updates = Array.isArray(change) ? change : [change];
+      const ids = new Set(updates.map(item => item.id));
       client.setQueryData<FileFolderItem[]>(fileFoldersKey, saved => [
-        ...(saved ?? []).filter(entry => entry.id !== item.id), item,
+        ...(saved ?? []).filter(entry => !ids.has(entry.id)), ...updates,
       ]);
       return previous;
     },
-    onError: (_error, _item, previous) => client.setQueryData(fileFoldersKey, previous),
+    onError: (_error, change, previous) => {
+      if (!Array.isArray(change)) client.setQueryData(fileFoldersKey, previous);
+    },
+    // Each save commits independently. Refetch the persisted order even after a partial failure.
     onSettled: () => client.invalidateQueries({ queryKey: fileFoldersKey }),
   });
   const documentMove = useMutation({
@@ -423,7 +441,7 @@ export function FileBrowser({
     }
     const saved = savedItems.get(source.id);
     if (saved?.kind !== "folder") return;
-    folderMutation.mutate({ ...saved, parent_id: folderId }, { onSuccess: () => { if (closeDialog) setDialog(null); } });
+    folderMutation.mutate({ ...saved, parent_id: folderId, sort_order: 0 }, { onSuccess: () => { if (closeDialog) setDialog(null); } });
     if (folderId !== null) setFolderOpen(folderId, true);
   };
   const canInsert = (targetId: string) => {
@@ -433,6 +451,33 @@ export function FileBrowser({
   };
   const insert = (targetId: string, after: boolean) => {
     if (canInsert(targetId)) moveDocuments(draggedDocuments, fileParent(targetId), { targetId, after });
+  };
+  const folderSiblings = (targetId: string, scope?: string | null) => {
+    if (dragged?.kind !== "folder" || scope !== draggedFolderScope || targetId === dragged.id) return;
+    const target = byId.get(targetId);
+    if (!target || target.folderId !== dragged.folderId) return;
+    const siblings = visibleFolders(target.folderId, scope);
+    if (siblings.some(folder => folder.id === dragged.id)) return siblings;
+  };
+  const insertFolder = (targetId: string, after: boolean, scope?: string | null) => {
+    const siblings = folderSiblings(targetId, scope);
+    const source = dragged && byId.get(dragged.id);
+    if (!siblings || !source) return;
+    const reordered = siblings.filter(folder => folder.id !== source.id);
+    const targetIndex = reordered.findIndex(folder => folder.id === targetId);
+    reordered.splice(targetIndex + Number(after), 0, source);
+    if (siblings.every((folder, index) => folder.id === reordered[index].id)) return;
+
+    // Replace only the slots visible in this module, keeping the other siblings in place.
+    const visibleIds = new Set(siblings.map(folder => folder.id));
+    let nextVisible = 0;
+    const updates = (foldersByParent.get(source.folderId) ?? []).flatMap((folder, index) => {
+      const id = visibleIds.has(folder.id) ? reordered[nextVisible++].id : folder.id;
+      const saved = savedItems.get(id);
+      const sort_order = index + 1;
+      return saved?.kind === "folder" && saved.sort_order !== sort_order ? [{ ...saved, sort_order }] : [];
+    });
+    if (updates.length) folderMutation.mutate(updates);
   };
   const folderMove = (folder: FileFolder) => {
     const source: FileFolderSource = { ...folder, kind: "folder" };
@@ -458,7 +503,7 @@ export function FileBrowser({
     const indent = Math.min(depth, 8) * 16;
     return <>
       {visibleFolders(parent, scope).map(folder => <FolderRow key={folder.id} folder={folder} scope={scope} indent={indent}
-        open={!collapsed.has(folder.id)} onOpen={setFolderOpen} disabled={busy}
+        open={!collapsed.has(folder.id)} onOpen={setFolderOpen} disabled={busy} draggingFolder={dragged?.kind === "folder"}
         onNew={() => createFolder(folder.id, scope)}
         onRename={() => openDialog({ kind: "rename", folder })}
         onMove={folderMove(folder)}
@@ -502,6 +547,7 @@ export function FileBrowser({
   const dragSources = dragged?.kind === "folder" ? [dragged] : draggedDocuments;
   const clearDrag = () => {
     setDragged(undefined);
+    setDraggedFolderScope(undefined);
     setDraggedDocuments([]);
   };
 
@@ -525,6 +571,7 @@ export function FileBrowser({
           if (target.kind === "root") return canMove(dragSources, null);
           if (typeof target.id !== "string") return false;
           if (target.kind === "folder") return canMove(dragSources, target.id);
+          if (target.kind === "folder-edge") return !!folderSiblings(target.id, target.scope);
           return target.kind === "edge" && canInsert(target.id);
         }),
       })}
@@ -536,6 +583,7 @@ export function FileBrowser({
             const folder = byId.get(source.id);
             if (folder) {
               setDragged({ ...folder, kind: "folder" });
+              setDraggedFolderScope(source.scope);
             }
           } else if (source.kind === "document") {
             setDragged({ kind: "document", id: source.id, folderId: fileParent(source.id) });
@@ -551,6 +599,7 @@ export function FileBrowser({
           if (target.kind === "root") { move(dragSources, null); return; }
           if (typeof target.id !== "string") return;
           if (target.kind === "folder") move(dragSources, target.id);
+          else if (target.kind === "folder-edge" && typeof target.after === "boolean") insertFolder(target.id, target.after, target.scope);
           else if (target.kind === "edge" && typeof target.after === "boolean") insert(target.id, target.after);
         }}>
         <div className="relative">
