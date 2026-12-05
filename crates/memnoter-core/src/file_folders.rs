@@ -13,6 +13,8 @@ pub enum FileFolderItem {
         id: String,
         name: String,
         parent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module_id: Option<String>,
         sort_order: i64,
         deleted: bool,
     },

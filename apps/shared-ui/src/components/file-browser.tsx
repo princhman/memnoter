@@ -6,6 +6,7 @@ import { ChevronRight, Ellipsis, FileText, Folder, FolderPlus } from "lucide-rea
 import { documentsKey, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
+import { useModules } from "@/lib/modules";
 import { documentName } from "@/lib/pdf-state";
 import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions } from "@/components/document-actions";
@@ -176,7 +177,7 @@ type FolderContents = { documentIds: string[]; subfolderIds: string[] };
 type FolderDeletion = { kind: "deleteContents"; folder: FileFolder; contents: FolderContents };
 
 type FolderDialog =
-  | { kind: "create"; folderId: string | null }
+  | { kind: "create"; folderId: string | null; moduleId?: string }
   | { kind: "rename"; folder: FileFolder }
   | { kind: "move"; sources: FileFolderSource[] }
   | FolderDeletion;
@@ -197,6 +198,7 @@ export function FileBrowser({
 }: FileBrowserProps) {
   const native = isNativeHost();
   const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
+  const { data: modules = [] } = useModules({ enabled: !moduleId });
   const docs = moduleId ? allDocs.filter(doc => doc.moduleId === moduleId) : allDocs;
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
@@ -218,12 +220,24 @@ export function FileBrowser({
       folderModules.set(id, scopes);
     }
   };
+  // Keep the path to each PDF and each owned folder visible in its module.
   for (const doc of allDocs) addFolderScope(fileParent(doc.id), doc.moduleId);
   const moduleScopes = new Set(docsByModule.keys());
+  for (const folder of folders) {
+    if (!folder.moduleId) continue;
+    addFolderScope(folder.id, folder.moduleId);
+    moduleScopes.add(folder.moduleId);
+  }
+  const emptyFolderScope = (parent: string | null) =>
+    parent === null ? undefined : folderModules.get(parent)?.values().next().value;
   const visibleFolders = (parent: string | null, scope?: string | null) =>
     (foldersByParent.get(parent) ?? []).filter(folder => {
       const scopes = folderModules.get(folder.id);
-      return !!moduleId || !scopes || (scope !== undefined && scopes.has(scope));
+      if (scopes) return scope !== undefined && scopes.has(scope);
+      // Render each empty folder once in the first section showing its parent.
+      if (parent === null) return scope === undefined;
+      const firstScope = emptyFolderScope(parent);
+      return firstScope === undefined || scope === firstScope;
     });
   const filesIn = (parent: string | null, scope?: string | null) =>
     (docsByParent.get(parent) ?? []).filter(doc => doc.moduleId === scope);
@@ -324,7 +338,11 @@ export function FileBrowser({
     setName(next.kind === "rename" ? next.folder.name : "");
     setDialog(next);
   };
-  const createFolder = (folderId: string | null) => openDialog({ kind: "create", folderId });
+  const createFolder = (folderId: string | null, scope: string | null | undefined = moduleId) => openDialog({
+    kind: "create",
+    folderId,
+    moduleId: scope === undefined && folderId !== null ? byId.get(folderId)?.moduleId : scope ?? undefined,
+  });
   const documentSources = (id: string): FileFolderSource[] => [{ kind: "document", id, folderId: fileParent(id) }];
   const canMove = (sources: FileFolderSource[], folderId: string | null) =>
     sources.some(source => source.kind === "document"
@@ -404,7 +422,7 @@ export function FileBrowser({
     return <>
       {visibleFolders(parent, scope).map(folder => <FolderRow key={folder.id} folder={folder} scope={scope} indent={indent}
         open={!collapsed.has(folder.id)} onOpen={setFolderOpen} disabled={busy}
-        onNew={() => createFolder(folder.id)}
+        onNew={() => createFolder(folder.id, scope)}
         onRename={() => openDialog({ kind: "rename", folder })}
         onMove={folderMove(folder)}
         onDeleteContents={!native && !loadingDocs && !error
@@ -418,7 +436,7 @@ export function FileBrowser({
       {filesIn(parent, scope).map(doc => <FileRow key={doc.id} doc={doc} disabled={busy}
           onOpen={onOpen} alternateOpen={alternateOpen}
           indent={indent + (folders.length ? 20 : 0)}
-          onNewFolder={!native && !createDisabled ? () => createFolder(parent) : undefined}
+          onNewFolder={!native && !createDisabled ? () => createFolder(parent, scope) : undefined}
           onMove={!busy && folders.length ? () => openDialog({ kind: "move", sources: documentSources(doc.id) }) : undefined} />)}
     </>;
   };
@@ -495,8 +513,10 @@ export function FileBrowser({
         <div className="relative">
           <FilesRootDrop enabled={!!dragged && canMove(dragSources, null)} />
           {moduleId ? <ul aria-label="Files">{itemRows(null, 0, moduleId)}</ul> : <div className="space-y-5">
+            {foldersByParent.get(null)?.some(folder => !folderModules.has(folder.id)) &&
+              <ul aria-label="Empty folders">{itemRows(null, 0)}</ul>}
             {[...moduleScopes].map(scope => {
-              const title = docsByModule.get(scope)?.[0]?.moduleName || "Files";
+              const title = docsByModule.get(scope)?.[0]?.moduleName || modules.find(module => module.id === scope)?.name || "Files";
               return <section key={scope ?? "files"} aria-label={title}>
                 <h2 className="mb-1 text-sm font-semibold">
                   {(scope && renderModuleHeading?.(scope, title, `${rowInteraction} block truncate rounded-md px-2 py-1.5`))
@@ -526,7 +546,7 @@ export function FileBrowser({
           const { folderId } = dialog;
           folderMutation.mutate({
             kind: "folder", id: `folder-${crypto.randomUUID()}`, name: name.trim(),
-            parent_id: folderId, sort_order: 0, deleted: false,
+            parent_id: folderId, module_id: dialog.moduleId, sort_order: 0, deleted: false,
           }, { onSuccess: () => {
             if (folderId !== null) setFolderOpen(folderId, true);
             setDialog(null);

@@ -3,6 +3,7 @@ type FolderItem = {
   id: string;
   name: string;
   parent_id: string | null;
+  module_id?: string;
   sort_order: number;
   deleted: boolean;
 };
@@ -15,7 +16,7 @@ type PlacementItem = {
 };
 
 export type FileFolderItem = FolderItem | PlacementItem;
-export type FileFolder = Pick<FolderItem, "id" | "name"> & { folderId: string | null };
+export type FileFolder = Pick<FolderItem, "id" | "name"> & { folderId: string | null; moduleId?: string };
 export type FileFolderSource = { kind: "folder" | "document"; id: string; folderId: string | null };
 
 export function fileFolderLayout(items: FileFolderItem[], documents: { id: string }[]) {
@@ -74,7 +75,9 @@ export function fileFolderLayout(items: FileFolderItem[], documents: { id: strin
   return {
     folders: [...folders.values()].filter(item => !item.deleted)
       .sort((a, b) => a.name.localeCompare(b.name) || a.sort_order - b.sort_order || a.id.localeCompare(b.id))
-      .map(({ id, name }): FileFolder => ({ id, name, folderId: liveParent(parents.get(id) ?? null) })),
+      .map(({ id, name, module_id }): FileFolder => ({
+        id, name, moduleId: module_id, folderId: liveParent(parents.get(id) ?? null),
+      })),
     locations,
   };
 }
