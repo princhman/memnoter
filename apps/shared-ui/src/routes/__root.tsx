@@ -161,7 +161,7 @@ const RootLayout = () => {
   const path = useRouterState({ select: state => state.location.pathname });
   const isPdfReader = /^\/files\/[^/]+/.test(path);
   const compactPdfHeader = IS_IPAD && isPdfReader;
-  const ownScroll = isPdfReader || !["/", "/files", "/files/", "/review", "/settings"].includes(path);
+  const ownScroll = !["/", "/review", "/settings"].includes(path);
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();

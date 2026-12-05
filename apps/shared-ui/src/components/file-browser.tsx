@@ -80,9 +80,9 @@ function receivePdfs(event: DragEvent, moduleId?: string) {
 
 type OpenFile = (doc: DocumentRecord) => void;
 
-function FileRow({ doc, disabled, indent, selected, dragging, onSelect, onOpen, alternateOpen, onMove, onNewFolder }: {
+function FileRow({ doc, disabled, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, onNewFolder }: {
   doc: DocumentRecord; disabled: boolean; indent: number;
-  selected: boolean; dragging: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
+  selected: boolean; active: boolean; dragging: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
   onOpen: OpenFile; alternateOpen?: FileBrowserProps["alternateOpen"];
   onMove?: () => void; onNewFolder?: () => void;
 }) {
@@ -92,8 +92,8 @@ function FileRow({ doc, disabled, indent, selected, dragging, onSelect, onOpen, 
       <DocumentActions doc={doc} onOpen={() => onOpen(doc)}
         alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
         onMove={onMove} onNewFolder={onNewFolder}>
-        <button type="button" draggable={false} data-file-selected={selected || undefined}
-          className={`${rowClass} ${selected ? folderDropHighlight : rowInteraction} w-full select-none text-left focus-visible:outline-primary`}
+        <button type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
+          className={`${rowClass} ${active ? "bg-primary/25" : selected ? folderDropHighlight : rowInteraction} w-full select-none text-left focus-visible:outline-primary`}
           onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={event => {
             onSelect(event);
             if (!event.defaultPrevented) onOpen(doc);
@@ -191,6 +191,7 @@ type FileBrowserProps = {
   moduleId?: string;
   onOpen: OpenFile;
   alternateOpen?: { label: string; run: OpenFile };
+  activeDocumentId?: string;
   renderModuleHeading?: (moduleId: string, title: string, className: string) => ReactNode;
   renderActions?: (newFolderButton: ReactNode) => ReactNode;
   listClassName?: string;
@@ -198,7 +199,7 @@ type FileBrowserProps = {
 };
 
 export function FileBrowser({
-  moduleId, onOpen, alternateOpen, renderModuleHeading, renderActions,
+  moduleId, onOpen, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
   listClassName, compact = false,
 }: FileBrowserProps) {
   const native = isNativeHost();
@@ -517,6 +518,7 @@ export function FileBrowser({
       </FolderRow>)}
       {filesIn(parent, scope).map(doc => <FileRow key={doc.id} doc={doc} disabled={busy}
           selected={activeSelection?.ids.has(doc.id) ?? false}
+          active={activeDocumentId === doc.id}
           dragging={draggedDocuments.some(source => source.id === doc.id)}
           onSelect={event => selectFile(event, doc.id)}
           onOpen={onOpen} alternateOpen={alternateOpen}
