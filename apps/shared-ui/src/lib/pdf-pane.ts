@@ -16,8 +16,10 @@ export function updatePdfPane(moduleId: string, patch: Partial<PdfPaneState>) {
   store.setState(state => ({ ...state, ...patch }));
   try { windowViewStorage().setItem(`pdf-pane:${moduleId}`, JSON.stringify(store.state)); } catch { /* Storage may be unavailable. */ }
 }
-export const pdfPageRequest = createStore<{ id: string; page: number; serial: number } | null>(null);
-export function requestPdfPage(id: string, page: number) { pdfPageRequest.setState(old => ({ id, page, serial: (old?.serial ?? 0) + 1 })); }
+export const pdfPageRequest = createStore<{ id: string; page: number; serial: number; paneModuleId?: string } | null>(null);
+export function requestPdfPage(id: string, page: number, paneModuleId?: string) {
+  pdfPageRequest.setState(old => ({ id, page, paneModuleId, serial: (old?.serial ?? 0) + 1 }));
+}
 export function openPdfPane(moduleId: string, active: string) { updatePdfPane(moduleId, { open: true, active }); }
 // Track open attempts independently of whether their surface is visible.
 const worksheetModules = createStore<readonly string[]>([]);

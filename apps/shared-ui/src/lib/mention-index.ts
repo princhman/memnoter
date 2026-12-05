@@ -1,6 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import { parsePdfSource } from "./pdf-quote";
-import { mentionPage, mentionTarget, targetKey } from "./mention";
+import { mentionPage, mentionPageRange, mentionTarget, targetKey } from "./mention";
 
 type Target = NonNullable<ReturnType<typeof mentionTarget>>;
 
@@ -54,7 +54,11 @@ export type MentionBankItem = { moduleId: string; id: string; title: string } & 
 
 /** Display label computed live so it follows target renames and deletions. */
 export function mentionLabel(notes: { id: string; name: string; note: MentionNote }[], files: { id: string; name: string }[], target: Target, bankItems: MentionBankItem[] = []): string | undefined {
-  if (target.kind === "file") return files.find(file => file.id === target.id)?.name;
+  if (target.kind === "file") {
+    const file = files.find(file => file.id === target.id);
+    const range = mentionPageRange(target.locator);
+    return file && (range ? `${file.name} pp.${range.start}–${range.end}` : file.name);
+  }
   if (target.kind === "pdf-page") {
     const file = files.find(file => file.id === target.id);
     const page = mentionPage(target.locator);

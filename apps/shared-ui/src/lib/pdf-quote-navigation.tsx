@@ -22,9 +22,10 @@ function feedback(message: string) {
   toast(message, { duration: 6000 });
 }
 
-export function usePdfQuoteNavigation(moduleId: string | null): (quoteId: string) => void {
+export function usePdfQuoteNavigation(owner: string | null): (quoteId: string, sourceModuleId?: string) => void {
   const router = useRouter();
-  return useCallback((quoteId: string) => {
+  return useCallback((quoteId: string, sourceModuleId?: string) => {
+    const moduleId = sourceModuleId ?? owner;
     if (!moduleId) return;
     if (active) clear(active);
     if (!quoteId) { feedback("This quote is no longer available in the note."); return; }
@@ -58,7 +59,7 @@ export function usePdfQuoteNavigation(moduleId: string | null): (quoteId: string
       clear(target);
       feedback("Could not open the note. Try again.");
     });
-  }, [moduleId, router]);
+  }, [owner, router]);
 }
 
 export function PdfQuoteNavigation({ moduleId, onReveal }: { moduleId: string; onReveal?: () => void }) {

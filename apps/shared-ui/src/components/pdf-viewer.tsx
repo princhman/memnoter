@@ -49,7 +49,7 @@ type Size = { width: number; height: number };
 
 // Memoized: scrolling re-renders the viewer, but a page only redraws when it
 // arrives, the zoom changes, or it enters or leaves the render window.
-const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, active, selecting, annotations, onAnnotationOpen, quoteRegions, quoteNavigationDisabled, onQuoteNavigate, onSelect, onCancel, find }: { find: ReturnType<typeof usePdfFind>; page?: PDFPageProxy; pageNumber: number; width: number; height: number; zoom: number; active: boolean; selecting: boolean; annotations: readonly PdfAnnotation[]; onAnnotationOpen: (id: string, bounds: DOMRect, page: number) => void; quoteRegions?: readonly PdfQuoteRegion[]; quoteNavigationDisabled: boolean; onQuoteNavigate: (quoteId: string) => void; onSelect: (canvas: HTMLCanvasElement, region: PdfRegion, pageNumber: number, rotation: number) => void; onCancel: () => void }) {
+const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, active, selecting, annotations, onAnnotationOpen, quoteRegions, quoteNavigationDisabled, onQuoteNavigate, onSelect, onCancel, find }: { find: ReturnType<typeof usePdfFind>; page?: PDFPageProxy; pageNumber: number; width: number; height: number; zoom: number; active: boolean; selecting: boolean; annotations: readonly PdfAnnotation[]; onAnnotationOpen: (id: string, bounds: DOMRect, page: number) => void; quoteRegions?: readonly PdfQuoteRegion[]; quoteNavigationDisabled: boolean; onQuoteNavigate: (quoteId: string, sourceModuleId?: string) => void; onSelect: (canvas: HTMLCanvasElement, region: PdfRegion, pageNumber: number, rotation: number) => void; onCancel: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
@@ -114,8 +114,9 @@ function PdfToolGroup({ children, divided = false }: { children: ReactNode; divi
 const sameList = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
 /** With `nativeTools`, the host draws the reader's tools (pdfReaderControls). */
-export function PdfViewer({ doc, fullscreen = false, filesPreview = false, notePane = false, quoteInNote = fullscreen && !!doc.moduleId, leading, trailing, initialPage, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; filesPreview?: boolean; notePane?: boolean; quoteInNote?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
+export function PdfViewer({ doc, fullscreen = false, filesPreview = false, notePane = false, quoteInNote = fullscreen && !!doc.moduleId, leading, trailing, initialPage, paneModuleId, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; filesPreview?: boolean; notePane?: boolean; quoteInNote?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; paneModuleId?: string; nativeTools?: boolean; worksheetReference?: boolean }) {
   const moduleId = doc.moduleId;
+  const quoteModuleId = paneModuleId ?? moduleId;
   const showOpenBeside = filesPreview || (fullscreen && !!moduleId);
   const canOpenFullscreen = !fullscreen && !worksheetReference && !nativeTools;
   const bankEnabled = useBankGate() && !!moduleId && !worksheetReference;
@@ -126,7 +127,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const nativeSelectionMenu = nativeTools && isNativeHost();
   const savedTextSelection = useRef<ReturnType<typeof readPdfTextSelection>>(null);
   const client = useQueryClient();
-  const quoteRegions = usePdfQuoteRegions(doc.moduleId, doc.id);
+  const quoteRegions = usePdfQuoteRegions(doc.moduleId, doc.id, paneModuleId);
   const navigateToQuote = usePdfQuoteNavigation(doc.moduleId);
   const root = useRef<HTMLDivElement>(null);
   const pageInput = useRef<HTMLInputElement>(null);
@@ -179,7 +180,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       setAnnotationEditor({ kind: "area", anchorPage: page, anchors: [{ page, regions: [region] }], ...annotationPosition(new DOMRect(bounds.left + region.x * bounds.width, bounds.top + region.y * bounds.height, region.width * bounds.width, region.height * bounds.height)) });
       setSelecting(false); setAnnotationArea(false); setShowHighlightColors(false); return;
     }
-    if (!moduleId || cropBusy.current || pendingPdfQuote.state) return;
+    if (!quoteModuleId || cropBusy.current || pendingPdfQuote.state) return;
     cropBusy.current = true; setCropping(true); setQuoteError(""); setSelecting(false);
     try {
       const blob = await cropPdfCanvas(canvas, region);
@@ -192,11 +193,11 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       }
       if (!mounted.current || documentIdentity.current !== doc.id) return;
       if (pendingPdfQuote.state) throw new Error("Another quote is waiting. Finish it, then select this region again.");
-      pendingPdfQuote.setState(previous => previous ?? ({ id: crypto.randomUUID(), kind: "image", moduleId, file: new File([blob], `${doc.name}, page ${page}.png`, { type: "image/png" }),
+      pendingPdfQuote.setState(previous => previous ?? ({ id: crypto.randomUUID(), kind: "image", moduleId: quoteModuleId, file: new File([blob], `${doc.name}, page ${page}.png`, { type: "image/png" }),
         source: { documentId: doc.id, name: doc.name, page, region }, status: "draft" }));
     } catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); setSelecting(!pendingPdfQuote.state); }
     finally { cropBusy.current = false; setCropping(false); }
-  }, [doc.id, moduleId, doc.name, annotationArea, annotationPosition, questionCropping, bankEnabled]);
+  }, [doc.id, quoteModuleId, doc.name, annotationArea, annotationPosition, questionCropping, bankEnabled]);
   const navigate = useNavigate();
   const [saved] = useState(() => readPdfView(doc.id));
   const [zoom, setZoom] = useState(saved.zoom);
@@ -310,16 +311,18 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     pageJump.current = { page, scrollTop: element.scrollTop };
     measure();
   }
+  function jumpToReference(page: number) {
+    if (page > pages.length) {
+      toast(`Page ${page} is unavailable in this PDF.`, { duration: 6000 });
+      jump(1);
+    } else jump(page);
+  }
   const find = usePdfFind(pdf, root, fullscreen, jump);
   useLayoutEffect(() => {
     if (pages.length && !restored.current) {
       restored.current = true;
-      if (initialPage !== undefined && initialPage > pages.length) {
-        toast(`Page ${initialPage} is unavailable in this PDF.`, { duration: 6000 });
-        jump(1);
-      } else {
-        jump(initialPage ?? Math.min(saved.page, pages.length));
-      }
+      if (initialPage !== undefined) jumpToReference(initialPage);
+      else jump(Math.min(saved.page, pages.length));
     }
     const element = container.current;
     if (!element) return;
@@ -683,10 +686,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); }
   };
   const quoteText = () => {
-    if (!moduleId || selecting || cropping || pinching || pendingPdfQuote.state || !content.current) return;
+    if (!quoteModuleId || selecting || cropping || pinching || pendingPdfQuote.state || !content.current) return;
     const selected = readPdfTextSelection(content.current, doc) ?? (nativeSelectionMenu ? savedTextSelection.current : null);
     if (!selected) { setTextAction(null); return; }
-    pendingPdfQuote.setState(previous => previous ?? ({ id: crypto.randomUUID(), kind: "text", moduleId, status: "draft", parts: selected.parts }));
+    pendingPdfQuote.setState(previous => previous ?? ({ id: crypto.randomUUID(), kind: "text", moduleId: quoteModuleId, status: "draft", parts: selected.parts }));
     savedTextSelection.current = null;
     if (nativeSelectionMenu) window.getSelection()?.removeAllRanges();
     setTextAction(null);
@@ -734,8 +737,13 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   }, [nativeSelectionMenu, doc.id, doc.name, moduleId, selecting, cropping, pinching, pending?.id, annotationEditor, annotations.ready, writeBlocked, highlightColor]);
   const pageRequest = useSelector(pdfPageRequest, state => state);
   useEffect(() => {
-    if (pageRequest?.id === doc.id && pages.length) { jump(Math.max(1, Math.min(pages.length, pageRequest.page))); pdfPageRequest.setState(() => null); }
-  }, [pageRequest, doc.id, pages.length]);
+    if (pageRequest?.id !== doc.id || !pages.length) return;
+    if (pageRequest.paneModuleId !== undefined) {
+      if (pageRequest.paneModuleId !== paneModuleId) return;
+      jumpToReference(pageRequest.page);
+    } else jump(Math.max(1, Math.min(pages.length, pageRequest.page)));
+    pdfPageRequest.setState(() => null);
+  }, [pageRequest, doc.id, pages.length, paneModuleId]);
   const toggleSelection = useCallback(() => {
     if (cropBusy.current || pendingPdfQuote.state || !pdf) return;
     setQuoteError(""); setQuestionCropping(false); setAnnotationArea(false); setSelecting(value => questionCropping || annotationArea || !value);
