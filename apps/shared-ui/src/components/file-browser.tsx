@@ -436,7 +436,7 @@ export function FileBrowser({
   const canInsert = (targetId: string) => {
     const target = docsById.get(targetId);
     return !!target && draggedDocuments.length > 0 && draggedDocuments.every(source =>
-      source.id !== targetId && fileParent(source.id) === fileParent(targetId) && docsById.get(source.id)?.moduleId === target.moduleId);
+      source.id !== targetId && docsById.get(source.id)?.moduleId === target.moduleId);
   };
   const insert = (targetId: string, after: boolean) => {
     if (canInsert(targetId)) moveDocuments(draggedDocuments, fileParent(targetId), { targetId, after });
