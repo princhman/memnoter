@@ -8,8 +8,6 @@ import { isTauri } from "@/lib/backend";
 import { pickPdfs } from "./add-pdf";
 import { ToolButton } from "./ui/tool-button";
 
-// The reader portals its page and zoom controls here, at the right end of the
-// header, so they never run into the breadcrumbs.
 export const FILES_ACTIONS_ID = "files-actions";
 export const PDF_TOOLBAR_ID = "pdf-toolbar";
 
@@ -21,10 +19,11 @@ export function PdfHeaderActions() {
   return <>
     {reader && <MentionedIn target={{ kind: "file", id: reader.documentId, nodeId: null, locator: null }} />}
     <div id={PDF_TOOLBAR_ID} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} className={reader ? "flex items-center gap-1" : "hidden"} />
-    {files && !reader && <div className="flex items-center gap-1">
+    {/* Keep the portal target mounted when the Files route enters. */}
+    <div className={files && !reader ? "flex items-center gap-1" : "hidden"}>
       <div id={FILES_ACTIONS_ID} className="contents" />
-      {isTauri() && <ToolButton label="Add PDF" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>}
-    </div>}
+      {files && !reader && isTauri() && <ToolButton label="Add PDF" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>}
+    </div>
   </>;
 }
 

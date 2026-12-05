@@ -560,7 +560,7 @@ export function FileBrowser({
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   }} onDrop={(event: DragEvent) => receivePdfs(event, moduleId)}>
-    <div className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 p-2" : "max-w-md gap-6 px-4 py-8"}`}>
+    <div className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
       {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
       {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
       {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !moduleScopes.size) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}

@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { FilePlus } from "lucide-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { isNativeHost, isTauri } from "@/lib/backend";
 import { openPdfPane } from "@/lib/pdf-pane";
@@ -14,9 +14,9 @@ export function PdfFileList({ moduleId, hideHeader = false }: { moduleId: string
     alternateOpen={{ label: "Open full screen", run: doc =>
       void navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }}
     listClassName="min-h-0 flex-1 select-auto overflow-y-auto overscroll-contain"
-    renderActions={newFolderButton => !hideHeader && <div className="flex h-9 shrink-0 items-center gap-1 border-b bg-background px-1.5">
+    renderActions={newFolderButton => !hideHeader && <div className="flex h-9 shrink-0 items-center gap-1 bg-background px-1.5">
       <span className="min-w-0 flex-1 truncate px-1.5 text-sm font-medium">Files</span>
       {newFolderButton}
-      {canAdd && <ToolButton label="Add PDF" onClick={() => pickPdfs(moduleId)}><Plus /></ToolButton>}
+      {canAdd && <ToolButton label="Add PDF" onClick={() => pickPdfs(moduleId)}><FilePlus /></ToolButton>}
     </div>} />;
 }
