@@ -156,6 +156,11 @@ const RootLayout = () => {
     };
   }, [navigate]);
 
+  useEffect(() => {
+    // Settings can open from the native menu without hovering its sidebar link.
+    void router.preloadRoute({ to: "/settings" });
+  }, [router]);
+
   // Due counts and review include notes not opened since cards existed.
   useEffect(() => {
     void bootstrapNotes();
