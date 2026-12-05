@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Maximize2, X } from "lucide-react";
+import { X } from "lucide-react";
 import { FileBrowser } from "@/components/file-browser";
 import { FILES_ACTIONS_ID } from "@/components/pdf-header-actions";
 import { PdfViewer } from "@/components/pdf-viewer";
 import { ResizablePdfPane } from "@/components/resizable-pdf-pane";
 import { ToolButton } from "@/components/ui/tool-button";
-import { windowViewStorage } from "@/lib/backend";
+import { readFilesPreview, writeFilesPreview } from "@/lib/files-preview-state";
 import { IS_MAC } from "@/lib/platform";
 import { documentName, parsePdfPane } from "@/lib/pdf-state";
-import { action, formatKeys } from "@/lib/shortcuts";
 import { useDocuments } from "@/lib/use-documents";
 
 export const Route = createFileRoute("/files/")({
@@ -26,18 +25,11 @@ function Files() {
 function FilesView({ moduleId }: { moduleId?: string }) {
   const navigate = Route.useNavigate();
   const { data: docs, isSuccess, isFetching } = useDocuments();
-  const previewKey = moduleId ? `files-preview:module:${moduleId}` : "files-preview:all";
-  const [activeId, setActiveId] = useState(() => {
-    try { return windowViewStorage().getItem(previewKey); }
-    catch { return null; }
-  });
+  const [activeId, setActiveId] = useState(() => readFilesPreview(moduleId));
   const setPreview = useCallback((id: string | null) => {
     setActiveId(id);
-    try {
-      if (id === null) windowViewStorage().removeItem(previewKey);
-      else windowViewStorage().setItem(previewKey, id);
-    } catch { /* Storage may be unavailable. */ }
-  }, [previewKey]);
+    writeFilesPreview(moduleId, id);
+  }, [moduleId]);
   const [paneWidth, setPaneWidth] = useState(() => parsePdfPane(null).width);
   const active = docs?.find(doc => doc.id === activeId && (!moduleId || doc.moduleId === moduleId));
   useEffect(() => {
@@ -51,9 +43,7 @@ function FilesView({ moduleId }: { moduleId?: string }) {
     leading={<>
       <ToolButton label="Close preview" className="shrink-0" onClick={() => setPreview(null)}><X /></ToolButton>
       <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>
-    </>}
-    trailing={<ToolButton label="Open full screen" hint={formatKeys(action("pdf.open-fullscreen").keys)}
-      onClick={() => openFullscreen(active.id)}><Maximize2 /></ToolButton>} />;
+    </>} />;
 
   return <div data-files-view className={IS_MAC
     ? "flex h-full min-h-0 min-w-0"

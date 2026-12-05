@@ -2,12 +2,11 @@ import { useBankGate } from "@/lib/question-bank";
 import { setOpenedModule, useModulePage } from "@/lib/store";
 import { QuestionBank } from "./question-bank";
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
-import { useNavigate } from "@tanstack/react-router";
-import { ChevronLeft, Maximize2 } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
 import { updatePdfPane, usePdfPane } from "@/lib/pdf-pane";
-import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { acceptsPdfShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { registerCommand } from "@/lib/commands";
 import { PdfFileList } from "./pdf-file-list";
 import { PdfViewer } from "./pdf-viewer";
@@ -22,7 +21,6 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   useEffect(() => { setOpenedModule(moduleId); }, [moduleId]);
   const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
-  const navigate = useNavigate();
   const root = useRef<HTMLDivElement>(null);
   const setPaneWidth = useCallback((width: number) => updatePdfPane(moduleId, { width }), [moduleId]);
   // A remembered file that was since deleted falls back to the list.
@@ -56,13 +54,10 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   return <div ref={root} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
     <div className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
     {open && <ResizablePdfPane width={pane.width} onWidthChange={setPaneWidth} label="Files" paneRef={aside}>
-      {active ? <div className="min-h-0 flex-1"><PdfViewer key={active.id} doc={active}
+      {active ? <div className="min-h-0 flex-1"><PdfViewer key={active.id} doc={active} notePane
         leading={<>
           <ToolButton label="All files" onClick={() => updatePdfPane(moduleId, { active: null })}><ChevronLeft /></ToolButton>
           <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>
-        </>}
-        trailing={<>
-          <ToolButton label="Open full screen" hint={formatKeys(action("pdf.open-fullscreen").keys)} onClick={() => void navigate({ to: "/files/$documentId", params: { documentId: active.id } })}><Maximize2 /></ToolButton>
         </>} /></div> : <PdfFileList moduleId={moduleId} />}
     </ResizablePdfPane>}
   </div></div>;

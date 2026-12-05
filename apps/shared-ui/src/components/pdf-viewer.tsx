@@ -20,7 +20,7 @@ import { createPortal } from "react-dom";
 import { TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
 import { loadPdf } from "@/lib/pdf-loading";
 import "pdfjs-dist/web/pdf_viewer.css";
-import { ArrowUpRight, ZoomIn, ZoomOut, PanelRight, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
+import { ZoomIn, ZoomOut, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { setDocumentPageCount, type DocumentRecord } from "@/lib/documents";
@@ -38,6 +38,9 @@ import { pdfReaderControls, type PdfReaderActions } from "@/lib/pdf-reader-contr
 import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
 import { useSelector } from "@tanstack/react-store";
 import { Button } from "./ui/button";
+import { PdfViewDestination } from "./pdf-view-destination";
+import { writeFilesPreview } from "@/lib/files-preview-state";
+import { setModulePage } from "@/lib/store";
 
 const PAGE_GAP = 8;
 type ZoomAnchor = { page: number; x: number; y: number; clientX: number; clientY: number };
@@ -111,7 +114,7 @@ function PdfToolGroup({ children, divided = false }: { children: ReactNode; divi
 const sameList = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
 /** With `nativeTools`, the host draws the reader's tools (pdfReaderControls). */
-export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quoteInNote = fullscreen && !!doc.moduleId, leading, trailing, initialPage, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; filesPreview?: boolean; quoteInNote?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
+export function PdfViewer({ doc, fullscreen = false, filesPreview = false, notePane = false, quoteInNote = fullscreen && !!doc.moduleId, leading, trailing, initialPage, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; filesPreview?: boolean; notePane?: boolean; quoteInNote?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
   const moduleId = doc.moduleId;
   const showOpenBeside = filesPreview || (fullscreen && !!moduleId);
   const canOpenFullscreen = !fullscreen && !worksheetReference && !nativeTools;
@@ -744,16 +747,27 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
   const toggleAnnotate = useCallback(() => {
     setQuestionCropping(false); setAnnotationEditor(null); setAnnotationArea(value => !value); setSelecting(!annotationArea);
   }, [annotationArea]);
-  const openFullscreen = useCallback(() => {
-    void navigate({ to: "/files/$documentId", params: { documentId: doc.id } }).catch(error => setQuoteError(String(error)));
-  }, [doc.id, navigate]);
-  const openBeside = useCallback(() => {
-    if (!moduleId) return;
+  const saveViewForMove = useCallback(() => {
     const finalZoom = finishPinch.current?.() ?? zoomValue.current;
     writePdfView(doc.id, { page: shownPage.current, zoom: finalZoom });
+  }, [doc.id]);
+  const openFullscreen = useCallback(() => {
+    saveViewForMove();
+    void navigate({ to: "/files/$documentId", params: { documentId: doc.id } }).catch(error => setQuoteError(String(error)));
+  }, [doc.id, navigate, saveViewForMove]);
+  const openBeside = useCallback(() => {
+    if (!moduleId) return;
+    saveViewForMove();
+    if (IS_MAC) setModulePage(moduleId, "notes");
     openPdfPane(moduleId, doc.id);
     void navigate({ to: "/$moduleId", params: { moduleId } }).catch(error => setQuoteError(String(error)));
-  }, [doc.id, moduleId, navigate]);
+  }, [doc.id, moduleId, navigate, saveViewForMove]);
+  const openInFiles = () => {
+    saveViewForMove();
+    const scope = moduleId ?? undefined;
+    writeFilesPreview(scope, doc.id);
+    void navigate({ to: "/files", search: { module: scope } }).catch(error => setQuoteError(String(error)));
+  };
   const showCursorAction = useCallback(() => {
     if (!moduleId) return;
     void navigate({ to: "/$moduleId", params: { moduleId } }).catch(error => setQuoteError(String(error)));
@@ -892,7 +906,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
       {annotations.error && <button type="button" className="ml-2 underline" disabled={writeBlocked} onClick={() => { try { annotations.retry(); } catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); } }}>Retry annotations</button>}
     </div>}
     {moduleId && bankEnabled && questionDraft && <QuestionCropDialog moduleId={moduleId} draft={questionDraft} onClose={() => setQuestionDraft(null)} onSaved={() => { setQuestionCropping(true); setAnnotationArea(false); setSelecting(true); }} />}
-    {!nativeTools && <ReaderTools fullscreen={fullscreen} leading={leading} trailing={trailing}>
+    {!nativeTools && <ReaderTools fullscreen={fullscreen} leading={leading} trailing={trailing ??
+      (!IS_MAC && canOpenFullscreen && <PdfViewDestination fullscreen={openFullscreen} />)}>
       <PdfToolGroup>
         {(!IS_IPAD || pageCount > 1) && <div className="pdf-page-picker flex shrink-0 items-center gap-1 text-xs tabular-nums"><IconTooltip label="Go to page" hint={formatKeys(action("pdf.go-to-page").keys)}><input ref={pageInput} aria-label="Page number" inputMode={IS_IPAD ? "numeric" : undefined} disabled={!pages.length} className="rounded bg-transparent px-1 text-center focus:bg-accent focus:outline-none" style={{ width: `calc(${Math.max(2, String(pageCount).length)}ch + 0.5rem)` }} value={input} onInput={event => setInput(event.currentTarget.value)} onBlur={() => setInput(String(current))} onKeyDown={event => {
           if (event.key !== "Enter") return;
@@ -918,12 +933,11 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
         <ToolButton label="Annotate area" hint={formatKeys(action("pdf.annotate-area").keys)} pressed={annotationArea} disabled={!!pending || cropping || !pdf || !annotations.ready || writeBlocked} onClick={toggleAnnotate}><Highlighter /></ToolButton>
         {find.button}
       </PdfToolGroup>
-      {showOpenBeside && <ToolButton label="Open beside note"
-        hint={moduleId ? formatKeys(action("pdf.open-beside").keys) : "Requires a module"}
-        disabled={!moduleId} focusableWhenDisabled className="aria-disabled:opacity-50" onClick={openBeside}>
-        {/* The small arrow says this moves the PDF into the note's side panel. */}
-        <span className="relative"><PanelRight /><ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>
-      </ToolButton>}
+      {IS_MAC ? (canOpenFullscreen || fullscreen) && <PdfToolGroup divided>
+        <PdfViewDestination split fullscreen={canOpenFullscreen ? openFullscreen : undefined}
+          beside={showOpenBeside ? !!moduleId && openBeside : undefined}
+          files={notePane || fullscreen ? openInFiles : undefined} />
+      </PdfToolGroup> : showOpenBeside && <PdfViewDestination beside={!!moduleId && openBeside} />}
     </ReaderTools>}
     {nativeTools && <div className="native-pdf-find-launcher flex justify-end">{find.button}</div>}
     {find.bar}
