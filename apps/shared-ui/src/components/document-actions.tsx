@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { FileText, FolderInput, FolderPlus, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
 import { deleteDocument, renameDocument, type DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
@@ -20,13 +21,13 @@ export function DocumentActions({ doc, children, onOpen, alternateOpen, onMove, 
     onSuccess: () => { void client.invalidateQueries({ queryKey: documentsKey }); setAction(null); } });
   return <>
     <ContextMenu><ContextMenuTrigger render={<div />}>{children}</ContextMenuTrigger><ContextMenuContent>
-      <ContextMenuItem onClick={onOpen}>Open</ContextMenuItem>
-      {alternateOpen && <ContextMenuItem onClick={alternateOpen.run}>{alternateOpen.label}</ContextMenuItem>}
-      <ContextMenuItem onClick={() => { mutation.reset(); setName(documentName(doc.name)); setAction("rename"); }}>Rename</ContextMenuItem>
-      {onMove && <ContextMenuItem onClick={onMove}>Move to…</ContextMenuItem>}
-      {onNewFolder && <ContextMenuItem onClick={onNewFolder}>New folder</ContextMenuItem>}
+      <ContextMenuItem onClick={onOpen}><FileText />Open</ContextMenuItem>
+      {alternateOpen && <ContextMenuItem onClick={alternateOpen.run}>{alternateOpen.label === "Open full screen" ? <Maximize2 /> : <PanelRight />}{alternateOpen.label}</ContextMenuItem>}
+      <ContextMenuItem onClick={() => { mutation.reset(); setName(documentName(doc.name)); setAction("rename"); }}><Pencil />Rename</ContextMenuItem>
+      {onMove && <ContextMenuItem onClick={onMove}><FolderInput />Move to…</ContextMenuItem>}
+      {onNewFolder && <ContextMenuItem onClick={onNewFolder}><FolderPlus />New folder</ContextMenuItem>}
       <DropdownMenuSeparator />
-      <ContextMenuItem variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}>Delete</ContextMenuItem>
+      <ContextMenuItem variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}><Trash2 />Delete</ContextMenuItem>
     </ContextMenuContent></ContextMenu>
     <Dialog open={action !== null} onOpenChange={open => { if (!open && !mutation.isPending) setAction(null); }}><DialogContent>
       <form onSubmit={event => { event.preventDefault(); mutation.mutate(); }}>

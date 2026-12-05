@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEve
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, type Modifier, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Ellipsis, FileText, Folder, FolderPlus } from "lucide-react";
+import { ChevronRight, Ellipsis, FileText, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
 import { documentsKey, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
@@ -129,12 +129,12 @@ function FolderRow({ folder, scope, open, indent, disabled, onOpen, onNew, onRen
 
   const RowTrigger = isNativeHost() ? "div" : ContextMenuTrigger;
   const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) => <>
-    <Item onClick={onNew}>New folder</Item>
-    <Item onClick={onRename}>Rename</Item>
-    {onMove && <Item onClick={onMove}>Move to…</Item>}
+    <Item onClick={onNew}><FolderPlus />New folder</Item>
+    <Item onClick={onRename}><Pencil />Rename</Item>
+    {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
     <DropdownMenuSeparator />
-    <Item variant="destructive" onClick={onDelete}>Delete folder only</Item>
-    {onDeleteContents && <Item variant="destructive" onClick={onDeleteContents}>Delete with contents</Item>}
+    <Item variant="destructive" onClick={onDelete}><FolderX />Delete folder only</Item>
+    {onDeleteContents && <Item variant="destructive" onClick={onDeleteContents}><Trash2 />Delete with contents</Item>}
   </>;
   return <li className="relative">
     <div className="relative" style={{ marginInlineStart: indent }}>
@@ -589,7 +589,7 @@ export function FileBrowser({
     </div>
     </ListTrigger>
     <ContextMenuContent>
-      <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}>New folder</ContextMenuItem>
+      <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
     </ContextMenuContent>
     <FolderNameDialog open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={dialog?.kind === "rename"}
       name={name} onNameChange={setName} onClose={() => setDialog(null)} pending={folderMutation.isPending} error={folderMutation.error?.message}
