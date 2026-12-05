@@ -115,7 +115,7 @@ export function codeBlockView(
   });
 
   const copy = document.createElement("div");
-  copy.className = "flex";
+  copy.className = "flex shrink-0";
   const copyRoot = createRoot(copy);
   copyRoot.render(<CopyCodeButton getText={() => current.textContent} />);
   languageControl.append(label, picker);

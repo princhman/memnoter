@@ -464,7 +464,8 @@ body {
 
 .note-code-language {
     position: relative;
-    display: inline-flex;
+    display: grid;
+    grid-template-columns: minmax(0, max-content) auto;
     align-items: center;
     gap: 0.25rem;
     min-width: 0;
@@ -483,7 +484,7 @@ body {
 
 .note-code-language::after {
     content: "";
-    flex: 0 0 0.3125rem;
+    width: 0.3125rem;
     height: 0.3125rem;
     border: solid currentColor;
     border-width: 0 1px 1px 0;
