@@ -56,6 +56,10 @@ h1 { margin: 0; font-size: clamp(44px, 5.4vw, 68px); font-weight: 600; line-heig
 .secondary:hover { box-shadow: 0 0 0 1px #d4d0db, 0 1px 2px rgba(24, 23, 28, .04); }
 .prose a, .faq a, .policy a, .draft-banner a { text-decoration: underline; text-decoration-color: #d4d0db; text-underline-offset: 3px; }
 .prose a:hover, .faq a:hover, .policy a:hover { text-decoration-color: currentColor; }
+.app-store-button svg { flex: none; }
+.prose .app-store-button { text-decoration: none; }
+.app-store-label { display: grid; gap: 2px; text-align: left; line-height: 1.1; }
+.app-store-label small { color: var(--muted); font-size: .75rem; }
 .faq { max-width: 720px; margin: 8px auto 0; text-align: left; }
 .faq summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 0; font-size: 16px; font-weight: 600; cursor: pointer; list-style: none; }
 .faq summary::-webkit-details-marker { display: none; }
@@ -130,7 +134,8 @@ main.home { flex: 1; }
   margin-top: 28px;
   scroll-margin-top: 88px;
 }
-.download .button { height: auto; min-height: 48px; padding-block: 9px; font-size: .9375rem; }
+.download-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.download .button { height: auto; min-height: 48px; padding-block: 8px; font-size: .9375rem; }
 .download svg { flex: none; }
 .other-downloads {
   color: var(--muted);
