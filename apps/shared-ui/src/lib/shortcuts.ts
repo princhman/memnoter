@@ -30,7 +30,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
-  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Shift-o" },
+  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open PDF full screen", keys: "Mod-Shift-o" },
   { id: "pdf.zoom-in", title: "Zoom in PDF", keys: "Mod-Alt-ArrowUp" },
   { id: "pdf.zoom-out", title: "Zoom out PDF", keys: "Mod-Alt-ArrowDown" },

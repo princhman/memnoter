@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEve
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Ellipsis, FileText, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, Ellipsis, FilePlus, FileText, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
 import { documentsKey, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
@@ -621,6 +621,7 @@ export function FileBrowser({
     </ListTrigger>
     <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
+      {isTauri() && <ContextMenuItem onClick={() => pickPdfs(moduleId)}><FilePlus />Add file</ContextMenuItem>}
     </ContextMenuContent>
     <FolderNameDialog open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={dialog?.kind === "rename"}
       name={name} onNameChange={setName} onClose={() => setDialog(null)} pending={folderMutation.isPending} error={folderMutation.error?.message}

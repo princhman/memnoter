@@ -108,6 +108,7 @@ const sameList = (a: number[], b: number[]) => a.length === b.length && a.every(
 export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quoteInNote = fullscreen, leading, trailing, initialPage, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; filesPreview?: boolean; quoteInNote?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
   const moduleId = doc.moduleId;
   const showOpenBeside = filesPreview || fullscreen;
+  const canOpenFullscreen = !fullscreen && !worksheetReference && !nativeTools;
   const bankEnabled = useBankGate() && !worksheetReference;
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
@@ -750,6 +751,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
     return registerCommand({ ...action("pdf.select-region"), keywords: ["pdf", "quote"], run: toggleSelection });
   }, [moduleId, worksheetReference, pdf, pending, cropping, toggleSelection]);
   useEffect(() => {
+    if (!canOpenFullscreen) return;
+    return registerCommand({ ...action("pdf.open-fullscreen"), keywords: ["pdf", "reader"], run: openFullscreen });
+  }, [canOpenFullscreen, openFullscreen]);
+  useEffect(() => {
     if (!showOpenBeside) return;
     return registerCommand({ ...action("pdf.open-beside"), keywords: ["pdf", "note"], run: openBeside });
   }, [showOpenBeside, openBeside]);
@@ -759,7 +764,19 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
   }, [textAction, annotationEditor, annotations.ready, writeBlocked, annotateText]);
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (!acceptsPdfShortcut(event, [root.current, root.current?.closest('[data-pdf-note]') ?? null, fullscreen ? document.getElementById("pdf-toolbar") : null])) return;
+      const scopes = [root.current, root.current?.closest("[data-pdf-note]") ?? null, fullscreen ? document.getElementById("pdf-toolbar") : null];
+      const filesView = filesPreview ? root.current?.closest("[data-files-view]") ?? null : null;
+      if (canOpenFullscreen && matchesShortcut(event, action("pdf.open-fullscreen").keys)) {
+        if (!acceptsPdfShortcut(event, [...scopes, filesView])) return;
+        event.preventDefault(); event.stopPropagation(); openFullscreen();
+        return;
+      }
+      if (showOpenBeside && matchesShortcut(event, action("pdf.open-beside").keys)) {
+        if (!acceptsPdfShortcut(event, [...scopes, filesView])) return;
+        event.preventDefault(); event.stopPropagation(); openBeside();
+        return;
+      }
+      if (!acceptsPdfShortcut(event, scopes)) return;
       if (matchesShortcut(event, action("pdf.zoom-in").keys) || matchesShortcut(event, action("pdf.zoom-out").keys)) {
         // Leave note-editor zoom/movement keys to the editor beside the PDF.
         if (!acceptsPdfShortcut(event, [root.current, fullscreen ? document.getElementById("pdf-toolbar") : null])) return;
@@ -774,23 +791,19 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
       } else if (matchesShortcut(event, action("pdf.annotate-area").keys)) {
         if (!pdf || pending || cropping || !annotations.ready || writeBlocked) return;
         event.preventDefault(); event.stopPropagation(); toggleAnnotate();
-      } else if (!worksheetReference && !fullscreen && matchesShortcut(event, action("pdf.open-fullscreen").keys)) {
-        event.preventDefault(); event.stopPropagation(); openFullscreen();
       } else if (matchesShortcut(event, action("text.highlight").keys)) {
         if (annotationEditor || selecting || cropping || pinching || pending || writeBlocked || !annotations.ready || !content.current || !readPdfTextSelection(content.current, doc)) return;
         event.preventDefault(); event.stopPropagation(); annotateText("highlight");
       } else if (matchesShortcut(event, action("pdf.select-region").keys)) {
         if (worksheetReference || !pdf || pending || cropping) return;
         event.preventDefault(); event.stopPropagation(); toggleSelection();
-      } else if (fullscreen && matchesShortcut(event, action("pdf.open-beside").keys)) {
-        event.preventDefault(); event.stopPropagation(); openBeside();
-      } else if (quoteInNote && pending?.moduleId === doc.moduleId && pending.status === "draft" && matchesShortcut(event, action("pdf.quote.insert").keys)) {
+      } else if (quoteInNote && pending?.moduleId === moduleId && pending.status === "draft" && matchesShortcut(event, action("pdf.quote.insert").keys)) {
         event.preventDefault(); event.stopPropagation(); showCursorAction();
       }
     };
     window.addEventListener("keydown", handle, true);
     return () => window.removeEventListener("keydown", handle, true);
-  }, [fullscreen, quoteInNote, worksheetReference, pdf, pending, cropping, doc.moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, openFullscreen, openBeside, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom]);
+  }, [fullscreen, filesPreview, canOpenFullscreen, showOpenBeside, quoteInNote, worksheetReference, pdf, pending, cropping, moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, openFullscreen, openBeside, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom]);
   useEffect(() => {
     if (!quoteInNote || pending?.moduleId !== doc.moduleId || pending.status !== "draft") return;
     return registerCommand({ ...action("pdf.quote.insert"), keywords: ["pdf", "quote", "cursor"], run: showCursorAction });
