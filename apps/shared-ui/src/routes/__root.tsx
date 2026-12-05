@@ -42,8 +42,10 @@ import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useCommand } from "@/lib/commands";
-import { OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
+import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
+const backAction = action("navigation.back");
+const forwardAction = action("navigation.forward");
 
 function NavigationButtons() {
   const { history } = useRouter();
@@ -76,6 +78,8 @@ function NavigationButtons() {
   const backPreview = useRef<HTMLDivElement>(null);
   const forwardPreview = useRef<HTMLDivElement>(null);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
+  useCommand({ ...backAction, run: goBack });
+  useCommand({ ...forwardAction, run: goForward });
   useEffect(() => {
     const hidePreview = () => {
       backPreview.current?.removeAttribute("data-tracking");
@@ -121,18 +125,22 @@ function NavigationButtons() {
     };
     window.addEventListener("memnoter:navigation-swipe", onSwipe);
     window.addEventListener("blur", hidePreview);
+    window.addEventListener(NAVIGATE_BACK_EVENT, goBack);
+    window.addEventListener(NAVIGATE_FORWARD_EVENT, goForward);
     return () => {
       window.removeEventListener("memnoter:navigation-swipe", onSwipe);
       window.removeEventListener("blur", hidePreview);
+      window.removeEventListener(NAVIGATE_BACK_EVENT, goBack);
+      window.removeEventListener(NAVIGATE_FORWARD_EVENT, goForward);
     };
   }, [getCanGoBack, getCanGoForward, goBack, goForward]);
 
   return (
     <div className="flex shrink-0 items-center" role="group" aria-label="Page navigation">
-      <ToolButton label="Back" side="bottom" disabled={!canGoBack} onClick={goBack}>
+      <ToolButton label={backAction.title} hint={formatKeys(backAction.keys)} side="bottom" disabled={!canGoBack} onClick={goBack}>
         <ArrowLeft />
       </ToolButton>
-      <ToolButton label="Forward" side="bottom" disabled={!canGoForward} onClick={goForward}>
+      <ToolButton label={forwardAction.title} hint={formatKeys(forwardAction.keys)} side="bottom" disabled={!canGoForward} onClick={goForward}>
         <ArrowRight />
       </ToolButton>
       {swipeToNavigate && createPortal(

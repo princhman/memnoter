@@ -10,6 +10,8 @@ export type ShortcutAction = {
 
 // TipTap key notation is also the source for hints and native accelerators.
 export const SHORTCUTS: readonly ShortcutAction[] = [
+  { id: "navigation.back", title: "Back", keys: "Mod-[", menuId: "navigate-back" },
+  { id: "navigation.forward", title: "Forward", keys: "Mod-]", menuId: "navigate-forward" },
   { id: "navigation.notes", title: "Go to Notes", keys: "Alt-n" },
   { id: "navigation.files", title: "Go to Files", keys: "Alt-f" },
   { id: "navigation.questions", title: "Go to Questions", keys: "Alt-q" },
