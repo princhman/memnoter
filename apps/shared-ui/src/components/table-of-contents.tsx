@@ -455,7 +455,7 @@ function DesktopTableOfContents({
           if (touch && (!pinned || hoveredId !== item.id)) { openPopup(item.id); setPinned(true); return; }
           scrollTo(item); closePopup();
         }}>
-        <span style={{ width: DASH_WIDTHS[Math.min(item.originalLevel - minLevel, DASH_WIDTHS.length - 1)] }} />
+        <span style={{ "--toc-dash-width": `${DASH_WIDTHS[Math.min(item.originalLevel - minLevel, DASH_WIDTHS.length - 1)]}px` } as CSSProperties} />
       </button>)}
     </div>
   </nav>;
