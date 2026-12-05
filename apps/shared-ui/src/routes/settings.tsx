@@ -8,6 +8,7 @@ import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/
 import { createFileRoute } from "@tanstack/react-router";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useIsMutating, useMutation } from "@tanstack/react-query";
 import AboutSection from "@/components/settings/about-section";
 import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
@@ -35,7 +36,7 @@ type SettingsSection = (typeof settingsSections)[number]["id"];
 const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCopy.foldable];
 const hasSwipeSetting = IS_MAC && isTauri();
 
-function settingsIndex(secondary: boolean): Record<SettingsSection, SettingCopy[]> {
+function settingsIndex(secondary: boolean, adaptImages: boolean): Record<SettingsSection, SettingCopy[]> {
   const copy = settingsCopy;
   return {
     "sync-backups": [
@@ -44,10 +45,40 @@ function settingsIndex(secondary: boolean): Record<SettingsSection, SettingCopy[
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
-    editor: [copy.images, ...(capabilities.spelling ? [copy.spelling] : [])],
+    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [copy.learnAhead, copy.skipToday],
     about: [copy.about],
   };
+}
+
+const adaptImagesKey = ["adapt-existing-images"] as const;
+
+function ImageAdaptationSettings({ enabled }: { enabled: boolean }) {
+  const pending = useIsMutating({ mutationKey: adaptImagesKey }) > 0;
+  const adapt = useMutation({
+    mutationKey: adaptImagesKey,
+    mutationFn: async () => (await import("@/lib/adapt-existing-images")).adaptExistingImages(),
+    onError: error => toast.error("Could not adapt existing images", { description: error.message }),
+  });
+  const action = settingsCopy.adaptExistingImages;
+
+  return (
+    <div className="flex flex-col items-start gap-3">
+      <div className="w-full">
+        <SettingSwitch setting={settingsCopy.images} checked={enabled} disabled={pending}
+          onCheckedChange={setAutoCorrectPastedImages} />
+      </div>
+      {enabled && (
+        <div className="flex flex-col items-start gap-1">
+          <Button id={action.id} type="button" variant="outline" size="sm" disabled={pending}
+            aria-busy={pending} aria-describedby={`${action.id}-scope`} onClick={() => adapt.mutate()}>
+            {pending ? "Adapting images…" : action.label}
+          </Button>
+          <p id={`${action.id}-scope`} className="text-sm text-muted-foreground">{action.description}</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Settings() {
@@ -70,7 +101,7 @@ function Settings() {
   const secondary = isSecondaryWindow();
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
-  const index = searching ? settingsIndex(secondary) : undefined;
+  const index = searching ? settingsIndex(secondary, autoCorrectPastedImages) : undefined;
   const matches = index ? settingsSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
@@ -153,8 +184,7 @@ function Settings() {
           <section id="settings-section-editor" aria-labelledby="settings-nav-editor" tabIndex={-1} hidden={!showSection("editor")}>
             {searchHeading("editor")}
             {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
-              {showSetting(settingsCopy.images) && <SettingSwitch setting={settingsCopy.images} checked={autoCorrectPastedImages}
-                onCheckedChange={setAutoCorrectPastedImages} />}
+              {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
             </div>}
           </section>
