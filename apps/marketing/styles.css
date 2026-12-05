@@ -110,6 +110,63 @@ code { padding: 1px 6px; border-radius: 6px; background: #f0eef4; color: var(--i
 .release-notes pre { overflow-x: auto; }
 .release-notes img { max-width: 100%; height: auto; }
 
+.release-outline { display: none; }
+@media (min-width: 1040px) {
+  .release-outline {
+    display: block;
+    position: fixed;
+    inset-block-start: 50%;
+    transform: translateY(-50%);
+    inset-inline-end: max(24px, 50% - 520px);
+    width: 144px;
+    max-height: min(50vh, calc(100dvh - 104px));
+    overflow-y: auto;
+    padding: 4px;
+    overscroll-behavior: contain;
+  }
+  .release-outline a {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    height: 9px;
+    min-height: 9px;
+    padding-inline: 4px;
+    position: relative;
+    color: var(--muted);
+    border-radius: 4px;
+  }
+  .release-outline a::after {
+    content: "";
+    flex: 0 0 var(--release-dash-width, 14px);
+    height: 2px;
+    border-radius: 1px;
+    background: currentColor;
+  }
+  .release-outline [data-size="major"] { --release-dash-width: 28px; }
+  .release-outline [data-size="minor"] { --release-dash-width: 20px; }
+  .release-outline [aria-current], .release-outline a:is(:hover, :focus-visible) { color: var(--accent-text); }
+  .release-outline [aria-current]::after { height: 3px; }
+  .release-outline a:focus-visible { outline-offset: 0; }
+  .release-outline span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    position: absolute;
+    right: 40px;
+    background: var(--bg);
+    padding: 3px 6px;
+    border-radius: 4px;
+    font-size: .8125rem;
+    opacity: 0;
+    color: var(--ink);
+  }
+  .release-outline a:is(:hover, :focus-visible) span { opacity: 1; }
+}
+@media (min-width: 1040px) and (hover: none) {
+  .release-outline span { opacity: 1; }
+}
+
 /* Homepage */
 .landing .bar, main.home {
   width: min(1248px, calc(100% - 48px));
