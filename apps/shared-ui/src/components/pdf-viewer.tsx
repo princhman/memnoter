@@ -39,7 +39,7 @@ import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
 import { useSelector } from "@tanstack/react-store";
 import { Button } from "./ui/button";
 
-const PAGE_GAP = 16;
+const PAGE_GAP = 8;
 type ZoomAnchor = { page: number; x: number; y: number; clientX: number; clientY: number };
 const clampZoom = (value: number) => Math.max(0.25, Math.min(3, Math.round(value * 1e6) / 1e6));
 type Size = { width: number; height: number };
@@ -195,7 +195,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
   const zoomValue = useRef(zoom);
   zoomValue.current = zoom;
   const content = useRef<HTMLDivElement>(null);
-  const previewPages = useRef<HTMLElement[]>([]);
+  const previewPages = useRef<{ element: HTMLElement; gapOffset: number }[]>([]);
   const pinchActive = useRef(false);
   const zoomAnchor = useRef<ZoomAnchor | null>(null);
   const finishPinch = useRef<(() => number) | null>(null);
@@ -345,7 +345,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
     return bounds ? { page: index, x: (x - bounds.left) / bounds.width, y: (y - bounds.top) / bounds.height, clientX: x, clientY: y } : null;
   }
   function clearPreview() {
-    for (const page of previewPages.current) { page.style.transform = ""; page.style.transformOrigin = ""; page.style.willChange = ""; }
+    for (const { element } of previewPages.current) { element.style.transform = ""; element.style.transformOrigin = ""; element.style.willChange = ""; }
     previewPages.current = [];
     if (content.current) {
       content.current.style.pointerEvents = "";
@@ -427,13 +427,13 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
         setPinching(true);
         // Promote only the rendered pages, rather than the entire long document.
         // Cache geometry once; incoming events only update the latest scale.
-        previewPages.current = Array.from(grid.querySelectorAll("canvas")).flatMap(canvas => canvas.parentElement ? [canvas.parentElement] : []);
         const origin = anchor;
-        const origins = previewPages.current.map(page => {
+        previewPages.current = Array.from(grid.querySelectorAll<HTMLElement>(".pdf-page:has(> canvas)"), page => {
           const bounds = page.getBoundingClientRect();
-          return `${origin.clientX - bounds.left}px ${origin.clientY - bounds.top}px`;
+          page.style.transformOrigin = `${origin.clientX - bounds.left}px ${origin.clientY - bounds.top}px`;
+          page.style.willChange = "transform";
+          return { element: page, gapOffset: (Number(page.dataset.pdfPage) - 1 - origin.page) * PAGE_GAP };
         });
-        previewPages.current.forEach((page, index) => { page.style.transformOrigin = origins[index]; page.style.willChange = "transform"; });
         grid.style.pointerEvents = "none";
         // Transforms can otherwise grow the scrollable overflow and introduce
         // a scrollbar (and a narrower viewport) before the zoom commits.
@@ -442,7 +442,11 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
       preview = clampZoom(value);
       if (!previewFrame) previewFrame = requestAnimationFrame(() => {
         previewFrame = 0;
-        for (const page of previewPages.current) page.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${preview / zoomValue.current})`;
+        const scale = preview / zoomValue.current;
+        // Scale page content around the gesture anchor while keeping each gap in CSS pixels.
+        for (const { element, gapOffset } of previewPages.current) {
+          element.style.transform = `translate3d(${panX}px, ${panY + gapOffset * (1 - scale)}px, 0) scale(${scale})`;
+        }
       });
       clearTimeout(timer);
       // A pause is not the end of a native gesture. Keep its preview until
@@ -921,7 +925,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, quote
     {!doc.available ? <div className="m-auto grid gap-2 p-6 text-center text-sm text-muted-foreground"><p>Downloading from your other devices</p><p>{(doc.size / 1024 / 1024).toFixed(1)} MB</p></div> : error ? <p role="alert" className="m-auto p-4 text-sm text-destructive">{error}</p> : <div ref={container} tabIndex={0} className="pdf-viewport min-h-0 flex-1 overflow-auto overscroll-contain" style={{ overflowAnchor: "none" }} onScroll={scheduleMeasure}>
       {!pages.length && <p className="p-8 text-center text-sm text-muted-foreground">Loading PDF</p>}
       <div ref={scrollingContent} className="relative">
-        <div ref={content} className="grid min-w-full w-max justify-items-center gap-4 pb-4">{sizes.map((size, index) => <PdfPage find={find} key={index} page={pages[index]} pageNumber={index + 1} width={size.width} height={size.height} zoom={zoom} active={activeSet.has(index)} annotations={annotations.annotations} onAnnotationOpen={openAnnotation} quoteRegions={worksheetReference ? undefined : quoteRegions.get(index + 1)} onQuoteNavigate={navigateToQuote} quoteNavigationDisabled={selecting || cropping || pinching} selecting={selecting && !pending && !cropping && !pinching} onCancel={cancelSelection} onSelect={selectRegion} />)}</div>
+        <div ref={content} className="grid min-w-full w-max justify-items-center" style={{ rowGap: PAGE_GAP, paddingBottom: PAGE_GAP }}>{sizes.map((size, index) => <PdfPage find={find} key={index} page={pages[index]} pageNumber={index + 1} width={size.width} height={size.height} zoom={zoom} active={activeSet.has(index)} annotations={annotations.annotations} onAnnotationOpen={openAnnotation} quoteRegions={worksheetReference ? undefined : quoteRegions.get(index + 1)} onQuoteNavigate={navigateToQuote} quoteNavigationDisabled={selecting || cropping || pinching} selecting={selecting && !pending && !cropping && !pinching} onCancel={cancelSelection} onSelect={selectRegion} />)}</div>
         {!nativeSelectionMenu && textAction && !annotationEditor && !pending && !selecting && !cropping && !pinching && <div ref={textMenu} role="group" aria-label="PDF text actions" className="pdf-floating-menu absolute z-30 w-max max-w-[calc(100%-1rem)] rounded-lg floating-surface p-1 text-foreground shadow-md" style={textAction}>
           <div className="flex items-center gap-0.5 overflow-x-auto">
             {moduleId && !worksheetReference && <Button size="xs" variant="ghost" className="px-1.5" aria-label="Quote text" onPointerDown={event => event.preventDefault()} onClick={quoteText}><Quote aria-hidden="true" />Quote</Button>}
