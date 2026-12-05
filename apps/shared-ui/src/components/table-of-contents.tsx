@@ -25,7 +25,7 @@ import { renderLatex } from "@/lib/latex-render";
 import { ChevronRight, Maximize2, Scan } from "lucide-react";
 import { getFocusedSectionRange, showWholeNote } from "@/lib/section-focus";
 import { getFoldedRanges } from "@/lib/heading-fold";
-import { appStore } from "@/lib/store";
+import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 export type TocStore = ReturnType<typeof createTocStore>;
 
@@ -66,15 +66,17 @@ export function HeadingTitle({ node }: { node: PMNode }) {
 }
 
 function DesktopTableOfContents({
+  moduleId,
   editor,
   store,
   numbered = false,
 }: {
   editor: Editor | null;
   store: TocStore;
+  moduleId: string;
   numbered?: boolean;
 }) {
-  const showBlocks = useSelector(appStore, (state) => state.foldableBlocksInOutline);
+  const showBlocks = useSelector(appStore, (state) => moduleNavigationPreference(state, moduleId, "foldableBlocksInOutline"));
   const doc = useEditorState({ editor, selector: ({ editor }) => numbered || showBlocks ? editor?.state.doc : null, equalityFn: Object.is });
   const numberMap = useMemo(() => numbered && doc ? headingNumbers(doc) : new Map<number, string>(), [doc, numbered]);
   const numberAt = (pos: number) => numbered ? `${numberMap.get(pos) ?? ""} ` : "";
@@ -394,7 +396,7 @@ function DesktopTableOfContents({
   </nav>;
 }
 
-export function TableOfContents(props: { editor: Editor | null; store: TocStore; numbered?: boolean }) {
+export function TableOfContents(props: { moduleId: string; editor: Editor | null; store: TocStore; numbered?: boolean }) {
   const host = useEditorHost();
   return host.isNative ? null : <DesktopTableOfContents {...props} />;
 }

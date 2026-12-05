@@ -9,8 +9,7 @@ import { IconTooltip } from "@/components/icon-tooltip";
 import AboutSection from "@/components/settings/about-section";
 import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
-import NumberingSection from "@/components/settings/numbering-section";
-import OutlineSection from "@/components/settings/outline-section";
+import { ModulePicker } from "@/components/module-picker";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
 import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
@@ -106,8 +105,7 @@ function Settings() {
                   </label>
                 </section>
               )}
-              <NumberingSection />
-              <OutlineSection />
+              <ModulePicker />
             </div>}
           </section>
           <section id="settings-section-editor" aria-labelledby="settings-nav-editor" hidden={activeSection !== "editor"}>

@@ -23,7 +23,7 @@ import { ArrowUpRight, ChevronRight, Ellipsis, FilePlus, FileText, House, Files,
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
-import { appStore } from "@/lib/store";
+import { appStore, moduleNavigationPreference } from "@/lib/store";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { SidebarSectionRow } from "./sidebar-section-row";
@@ -59,7 +59,7 @@ import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
   const router = useRouter();
-  const sidebarSections = useSelector(appStore, state => state.sidebarSections);
+  const sidebarSections = useSelector(appStore, state => moduleNavigationPreference(state, moduleId, "sidebarSections"));
   const [menuOpen, setMenuOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const showMenu = () => { trigger.current?.focus(); setMenuOpen(true); };
@@ -180,7 +180,8 @@ const AppSidebar = () => {
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
   const { activeEditor } = useActiveEditor();
-  const sidebarSections = useSelector(appStore, state => state.sidebarSections);
+  const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
+  const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
   const bankEnabled = useBankGate();
   const moduleId = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
@@ -203,7 +204,7 @@ const AppSidebar = () => {
   return (
     <>
     <Sidebar>
-      {sidebarSections && <SidebarSectionNavigation />}
+      <SidebarSectionNavigation />
       <div data-tauri-drag-region="deep" className="h-8 shrink-0" />
       <SidebarContent>
         <SidebarGroup>
@@ -233,9 +234,10 @@ const AppSidebar = () => {
 
           {data && (
             <SidebarGroupContent>
-              <SidebarModules modules={data} onReorderSection={sidebarSections ? move => reorderSidebarSection(move, activeEditor) : undefined} renderModule={(module, preview) => {
+              <SidebarModules modules={data} onReorderSection={move => reorderSidebarSection(move, activeEditor)} renderModule={(module, preview) => {
                   const isActive = moduleId === module.id;
-                  return sidebarSections && !preview
+                  const showSections = moduleNavigation[module.id]?.sidebarSections ?? sidebarSectionsDefault;
+                  return showSections && !preview
                     ? <ModuleEntry key={module.id} module={module} isActive={isActive} />
                     : <ModuleMenu key={module.id} moduleId={module.id} name={module.name}>
                       <SidebarMenuButton isActive={isActive} render={<Link to="/$moduleId" params={{ moduleId: module.id }} />}>
