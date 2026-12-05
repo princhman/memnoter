@@ -133,14 +133,14 @@ function FolderRow({ folder, scope, open, indent, disabled, onOpen, onNew, onRen
     <div className="relative" style={{ marginInlineStart: indent }}>
       <ContextMenu disabled={disabled || isNativeHost()}>
         <RowTrigger ref={setDropRef} data-file-folder-drop={isOver || undefined}
-          className={`flex items-center rounded-md ${isOver ? folderDropHighlight : ""}`}>
+          className={`flex items-center rounded-md ${isOver ? folderDropHighlight : "hover:bg-accent hover:text-accent-foreground has-[>button:focus-visible]:bg-accent has-[>button:focus-visible]:text-accent-foreground"}`}>
           <button ref={setDragRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
             onPointerDown={event => listeners?.onPointerDown?.(event)}
-            className={`${rowClass} flex-1 select-none text-left ${isOver ? "" : rowInteraction} ${isDragging ? "opacity-40" : ""}`}>
+            className={`${rowClass} flex-1 select-none text-left ${isOver ? "" : "focus-visible:outline-none"} ${isDragging ? "opacity-40" : ""}`}>
             <FolderLabel folder={folder} open={open} />
           </button>
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Actions for ${folder.name}`} className="text-muted-foreground" />}><Ellipsis /></DropdownMenuTrigger>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Actions for ${folder.name}`} className="text-muted-foreground hover:bg-transparent" />}><Ellipsis /></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-max max-w-(--available-width)">
               {menuItems(DropdownMenuItem)}
             </DropdownMenuContent>
