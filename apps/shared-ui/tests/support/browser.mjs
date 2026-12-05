@@ -40,7 +40,7 @@ export function browserHarness(file) {
         server = await viteServer({
           root, ...options, cacheDir,
           optimizeDeps: { ...options.optimizeDeps, entries: ['*.html', 'tests/browser/*.html'] },
-          server: { ...options.server, hmr: false, watch: null },
+          server: { port: 0, strictPort: false, ...options.server, hmr: false, watch: null },
         });
         // Finish the full entry scan and prebundle before the first navigation.
         // This avoids newly discovered dependencies invalidating a live page.

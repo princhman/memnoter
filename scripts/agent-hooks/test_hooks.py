@@ -130,7 +130,7 @@ class Hooks(unittest.TestCase):
     def test_session_context(self):
         with tempfile.TemporaryDirectory() as folder:
             def git(*args):
-                return subprocess.run(['git', '-C', folder, *args], check=True,
+                return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-C', folder, *args], check=True,
                                       capture_output=True, text=True)
             git('init', '-b', 'hook-context')
             (Path(folder) / 'AGENTS.md').write_text('guide')
@@ -155,7 +155,7 @@ class Hooks(unittest.TestCase):
             upstream, clone = str(Path(folder) / 'upstream'), str(Path(folder) / 'clone')
 
             def git(cwd, *args):
-                return subprocess.run(['git', '-C', cwd, '-c', 'user.name=Hook Test',
+                return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-C', cwd, '-c', 'user.name=Hook Test',
                                        '-c', 'user.email=hook@example.test', *args],
                                       check=True, capture_output=True, text=True)
             subprocess.run(['git', 'init', '-b', 'main', upstream], check=True, capture_output=True)

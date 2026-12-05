@@ -50,6 +50,7 @@ jobs:
       - run: pnpm build
       - run: pnpm lint
       - run: python3 -m unittest discover -s scripts/tests -p 'test_ci_selection.py'
+      - run: python3 scripts/agent-hooks/test_hooks.py
       - run: node --test scripts/tests/ios-live-plist.test.mjs
 
   rust:

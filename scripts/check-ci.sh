@@ -30,6 +30,7 @@ run() {
 
 # Jobs: frontend, web, rust
 run "CI selection and gates" python3 -m unittest discover -s scripts/tests -p test_ci_selection.py
+run "agent safety hooks" python3 scripts/agent-hooks/test_hooks.py
 run "iOS live configuration" node --test scripts/tests/ios-live-plist.test.mjs
 run "build" pnpm build
 run "lint" pnpm lint

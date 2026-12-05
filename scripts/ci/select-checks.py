@@ -24,7 +24,10 @@ def selection(event, base):
         paths = subprocess.check_output(args + ['--']).split(b'\0')
         for raw in filter(None, paths):
             path = os.fsdecode(raw)
-            if path.startswith(('docs/', 'scripts/agent-hooks/', '.claude/', '.codex/', '.vscode/')) or path in (
+            if path.startswith(('scripts/agent-hooks/', '.claude/', '.codex/')):
+                selected.add('frontend')
+                continue
+            if path.startswith(('docs/', '.vscode/')) or path in (
                 'AGENTS.md', 'CLAUDE.md', 'README.md', 'DESIGN.md', 'LICENSE', '.gitignore',
                 # The PR description check has its own workflow, which runs its tests.
                 '.github/pull_request_template.md', '.github/workflows/pr-description.yml',
