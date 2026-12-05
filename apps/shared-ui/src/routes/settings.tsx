@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Switch } from "@/components/ui/switch";
-import { appStore, setAutoCorrectPastedImages } from "@/lib/store";
+import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute, useCanGoBack, useRouter } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,8 @@ import NumberingSection from "@/components/settings/numbering-section";
 import OutlineSection from "@/components/settings/outline-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
-import { capabilities, isSecondaryWindow, call } from "@/lib/backend";
+import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
+import { IS_MAC } from "@/lib/platform";
 import { toast } from "sonner";
 import SyncSection from "@/components/settings/sync-section";
 
@@ -41,6 +42,7 @@ function Settings() {
     setVisitedSections(visited => visited.has(id) ? visited : new Set([...visited, id]));
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
+  const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
   const router = useRouter();
   const canGoBack = useCanGoBack();
   const goBack = () => {
@@ -91,6 +93,19 @@ function Settings() {
           </section>
           <section id="settings-section-navigation" aria-labelledby="settings-nav-navigation" hidden={activeSection !== "navigation"}>
             {visitedSections.has("navigation") && <div className="flex flex-col gap-8">
+              {IS_MAC && isTauri() && (
+                <section>
+                  <label className="flex items-start justify-between gap-4">
+                    <div className="flex flex-col gap-1">
+                      <h2 className="font-medium">Swipe to navigate</h2>
+                      <p className="text-sm text-muted-foreground">
+                        Swipe horizontally on the trackpad to go back or forward.
+                      </p>
+                    </div>
+                    <Switch checked={swipeToNavigate} onCheckedChange={setSwipeToNavigate} />
+                  </label>
+                </section>
+              )}
               <NumberingSection />
               <OutlineSection />
             </div>}

@@ -1,5 +1,4 @@
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight } from "lucide-react";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
 import { isShowingModule } from "@/lib/open-module";
@@ -36,23 +35,37 @@ import { UndoRedo } from "@/components/undo-redo";
 import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
+import { ToolButton } from "@/components/ui/tool-button";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useCommand } from "@/lib/commands";
 import { OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
-function NavigationSwipe() {
+
+function NavigationButtons() {
   const { history } = useRouter();
   const { navigation } = window as Window & {
     navigation?: EventTarget & { canGoBack: boolean; canGoForward: boolean };
   };
+  const subscribe = useCallback((onChange: () => void) => {
+    // TanStack batches pushState, so read browser history after it flushes.
+    const unsubscribe = history.subscribe(() => queueMicrotask(onChange));
+    navigation?.addEventListener("currententrychange", onChange);
+    return () => {
+      unsubscribe();
+      navigation?.removeEventListener("currententrychange", onChange);
+    };
+  }, [history, navigation]);
   const getCanGoBack = useCallback(() =>
     history.canGoBack() && (navigation?.canGoBack ?? true), [history, navigation]);
   const getCanGoForward = useCallback(() =>
     // On older WebViews, the desktop window starts at the first router entry.
     navigation?.canGoForward ?? history.location.state.__TSR_index < history.length - 1, [history, navigation]);
+  const canGoBack = useSyncExternalStore(subscribe, getCanGoBack);
+  const canGoForward = useSyncExternalStore(subscribe, getCanGoForward);
   const goBack = useCallback(() => {
     if (getCanGoBack()) history.back();
   }, [history, getCanGoBack]);
@@ -62,12 +75,14 @@ function NavigationSwipe() {
 
   const backPreview = useRef<HTMLDivElement>(null);
   const forwardPreview = useRef<HTMLDivElement>(null);
+  const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
   useEffect(() => {
     const hidePreview = () => {
       backPreview.current?.removeAttribute("data-tracking");
       forwardPreview.current?.removeAttribute("data-tracking");
     };
     const onSwipe = (event: Event) => {
+      if (!appStore.state.swipeToNavigate) return;
       const { x, y, back, phase, progress } = (event as CustomEvent<{
         x: number;
         y: number;
@@ -112,12 +127,22 @@ function NavigationSwipe() {
     };
   }, [getCanGoBack, getCanGoForward, goBack, goForward]);
 
-  return createPortal(
-    <div aria-hidden="true">
-      <div ref={backPreview} className="navigation-swipe-preview" data-direction="back"><ArrowLeft size={22} /></div>
-      <div ref={forwardPreview} className="navigation-swipe-preview" data-direction="forward"><ArrowRight size={22} /></div>
-    </div>,
-    document.body,
+  return (
+    <div className="flex shrink-0 items-center" role="group" aria-label="Page navigation">
+      <ToolButton label="Back" side="bottom" disabled={!canGoBack} onClick={goBack}>
+        <ArrowLeft />
+      </ToolButton>
+      <ToolButton label="Forward" side="bottom" disabled={!canGoForward} onClick={goForward}>
+        <ArrowRight />
+      </ToolButton>
+      {swipeToNavigate && createPortal(
+        <div aria-hidden="true">
+          <div ref={backPreview} className="navigation-swipe-preview" data-direction="back"><ArrowLeft size={22} /></div>
+          <div ref={forwardPreview} className="navigation-swipe-preview" data-direction="forward"><ArrowRight size={22} /></div>
+        </div>,
+        document.body,
+      )}
+    </div>
   );
 }
 
@@ -241,10 +266,10 @@ const RootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
+              {isTauri() && IS_MAC && <NavigationButtons />}
               <UndoRedo />
             </div>
           </div>
-          {isTauri() && IS_MAC && <NavigationSwipe />}
           <CommandPalette />
           <BackupEditsDialog />
         </SidebarProvider>

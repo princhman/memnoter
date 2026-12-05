@@ -32,6 +32,7 @@ type appState = {
   foldableBlocksInOutline: boolean;
   sidebarSections: boolean;
   autoCorrectPastedImages: boolean;
+  swipeToNavigate: boolean;
 };
 
 declare global {
@@ -42,7 +43,7 @@ const RECENT_LIMIT = 20;
 
 const STORAGE_KEY = "app-state";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "foldableBlocksInOutline", "sidebarSections"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -57,6 +58,7 @@ const defaultState: appState = {
   foldableBlocksInOutline: false,
   sidebarSections: false,
   autoCorrectPastedImages: false,
+  swipeToNavigate: true,
 };
 
 function normalizeState(value: Partial<appState> | null): appState {
@@ -208,6 +210,10 @@ export function setFoldableBlocksInOutline(foldableBlocksInOutline: boolean) {
 
 export function setSidebarSections(sidebarSections: boolean) {
   setPreference("sidebarSections", sidebarSections);
+}
+
+export function setSwipeToNavigate(enabled: boolean) {
+  setPreference("swipeToNavigate", enabled);
 }
 
 export function setAutoCorrectPastedImages(autoCorrectPastedImages: boolean) {
