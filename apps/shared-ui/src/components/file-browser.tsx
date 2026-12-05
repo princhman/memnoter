@@ -61,16 +61,6 @@ function FileDropTarget({ id, after }: { id: string; after: boolean }) {
   </div>;
 }
 
-function FilesRootDrop({ enabled }: { enabled: boolean }) {
-  const { setNodeRef, isOver } = useDroppable({ id: "files-root", data: { kind: "root" }, disabled: !enabled });
-  return <div ref={setNodeRef} aria-hidden={!enabled || undefined}
-    data-file-folder-drop={isOver || undefined}
-    className={`${rowClass} absolute inset-x-0 bottom-full text-muted-foreground ${enabled ? "" : "invisible"} ${isOver ? folderDropHighlight : ""}`}>
-    <Folder className="size-4 shrink-0" />
-    Files
-  </div>;
-}
-
 function receivePdfs(event: DragEvent, moduleId?: string) {
   if (!event.dataTransfer.files.length) return;
   event.preventDefault();
@@ -570,7 +560,6 @@ export function FileBrowser({
         ...args, droppableContainers: args.droppableContainers.filter(container => {
           const target = container.data.current;
           if (!dragged || !target) return false;
-          if (target.kind === "root") return canMove(dragSources, null);
           if (typeof target.id !== "string") return false;
           if (target.kind === "folder") return canMove(dragSources, target.id);
           if (target.kind === "folder-edge") return !!folderSiblings(target.id, target.scope);
@@ -598,14 +587,12 @@ export function FileBrowser({
           clearDrag();
           const target = over?.data.current;
           if (!dragged || busy || !target) return;
-          if (target.kind === "root") { move(dragSources, null); return; }
           if (typeof target.id !== "string") return;
           if (target.kind === "folder") move(dragSources, target.id);
           else if (target.kind === "folder-edge" && typeof target.after === "boolean") insertFolder(target.id, target.after, target.scope);
           else if (target.kind === "edge" && typeof target.after === "boolean") insert(target.id, target.after);
         }}>
         <div className="relative">
-          <FilesRootDrop enabled={!!dragged && canMove(dragSources, null)} />
           {moduleId ? <ul aria-label="Files">{itemRows(null, 0, moduleId)}</ul> : <div className="space-y-5">
             {foldersByParent.get(null)?.some(folder => !folderModules.has(folder.id)) &&
               <ul aria-label="Empty folders">{itemRows(null, 0)}</ul>}

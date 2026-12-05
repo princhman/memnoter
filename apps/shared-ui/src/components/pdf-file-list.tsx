@@ -15,7 +15,9 @@ export function PdfFileList({ moduleId, hideHeader = false }: { moduleId: string
       void navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }}
     listClassName="min-h-0 flex-1 select-auto overflow-y-auto overscroll-contain"
     renderActions={newFolderButton => !hideHeader && <div className="flex h-9 shrink-0 items-center gap-1 bg-background px-1.5">
-      <span className="min-w-0 flex-1 truncate px-1.5 text-sm font-medium">Files</span>
+      <div className="min-w-0 flex-1">
+        <Link to="/files" search={{ module: moduleId }} className="block w-fit max-w-full truncate rounded-md px-1.5 py-1 text-sm font-medium hover:bg-accent hover:text-accent-foreground">Files</Link>
+      </div>
       {newFolderButton}
       {canAdd && <ToolButton label="Add PDF" onClick={() => pickPdfs(moduleId)}><FilePlus /></ToolButton>}
     </div>} />;
