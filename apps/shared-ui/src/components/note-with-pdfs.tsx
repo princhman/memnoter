@@ -24,7 +24,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const bankEnabled = useBankGate();
   const modulePage = useModulePage(moduleId);
   useEffect(() => { setOpenedModule(moduleId); }, [moduleId]);
-  const { data: docs = [] } = useDocuments(moduleId);
+  const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
   const navigate = useNavigate();
   const root = useRef<HTMLDivElement>(null);
@@ -40,7 +40,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   }, [moduleId]);
   useEffect(() => () => finishResize(false), [finishResize, pane.open]);
   // A remembered file that was since deleted falls back to the list.
-  const active = docs.find(doc => doc.id === pane.active);
+  const active = docs.find(doc => doc.id === pane.active && doc.moduleId === moduleId);
   const open = pane.open;
   // The pane's width depends on its container (paneWidth uses %), so publish
   // the measured width for page-level overlays positioned beside it.
@@ -124,7 +124,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
           </>}
           trailing={<>
             <ToolButton label="Open full screen" hint={formatKeys(action("pdf.open-fullscreen").keys)} onClick={() => void navigate({ to: "/files/$documentId", params: { documentId: active.id } })}><Maximize2 /></ToolButton>
-          </>} /></div> : <PdfFileList moduleId={moduleId} docs={docs} />}
+          </>} /></div> : <PdfFileList moduleId={moduleId} />}
       </aside>
     </>}
   </div></div>;

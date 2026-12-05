@@ -20,10 +20,10 @@ import type { EditorApi, PdfCommand, PdfReaderState } from "./protocol";
 export type NativePdfActions = Pick<EditorApi, "toggleFiles" | "refreshDocuments" | "pdfCommand"> & { closeFiles(): void };
 
 function PdfPanel({ moduleId }: { moduleId: string }) {
-  const { data: docs = [] } = useDocuments(moduleId);
+  const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
-  const doc = docs.find(doc => doc.id === pane.active);
-  return doc ? <PdfViewer key={doc.id} doc={doc} nativeTools /> : <PdfFileList moduleId={moduleId} docs={docs} hideHeader />;
+  const doc = docs.find(doc => doc.id === pane.active && doc.moduleId === moduleId);
+  return doc ? <PdfViewer key={doc.id} doc={doc} nativeTools /> : <PdfFileList moduleId={moduleId} hideHeader />;
 }
 
 function FullscreenPdf({ documentId }: { documentId: string }) {

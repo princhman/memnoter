@@ -1,20 +1,18 @@
 import { useState, type ReactNode } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { deleteDocument, renameDocument, type DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
-import { openPdfPane } from "@/lib/pdf-pane";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu";
 import { DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Button } from "./ui/button";
-export function DocumentActions({ doc, children, onMove, onNewFolder }: {
-  doc: DocumentRecord; children: ReactNode; onMove?: () => void; onNewFolder?: () => void;
+export function DocumentActions({ doc, children, onOpen, alternateOpen, onMove, onNewFolder }: {
+  doc: DocumentRecord; children: ReactNode; onOpen: () => void;
+  alternateOpen?: { label: string; run: () => void }; onMove?: () => void; onNewFolder?: () => void;
 }) {
-  const navigate = useNavigate();
   const client = useQueryClient();
   const [action, setAction] = useState<"rename" | "delete" | null>(null);
   const [name, setName] = useState(documentName(doc.name));
@@ -22,8 +20,8 @@ export function DocumentActions({ doc, children, onMove, onNewFolder }: {
     onSuccess: () => { void client.invalidateQueries({ queryKey: documentsKey }); setAction(null); } });
   return <>
     <ContextMenu><ContextMenuTrigger render={<div />}>{children}</ContextMenuTrigger><ContextMenuContent>
-      <ContextMenuItem onClick={() => void navigate({ to: "/files/$documentId", params: { documentId: doc.id } })}>Open</ContextMenuItem>
-      <ContextMenuItem onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Open beside note</ContextMenuItem>
+      <ContextMenuItem onClick={onOpen}>Open</ContextMenuItem>
+      {alternateOpen && <ContextMenuItem onClick={alternateOpen.run}>{alternateOpen.label}</ContextMenuItem>}
       <ContextMenuItem onClick={() => { mutation.reset(); setName(documentName(doc.name)); setAction("rename"); }}>Rename</ContextMenuItem>
       {onMove && <ContextMenuItem onClick={onMove}>Move to…</ContextMenuItem>}
       {onNewFolder && <ContextMenuItem onClick={onNewFolder}>New folder</ContextMenuItem>}
