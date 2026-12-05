@@ -88,9 +88,10 @@ export function applyRemoteChanges(result: ApplyResult, reindex: boolean) {
 }
 
 export function onFileStored(moduleId: string, file: FileType, reindex = true) {
+  syncedFileArrived();
+  if (!moduleId) return;
   patchContent(moduleId, content => !content.files.some(known => known.id === file.id)
     ? { ...content, files: [...content.files, file] } : content);
-  syncedFileArrived();
   // Image occlusion cards need their image to be indexed.
   if (reindex) scheduleReindex(moduleId);
 }

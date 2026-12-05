@@ -59,7 +59,7 @@ function savedSources(moduleId: string, content: GetContentResponse | undefined)
 }
 
 /** Pages are one-based. Unchanged page arrays retain identity for memoized PDF pages. */
-export function usePdfQuoteRegions(moduleId: string, documentId: string): PdfQuoteRegionsByPage {
+export function usePdfQuoteRegions(moduleId: string | null, documentId: string): PdfQuoteRegionsByPage {
   const { activeEditor } = useActiveEditor();
   const editor = activeEditor?.moduleId === moduleId && activeEditor.isReady && !activeEditor.editor.isDestroyed
     ? activeEditor.editor : null;
@@ -71,15 +71,15 @@ export function usePdfQuoteRegions(moduleId: string, documentId: string): PdfQuo
   const snapshot = useCallback(() => editor?.state.doc ?? null, [editor]);
   const editorDoc = useSyncExternalStore(subscribe, snapshot, snapshot);
   const { data } = useQuery({
-    ...contentQueryOptions(moduleId),
+    ...contentQueryOptions(moduleId ?? ""),
     queryFn: () => call<GetContentResponse>("get_content", { moduleId }),
-    enabled: !editor,
+    enabled: !!moduleId && !editor,
     staleTime: Infinity,
   });
   const saveStatus = useSelector(saveStatusStore, state => state);
   const pending = useSelector(pendingPdfQuote, state => state);
   const sources = useMemo(() => {
-    if (!editorDoc) return savedSources(moduleId, data);
+    if (!editorDoc) return moduleId ? savedSources(moduleId, data) : [];
     const result: QuoteSource[] = [];
     let section = "Note", occurrence = 0;
     editorDoc.descendants(node => {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 #[tauri::command]
 pub(crate) async fn pick_pdfs(
     state: tauri::State<'_, Arc<Core>>,
-    module_id: String,
+    module_id: Option<String>,
 ) -> Result<Vec<Result<serde_json::Value, String>>, CoreError> {
     let core = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {

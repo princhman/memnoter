@@ -840,7 +840,7 @@ mod tests {
             crate::add_document_bytes(
                 &dir,
                 &core.db,
-                module.clone(),
+                Some(module.clone()),
                 name.into(),
                 b"%PDF-1.7".to_vec(),
             )
@@ -917,7 +917,7 @@ mod tests {
         let pdf = crate::add_document_bytes(
             &dir,
             &core.db,
-            module.clone(),
+            Some(module.clone()),
             "Questions.pdf".into(),
             b"%PDF-1.7".to_vec(),
         )

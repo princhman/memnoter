@@ -32,6 +32,36 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     .map_err(db_err)
 }
 
+// Runs inside the versioned migration transaction. Rename the annotation
+// table alongside its parent so dropping the old parent cannot cascade into
+// the copied annotations.
+pub(crate) fn migrate_optional_module(conn: &Connection) -> CommandResult<()> {
+    conn.execute_batch(
+        "alter table documents rename to documents_before_optional_module;
+         alter table pdf_annotations rename to pdf_annotations_before_optional_module;
+         create table documents (
+             id TEXT PRIMARY KEY,
+             module_id TEXT REFERENCES modules(id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             size INTEGER NOT NULL,
+             page_count INTEGER,
+             created_at INTEGER NOT NULL
+         );
+         insert into documents(id,module_id,name,size,page_count,created_at)
+             select id,module_id,name,size,page_count,created_at from documents_before_optional_module;",
+    )
+    .map_err(db_err)?;
+    crate::pdf_annotations::migrate(conn)?;
+    conn.execute_batch(
+        "insert into pdf_annotations(document_id,state,revision)
+             select document_id,state,revision from pdf_annotations_before_optional_module;
+         drop table pdf_annotations_before_optional_module;
+         drop table documents_before_optional_module;
+         create index documents_module on documents(module_id);",
+    )
+    .map_err(db_err)
+}
+
 fn max_file_bytes() -> u64 {
     let contract: serde_json::Value = serde_json::from_str(include_str!(
         "../../../apps/sync/test/fixtures/protocol.json"
@@ -51,7 +81,7 @@ fn validate_size(size: u64) -> CommandResult<()> {
 pub fn add_document(
     data_dir: &Path,
     db: &Db,
-    module_id: String,
+    module_id: Option<String>,
     path: String,
 ) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
@@ -73,7 +103,7 @@ pub fn add_document(
 pub fn add_document_bytes(
     data_dir: &Path,
     db: &Db,
-    module_id: String,
+    module_id: Option<String>,
     name: String,
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
@@ -83,16 +113,22 @@ pub fn add_document_bytes(
     }
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;
-    conn.query_row("select id from modules where id = ?1", [&module_id], |r| {
-        r.get::<_, String>(0)
-    })
-    .map_err(db_err)?;
+    if let Some(module_id) = &module_id {
+        conn.query_row("select id from modules where id = ?1", [module_id], |_| {
+            Ok(())
+        })
+        .map_err(db_err)?;
+    }
     let path = files::assets::write(data_dir, &id, &bytes)?;
     let inserted = (|| -> CommandResult<()> {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
         tx.execute(
             "insert into files(id,module_id,path,file_type) values (?1,?2,?3,'application/pdf')",
-            params![id, module_id, path.to_string_lossy()],
+            params![
+                id,
+                module_id.as_deref().unwrap_or_default(),
+                path.to_string_lossy()
+            ],
         )
         .map_err(db_err)?;
         tx.execute(
@@ -127,9 +163,10 @@ pub fn add_document_bytes(
     document_record(data_dir, &conn, &id)
 }
 
+// Keep the string fields on the command boundary for native library decoders.
 const SELECT_DOCUMENT: &str =
-    "select d.id,d.module_id,m.name,d.name,d.size,d.page_count,d.created_at
-    from documents d join modules m on m.id=d.module_id";
+    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at
+    from documents d left join modules m on m.id=d.module_id";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
     Ok(DocumentRecord {

@@ -61,7 +61,7 @@ function FileDropTarget({ id, after }: { id: string; after: boolean }) {
   </div>;
 }
 
-function receivePdfs(event: DragEvent, moduleId?: string) {
+function receivePdfs(event: DragEvent, moduleId?: string | null) {
   if (!event.dataTransfer.files.length) return;
   event.preventDefault();
   event.stopPropagation();
@@ -77,7 +77,7 @@ function FileRow({ doc, disabled, indent, selected, active, dragging, onSelect, 
   onMove?: () => void; onNewFolder?: () => void;
 }) {
   const { setNodeRef, listeners } = useDraggable({ id: `document:${doc.id}`, data: { id: doc.id, kind: "document" }, disabled });
-  return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId || undefined)}>
+  return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId)}>
     <div ref={setNodeRef} className={`relative ${dragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} onOpen={() => onOpen(doc)}
         alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
@@ -597,8 +597,8 @@ export function FileBrowser({
             {foldersByParent.get(null)?.some(folder => !folderModules.has(folder.id)) &&
               <ul aria-label="Empty folders">{itemRows(null, 0)}</ul>}
             {[...moduleScopes].map(scope => {
-              const title = docsByModule.get(scope)?.[0]?.moduleName || modules.find(module => module.id === scope)?.name || "Files";
-              return <section key={scope ?? "files"} aria-label={title}>
+              const title = docsByModule.get(scope)?.[0]?.moduleName || modules.find(module => module.id === scope)?.name || "Unassigned";
+              return <section key={scope ?? "unassigned"} aria-label={title}>
                 <h2 className="mb-1 text-sm font-semibold">
                   {(scope && renderModuleHeading?.(scope, title, `${rowInteraction} block truncate rounded-md px-2 py-1.5`))
                     || <span className="block px-2 py-1.5">{title}</span>}

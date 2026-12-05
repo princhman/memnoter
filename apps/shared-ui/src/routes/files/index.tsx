@@ -47,7 +47,7 @@ function FilesView({ moduleId }: { moduleId?: string }) {
   useLayoutEffect(() => setToolbar(document.getElementById(FILES_ACTIONS_ID)), []);
   const openFullscreen = (documentId: string) => void navigate({ to: "/files/$documentId", params: { documentId } });
 
-  const preview = active && <PdfViewer key={active.id} doc={active} filesPreview quoteInNote
+  const preview = active && <PdfViewer key={active.id} doc={active} filesPreview quoteInNote={!!active.moduleId}
     leading={<>
       <ToolButton label="Close preview" className="shrink-0" onClick={() => setPreview(null)}><X /></ToolButton>
       <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>

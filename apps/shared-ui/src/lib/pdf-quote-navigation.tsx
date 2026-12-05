@@ -22,9 +22,10 @@ function feedback(message: string) {
   toast(message, { duration: 6000 });
 }
 
-export function usePdfQuoteNavigation(moduleId: string): (quoteId: string) => void {
+export function usePdfQuoteNavigation(moduleId: string | null): (quoteId: string) => void {
   const router = useRouter();
   return useCallback((quoteId: string) => {
+    if (!moduleId) return;
     if (active) clear(active);
     if (!quoteId) { feedback("This quote is no longer available in the note."); return; }
     const destination = router.buildLocation({ to: "/$moduleId", params: { moduleId } });

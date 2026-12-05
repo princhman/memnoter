@@ -342,6 +342,7 @@ const DOCUMENTS_MAP: &str = "documents";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DocumentMetadata {
+    // Empty means unassigned. Older clients skip it as a missing module.
     module: String,
     name: String,
     size: i64,
@@ -357,7 +358,7 @@ fn document_entries(conn: &Connection) -> CommandResult<Vec<(String, String)>> {
             Ok((
                 r.get::<_, String>(0)?,
                 DocumentMetadata {
-                    module: r.get(1)?,
+                    module: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                     name: r.get(2)?,
                     size: r.get(3)?,
                     created_at: r.get(4)?,
@@ -426,11 +427,18 @@ pub(crate) fn deleted_annotation_documents(
         .prepare("select id,module_id from documents")
         .map_err(db_err)?;
     for row in stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
         .map_err(db_err)?
     {
         let (id, module) = row.map_err(db_err)?;
-        if file_gone(conn, &id)? || modules.get(&module).is_some_and(|m| m.deleted) {
+        if file_gone(conn, &id)?
+            || module
+                .as_ref()
+                .and_then(|id| modules.get(id))
+                .is_some_and(|m| m.deleted)
+        {
             ids.push(id);
         }
     }
@@ -446,23 +454,18 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         let Ok(record) = serde_json::from_str::<DocumentMetadata>(&record) else {
             continue;
         };
+        let module = (!record.module.is_empty()).then_some(record.module.as_str());
         if record.size < 0
             || file_gone(conn, &id)?
             || modules.get(&record.module).is_some_and(|m| m.deleted)
-            || !module_exists(conn, &record.module)?
+            || (module.is_some() && !module_exists(conn, &record.module)?)
         {
             continue;
         }
         conn.execute(
             "insert into documents(id,module_id,name,size,created_at) values (?1,?2,?3,?4,?5)
             on conflict(id) do update set name=excluded.name,size=excluded.size",
-            params![
-                id,
-                record.module,
-                record.name,
-                record.size,
-                record.created_at
-            ],
+            params![id, module, record.name, record.size, record.created_at],
         )
         .map_err(db_err)?;
     }
@@ -1517,7 +1520,7 @@ fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
     // no row, and the documents row cascades with its module.
     let mut stmt = conn
         .prepare(
-            "select id, module_id from documents d
+            "select id, coalesce(module_id, '') from documents d
              where not exists (select 1 from files f where f.id = d.id)",
         )
         .map_err(db_err)?;
@@ -1573,8 +1576,20 @@ fn store_file(
     file_type: &str,
     bytes: &[u8],
 ) -> CommandResult<crate::FileType> {
-    if !module_exists(conn, module_id)? {
+    let unassigned_pdf = module_id.is_empty()
+        && file_type == "application/pdf"
+        && conn
+            .query_row(
+                "select exists(select 1 from documents where id=?1 and module_id is null)",
+                [file_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(db_err)?;
+    if !unassigned_pdf && !module_exists(conn, module_id)? {
         return Err("The image's note no longer exists".into());
+    }
+    if file_gone(conn, file_id)? {
+        return Err("The file has been deleted".into());
     }
     let data_dir = files_dir.parent().ok_or("Invalid files directory")?;
     let path = crate::files::assets::path(data_dir, file_id)?;
@@ -2104,7 +2119,7 @@ mod tests {
                     crate::add_document_bytes(
                         &a_dir,
                         &a.db,
-                        module.clone(),
+                        Some(module.clone()),
                         name.into(),
                         b"%PDF-1.7".to_vec(),
                     )
@@ -2186,7 +2201,7 @@ mod tests {
         let pdf = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module,
+            Some(module),
             "Book.pdf".into(),
             b"%PDF-1.7".to_vec(),
         )
@@ -2219,13 +2234,19 @@ mod tests {
 
     #[test]
     fn pdf_metadata_precedes_bytes_and_syncs_rename_delete_and_module_deletion() {
+        for assigned in [true, false] {
+            pdf_metadata_round_trip(assigned);
+        }
+    }
+
+    fn pdf_metadata_round_trip(assigned: bool) {
         let a_dir = std::env::temp_dir().join(format!("pdf-sync-{}", uuid::Uuid::new_v4()));
         let a = crate::Core::open(&a_dir).unwrap();
         let module = crate::create_module(&a.db, "PDFs".into()).unwrap();
         let pdf = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module.clone(),
+            assigned.then(|| module.clone()),
             "Book.pdf".into(),
             b"%PDF-1.7".to_vec(),
         )
@@ -2253,13 +2274,21 @@ mod tests {
             "Book.pdf"
         );
         assert!(!b_dir.join("files").join(&pdf.id).exists());
-        assert_eq!(missing_files(&b).unwrap().len(), 1);
+        let transfer_queue = missing_files(&b).unwrap();
+        let [download] = transfer_queue.as_slice() else {
+            panic!("Expected one pending PDF")
+        };
+        assert_eq!(
+            download.module_id,
+            if assigned { module.as_str() } else { "" }
+        );
+        assert_eq!(download.file_id, pdf.id);
         let bytes = std::fs::read(a_dir.join("files").join(&pdf.id)).unwrap();
         store_file(
             &b,
             &b_dir.join("files"),
             &pdf.id,
-            &module,
+            &download.module_id,
             "application/pdf",
             &bytes,
         )
@@ -2288,7 +2317,7 @@ mod tests {
         let second = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module.clone(),
+            Some(module.clone()),
             "Second.pdf".into(),
             bytes.clone(),
         )
@@ -2303,13 +2332,37 @@ mod tests {
             &bytes,
         )
         .unwrap();
+        let loose =
+            crate::add_document_bytes(&a_dir, &a.db, None, "Loose.pdf".into(), bytes.clone())
+                .unwrap();
+        transfer(&a.db.lock().unwrap(), &mut b, &mut seq);
+        store_file(
+            &b,
+            &b_dir.join("files"),
+            &loose.id,
+            "",
+            "application/pdf",
+            &bytes,
+        )
+        .unwrap();
         crate::delete_module(&a_dir, &a.db, module).unwrap();
         transfer(&a.db.lock().unwrap(), &mut b, &mut seq);
         assert_eq!(
             b.query_row("select count(*) from documents", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            0
+            1
         );
+        assert_eq!(
+            std::fs::read(b_dir.join("files").join(&loose.id)).unwrap(),
+            bytes
+        );
+        assert!(b
+            .query_row(
+                "select module_id is null from documents where id=?1",
+                [&loose.id],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
         assert!(!b_dir.join("files").join(&second.id).exists());
         drop(b);
         drop(a);

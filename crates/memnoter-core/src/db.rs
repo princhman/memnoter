@@ -294,6 +294,7 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     documents::migrate_order,
     documents::migrate_arrival_order,
     crate::file_folders::migrate,
+    documents::migrate_optional_module,
 ];
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {
