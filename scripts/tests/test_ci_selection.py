@@ -68,6 +68,7 @@ class SelectionTests(unittest.TestCase):
             'apps/ios/Sources/Screen.swift': {'frontend'},
             'apps/apple-shared/DrawingDocument.swift': {'frontend'},
             'apps/shared-ui/src/components/Editor.tsx': {'frontend', 'browser', 'benchmark'},
+            'apps/shared-ui/src/editor-host/main.ts': {'frontend', 'browser', 'benchmark'},
             'apps/shared-ui/public/help.md': {'frontend', 'browser', 'benchmark'},
             'apps/shared-ui/vite.config.ts': {'frontend', 'browser', 'benchmark'},
             'apps/shared-ui/tests/editor.test.mjs': {'browser'},

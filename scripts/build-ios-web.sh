@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+build_root=$(pwd -P)
+if [ "${MEMNOTER_NATIVE_BUILD_LEASE:-}" != "$build_root" ]; then
+  export MEMNOTER_NATIVE_BUILD_LEASE="$build_root"
+  exec python3 scripts/with-build-slot.py --resource "native-build:$build_root" -- bash "$0" "$@"
+fi
 node scripts/generate-bridge-protocol.mjs
 inputs=$(python3 scripts/ios-build-inputs.py hash web)
 dist=apps/shared-ui/dist/ios

@@ -10,6 +10,9 @@
 # Keep this in step with ci.yml when jobs change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${MEMNOTER_BUILD_SLOT_ACTIVE:-}" != 1 ]; then
+  exec python3 scripts/with-build-slot.py -- bash "$0" "$@"
+fi
 
 quick=false
 for arg in "$@"; do
@@ -29,10 +32,12 @@ run() {
 }
 
 # Jobs: frontend, web, rust
-run "CI selection and gates" python3 -m unittest discover -s scripts/tests -p test_ci_selection.py
+run "repository and build contracts" python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+run "generated native artifacts" python3 scripts/ios-build-inputs.py check-generated
 run "agent safety hooks" python3 scripts/agent-hooks/test_hooks.py
-run "iOS live configuration" node --test scripts/tests/ios-live-plist.test.mjs
+run "script lifecycle contracts" python3 scripts/with-build-slot.py --resource worker:8787 -- node --test scripts/tests/*.test.mjs
 run "build" pnpm build
+run "marketing editor freshness" node scripts/check-marketing-demo.mjs
 run "lint" pnpm lint
 run "shared-ui tests" pnpm --filter memnoter-shared-ui test:ci
 run "cargo test" cargo test --workspace
@@ -48,16 +53,7 @@ if [ "$quick" = true ]; then
 elif [ "$(uname)" != Darwin ]; then
   step "iOS: skipped (needs macOS, and CI does not build iOS)"
 else
-  # Chained with && because `set -e` is off inside `if !` in run().
-  ios_build() {
-    ./scripts/build-ios-core.sh &&
-    ./scripts/build-ios-web.sh &&
-    (cd apps/ios && xcodegen generate) &&
-    xcodebuild build-for-testing -project apps/ios/Memnoter.xcodeproj -scheme Memnoter \
-      -destination 'generic/platform=iOS Simulator' \
-      -derivedDataPath apps/ios/build-check ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -quiet
-  }
-  run "iOS build" ios_build
+  run "iPad and iPhone tests" ./scripts/check-ios.sh
 fi
 
 echo

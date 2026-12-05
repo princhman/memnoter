@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as viteServer, optimizeDeps } from 'vite';
 import { chromium, webkit as playwrightWebkit } from 'playwright';
+import { after } from 'node:test';
 
 // Serialized into each page before test-specific setup. Call this with just the
 // command handler; platform bookkeeping lives here rather than in each fake.
@@ -30,6 +31,11 @@ export function installTestBridge({ tauri, native } = {}) {
 
 export function browserHarness(file) {
   const browsers = new Set();
+  const servers = new Set();
+  after(async () => {
+    try { await Promise.all([...servers].map(server => server.close())); }
+    finally { await Promise.all([...browsers].map(browser => browser.close())); }
+  });
   return {
     async createServer(options = {}) {
       const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -51,10 +57,15 @@ export function browserHarness(file) {
         throw error;
       }
       const close = server.close.bind(server);
-      server.close = async () => {
-        try { await Promise.all([...browsers].map(browser => browser.close())); await close(); }
-        finally { await rm(cacheDir, { recursive: true, force: true }); }
-      };
+      let closing;
+      server.close = () => closing ??= (async () => {
+        try { await Promise.all([...browsers].map(browser => browser.close())); }
+        finally {
+          try { await close(); }
+          finally { servers.delete(server); await rm(cacheDir, { recursive: true, force: true }); }
+        }
+      })();
+      servers.add(server);
       return server;
     },
     webkit: {
@@ -94,7 +105,9 @@ export function browserHarness(file) {
 // A completed key press (or a painted frame) does not mean PM has read it yet.
 export async function waitForEditorSelection(page) {
   await page.waitForFunction(() => {
-    const { view, state } = window.editor;
+    const editor = window.editor ?? document.querySelector('.tiptap')?.editor;
+    if (!editor) return false;
+    const { view, state } = editor;
     const selection = view.dom.ownerDocument.getSelection();
     return view.hasFocus() && selection?.anchorNode && selection.focusNode &&
       view.dom.contains(selection.anchorNode) && view.dom.contains(selection.focusNode) &&

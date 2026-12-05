@@ -1,6 +1,12 @@
 import importlib.util
+import io
+from contextlib import redirect_stdout
+import json
+import os
 from pathlib import Path
+import subprocess
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     'check_pr_description', Path(__file__).resolve().parents[1] / 'ci' / 'check-pr-description.py')
@@ -121,6 +127,85 @@ class Description(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn('Refs PRI-12', found[0])
         self.assertEqual(check.label_problems(['PRI-12'], lambda issue: ['Bug']), [])
+
+
+class PullRequestMetadata(unittest.TestCase):
+    def run_policy(self, metadata, branch='chore/editor', comments=False, fenced=False):
+        marker = '<!-- linear:extension ' + json.dumps(metadata) + ' -->'
+        if fenced:
+            marker = '```json\n' + marker + '\n```'
+        env = {key: value for key, value in os.environ.items() if key != 'LINEAR_API_KEY'}
+        body = GOOD.replace('Fixes PRI-12\n', '').replace('Refs PRI-13\n', '')
+        env.update(PR_BODY=body if comments else body + marker, PR_HEAD_SHA='a' * 40,
+                   PR_BRANCH=branch, PR_COMMENTS=json.dumps([marker] if comments else []))
+        return subprocess.run(['python3', str(Path(check.__file__))], env=env,
+                              capture_output=True, text=True)
+
+    def metadata(self, **changes):
+        plugin = dict(plugin='riskScore', sha='a' * 40, level=2, explanations=['Changes sync validation'])
+        plugin.update(changes)
+        return dict(version=1, plugins=[plugin])
+
+    def test_current_head_risk_can_be_in_body_or_comment(self):
+        for comments in (False, True):
+            result = self.run_policy(self.metadata(), comments=comments)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_missing_stale_or_invalid_metadata_fails(self):
+        for changes in (dict(sha='b' * 40), dict(level=0), dict(level=5), dict(level=True),
+                        dict(explanations=[]), dict(explanations=[' '])):
+            with self.subTest(changes=changes):
+                result = self.run_policy(self.metadata(**changes))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('riskScore metadata', result.stdout)
+
+    def test_issue_branch_cannot_lose_its_issue_reference(self):
+        result = self.run_policy(self.metadata(), branch='pri-366-editor')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refs PRI-366', result.stdout)
+
+    def test_documentation_example_does_not_supply_risk_metadata(self):
+        result = self.run_policy(self.metadata(), fenced=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('riskScore metadata', result.stdout)
+
+
+class ReferencedIssueSpec(unittest.TestCase):
+    complete = '# Done means\nThe note reopens with its text.\n**First platform:**\nMac\nEvidence required: L1 tests\n## Decisions\n'
+
+    def run_main(self, description, key='fixture'):
+        env = {'PR_BODY': GOOD}
+        if key:
+            env['LINEAR_API_KEY'] = key
+        def respond(request, timeout):
+            query = json.loads(request.data)['query']
+            self.assertRegex(query, r'\bdescription\b')
+            return io.BytesIO(json.dumps({'data': {'issue': {
+                'description': description, 'labels': {'nodes': []},
+            }}}).encode())
+        output = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(check.urllib.request, 'urlopen', side_effect=respond), redirect_stdout(output):
+            try:
+                check.main()
+                return 0, output.getvalue()
+            except SystemExit as error:
+                return error.code, output.getvalue()
+
+    def test_issue_specs_are_checked_at_the_real_pr_validation_entrypoint(self):
+        self.assertEqual(self.run_main(self.complete)[0], 0)
+        for description in (None, '```md\n' + self.complete + '```',
+                            self.complete.replace('The note reopens with its text.', '```\nexample only\n```'),
+                            self.complete.replace('The note reopens with its text.', '')):
+            with self.subTest(description=description):
+                code, output = self.run_main(description)
+                self.assertEqual(code, 1)
+                self.assertIn('missing spec sections', output)
+        self.assertEqual(self.run_main(self.complete.replace('First platform', 'Target platform'))[0], 1)
+
+    def test_missing_provider_access_cannot_silently_bypass_spec_validation(self):
+        code, output = self.run_main(self.complete, key=None)
+        self.assertEqual(code, 1)
+        self.assertIn('LINEAR_API_KEY is required', output)
 
 
 if __name__ == '__main__':

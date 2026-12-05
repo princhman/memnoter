@@ -38,6 +38,16 @@ done
 
 if [ -n "${IOS_DEVICE_ID:-}" ]; then devices=("$IOS_DEVICE_ID"); fi
 if [ ${#devices[@]} -eq 0 ]; then devices=("$ipad"); fi
+python3 scripts/ios-build-inputs.py check-clean
+build_root=$(pwd -P)
+if [ "${MEMNOTER_INSTALL_DEVICE_LEASE:-}" != 1 ]; then
+  resources=()
+  if [ "${MEMNOTER_NATIVE_BUILD_LEASE:-}" != "$build_root" ]; then resources+=(--resource "native-build:$build_root"); fi
+  export MEMNOTER_NATIVE_BUILD_LEASE="$build_root"
+  for device in "${devices[@]}"; do resources+=(--resource "device:$device"); done
+  export MEMNOTER_INSTALL_DEVICE_LEASE=1
+  exec python3 scripts/with-build-slot.py "${resources[@]}" -- bash "$0" "$@"
+fi
 live_url=""
 if [ "$live" = true ]; then
   live_url=${IOS_EDITOR_DEV_URL:-$(cat .ios-live/url 2>/dev/null || true)}
@@ -74,6 +84,7 @@ fi
 python3 scripts/ios-build-inputs.py check core
 python3 scripts/ios-build-inputs.py assert web "$web_inputs"
 python3 scripts/ios-build-inputs.py assert native "$native_inputs"
+python3 scripts/ios-build-inputs.py check-clean
 
 for device in "${devices[@]}"; do
   xcrun devicectl device install app --device "$device" \

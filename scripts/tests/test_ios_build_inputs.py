@@ -15,10 +15,10 @@ class IOSBuildInputs(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'scripts').mkdir()
-        for name in ('ios-build-inputs.py', 'ios-install.sh', 'build-ios-core.sh', 'build-ios-web.sh'):
+        for name in ('ios-build-inputs.py', 'ios-install.sh', 'build-ios-core.sh', 'build-ios-web.sh', 'with-build-slot.py'):
             shutil.copy2(SOURCE / 'scripts' / name, self.root / 'scripts' / name)
         for name, text in {
-            '.gitignore': '/target/\n/apps/ios/MemnoterCore/Sources/\n/apps/ios/MemnoterCore/*.xcframework/\n/apps/ios/Resources/Web/\n/apps/shared-ui/dist/\n/bin/\ncommands\n',
+            '.gitignore': '/target/\n/apps/ios/build*/\n/apps/ios/*.xcodeproj/\n/apps/ios/Version.xcconfig\n/apps/ios/MemnoterCore/Sources/\n/apps/ios/MemnoterCore/*.xcframework/\n/apps/ios/Resources/Web/\n/apps/shared-ui/dist/\n/bin/\ncommands\n',
             'Cargo.toml': '[workspace]\n', 'Cargo.lock': 'version = 4\n',
             'crates/core/src/lib.rs': 'original core',
             'apps/ios/Sources/View.swift': 'original native',
@@ -67,6 +67,13 @@ elif name=='xcrun' and args[:3]==['devicectl','list','devices']:
         for name in ('cargo', 'xcodebuild', 'xcodegen', 'pnpm', 'node', 'rsync', 'xcrun'):
             (self.bin / name).symlink_to(tool.name)
         self.env = {**os.environ, 'PATH': str(self.bin) + os.pathsep + os.environ['PATH']}
+        self.env.pop('MEMNOTER_ALLOW_DIRTY_BUILD', None)
+
+    def commit_sources(self):
+        subprocess.run(['git', 'add', '.'], cwd=self.root, check=True)
+        subprocess.run(['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=Build Test',
+                        '-c', 'user.email=build@example.test', 'commit', '--allow-empty', '-qm', 'input snapshot'],
+                       cwd=self.root, check=True)
 
     def run_script(self, name, *args, ok=True, **environment):
         command = ['python3' if name.endswith('.py') else 'bash', 'scripts/' + name, *args]
@@ -91,6 +98,7 @@ elif name=='xcrun' and args[:3]==['devicectl','list','devices']:
         stat = core.stat()
         core.write_text('changed core')
         os.utime(core, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.commit_sources()
         self.run_script('ios-install.sh')
         self.assertEqual(self.commands().count('xcodebuild -create-xcframework'), first + 1)
         binary = self.root / 'apps/ios/MemnoterCore/MemnoterFFI.xcframework/core.a'
@@ -104,6 +112,7 @@ elif name=='xcrun' and args[:3]==['devicectl','list','devices']:
     def test_install_never_publishes_a_build_with_mutating_inputs(self):
         for environment in ('MUTATE_CORE', 'MUTATE_WEB', 'MUTATE_NATIVE'):
             with self.subTest(environment=environment):
+                self.commit_sources()
                 before = self.commands().count('device install app') if (self.root / 'commands').exists() else 0
                 self.run_script('ios-install.sh', '--core', ok=False, **{environment: '1'})
                 self.assertEqual(self.commands().count('device install app'), before)
@@ -122,6 +131,16 @@ elif name=='xcrun' and args[:3]==['devicectl','list','devices']:
         subprocess.run(['git', 'add', '--force', str(generated)], cwd=self.root, check=True)
         failure = self.run_script('ios-build-inputs.py', 'check-generated', ok=False)
         self.assertIn('Resources/Web/editor.html', failure.stderr)
+
+    def test_device_installer_rejects_dirty_sources_unless_explicitly_opted_in(self):
+        self.run_script('ios-install.sh')
+        before = self.commands().count('device install app')
+        (self.root / 'apps/ios/Sources/View.swift').write_text('unfinished change')
+        rejected = self.run_script('ios-install.sh', ok=False)
+        self.assertIn('clean named commit', rejected.stderr)
+        self.assertEqual(self.commands().count('device install app'), before)
+        self.run_script('ios-install.sh', MEMNOTER_ALLOW_DIRTY_BUILD='1')
+        self.assertGreater(self.commands().count('device install app'), before)
 
 
 if __name__ == '__main__':

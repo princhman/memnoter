@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import * as Y from "yjs";
 import { reorderSections } from "../src/lib/section-order.ts";
-import { browserHarness, installTestBridge } from "./support/browser.mjs";
+import { browserHarness, installTestBridge, waitForEditorSelection } from "./support/browser.mjs";
 
 const { createServer } = browserHarness(import.meta.url);
 const workspace = fileURLToPath(new URL("../../..", import.meta.url));
@@ -1323,8 +1323,10 @@ for (const sections of [true, false]) {
       }
       const focused = page.locator(".tiptap > h1.section-focus-start").filter({ hasText: "Middle" });
       await focused.click();
+      await waitForEditorSelection(page);
       // macOS Chromium scrolls on Home; Cmd+Left moves to the start of the line.
       await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
+      await waitForEditorSelection(page);
       assert.equal(await focused.evaluate(node => {
         const { selection } = node.parentElement.editor.state;
         return selection.empty && selection.$from.parentOffset === 0;

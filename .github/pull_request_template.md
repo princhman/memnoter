@@ -7,6 +7,8 @@ Fixes PRI-
 Acceptance: <!-- the issue's "Done means", or the user's words if there is no issue -->
 Evidence: <!-- L1 tests/browser, L2 real app on the named platform (build stamp on devices), L3 live across devices; then what was shown and on which platform -->
 
+<!-- linear:extension {"version":1,"plugins":[{"plugin":"riskScore","sha":"<full-head-sha>","level":0,"explanations":[]}]} -->
+
 ## What changed
 
 ## Not verified

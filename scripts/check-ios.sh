@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+build_root=$(pwd -P)
+if [ "${MEMNOTER_NATIVE_BUILD_LEASE:-}" != "$build_root" ]; then
+  export MEMNOTER_NATIVE_BUILD_LEASE="$build_root"
+  exec python3 scripts/with-build-slot.py --resource "native-build:$build_root" -- bash "$0" "$@"
+fi
+python3 scripts/ios-build-inputs.py check-clean
 
 devices=$(xcrun simctl list devices available --json | python3 -c '
 import json,os,sys
@@ -20,14 +26,15 @@ phone=$(sed -n '2p' <<<"$devices")
 (cd apps/ios && xcodegen generate)
 ./scripts/ensure-sync-vars.sh
 
-node scripts/ios-test-with-worker.mjs xcodebuild test \
+python3 scripts/with-build-slot.py --resource "simulator:$ipad" --resource worker:8787 -- node scripts/ios-test-with-worker.mjs xcodebuild test \
   -project apps/ios/Memnoter.xcodeproj -scheme Memnoter \
   -destination "id=$ipad" -derivedDataPath apps/ios/build-check \
   -parallel-testing-enabled NO
-node scripts/ios-test-with-worker.mjs xcodebuild test \
+python3 scripts/with-build-slot.py --resource "simulator:$phone" --resource worker:8787 -- node scripts/ios-test-with-worker.mjs xcodebuild test \
   -project apps/ios/Memnoter.xcodeproj -scheme Memnoter \
   -destination "id=$phone" -derivedDataPath apps/ios/build-check \
   -parallel-testing-enabled NO \
   -only-testing:MemnoterUITests/PhoneNavigationUITests \
   -only-testing:MemnoterUITests/SectionFocusUITests \
   -only-testing:MemnoterUITests/TitleLayoutUITests
+python3 scripts/ios-build-inputs.py check-clean

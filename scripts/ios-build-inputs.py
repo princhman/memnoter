@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -12,7 +13,7 @@ FRAMEWORK = ROOT / 'apps/ios/MemnoterCore/MemnoterFFI.xcframework'
 RECEIPT = FRAMEWORK / 'memnoter-build-inputs.json'
 INPUTS = {
     'core': ('crates/', 'Cargo.toml', 'Cargo.lock', '.cargo/',
-             'scripts/build-ios-core.sh', 'scripts/ios-build-inputs.py'),
+             'scripts/build-ios-core.sh', 'scripts/ios-build-inputs.py', 'scripts/with-build-slot.py'),
     'web': ('apps/shared-ui/', 'patches/', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
             'package.json', 'scripts/build-ios-web.sh', 'scripts/generate-bridge-protocol.mjs'),
     'native': ('apps/ios/Sources/', 'apps/ios/Resources/Assets.xcassets/',
@@ -48,10 +49,15 @@ def artifacts():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('hash', 'assert', 'stamp', 'check', 'check-generated'))
+    parser.add_argument('operation', choices=('hash', 'assert', 'stamp', 'check', 'check-generated', 'check-clean'))
     parser.add_argument('kind', choices=INPUTS, nargs='?')
     parser.add_argument('expected', nargs='?')
     args = parser.parse_args()
+    if args.operation == 'check-clean':
+        dirty = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=ROOT)
+        if dirty and os.environ.get('MEMNOTER_ALLOW_DIRTY_BUILD') != '1':
+            raise SystemExit('Native device builds require a clean named commit. Commit your changes, or explicitly allow a dirty build with MEMNOTER_ALLOW_DIRTY_BUILD=1.')
+        return
     if args.operation == 'check-generated':
         names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
         generated = [name for name in names if re.match(
