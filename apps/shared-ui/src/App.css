@@ -1314,6 +1314,8 @@ body {
     pointer-events: none;
 }
 
+.toc-dash[data-ancestor="true"] > span,
+.toc-dash[data-ancestor="true"]::before,
 .toc-dash[data-related="true"] > span,
 .toc-dash[data-related="true"]::before { background: var(--rail-related); }
 .toc-dash[data-active="true"] > span,
