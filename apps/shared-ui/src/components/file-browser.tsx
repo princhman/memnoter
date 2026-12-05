@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, type Modifier, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -87,20 +87,24 @@ function receivePdfs(event: DragEvent, moduleId?: string) {
 
 type OpenFile = (doc: DocumentRecord) => void;
 
-function FileRow({ doc, disabled, indent, onOpen, alternateOpen, onMove, onNewFolder }: {
+function FileRow({ doc, disabled, indent, selected, dragging, onSelect, onOpen, alternateOpen, onMove, onNewFolder }: {
   doc: DocumentRecord; disabled: boolean; indent: number;
+  selected: boolean; dragging: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
   onOpen: OpenFile; alternateOpen?: FileBrowserProps["alternateOpen"];
   onMove?: () => void; onNewFolder?: () => void;
 }) {
-  const { setNodeRef, listeners, isDragging } = useDraggable({ id: `document:${doc.id}`, data: { id: doc.id, kind: "document" }, disabled });
+  const { setNodeRef, listeners } = useDraggable({ id: `document:${doc.id}`, data: { id: doc.id, kind: "document" }, disabled });
   return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId || undefined)}>
-    <div ref={setNodeRef} className={`relative ${isDragging ? "opacity-40" : ""}`}>
+    <div ref={setNodeRef} className={`relative ${dragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} onOpen={() => onOpen(doc)}
         alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
         onMove={onMove} onNewFolder={onNewFolder}>
-        <button type="button" draggable={false}
-          className={`${rowClass} ${rowInteraction} w-full select-none text-left focus-visible:outline-primary`}
-          onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={() => onOpen(doc)}><FileLabel doc={doc} /></button>
+        <button type="button" draggable={false} data-file-selected={selected || undefined}
+          className={`${rowClass} ${selected ? folderDropHighlight : rowInteraction} w-full select-none text-left focus-visible:outline-primary`}
+          onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={event => {
+            onSelect(event);
+            if (!event.defaultPrevented) onOpen(doc);
+          }}><FileLabel doc={doc} /></button>
       </DocumentActions>
       <FileDropTarget id={doc.id} after={false} />
       <FileDropTarget id={doc.id} after />
@@ -243,6 +247,8 @@ export function FileBrowser({
     (docsByParent.get(parent) ?? []).filter(doc => doc.moduleId === scope);
   const client = useQueryClient();
   const [dragged, setDragged] = useState<FileFolderSource>();
+  const [draggedDocuments, setDraggedDocuments] = useState<FileFolderSource[]>([]);
+  const [selection, setSelection] = useState<{ scope?: string | null; ids: Set<string>; anchor: string }>();
   const suppressDragClick = useRef(false);
   useEffect(() => {
     const onPointerDown = () => { suppressDragClick.current = false; };
@@ -343,7 +349,38 @@ export function FileBrowser({
     folderId,
     moduleId: scope === undefined && folderId !== null ? byId.get(folderId)?.moduleId : scope ?? undefined,
   });
-  const documentSources = (id: string): FileFolderSource[] => [{ kind: "document", id, folderId: fileParent(id) }];
+  const visibleFiles = (parent: string | null, scope: string | null): DocumentRecord[] => [
+    ...visibleFolders(parent, scope).flatMap(folder =>
+      collapsed.has(folder.id) ? [] : visibleFiles(folder.id, scope)),
+    ...filesIn(parent, scope),
+  ];
+  const visibleDocs = (moduleId ? [moduleId] : [...docsByModule.keys()])
+    .flatMap(scope => visibleFiles(null, scope));
+  const activeSelection = selection && selection.scope === moduleId ? selection : undefined;
+  const selectFile = (event: ReactMouseEvent<HTMLElement>, id: string) => {
+    if (!event.shiftKey && !event.metaKey && !event.ctrlKey) {
+      setSelection(undefined);
+      return;
+    }
+    event.preventDefault();
+    const anchor = activeSelection?.anchor;
+    const start = visibleDocs.findIndex(doc => doc.id === anchor);
+    const end = visibleDocs.findIndex(doc => doc.id === id);
+    if (event.shiftKey && start >= 0 && end >= 0) {
+      const range = visibleDocs.slice(Math.min(start, end), Math.max(start, end) + 1);
+      setSelection({ scope: moduleId, ids: new Set(range.map(doc => doc.id)), anchor: visibleDocs[start].id });
+      return;
+    }
+    const ids = new Set(event.shiftKey ? [] : activeSelection?.ids);
+    if (ids.has(id)) ids.delete(id); else ids.add(id);
+    setSelection(ids.size ? { scope: moduleId, ids, anchor: id } : undefined);
+  };
+  const documentSources = (id: string): FileFolderSource[] => {
+    const group = activeSelection?.ids.has(id)
+      ? visibleDocs.filter(doc => activeSelection.ids.has(doc.id)).map(doc => doc.id)
+      : [id];
+    return group.map(id => ({ kind: "document", id, folderId: fileParent(id) }));
+  };
   const canMove = (sources: FileFolderSource[], folderId: string | null) =>
     sources.some(source => source.kind === "document"
       ? fileParent(source.id) !== folderId
@@ -372,6 +409,13 @@ export function FileBrowser({
     };
     if (edge) {
       place(documents, edge.targetId, edge.after);
+    } else if (placements.length && documents.length > 1) {
+      for (const group of groupByParent(documents, doc => doc.moduleId).values()) {
+        const last = group[group.length - 1];
+        const ids = new Set(group.map(doc => doc.id));
+        const inOrder = allDocs.filter(doc => ids.has(doc.id)).every((doc, index) => doc.id === group[index].id);
+        if (!inOrder) place(group.slice(0, -1), last.id, false);
+      }
     }
     if (!placements.length && !orderMoves.length) return;
     documentMove.mutate({ placements, orderMoves, preview }, { onSuccess: () => { if (closeDialog) setDialog(null); } });
@@ -391,11 +435,11 @@ export function FileBrowser({
   };
   const canInsert = (targetId: string) => {
     const target = docsById.get(targetId);
-    return !!target && dragged?.kind === "document" && dragSources.every(source =>
+    return !!target && draggedDocuments.length > 0 && draggedDocuments.every(source =>
       source.id !== targetId && fileParent(source.id) === fileParent(targetId) && docsById.get(source.id)?.moduleId === target.moduleId);
   };
   const insert = (targetId: string, after: boolean) => {
-    if (canInsert(targetId)) moveDocuments(dragSources, fileParent(targetId), { targetId, after });
+    if (canInsert(targetId)) moveDocuments(draggedDocuments, fileParent(targetId), { targetId, after });
   };
   const folderMove = (folder: FileFolder) => {
     const source: FileFolderSource = { ...folder, kind: "folder" };
@@ -434,6 +478,9 @@ export function FileBrowser({
         {!collapsed.has(folder.id) && itemRows(folder.id, depth + 1, scope)}
       </FolderRow>)}
       {filesIn(parent, scope).map(doc => <FileRow key={doc.id} doc={doc} disabled={busy}
+          selected={activeSelection?.ids.has(doc.id) ?? false}
+          dragging={draggedDocuments.some(source => source.id === doc.id)}
+          onSelect={event => selectFile(event, doc.id)}
           onOpen={onOpen} alternateOpen={alternateOpen}
           indent={indent + (folders.length ? 20 : 0)}
           onNewFolder={!native && !createDisabled ? () => createFolder(parent, scope) : undefined}
@@ -459,9 +506,10 @@ export function FileBrowser({
   const draggedFolder = dragged?.kind === "folder" ? byId.get(dragged.id) : undefined;
   const problem = error ?? folderError ?? (!dialog ? folderMutation.error : null) ?? (!dialog ? documentMove.error : null);
 
-  const dragSources = dragged ? [dragged] : [];
+  const dragSources = dragged?.kind === "folder" ? [dragged] : draggedDocuments;
   const clearDrag = () => {
     setDragged(undefined);
+    setDraggedDocuments([]);
   };
 
   const ListTrigger = native ? "div" : ContextMenuTrigger;
@@ -498,6 +546,8 @@ export function FileBrowser({
             }
           } else if (source.kind === "document") {
             setDragged({ kind: "document", id: source.id, folderId: fileParent(source.id) });
+            setDraggedDocuments(documentSources(source.id));
+            if (!activeSelection?.ids.has(source.id)) setSelection(undefined);
           }
         }}
         onDragCancel={clearDrag}
@@ -528,6 +578,8 @@ export function FileBrowser({
           </div>}
         </div>
         {createPortal(<DragOverlay dropAnimation={null} modifiers={folders.length ? [clearDropTarget] : undefined}>{(draggedDoc || draggedFolder) && <div inert aria-hidden className="relative isolate">
+          {draggedDocuments.length > 2 && <div className="floating-surface absolute inset-0 -z-20 translate-x-2 translate-y-2 rounded-md shadow-md" />}
+          {draggedDocuments.length > 1 && <div className="floating-surface absolute inset-0 -z-10 translate-x-1 translate-y-1 rounded-md shadow-md" />}
           <div className={`${rowClass} floating-surface cursor-grabbing shadow-md`}>
             {draggedFolder && <FolderLabel folder={draggedFolder} open={!collapsed.has(draggedFolder.id)} />}
             {draggedDoc && <FileLabel doc={draggedDoc} />}
