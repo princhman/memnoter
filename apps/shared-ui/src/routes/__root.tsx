@@ -256,6 +256,7 @@ const RootLayout = () => {
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
                 {reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />}
+                {isTauri() && IS_MAC && <UndoRedo />}
                 <FilesPanelButton />
               </div>
             </header>
@@ -275,7 +276,7 @@ const RootLayout = () => {
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
               {isTauri() && IS_MAC && <NavigationButtons />}
-              <UndoRedo />
+              {!(isTauri() && IS_MAC) && <UndoRedo />}
             </div>
           </div>
           <CommandPalette />
