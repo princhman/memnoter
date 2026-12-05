@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Maximize2, X } from "lucide-react";
@@ -7,6 +7,7 @@ import { FILES_ACTIONS_ID } from "@/components/pdf-header-actions";
 import { PdfViewer } from "@/components/pdf-viewer";
 import { ResizablePdfPane } from "@/components/resizable-pdf-pane";
 import { ToolButton } from "@/components/ui/tool-button";
+import { windowViewStorage } from "@/lib/backend";
 import { IS_MAC } from "@/lib/platform";
 import { documentName, parsePdfPane } from "@/lib/pdf-state";
 import { action, formatKeys } from "@/lib/shortcuts";
@@ -24,10 +25,24 @@ function Files() {
 
 function FilesView({ moduleId }: { moduleId?: string }) {
   const navigate = Route.useNavigate();
-  const { data: docs } = useDocuments();
-  const [activeId, setPreview] = useState<string | null>(null);
+  const { data: docs, isSuccess, isFetching } = useDocuments();
+  const previewKey = moduleId ? `files-preview:module:${moduleId}` : "files-preview:all";
+  const [activeId, setActiveId] = useState(() => {
+    try { return windowViewStorage().getItem(previewKey); }
+    catch { return null; }
+  });
+  const setPreview = useCallback((id: string | null) => {
+    setActiveId(id);
+    try {
+      if (id === null) windowViewStorage().removeItem(previewKey);
+      else windowViewStorage().setItem(previewKey, id);
+    } catch { /* Storage may be unavailable. */ }
+  }, [previewKey]);
   const [paneWidth, setPaneWidth] = useState(() => parsePdfPane(null).width);
   const active = docs?.find(doc => doc.id === activeId && (!moduleId || doc.moduleId === moduleId));
+  useEffect(() => {
+    if (activeId && isSuccess && !isFetching && !active) setPreview(null);
+  }, [activeId, active, isSuccess, isFetching, setPreview]);
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setToolbar(document.getElementById(FILES_ACTIONS_ID)), []);
   const openFullscreen = (documentId: string) => void navigate({ to: "/files/$documentId", params: { documentId } });
