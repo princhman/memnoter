@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState, type DragEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type Modifier } from "@dnd-kit/core";
@@ -193,6 +193,23 @@ function Files() {
   const docsByParent = groupByParent(docs, doc => fileParent(doc.id));
   const client = useQueryClient();
   const [dragged, setDragged] = useState<FileFolderSource>();
+  const suppressDragClick = useRef(false);
+  useEffect(() => {
+    const onPointerDown = () => { suppressDragClick.current = false; };
+    const onClick = (event: MouseEvent) => {
+      if (!suppressDragClick.current || event.detail === 0) return;
+      suppressDragClick.current = false;
+      // dnd-kit stops propagation, which still allows an anchor's default action.
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("click", onClick, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("click", onClick, true);
+    };
+  }, []);
   const [dialog, setDialog] = useState<FolderDialog | null>(null);
   const [name, setName] = useState("");
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
@@ -369,6 +386,7 @@ function Files() {
         }),
       })}
         onDragStart={({ active }) => {
+          suppressDragClick.current = true;
           const id = String(active.id);
           if (id.startsWith("folder:")) {
             const folder = byId.get(id.slice("folder:".length));
