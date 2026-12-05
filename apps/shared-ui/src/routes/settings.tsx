@@ -33,6 +33,13 @@ type SettingsSection = (typeof settingsSections)[number]["id"];
 
 function Settings() {
   const [activeSection, setActiveSection] = useState<SettingsSection>("sync-backups");
+  const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
+    () => new Set(["sync-backups"]),
+  );
+  const selectSection = (id: SettingsSection) => {
+    setActiveSection(id);
+    setVisitedSections(visited => visited.has(id) ? visited : new Set([...visited, id]));
+  };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const router = useRouter();
   const canGoBack = useCanGoBack();
@@ -62,7 +69,7 @@ function Settings() {
               aria-current={activeSection === id ? "true" : undefined}
               aria-controls={`settings-section-${id}`}
               className="justify-start"
-              onClick={() => setActiveSection(id)}
+              onClick={() => selectSection(id)}
             >
               {label}
             </Button>
@@ -83,13 +90,13 @@ function Settings() {
             </div>
           </section>
           <section id="settings-section-navigation" aria-labelledby="settings-nav-navigation" hidden={activeSection !== "navigation"}>
-            <div className="flex flex-col gap-8">
+            {visitedSections.has("navigation") && <div className="flex flex-col gap-8">
               <NumberingSection />
               <OutlineSection />
-            </div>
+            </div>}
           </section>
           <section id="settings-section-editor" aria-labelledby="settings-nav-editor" hidden={activeSection !== "editor"}>
-            <div className="flex flex-col gap-8">
+            {visitedSections.has("editor") && <div className="flex flex-col gap-8">
               <section>
                 <label className="flex items-start justify-between gap-4">
                   <div className="flex flex-col gap-1">
@@ -102,13 +109,13 @@ function Settings() {
                 </label>
               </section>
               <SpellingSection />
-            </div>
+            </div>}
           </section>
           <section id="settings-section-review" aria-labelledby="settings-nav-review" hidden={activeSection !== "review"}>
-            <ReviewSection />
+            {visitedSections.has("review") && <ReviewSection />}
           </section>
           <section id="settings-section-about" aria-labelledby="settings-nav-about" hidden={activeSection !== "about"}>
-            <AboutSection />
+            {visitedSections.has("about") && <AboutSection />}
           </section>
         </div>
       </div>
