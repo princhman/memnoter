@@ -24,8 +24,10 @@
   <main id="main" class="page changelog">
     <h1>Changelog</h1>
     <p id="missing-release" class="prose" hidden><a></a></p>
-    {{releases}}
-    {{older-releases}}
+    <div data-release-history>
+      {{releases}}
+      {{older-releases}}
+    </div>
   </main>
   <script>
     const notice = document.getElementById('missing-release');
