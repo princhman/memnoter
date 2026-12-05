@@ -2419,3 +2419,53 @@ body {
     height: 32px;
   }
 }
+
+.navigation-swipe-preview {
+    --swipe-progress: 0;
+    --swipe-side: 1;
+    position: fixed;
+    top: 50%;
+    left: 12px;
+    z-index: 50;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: 0 2px 12px rgb(0 0 0 / 25%);
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(calc(var(--swipe-side) * -24px), -50%);
+    transition: transform 120ms ease-out, opacity 120ms ease-out;
+}
+
+.navigation-swipe-preview[data-direction="forward"] {
+    --swipe-side: -1;
+    left: auto;
+    right: 12px;
+}
+
+.navigation-swipe-preview[data-tracking] {
+    opacity: calc(0.5 + var(--swipe-progress) * 0.5);
+    transform: translate(calc(var(--swipe-side) * (var(--swipe-progress) - 1) * 24px), -50%);
+    transition: none;
+}
+
+.navigation-swipe-preview[data-ready] {
+    background: var(--primary);
+    color: var(--primary-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .navigation-swipe-preview,
+    .navigation-swipe-preview[data-tracking] {
+        transform: translateY(-50%);
+        transition: none;
+    }
+
+    .navigation-swipe-preview[data-tracking] {
+        opacity: 1;
+    }
+}

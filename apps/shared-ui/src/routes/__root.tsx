@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
 import { isShowingModule } from "@/lib/open-module";
@@ -37,9 +39,87 @@ import { IconTooltip } from "@/components/icon-tooltip";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useCommand } from "@/lib/commands";
 import { OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
+
+function NavigationSwipe() {
+  const { history } = useRouter();
+  const { navigation } = window as Window & {
+    navigation?: EventTarget & { canGoBack: boolean; canGoForward: boolean };
+  };
+  const getCanGoBack = useCallback(() =>
+    history.canGoBack() && (navigation?.canGoBack ?? true), [history, navigation]);
+  const getCanGoForward = useCallback(() =>
+    // On older WebViews, the desktop window starts at the first router entry.
+    navigation?.canGoForward ?? history.location.state.__TSR_index < history.length - 1, [history, navigation]);
+  const goBack = useCallback(() => {
+    if (getCanGoBack()) history.back();
+  }, [history, getCanGoBack]);
+  const goForward = useCallback(() => {
+    if (getCanGoForward()) history.forward();
+  }, [history, getCanGoForward]);
+
+  const backPreview = useRef<HTMLDivElement>(null);
+  const forwardPreview = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const hidePreview = () => {
+      backPreview.current?.removeAttribute("data-tracking");
+      forwardPreview.current?.removeAttribute("data-tracking");
+    };
+    const onSwipe = (event: Event) => {
+      const { x, y, back, phase, progress } = (event as CustomEvent<{
+        x: number;
+        y: number;
+        back: boolean;
+        phase: "progress" | "cancel" | "commit";
+        progress: number;
+      }>).detail;
+      if (phase !== "progress" || progress < 0.12) hidePreview();
+      if (phase === "cancel" || (phase === "progress" && progress < 0.12)) return;
+      const target = document.elementFromPoint(x, y);
+      if (!(back ? getCanGoBack() : getCanGoForward())
+        || !target || target.closest(".note-code-block, .tableWrapper, .pdf-viewer")) {
+        hidePreview();
+        return;
+      }
+      for (let element: Element | null = target; element; element = element.parentElement) {
+        if (element.scrollWidth > element.clientWidth
+          && /^(auto|scroll)$/.test(getComputedStyle(element).overflowX)) {
+          hidePreview();
+          return;
+        }
+      }
+      if (phase === "commit") {
+        if (back) goBack();
+        else goForward();
+        return;
+      }
+      const preview = back ? backPreview.current : forwardPreview.current;
+      const opposite = back ? forwardPreview.current : backPreview.current;
+      opposite?.removeAttribute("data-tracking");
+      if (preview) {
+        preview.style.setProperty("--swipe-progress", String(progress));
+        preview.toggleAttribute("data-ready", progress >= 1);
+        preview.setAttribute("data-tracking", "");
+      }
+    };
+    window.addEventListener("memnoter:navigation-swipe", onSwipe);
+    window.addEventListener("blur", hidePreview);
+    return () => {
+      window.removeEventListener("memnoter:navigation-swipe", onSwipe);
+      window.removeEventListener("blur", hidePreview);
+    };
+  }, [getCanGoBack, getCanGoForward, goBack, goForward]);
+
+  return createPortal(
+    <div aria-hidden="true">
+      <div ref={backPreview} className="navigation-swipe-preview" data-direction="back"><ArrowLeft size={22} /></div>
+      <div ref={forwardPreview} className="navigation-swipe-preview" data-direction="forward"><ArrowRight size={22} /></div>
+    </div>,
+    document.body,
+  );
+}
 
 const RootLayout = () => {
   useSectionNavigationShortcuts();
@@ -159,6 +239,7 @@ const RootLayout = () => {
               <UndoRedo />
             </div>
           </div>
+          {isTauri() && IS_MAC && <NavigationSwipe />}
           <CommandPalette />
           <BackupEditsDialog />
         </SidebarProvider>
