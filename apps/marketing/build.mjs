@@ -18,7 +18,7 @@ const root = new URL('./', import.meta.url);
 const output = new URL('./dist/', root);
 await rm(output, { recursive: true, force: true });
 await mkdir(new URL('assets/', output), { recursive: true });
-for (const name of ['index.html', 'support.html', 'privacy.html', 'styles.css', 'demo.js', 'changelog-navigation.js', 'robots.txt', 'sitemap.xml']) {
+for (const name of ['index.html', 'support.html', 'privacy.html', 'compare.html', 'styles.css', 'demo.js', 'changelog-navigation.js', 'robots.txt', 'sitemap.xml']) {
   await cp(new URL(name, root), new URL(name, output));
 }
 await cp(new URL('editor/', root), new URL('editor/', output), { recursive: true });
