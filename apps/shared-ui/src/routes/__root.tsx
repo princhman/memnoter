@@ -15,7 +15,6 @@ import { bootstrapNotes } from "@/lib/bootstrap";
 import { createRootRoute, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { startSync } from "@/lib/sync/manager";
 import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
-import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
 import CreateModule from "@/components/create-module";
@@ -286,7 +285,6 @@ const RootLayout = () => {
 
       <SaveStatus />
 
-      {!("__MEMNOTER_TEST__" in window) && <TanStackRouterDevtools />}
     </>
   );
 };
