@@ -1,7 +1,7 @@
 import { MiddleTruncate } from "./middle-truncate";
 import { HeadingTitle } from "./table-of-contents";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { useAnyWorksheetOpen, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
+import { closeOpenWorksheet, useAnyWorksheetOpen, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
 import { useModulePage } from "@/lib/store";
@@ -26,7 +26,7 @@ import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { Fragment } from "react";
 import { ReviewScopeMenu } from "./review-scope-menu";
-import { ModuleSectionMenu, type ModuleSection } from "./module-section-menu";
+import { ModuleSectionMenu, useModuleSectionNavigation, type ModuleSection } from "./module-section-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -68,8 +68,9 @@ export function FileBreadcrumb() {
   const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
   const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isQuestions) ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
-  // An open worksheet replaces the crumbs with its own back button and title, as on iPad.
+  const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
+  const navigateSection = useModuleSectionNavigation();
   const editor =
     moduleId && page === "notes" && activeEditor?.moduleId === moduleId ? activeEditor.editor : null;
 
@@ -114,10 +115,32 @@ export function FileBreadcrumb() {
   const hiddenSections = sectionPath.slice(0, -2);
   const visibleSections = sectionPath.slice(-2);
   const focusedSection = sectionPath[sectionPath.length - 1];
-  const onWholeNote = isTauri() && editor && focusedSection ? () => {
+  const onWholeNote = () => {
+    if (!editor || !focusedSection) return;
     const heading = editor.view.nodeDOM(focusedSection.pos);
     if (heading instanceof HTMLElement) showWholeNote(editor, heading);
-  } : undefined;
+    else editor.commands.showDocument();
+  };
+  const onSectionRoot = () => {
+    switch (page) {
+      case "notes":
+        onWholeNote();
+        break;
+      case "files":
+        if (reader) void navigateSection("files", scopedModuleId);
+        break;
+      case "questions":
+        if (worksheet) closeOpenWorksheet(scopedModuleId);
+        if (isQuestions && (search.question || search.worksheet)) {
+          void navigateSection("questions", scopedModuleId, { sharedQuestions: true });
+        }
+        break;
+      case "review":
+        // The review page is also its section root. Keep the current session.
+        document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
+        break;
+    }
+  };
 
   return (
     <>
@@ -133,8 +156,8 @@ export function FileBreadcrumb() {
       />
       {/* Below md the sidebar is a sheet, so always clear the window controls. */}
       <div className={cn("shrink-0 md:hidden", TOOLBAR_OFFSET)} />
-      <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />
-      <div className={cn("min-w-0 overflow-hidden", worksheet && "hidden")}>
+      {!desktop && <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />}
+      <div className={cn("min-w-0 overflow-hidden", worksheet && !desktop && "hidden")}>
         <Breadcrumb>
           <BreadcrumbList className="flex-nowrap whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">
             {moduleId || isFiles || isReview || isQuestions ? (
@@ -148,7 +171,7 @@ export function FileBreadcrumb() {
                     page={page}
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
-                    onWholeNote={onWholeNote}
+                    onSectionRoot={desktop ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
                 {pdf && <>
@@ -212,6 +235,13 @@ export function FileBreadcrumb() {
                 </BreadcrumbItem>
               </Fragment>
             ))}
+            {desktop && <>
+              {worksheet && <BreadcrumbSeparator>›</BreadcrumbSeparator>}
+              <BreadcrumbItem className={cn(!worksheet && "hidden")}>
+                {/* The Questions label performs the back action on desktop. */}
+                <div id={WORKSHEET_CRUMB_SLOT} className="[&_button]:hidden" />
+              </BreadcrumbItem>
+            </>}
           </BreadcrumbList>
         </Breadcrumb>
       </div>

@@ -2,7 +2,7 @@ import { useDocuments } from "@/lib/use-documents";
 import { ToolButton } from "@/components/ui/tool-button";
 import { ImageActionsMenu, ImagePreviewDialog } from "@/components/image-actions-menu";
 import { updatePdfPane, requestPdfPage, setWorksheetOpen } from "@/lib/pdf-pane";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListOrdered, Pencil, Trash2 } from "lucide-react";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
@@ -226,10 +226,11 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   const [namingWorksheet, setNamingWorksheet] = useState(false);
   // The open worksheet survives reloads and relaunches, per module.
   const [activeAttempt, setActiveAttemptState] = useState<{ moduleId: string; id: string } | null>(() => openWorksheet(moduleId));
-  const setActiveAttempt = (next: { moduleId: string; id: string } | null) => {
+  const setActiveAttempt = useCallback((next: { moduleId: string; id: string } | null) => {
     setActiveAttemptState(next);
     rememberWorksheet(moduleId, next?.moduleId === moduleId ? next.id : null);
-  };
+  }, [moduleId]);
+  const closeWorksheet = useCallback(() => setActiveAttempt(null), [setActiveAttempt]);
   useEffect(() => {
     if (!savedBank || !activeAttempt || activeAttempt.moduleId !== moduleId) return;
     const attempt = savedBank.attempts[activeAttempt.id];
@@ -237,14 +238,16 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   }, [savedBank, activeAttempt?.id, moduleId]);
   const worksheetOpen = activeAttempt?.moduleId === moduleId;
   useEffect(() => {
-    setWorksheetOpen(moduleId, worksheetOpen);
-    return () => setWorksheetOpen(moduleId, false);
-  }, [moduleId, worksheetOpen]);
+    if (!worksheetOpen) return;
+    setWorksheetOpen(moduleId, closeWorksheet);
+    return () => setWorksheetOpen(moduleId, null);
+  }, [moduleId, worksheetOpen, closeWorksheet]);
   const target = useBankTarget(moduleId, bank);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
   const [reorderFolds, setReorderFolds] = useState<Record<string, boolean>>({});
   const section = useRef<HTMLElement>(null);
+  const previousQuestionReference = useRef(questionReference);
   const anchor = useRef<{ id: string; top: number } | null>(null);
   const suppressClickUntil = useRef(0);
   const dropBoundary = useRef<{ id: string; edge: DropEdge; plan: DropPlan | null } | null>(null);
@@ -295,6 +298,9 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
     }
   }, [moduleId, questionReference, worksheetReference, !!savedBank]);
   useEffect(() => {
+    const returningToBank = previousQuestionReference.current && !questionReference;
+    previousQuestionReference.current = questionReference;
+    if (returningToBank) section.current?.closest(".app-scroll-container")?.scrollTo(0, 0);
     if (!questionReference || worksheetOpen || !savedBank) return;
     const frame = requestAnimationFrame(() => {
       const question = section.current?.querySelector(`[data-question-id="${CSS.escape(questionReference)}"]`);
@@ -433,7 +439,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   };
   if (activeAttempt?.moduleId === moduleId) {
     if (!savedBank) return <section className="space-y-3"><Button variant="ghost" onClick={() => setActiveAttempt(null)}>Back to questions</Button><p role={error ? "alert" : "status"}>{error ? `Could not load worksheet: ${error.message}` : "Loading worksheet…"}</p></section>;
-    return <WorksheetAttempt key={`${moduleId}:${activeAttempt.id}`} moduleId={moduleId} attemptId={activeAttempt.id} bank={savedBank} nativeToolbar={nativeWorksheetToolbar} onBack={() => { setActiveAttempt(null); onCloseWorksheetReference?.(); }} />;
+    return <WorksheetAttempt key={`${moduleId}:${activeAttempt.id}`} moduleId={moduleId} attemptId={activeAttempt.id} bank={savedBank} nativeToolbar={nativeWorksheetToolbar} onBack={() => { closeWorksheet(); onCloseWorksheetReference?.(); }} />;
   }
   // All modules lists only modules with questions; the page shows one shared hint
   // when none have any. Markers let the page hide the heading and that hint by CSS.

@@ -22,15 +22,23 @@ export function requestPdfPage(id: string, page: number, paneModuleId?: string) 
 }
 export function openPdfPane(moduleId: string, active: string) { updatePdfPane(moduleId, { open: true, active }); }
 // Track open attempts independently of whether their surface is visible.
-const worksheetModules = createStore<readonly string[]>([]);
-export function setWorksheetOpen(moduleId: string, open: boolean) {
-  worksheetModules.setState(list => open ? (list.includes(moduleId) ? list : [...list, moduleId]) : list.filter(id => id !== moduleId));
+const worksheetModules = createStore<readonly { moduleId: string; close: () => void }[]>([]);
+export function setWorksheetOpen(moduleId: string, close: (() => void) | null) {
+  worksheetModules.setState(list => {
+    if (!close) return list.filter(entry => entry.moduleId !== moduleId);
+    if (list.some(entry => entry.moduleId === moduleId)) return list;
+    return [...list, { moduleId, close }];
+  });
 }
-export function useAnyWorksheetOpen() { return useSelector(worksheetModules, list => list[0] ?? null); }
+export function closeOpenWorksheet(moduleId?: string) {
+  const entry = moduleId ? worksheetModules.state.find(entry => entry.moduleId === moduleId) : worksheetModules.state[0];
+  entry?.close();
+}
+export function useAnyWorksheetOpen() { return useSelector(worksheetModules, list => list[0]?.moduleId ?? null); }
 // Root header slots a desktop worksheet portals its back/title and controls into.
 export const WORKSHEET_CRUMB_SLOT = "worksheet-crumb-slot";
 export const WORKSHEET_ACTIONS_SLOT = "worksheet-actions-slot";
-export function useWorksheetOpen(moduleId: string) { return useSelector(worksheetModules, list => list.includes(moduleId)); }
+export function useWorksheetOpen(moduleId: string) { return useSelector(worksheetModules, list => list.some(entry => entry.moduleId === moduleId)); }
 export function usePdfPane(moduleId: string, { worksheetSurfaceVisible = true } = {}) {
   const pane = useSelector(paneStore(moduleId), state => state);
   const worksheet = useWorksheetOpen(moduleId);
