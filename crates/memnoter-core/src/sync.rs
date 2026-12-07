@@ -1528,7 +1528,7 @@ fn account_identity(raw: &str) -> String {
 
 // Only tombstones recorded in that account's fenced vault can be replayed into
 // that account. Local annotation tombstones can also come from v2 cascades.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct OwnershipReplay {
     account: String,
     fence: String,
@@ -1547,6 +1547,15 @@ impl OwnershipReplay {
         }
         Ok(())
     }
+}
+
+fn detached_ownership(conn: &Connection) -> CommandResult<Vec<OwnershipReplay>> {
+    let Some(raw) = get_value::<String>(conn, DETACHED_OWNERSHIP)? else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str::<Vec<OwnershipReplay>>(&raw)
+        .or_else(|_| serde_json::from_str::<OwnershipReplay>(&raw).map(|old| vec![old]))
+        .map_err(db_err)
 }
 
 fn ownership_replay(conn: &Connection) -> CommandResult<Option<OwnershipReplay>> {
@@ -1573,20 +1582,16 @@ fn ownership_replay(conn: &Connection) -> CommandResult<Option<OwnershipReplay>>
             pending_deletes,
         }));
     }
-    get_value::<String>(conn, DETACHED_OWNERSHIP)?
-        .map(|raw| serde_json::from_str(&raw).map_err(db_err))
-        .transpose()
+    Ok(detached_ownership(conn)?.pop())
 }
 
 // Detached fenced deletions belong to their original account, even when this
 // database joins a legacy account that shares an imported PDF ID.
 pub(crate) fn legacy_pdf_tombstones(conn: &Connection) -> CommandResult<Vec<String>> {
     let mut ids = crate::pdf_annotations::tombstones(conn)?;
-    if let Some(raw) = get_value::<String>(conn, DETACHED_OWNERSHIP)? {
-        let replay: OwnershipReplay = serde_json::from_str(&raw).map_err(db_err)?;
-        let detached: HashSet<_> = replay.deleted_pdfs.iter().collect();
-        ids.retain(|id| !detached.contains(id));
-    }
+    let detached: HashSet<_> = detached_ownership(conn)?
+        .into_iter().flat_map(|replay| replay.deleted_pdfs).collect();
+    ids.retain(|id| !detached.contains(id));
     Ok(ids)
 }
 
@@ -1614,6 +1619,7 @@ pub(crate) struct RestoreSync {
     offline_preview: bool,
     fence: Option<String>,
     replay: Option<OwnershipReplay>,
+    detached: Vec<OwnershipReplay>,
 }
 
 pub(crate) fn restore_sync(conn: &Connection) -> CommandResult<RestoreSync> {
@@ -1622,6 +1628,7 @@ pub(crate) fn restore_sync(conn: &Connection) -> CommandResult<RestoreSync> {
         offline_preview: offline_preview(conn)?,
         fence: get_value::<String>(conn, OWNERSHIP_FENCE)?.or(get_value(conn, OWNERSHIP_QUARANTINE)?),
         replay: ownership_replay(conn)?,
+        detached: detached_ownership(conn)?,
     })
 }
 
@@ -1649,6 +1656,9 @@ pub(crate) fn reconcile_restored_account(
             return Err("This backup still has pre-upgrade Files changes or deletes for another account.".into());
         }
         clear_sync(&tx)?;
+    }
+    for replay in &current.detached {
+        store_detached_ownership(&tx, Some(replay))?;
     }
     rotate_generation(&tx)?;
     let Some(account) = account else {
@@ -1698,18 +1708,18 @@ pub(crate) fn reconcile_restored_account(
 }
 
 fn store_detached_ownership(conn: &Connection, replay: Option<&OwnershipReplay>) -> CommandResult<()> {
-    if let Some(replay) = replay {
-        set_value(conn, DETACHED_OWNERSHIP, serde_json::to_string(replay).map_err(db_err)?)
-    } else {
-        conn.execute("delete from sync_state where key=?1", [DETACHED_OWNERSHIP])
-            .map(|_| ())
-            .map_err(db_err)
-    }
+    let Some(replay) = replay else { return Ok(()); };
+    let mut saved = detached_ownership(conn)?;
+    saved.retain(|old| !old.matches(&replay.account, &replay.fence));
+    saved.push(replay.clone());
+    set_value(conn, DETACHED_OWNERSHIP, serde_json::to_string(&saved).map_err(db_err)?)
 }
 
 fn clear_sync(conn: &Connection) -> CommandResult<()> {
+    // Provenance belongs to local deletion records, not the active connection.
+    conn.execute("delete from sync_state where key<>?1", [DETACHED_OWNERSHIP]).map_err(db_err)?;
     conn.execute_batch(
-        "delete from sync_outbox; delete from sync_state; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
+        "delete from sync_outbox; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
     )
     .map_err(db_err)
 }
@@ -2158,7 +2168,8 @@ pub fn sync_enable_fenced(db: &Db, account: String, fence: String) -> CommandRes
     if is_enabled(&tx)? {
         return Err("Use the existing sync connection to upgrade this vault".into());
     }
-    let replay = ownership_replay(&tx)?.filter(|replay| replay.matches(&account, &fence));
+    let replay = ownership_replay(&tx)?.filter(|replay| replay.matches(&account, &fence))
+        .or(detached_ownership(&tx)?.into_iter().find(|replay| replay.matches(&account, &fence)));
     if replay.is_none() && !crate::pdf_annotations::tombstones(&tx)?.is_empty() {
         return Err("This local vault has older PDF deletions. Use a fresh vault to join the upgraded account and keep this device's database for recovery.".into());
     }
