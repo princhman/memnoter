@@ -17,7 +17,6 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { cn } from "@/lib/utils";
-import { useSidebar } from "./ui/sidebar";
 import { useMatchRoute, useSearch } from "@tanstack/react-router";
 import { useEditorState } from "@tiptap/react";
 import { headingNumberingKey, headingNumbers } from "@/lib/heading-numbering";
@@ -35,9 +34,6 @@ import {
 } from "./ui/dropdown-menu";
 import { Button } from "./ui/button";
 
-// Clears the window controls and toolbar, whose width the root layout sets.
-const TOOLBAR_OFFSET = "w-[calc(var(--toolbar-width,10.75rem)+0.75rem)]";
-
 const sectionNumbers = new WeakMap<PMNode, Map<number, string>>();
 
 function SectionTitle({ title, node, number }: { title: string; node: PMNode | null; number?: string }) {
@@ -49,8 +45,6 @@ function SectionTitle({ title, node, number }: { title: string; node: PMNode | n
 }
 
 export function FileBreadcrumb() {
-  const { state } = useSidebar();
-
   const matchRoute = useMatchRoute();
   const search = useSearch({ strict: false });
   // These pages also match the module id pattern.
@@ -144,18 +138,6 @@ export function FileBreadcrumb() {
 
   return (
     <>
-      <div
-        // Keep the offset in layout, alongside the sidebar gap. A separate
-        // translate can advance ahead of layout and briefly reverse the motion.
-        // Only shown from md up, like the sidebar gap, so it only eases on
-        // sidebar toggles and swaps instantly when crossing the breakpoint.
-        className={cn(
-          "hidden shrink-0 transition-[width] duration-(--sidebar-motion-duration) ease-(--sidebar-motion-ease) motion-reduce:transition-none md:block",
-          state === "collapsed" ? TOOLBAR_OFFSET : "w-2",
-        )}
-      />
-      {/* Below md the sidebar is a sheet, so always clear the window controls. */}
-      <div className={cn("shrink-0 md:hidden", TOOLBAR_OFFSET)} />
       {!desktop && <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />}
       <div className={cn("min-w-0 overflow-hidden", worksheet && !desktop && "hidden")}>
         <Breadcrumb>

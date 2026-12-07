@@ -247,7 +247,7 @@ const RootLayout = () => {
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
             <header data-tauri-drag-region="deep" className={`relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "h-8"}`}>
-              <div className="flex min-w-0 items-center">
+              <div className="app-header-breadcrumb flex min-w-0 items-center" data-sidebar-open={sidebarOpen ? "" : undefined}>
                 <FileBreadcrumb />
               </div>
               <div className={`ml-auto flex items-center gap-2 pr-3 ${compactPdfHeader ? "min-w-0" : "shrink-0"}`}>
