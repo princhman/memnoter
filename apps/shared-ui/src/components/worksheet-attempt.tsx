@@ -1,7 +1,7 @@
 import { WorksheetBeside } from "./worksheet-beside";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { isNativeHost, postNativeEvent } from "@/lib/backend";
 import { editorHost } from "@/lib/editor-host";
 import { useSyncedImageUrl } from "@/lib/synced-image";
@@ -221,8 +221,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
           </DropdownMenu>}
         <IconTooltip label="Next question"><Button size="icon-xs" variant="ghost" aria-label="Next question" disabled={currentIndex + 1 >= questionCount} onClick={() => goToQuestion(currentIndex + 1)}><ChevronRight /></Button></IconTooltip>
       </nav>}
-      {finished ? <IconTooltip label="Close worksheet"><Button size="icon-xs" variant="ghost" aria-label="Close worksheet" onClick={close}><X /></Button></IconTooltip>
-        : <Button size="xs" className="ml-1 rounded-full px-3" disabled={finishing} onClick={() => setConfirmFinish(true)}>Finish</Button>}
+      {!finished && <Button size="xs" className="ml-1 rounded-full px-3" disabled={finishing} onClick={() => setConfirmFinish(true)}>Finish</Button>}
     </div>, slots.actions)}
     <header className="space-y-2 empty:hidden">
       {answers.error && <p role="alert" className="text-sm text-destructive">{answers.error} Your draft is retained.</p>}
