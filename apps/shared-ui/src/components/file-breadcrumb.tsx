@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { useSidebar } from "./ui/sidebar";
 import { useMatchRoute, useSearch } from "@tanstack/react-router";
 import { useEditorState } from "@tiptap/react";
+import { headingNumberingKey, headingNumbers } from "@/lib/heading-numbering";
 import { getFocusedSectionPath, showWholeNote } from "@/lib/section-focus";
 import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
@@ -29,7 +30,6 @@ import { ModuleSectionMenu, type ModuleSection } from "./module-section-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
@@ -38,11 +38,14 @@ import { Button } from "./ui/button";
 // Clears the window controls and toolbar, whose width the root layout sets.
 const TOOLBAR_OFFSET = "w-[calc(var(--toolbar-width,10.75rem)+0.75rem)]";
 
-function SectionTitle({ title, node }: { title: string; node: PMNode | null }) {
+const sectionNumbers = new WeakMap<PMNode, Map<number, string>>();
+
+function SectionTitle({ title, node, number }: { title: string; node: PMNode | null; number?: string }) {
+  const prefix = number ? `${number}\u00a0` : "";
   if (node?.children.some(child => child.type.name === "inlineMath")) {
-    return <span className="block truncate" title={title}><HeadingTitle node={node} /></span>;
+    return <span className="block min-w-0 truncate [&_.katex]:text-[1em]" title={prefix + title}>{prefix}<HeadingTitle node={node} /></span>;
   }
-  return <MiddleTruncate text={title} />;
+  return <MiddleTruncate text={prefix + title} />;
 }
 
 export function FileBreadcrumb() {
@@ -75,10 +78,24 @@ export function FileBreadcrumb() {
       editor,
       // TipTap's snapshot can retain the previous editor until a transaction.
       // Read heading crumbs from the editor selected by the current route.
-      selector: () => editor ? getFocusedSectionPath(editor).map(crumb => ({
-        ...crumb,
-        node: editor.state.doc.nodeAt(crumb.pos),
-      })) : [],
+      selector: () => {
+        if (!editor) return [];
+        const path = getFocusedSectionPath(editor);
+        const { state } = editor;
+        let numbers: Map<number, string> | undefined;
+        if (path.length && headingNumberingKey.getState(state)) {
+          numbers = sectionNumbers.get(state.doc);
+          if (!numbers) {
+            numbers = headingNumbers(state.doc);
+            sectionNumbers.set(state.doc, numbers);
+          }
+        }
+        return path.map(crumb => ({
+          ...crumb,
+          node: state.doc.nodeAt(crumb.pos),
+          number: numbers?.get(crumb.pos),
+        }));
+      },
       equalityFn: (previous, next) => {
         if (previous === next) return true;
         if (!previous || !next) return false;
@@ -87,12 +104,15 @@ export function FileBreadcrumb() {
           previous.every(
             (crumb, index) =>
               crumb.pos === next[index].pos &&
-              crumb.node === next[index].node,
+              crumb.node === next[index].node &&
+              crumb.number === next[index].number,
           )
         );
       },
     }) ?? [];
 
+  const hiddenSections = sectionPath.slice(0, -2);
+  const visibleSections = sectionPath.slice(-2);
   const focusedSection = sectionPath[sectionPath.length - 1];
   const onWholeNote = isTauri() && editor && focusedSection ? () => {
     const heading = editor.view.nodeDOM(focusedSection.pos);
@@ -141,74 +161,57 @@ export function FileBreadcrumb() {
                 <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "Home"}</BreadcrumbPage>
               </BreadcrumbItem>
             )}
-            {sectionPath.length > 2 && (
+            {hiddenSections.length > 0 && (
               <>
-                <BreadcrumbSeparator />
-                <BreadcrumbItem>
+                <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                <BreadcrumbItem className="shrink-0 overflow-visible!">
                   <DropdownMenu>
                     <IconTooltip label="Show parent sections">
-                    <DropdownMenuTrigger
-                      render={
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label="Show parent sections"
-                        >
-                          <BreadcrumbEllipsis />
-                        </Button>
-                      }
-                    />
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className="inline-flex! px-1.5 aria-expanded:bg-transparent aria-expanded:hover:bg-(--ghost-hover)"
+                            aria-label="Show parent sections"
+                          >
+                            <BreadcrumbEllipsis className="size-4" />
+                          </Button>
+                        }
+                      />
                     </IconTooltip>
                     <DropdownMenuContent align="start">
-                      <DropdownMenuGroup>
-                        {sectionPath
-                          .slice(0, sectionPath.length - 2)
-                          .map((crumb) => (
-                            <DropdownMenuItem
-                              key={crumb.pos}
-                              onClick={() =>
-                                editor?.commands.showSection(crumb.pos)
-                              }
-                            >
-                              <SectionTitle title={crumb.title} node={crumb.node} />
-                            </DropdownMenuItem>
-                          ))}
-                      </DropdownMenuGroup>
+                      {hiddenSections.map(crumb => (
+                        <DropdownMenuItem
+                          key={crumb.pos}
+                          onClick={() => editor?.commands.showSection(crumb.pos)}
+                        >
+                          <SectionTitle {...crumb} />
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </BreadcrumbItem>
               </>
             )}
-            {sectionPath
-              .slice(-2)
-              .map((crumb, index) => (
-                <Fragment key={crumb.pos}>
-                  {index === 0 && !(sectionPath.length > 2) ? (
-                    <BreadcrumbSeparator />
+            {visibleSections.map((crumb, index) => (
+              <Fragment key={crumb.pos}>
+                <BreadcrumbSeparator>{index === 0 && hiddenSections.length === 0 ? "›" : "/"}</BreadcrumbSeparator>
+                <BreadcrumbItem>
+                  {crumb === focusedSection ? (
+                    <BreadcrumbPage data-tauri-drag-region="deep"><SectionTitle {...crumb} /></BreadcrumbPage>
                   ) : (
-                    <BreadcrumbSeparator>/</BreadcrumbSeparator>
+                    <BreadcrumbLink
+                      render={
+                        <button type="button" onClick={() => editor?.commands.showSection(crumb.pos)}>
+                          <SectionTitle {...crumb} />
+                        </button>
+                      }
+                    />
                   )}
-
-                  <BreadcrumbItem>
-                    {index === Math.min(2, sectionPath.length) - 1 ? (
-                      <BreadcrumbPage data-tauri-drag-region="deep"><SectionTitle title={crumb.title} node={crumb.node} /></BreadcrumbPage>
-                    ) : (
-                      <BreadcrumbLink
-                        render={
-                          <button
-                            type="button"
-                            onClick={() =>
-                              editor?.commands.showSection(crumb.pos)
-                            }
-                          >
-                            <SectionTitle title={crumb.title} node={crumb.node} />
-                          </button>
-                        }
-                      />
-                    )}
-                  </BreadcrumbItem>
-                </Fragment>
-              ))}
+                </BreadcrumbItem>
+              </Fragment>
+            ))}
           </BreadcrumbList>
         </Breadcrumb>
       </div>
