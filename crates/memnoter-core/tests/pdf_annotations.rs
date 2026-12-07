@@ -949,6 +949,10 @@ fn rejoining_the_same_account_and_fence_replays_a_pending_explicit_pdf_delete() 
     a.enable_fenced(&fence);
     peer.enable_fenced(&fence);
     let (_, id) = a.pdf();
+    a.save(&id, edit(&Doc::new(), "mark", "account A annotation"));
+    let foreign = Device::new();
+    foreign.call("sync_enable", json!({"account":"other-account"}));
+    foreign.apply(a.snapshot(), 1);
     let (legacy_owner, legacy_pdf) = a.pdf();
     peer.apply(a.snapshot(), 1);
     a.ack_outbox();
@@ -970,6 +974,14 @@ fn rejoining_the_same_account_and_fence_replays_a_pending_explicit_pdf_delete() 
             )
             .contains("older PDF deletions"));
     }
+    a.call("sync_enable", json!({"account":"other-account"}));
+    foreign.apply(a.snapshot(), 2);
+    assert_eq!(foreign.count("pdf_annotations"), 1, "Legacy seed must not leak account A's deletion");
+    let (_, local_pdf) = a.pdf();
+    a.call("delete_document", json!({"id":local_pdf}));
+    foreign.apply(a.snapshot(), 3);
+    assert_eq!(foreign.count("pdf_annotations"), 1, "A later deletion must not republish detached tombstones");
+    a.call("sync_disable", json!({}));
     a.enable_fenced(&fence);
     assert_eq!(a.deletes(), json!([]));
     peer.apply(a.snapshot(), 2);

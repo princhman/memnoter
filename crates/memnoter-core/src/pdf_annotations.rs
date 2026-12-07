@@ -345,7 +345,7 @@ pub(crate) fn seed(
     }
     match scoped_deletes {
         Some(ids) => seed_deleted(doc, ids)?,
-        None => seed_deleted(doc, &tombstones(conn)?)?,
+        None => seed_deleted(doc, &sync::legacy_pdf_tombstones(conn)?)?,
     }
     if !rows.is_empty() {
         admit_incoming(&before, doc)?;
@@ -357,11 +357,7 @@ pub(crate) fn publish_deleted(conn: &Connection, id: &str) -> CommandResult<()> 
     retire(conn, id)?;
     if sync::is_enabled(conn)? {
         let doc = sync::load_vault(conn)?;
-        if sync::ownership_mode(conn)? {
-            seed_deleted(&doc, &[id.to_owned()])?;
-        } else {
-            seed_deleted(&doc, &tombstones(conn)?)?;
-        }
+        seed_deleted(&doc, &[id.to_owned()])?;
         sync::save_vault(conn, &doc)?;
         sync::push_outbox(conn, sync::VAULT_DOC, &encoded(&doc))?;
     }

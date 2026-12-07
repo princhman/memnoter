@@ -1578,6 +1578,18 @@ fn ownership_replay(conn: &Connection) -> CommandResult<Option<OwnershipReplay>>
         .transpose()
 }
 
+// Detached fenced deletions belong to their original account, even when this
+// database joins a legacy account that shares an imported PDF ID.
+pub(crate) fn legacy_pdf_tombstones(conn: &Connection) -> CommandResult<Vec<String>> {
+    let mut ids = crate::pdf_annotations::tombstones(conn)?;
+    if let Some(raw) = get_value::<String>(conn, DETACHED_OWNERSHIP)? {
+        let replay: OwnershipReplay = serde_json::from_str(&raw).map_err(db_err)?;
+        let detached: HashSet<_> = replay.deleted_pdfs.iter().collect();
+        ids.retain(|id| !detached.contains(id));
+    }
+    Ok(ids)
+}
+
 pub(crate) fn enable(conn: &mut Connection, account: &str) -> CommandResult<()> {
     let tx = conn.transaction().map_err(db_err)?;
     require_online_vault(&tx)?;
