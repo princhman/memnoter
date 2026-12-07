@@ -1122,6 +1122,25 @@ fn unversioned_databases_open_migrate_and_reopen_without_losing_content() {
             .unwrap();
             conn.execute_batch("alter table card_indexed_modules add column syntax_version INTEGER NOT NULL DEFAULT 1; alter table review_log add column sync_id TEXT;").unwrap();
         }
+        const PDF: &str = "00000000-0000-0000-0000-000000000100";
+        if upgraded {
+            documents::migrate(&conn).unwrap();
+            pdf_annotations::migrate(&conn).unwrap();
+            std::fs::create_dir(dir.join("files")).unwrap();
+            let path = files::assets::write(&dir, PDF, b"%PDF-1.7").unwrap();
+            conn.execute(
+                "insert into documents values (?1, 'old', 'Legacy.pdf', 8, 3, 42)",
+                [PDF],
+            )
+            .unwrap();
+            conn.execute(
+                "insert into files values (?1, 'old', ?2, 'application/pdf')",
+                params![PDF, path.to_string_lossy()],
+            )
+            .unwrap();
+            conn.execute("insert into pdf_annotations values (?1, X'0000', 7)", [PDF])
+                .unwrap();
+        }
         drop(conn);
         let core = Core::open(&dir).unwrap();
         assert_eq!(modules(&core.db).unwrap()[0].heading_numbering, upgraded);
@@ -1131,6 +1150,33 @@ fn unversioned_databases_open_migrate_and_reopen_without_losing_content() {
         save_compaction(&core.db, "old".into(), vec![0, 0], 300).unwrap();
         drop(core);
         let core = Core::open(&dir).unwrap();
+        if upgraded {
+            let pdfs = list_documents(&dir, &core.db, Some("old".into())).unwrap();
+            let pdf = &pdfs[0];
+            assert_eq!(
+                (&*pdf.id, &*pdf.name, pdf.page_count, pdf.created_at),
+                (PDF, "Legacy.pdf", Some(3), 42)
+            );
+            let path = document_path(&dir, &core.db, PDF.into()).unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), b"%PDF-1.7");
+            let conn = core.db.lock().unwrap();
+            let annotation: (Vec<u8>, i64) = conn
+                .query_row(
+                    "select state,revision from pdf_annotations where document_id=?1",
+                    [PDF],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(annotation, (vec![0, 0], 7));
+            assert!(conn
+                .prepare("pragma foreign_key_check")
+                .unwrap()
+                .query([])
+                .unwrap()
+                .next()
+                .unwrap()
+                .is_none());
+        }
         let update = add_update(&core.db, "old".into(), vec![0, 0]).unwrap();
         assert!(update.id > if upgraded { 500 } else { 300 });
         assert_eq!(
@@ -1146,7 +1192,7 @@ fn unversioned_databases_open_migrate_and_reopen_without_losing_content() {
 fn pdf_commands_validate_scope_rename_and_delete() {
     let f = Fixture::new();
     let add = |module: &str, name: &str, bytes: Vec<u8>| {
-        add_document_bytes(&f.dir, &f.db, module.into(), name.into(), bytes)
+        add_document_bytes(&f.dir, &f.db, Some(module.into()), name.into(), bytes)
     };
     assert_eq!(
         add("note", "bad.pdf", b"not pdf".to_vec()).unwrap_err(),
@@ -1167,7 +1213,7 @@ fn pdf_commands_validate_scope_rename_and_delete() {
     let other = add_document(
         &f.dir,
         &f.db,
-        "other".into(),
+        Some("other".into()),
         source.to_str().unwrap().into(),
     )
     .unwrap();
@@ -1214,7 +1260,7 @@ fn pdf_survives_cleanup_and_never_transfers_to_another_module() {
     let doc = add_document_bytes(
         &f.dir,
         &f.db,
-        "note".into(),
+        Some("note".into()),
         "book.pdf".into(),
         b"%PDF-1.7".to_vec(),
     )
@@ -1265,7 +1311,7 @@ fn metadata_without_a_file_row_retains_bytes_until_its_module_is_deleted() {
     let doc = add_document_bytes(
         &f.dir,
         &f.db,
-        "note".into(),
+        Some("note".into()),
         "book.pdf".into(),
         b"%PDF-1.7".to_vec(),
     )

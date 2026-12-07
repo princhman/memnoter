@@ -33,7 +33,7 @@ export function PdfSourceCaption({ value }: { value: unknown }) {
       const doc = docs.find(doc => doc.id === source.documentId);
       if (!doc) { setError("Source PDF is no longer available. Your saved quote is still available."); return; }
       const sameModule = router.state.matches.some(match => "moduleId" in match.params && match.params.moduleId === doc.moduleId);
-      if (sameModule) {
+      if (sameModule && doc.moduleId) {
         requestPdfPage(doc.id, source.page);
         openPdfPane(doc.moduleId, doc.id);
       } else {

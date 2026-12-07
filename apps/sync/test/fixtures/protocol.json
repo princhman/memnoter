@@ -2,7 +2,11 @@
   "protocol": "memnoter.v1",
   "authPrefix": "auth.",
   "version": 2,
+  "ownershipMovesVersion": 3,
   "oldestVersion": 2,
+  "capabilities": {
+    "pdfOwnershipMoves": "pdf-ownership-moves"
+  },
   "clientFrames": [
     "hello",
     "push",
@@ -56,6 +60,7 @@
     "key": "/v1/key",
     "sync": "/v1/sync",
     "vault": "/v1/vault",
+    "capabilities": "/v1/capabilities",
     "account": "/v1/account",
     "files": "/v1/files/",
     "blobs": "/v1/blobs/"

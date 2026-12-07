@@ -289,7 +289,7 @@ pub fn cleanup_files(
         }
         let path: Option<String> = conn
             .query_row(
-                "select id from files where id = ?1 and module_id = ?2",
+                "select id from files where id = ?1 and module_id = ?2 and file_type <> 'application/pdf'",
                 params![id, module_id],
                 |row| row.get(0),
             )

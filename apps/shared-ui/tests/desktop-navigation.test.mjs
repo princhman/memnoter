@@ -51,19 +51,20 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
         }
         await toggle.click();
         await page.getByRole("link", { name: "Settings", exact: true }).click();
-        await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-        await page.getByRole("button", { name: "Back", exact: true }).click();
+        await page.getByRole("searchbox", { name: "Search settings", exact: true }).waitFor();
+        if (platform === "MacIntel") await page.getByRole("button", { name: "Back", exact: true }).click();
+        else await page.goBack();
         await page.waitForURL(`${origin}/m1`);
         await page.locator(".tiptap[contenteditable=true]").waitFor();
         await page.close();
       }
     }
-    // A direct launch has no previous app route, so Back goes home.
+    // A direct launch has no previous route; Settings remains accessible from that entry.
     const direct = await newPage();
-    await direct.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async () => [] } });`);
+    await direct.addInitScript(`Object.defineProperty(navigator, "platform", { value: "MacIntel" }); window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async () => [] } });`);
     await direct.goto(`${origin}/settings`);
-    await direct.getByRole("button", { name: "Back", exact: true }).click();
-    await direct.waitForURL(`${origin}/`);
+    await direct.getByRole("searchbox", { name: "Search settings", exact: true }).waitFor();
+    assert.equal(await direct.getByRole("button", { name: "Back", exact: true }).isEnabled(), false);
     await direct.close();
   } finally {
     await browser?.close();

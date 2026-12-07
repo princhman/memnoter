@@ -24,59 +24,100 @@ async function load(query = "?short", width = 900, height = 800, target = page) 
 }
 const popup = () => page.locator(".toc-popup");
 const dash = name => page.locator(".toc-rail").getByRole("button", { name, exact: true });
+const currentDash = '.toc-dash[aria-current="location"]';
 const names = locator => locator.evaluateAll(rows => rows.map(row => row.getAttribute("aria-label")));
 const root = week => `Week ${week} - Intro to C Programming`;
 const topic = (week, number) => `Week ${week} course topic ${number}`;
 const detail = (week, number) => `Week ${week} topic ${number} details`;
 const example = (week, number) => `Week ${week} topic ${number} example`;
 async function selectHeading(title, body = false) {
-  await page.evaluate(({ title, body }) => {
+  return page.evaluate(({ title, body }) => {
     const item = store.state.find(item => item.textContent === title);
     editor.commands.setTextSelection(body ? item.pos + item.node.nodeSize + 1 : item.pos + 1);
+    return editor.state.selection.from;
   }, { title, body });
 }
-async function waitNames(locator, expected) {
-  await page.waitForFunction(({ selector, expected }) => JSON.stringify([...document.querySelectorAll(selector)].map(el => el.getAttribute("aria-label"))) === JSON.stringify(expected), { selector: locator, expected });
+async function scrollToHeading(name) {
+  const heading = page.locator(".tiptap").getByText(name, { exact: true });
+  await heading.evaluate(el => el.scrollIntoView({ behavior: "instant", block: "start" }));
+}
+async function waitNames(selector, expected, target = page) {
+  await target.waitForFunction(({ selector, expected }) => JSON.stringify([...document.querySelectorAll(selector)].map(el => el.getAttribute("aria-label"))) === JSON.stringify(expected), { selector, expected });
 }
 
 for (const query of ["?short", "?short&relative"]) {
-  test(`rail follows the cursor's root section including body selections ${query}`, async () => {
-    await load(query);
-    // A selection before all headings falls back to the first scroll-active section.
-    const first = [root(1), topic(1, 1), detail(1, 1), example(1, 1), topic(1, 2), detail(1, 2), example(1, 2), root(2), topic(2, 1), topic(2, 2)];
+  test(`rail follows pane scrolling with the caret in another section ${query}`, async () => {
+    await load(query, 900, 360);
+    const first = [root(1), topic(1, 1), topic(1, 2), root(2)];
     await waitNames(".toc-dash", first);
-    await selectHeading(detail(2, 1), true);
-    const second = [root(1), topic(1, 1), topic(1, 2), root(2), topic(2, 1), detail(2, 1), example(2, 1), topic(2, 2), detail(2, 2), example(2, 2)];
-    await waitNames(".toc-dash", second);
-    await selectHeading(root(1));
+    await waitNames(currentDash, [root(1)]);
+
+    const caret = await selectHeading(detail(1, 2), true);
+    await scrollToHeading(detail(2, 1));
+    await waitNames(currentDash, [detail(2, 1)]);
+    await waitNames(".toc-dash", [root(1), root(2), topic(2, 1), detail(2, 1), example(2, 1), topic(2, 2)]);
+    assert.equal(await page.evaluate(() => editor.state.selection.from), caret);
+
+    await scrollToHeading(root(2));
+    await waitNames(currentDash, [root(2)]);
+    await waitNames(".toc-dash", [root(1), root(2), topic(2, 1), topic(2, 2)]);
+
+    await page.locator("main").evaluate(pane => { pane.scrollTop = 0; });
+    await waitNames(currentDash, [root(1)]);
     await waitNames(".toc-dash", first);
   });
 }
 
-test("scroll-active section is the fallback, while an in-section cursor takes precedence", async () => {
-  await load();
-  await page.evaluate(() => {
-    store.setState(items => items.map(item => ({ ...item, isScrolledOver: item.textContent === "Week 2 topic 1 details" })));
+test("reaching the note bottom resizes the rail and marks the last heading with the accent pill", async () => {
+  await load("?short", 900, 360);
+  await waitNames(currentDash, [root(1)]);
+  const rail = page.locator(".toc-rail");
+  const initialHeight = (await rail.boundingBox()).height;
+  await rail.evaluate(el => {
+    el.addEventListener("transitionend", event => { window.railResizeSeconds = event.elapsedTime; }, { once: true });
   });
-  await dash(detail(2, 1)).waitFor();
-  assert.equal(await dash(detail(1, 1)).count(), 0);
-  await selectHeading(example(1, 2));
-  await dash(detail(1, 1)).waitFor();
-  assert.equal(await dash(detail(2, 1)).count(), 0);
+  await page.locator("main").evaluate(pane => { pane.scrollTop = pane.scrollHeight; });
+
+  const last = example(2, 2);
+  await waitNames(currentDash, [last]);
+  await page.waitForFunction(() => window.railResizeSeconds !== undefined);
+  assert.equal(await page.evaluate(() => window.railResizeSeconds), 0.12);
+  assert.ok((await rail.boundingBox()).height > initialHeight);
+
+  const pill = await dash(last).locator("span").evaluate(el => {
+    // Resolve the token through the same browser color serialization as the pill.
+    const reference = document.createElement("span");
+    reference.style.color = "var(--primary)";
+    el.appendChild(reference);
+    const accent = getComputedStyle(reference).color;
+    reference.remove();
+
+    const style = getComputedStyle(el);
+    const { width, height } = el.getBoundingClientRect();
+    return {
+      color: style.backgroundColor,
+      accent,
+      radius: Number.parseFloat(style.borderTopLeftRadius),
+      width,
+      height,
+    };
+  });
+  assert.equal(pill.color, pill.accent);
+  assert.ok(pill.width > pill.height && pill.radius >= pill.height / 2);
+  const inactiveHeight = (await dash(root(1)).locator("span").boundingBox()).height;
+  assert.ok(pill.height > inactiveHeight);
 });
 
 test("popup contains every descendant and highlights exactly its rail subtree", async () => {
-  await load();
+  await load("?short", 900, 360);
   await dash(root(1)).hover();
   await waitNames(".toc-popup .toc-item", [root(1), topic(1, 1), detail(1, 1), example(1, 1), topic(1, 2), detail(1, 2), example(1, 2)]);
-  await waitNames('.toc-dash[data-related="true"]', [root(1), topic(1, 1), detail(1, 1), example(1, 1), topic(1, 2), detail(1, 2), example(1, 2)]);
-  await dash(topic(2, 1)).hover();
-  await waitNames(".toc-popup .toc-item", [topic(2, 1), detail(2, 1), example(2, 1)]);
-  await waitNames('.toc-dash[data-related="true"]', [topic(2, 1)]);
+  await waitNames('.toc-dash[data-related="true"]', [root(1), topic(1, 1), topic(1, 2)]);
   await dash(root(2)).hover();
   await waitNames(".toc-popup .toc-item", [root(2), topic(2, 1), detail(2, 1), example(2, 1), topic(2, 2), detail(2, 2), example(2, 2)]);
-  await waitNames('.toc-dash[data-related="true"]', [root(2), topic(2, 1), topic(2, 2)]);
-  await selectHeading(detail(2, 1));
+  await waitNames('.toc-dash[data-related="true"]', [root(2)]);
+  await scrollToHeading(detail(2, 1));
+  await waitNames(currentDash, [detail(2, 1)]);
   await dash(topic(2, 1)).hover();
   await waitNames(".toc-popup .toc-item", [topic(2, 1), detail(2, 1), example(2, 1)]);
   await waitNames('.toc-dash[data-related="true"]', [topic(2, 1), detail(2, 1), example(2, 1)]);
@@ -84,17 +125,34 @@ test("popup contains every descendant and highlights exactly its rail subtree", 
   await waitNames('.toc-dash[data-related="true"]', []);
 });
 
-test("two-level notes include children with their own dash in the popup", async () => {
+test("folding a heading hides its child in the editor, rail and popup until unfolded", async () => {
   await load();
   await page.evaluate(() => editor.commands.setContent("<h2>One</h2><h4>Child</h4><h2>Two</h2><h4>Other</h4>"));
-  await waitNames(".toc-dash", ["One", "Child", "Two", "Other"]);
-  await dash("Two").hover();
-  await waitNames(".toc-popup .toc-item", ["Two", "Other"]);
+  const heading = page.locator(".tiptap h2").filter({ hasText: /^One$/ });
+  const child = page.locator(".tiptap h4").filter({ hasText: /^Child$/ });
+  await waitNames(".toc-dash", ["One", "Child", "Two"]);
+  await dash("One").hover();
+  await waitNames(".toc-popup .toc-item", ["One", "Child"]);
+
+  await heading.hover();
+  await heading.getByRole("button", { name: "Fold section", exact: true }).click();
+  await child.waitFor({ state: "hidden" });
+  await waitNames(".toc-dash", ["One", "Two"]);
+  await dash("One").hover();
+  await waitNames(".toc-popup .toc-item", ["One"]);
+  await popup().locator('[aria-label="Folded"]').waitFor();
+
+  await heading.getByRole("button", { name: "Unfold section", exact: true }).click();
+  await child.waitFor();
+  await waitNames(".toc-dash", ["One", "Child", "Two"]);
+  await dash("One").hover();
+  await waitNames(".toc-popup .toc-item", ["One", "Child"]);
 });
 
 for (const width of [360, 700, 1400]) {
   test(`dense rail fits without scrolling and scrubs to exactly the pointed dash at ${width}px`, async () => {
     await load("", width, 360);
+    await dash("Week 110 - C Programming").waitFor();
     assert.ok(await page.locator(".toc-rail").getByRole("button").count() > 100, "exercise a dense outline");
     const bounds = await page.locator(".toc-rail").boundingBox();
     assert.ok(bounds.height <= 216.1);
@@ -115,7 +173,7 @@ for (const width of [360, 700, 1400]) {
       assert.ok(title);
       await page.waitForFunction(title => document.querySelector(".toc-popup .toc-item")?.getAttribute("aria-label") === title, title);
       const box = await popup().boundingBox();
-      assert.ok(box.x >= 16 && box.x + box.width <= width - 16);
+      assert.ok(box.x >= 16 && box.x + box.width <= width - 16, `popup for ${title} fits at ${width}px`);
       assert.ok(box.y >= 80 && box.y + box.height <= 344.1);
     }
     assert.equal(await page.locator("main").evaluate(el => el.scrollTop), 0);
@@ -123,45 +181,47 @@ for (const width of [360, 700, 1400]) {
 }
 
 test("popup can be entered and a hidden descendant click navigates", async () => {
-  await load();
-  await dash(topic(2, 1)).hover();
+  await load("?short", 900, 360);
+  await dash(root(2)).hover();
+  assert.equal(await dash(detail(2, 1)).count(), 0);
   const child = popup().getByRole("button", { name: detail(2, 1), exact: true });
   await child.hover();
+  // Dwell past the grace period before choosing a row in the popup.
   await page.waitForTimeout(400);
   assert.equal(await popup().count(), 1);
   await child.click();
-  await page.waitForFunction(() => document.querySelector("main").scrollTop > 100);
   await popup().waitFor({ state: "detached" });
+  await waitNames(currentDash, [detail(2, 1)]);
 });
 
 test("keyboard moves between dashes, enters children, and Escape closes and restores focus", async () => {
-  await load();
+  await load("?short", 900, 360);
   await page.keyboard.press("Tab");
-  await dash(root(2)).focus();
+  await dash(root(1)).focus();
   await popup().waitFor();
   await page.keyboard.press("ArrowDown");
-  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), topic(2, 1));
+  await waitNames(".toc-dash:focus", [topic(1, 1)]);
   await page.keyboard.press("ArrowLeft");
-  await page.waitForFunction(() => document.querySelector(".toc-popup")?.contains(document.activeElement));
+  await waitNames(".toc-popup .toc-item:focus", [topic(1, 1)]);
   await page.keyboard.press("End");
-  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), example(2, 1));
+  await waitNames(".toc-popup .toc-item:focus", [example(1, 1)]);
   await page.keyboard.press("Escape");
   await popup().waitFor({ state: "detached" });
-  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), topic(2, 1));
+  await waitNames(".toc-dash:focus", [topic(1, 1)]);
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => document.querySelector("main").scrollTop > 100);
+  await waitNames(currentDash, [topic(1, 1)]);
 });
 
 test("touch first tap opens, second tap navigates; native host still omits the TOC", async () => {
   const touch = await browser.newPage({ hasTouch: true });
-  await load("?short", 900, 800, touch);
-  const target = touch.locator(".toc-rail").getByRole("button", { name: topic(2, 1), exact: true });
+  await load("?short", 900, 360, touch);
+  const target = touch.locator(".toc-rail").getByRole("button", { name: root(2), exact: true });
   await target.tap();
   await touch.locator(".toc-popup").waitFor();
   assert.equal(await touch.locator("main").evaluate(el => el.scrollTop), 0);
   await target.tap();
-  await touch.waitForFunction(() => document.querySelector("main").scrollTop > 100);
   await touch.locator(".toc-popup").waitFor({ state: "detached" });
+  await waitNames(currentDash, [root(2)], touch);
   await touch.close();
   const native = await browser.newPage();
   await native.addInitScript(() => { window.installTestBridge({ native: function() {} }); });
@@ -218,22 +278,25 @@ test("menu aim protects diagonal travel, releases outside the triangle, and expi
 
 test("long subtree popup scrolls internally and reveals its active heading", async () => {
   await load("?short&deep", 900, 360);
-  await selectHeading(root(1));
-  await page.evaluate(() => {
-    store.setState(items => items.map(item => ({ ...item, isScrolledOver: item.textContent === "Week 1 topic 1 example 24" })));
-  });
+  const title = `${example(1, 1)} 24`;
+  await scrollToHeading(title);
+  await waitNames(currentDash, [title]);
+  const noteScroll = await page.locator("main").evaluate(el => el.scrollTop);
   await dash(root(1)).hover();
-  await popup().waitFor();
+  const activeRow = popup().locator('.toc-item[aria-current="location"]');
+  await activeRow.waitFor();
+  assert.equal(await activeRow.getAttribute("aria-label"), title);
   assert.ok(await popup().getByRole("button").count() > 40, "subtree exceeds the visible popup");
   const box = await popup().boundingBox();
   assert.ok(box.y >= 80 && box.y + box.height <= 344.1);
-  assert.ok(await popup().evaluate(el => el.scrollHeight > el.clientHeight && el.scrollTop > 0));
-  const active = await popup().locator('[data-active="true"]').boundingBox();
+  const popupScroll = await popup().evaluate(el => el.scrollTop);
+  assert.ok(popupScroll > 0);
+  const active = await activeRow.boundingBox();
   assert.ok(active.y >= box.y && active.y + active.height <= box.y + box.height + 1);
-  assert.equal(await page.locator("main").evaluate(el => el.scrollTop), 0);
   await popup().hover();
-  await page.mouse.wheel(0, 1000);
-  assert.equal(await page.locator("main").evaluate(el => el.scrollTop), 0);
+  await page.mouse.wheel(0, -160);
+  await page.waitForFunction(scroll => document.querySelector(".toc-popup").scrollTop < scroll, popupScroll);
+  assert.equal(await page.locator("main").evaluate(el => el.scrollTop), noteScroll);
 });
 
 test("descendants preserve relative indentation and render inline math", async () => {
@@ -262,6 +325,7 @@ test("hover reveals the chosen Contents focus action and keyboard unfocus restor
   assert.equal(await page.locator('.section-focus-start').textContent(), root(2));
   assert.equal(await page.locator('.tiptap h1').filter({ hasText: root(1) }).isVisible(), false);
   await popup().waitFor({ state: "detached" });
+  assert.equal(await dash(root(1)).count(), 0);
   const top = await page.locator('.section-focus-start').evaluate(node => node.getBoundingClientRect().top);
   await page.mouse.move(0, 0);
   await dash(root(2)).hover();
@@ -272,6 +336,7 @@ test("hover reveals the chosen Contents focus action and keyboard unfocus restor
   await page.waitForFunction(() => !document.querySelector('.section-focused'));
   assert.equal(await page.locator('.tiptap h1').filter({ hasText: root(1) }).isVisible(), true);
   await popup().waitFor({ state: "detached" });
+  await dash(root(1)).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), root(2));
   const restored = await page.locator('.tiptap h1').filter({ hasText: root(2) }).evaluate(node => node.getBoundingClientRect().top);
   assert.ok(Math.abs(restored - top) <= 1, 'Unfocus retains the section on screen');

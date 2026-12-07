@@ -21,6 +21,13 @@ fn request(app: &AppHandle, label: &str, event: &str) -> tauri::Result<()> {
     app.emit_to(EventTarget::webview_window(label), event, ())
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn configure_macos_webview(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|webview| {
+        crate::selection_limit::limit_attributed_substrings(webview.inner());
+    })
+}
+
 #[tauri::command]
 pub async fn open_window(app: AppHandle, module_id: Option<String>) -> Result<(), String> {
     let windows = app.state::<Windows>();
@@ -46,10 +53,8 @@ pub async fn open_window(app: AppHandle, module_id: Option<String>) -> Result<()
         .build()
         .map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    if let Err(error) = window.with_webview(|webview| {
-        crate::selection_limit::limit_attributed_substrings(webview.inner())
-    }) {
-        eprintln!("Unable to configure selection in the new window: {error}");
+    if let Err(error) = configure_macos_webview(&window) {
+        eprintln!("Unable to configure the new window's webview: {error}");
     }
     let _ = window.set_focus();
     Ok(())
@@ -232,7 +237,10 @@ pub fn announce(
         | "rename_document"
         | "delete_document"
         | "delete_file_folder_contents"
-        | "save_file_folder_item" => {
+        | "save_file_folder_item"
+        | "place_documents"
+        | "place_folder"
+        | "move_document" => {
             ("desktop-documents-changed", serde_json::Value::Null)
         }
         "save_annotation_update" => ("desktop-annotations-changed", args["documentId"].clone()),

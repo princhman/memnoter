@@ -10,6 +10,8 @@ export type ShortcutAction = {
 
 // TipTap key notation is also the source for hints and native accelerators.
 export const SHORTCUTS: readonly ShortcutAction[] = [
+  { id: "navigation.back", title: "Back", keys: "Mod-[", menuId: "navigate-back" },
+  { id: "navigation.forward", title: "Forward", keys: "Mod-]", menuId: "navigate-forward" },
   { id: "navigation.notes", title: "Go to Notes", keys: "Alt-n" },
   { id: "navigation.files", title: "Go to Files", keys: "Alt-f" },
   { id: "navigation.questions", title: "Go to Questions", keys: "Alt-q" },
@@ -28,7 +30,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
-  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Shift-o" },
+  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open PDF full screen", keys: "Mod-Shift-o" },
   { id: "pdf.zoom-in", title: "Zoom in PDF", keys: "Mod-Alt-ArrowUp" },
   { id: "pdf.zoom-out", title: "Zoom out PDF", keys: "Mod-Alt-ArrowDown" },

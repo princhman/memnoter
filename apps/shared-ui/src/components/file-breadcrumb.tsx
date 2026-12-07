@@ -68,12 +68,14 @@ export function FileBreadcrumb() {
   // An open worksheet replaces the crumbs with its own back button and title, as on iPad.
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
   const editor =
-    page === "notes" && activeEditor?.moduleId === moduleId ? activeEditor.editor : null;
+    moduleId && page === "notes" && activeEditor?.moduleId === moduleId ? activeEditor.editor : null;
 
   const sectionPath =
     useEditorState({
       editor,
-      selector: ({ editor }) => editor ? getFocusedSectionPath(editor).map(crumb => ({
+      // TipTap's snapshot can retain the previous editor until a transaction.
+      // Read heading crumbs from the editor selected by the current route.
+      selector: () => editor ? getFocusedSectionPath(editor).map(crumb => ({
         ...crumb,
         node: editor.state.doc.nodeAt(crumb.pos),
       })) : [],

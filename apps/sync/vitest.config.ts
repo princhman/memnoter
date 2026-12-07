@@ -6,7 +6,7 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
-        bindings: { AUTH_SECRET: "test-secret", DEV_RETURN_CODE: "1" },
+        bindings: { AUTH_SECRET: "test-secret", DEV_RETURN_CODE: "1", PDF_OWNERSHIP_UPGRADES: "1" },
       },
     }),
   ],

@@ -1,3 +1,4 @@
+import { settingsCopy } from "./settings-copy";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call as invoke, capabilities } from "@/lib/backend";
 
@@ -27,9 +28,9 @@ export default function SpellingSection() {
     <section className="flex flex-col gap-3">
       <label className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="font-medium">Spelling language</h2>
+          <h2 id={settingsCopy.spelling.id} className="font-medium">{settingsCopy.spelling.label}</h2>
           <p className="text-sm text-muted-foreground">
-            The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter.
+            {settingsCopy.spelling.description}
           </p>
         </div>
         <select value={selected} disabled={change.isPending}

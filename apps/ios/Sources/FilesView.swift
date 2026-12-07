@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 
 struct LibraryDocument: Decodable, Identifiable, Sendable {
@@ -46,31 +47,15 @@ struct FilesView: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if loading && documents.isEmpty { ProgressView("Loading PDFs…") }
+            ForEach(visible.filter { $0.moduleId.isEmpty }) { document in
+                documentRow(document)
+            }
             ForEach(modules.filter { moduleFilter == nil || $0.id == moduleFilter }) { module in
                 let files = visible.filter { $0.moduleId == module.id }
                 if !files.isEmpty {
                     Section(module.name) {
                         ForEach(files) { document in
-                            Button { open(document) } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "doc.text").foregroundStyle(.secondary)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(document.displayName).foregroundStyle(.primary).lineLimit(2)
-                                        Text(document.moduleName).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(document.metadata).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .contextMenu {
-                                Button("Open", systemImage: "doc.text") { open(document) }
-                                Button("Rename", systemImage: "pencil") { beginRename(document) }
-                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = document }
-                            }
-                            .swipeActions {
-                                Button("Delete") { deleting = document }.tint(.red)
-                                Button("Rename") { beginRename(document) }
-                            }
+                            documentRow(document)
                         }
                     }
                 }
@@ -132,6 +117,32 @@ struct FilesView: View {
         }
     }
 
+    private func documentRow(_ document: LibraryDocument) -> some View {
+        Button { open(document) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.text").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(document.displayName).foregroundStyle(.primary).lineLimit(2)
+                    if !document.moduleId.isEmpty {
+                        Text(document.moduleName).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Text(document.metadata).font(.caption).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .contextMenu {
+            Button("Open", systemImage: "doc.text") { open(document) }
+            Button("Rename", systemImage: "pencil") { beginRename(document) }
+            Button("Delete", systemImage: "trash", role: .destructive) { deleting = document }
+        }
+        .swipeActions {
+            Button("Delete") { deleting = document }.tint(.red)
+            Button("Rename") { beginRename(document) }
+        }
+    }
+
     @ViewBuilder private var importButton: some View {
         if let id = moduleFilter ?? (modules.count == 1 ? modules.first?.id : nil) {
             Button("Add PDF", systemImage: "doc.badge.plus") { addPdf(id) }
@@ -165,5 +176,66 @@ struct FilesView: View {
                 await reload()
             } catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+struct StandalonePdfReader: View {
+    let client: CoreClient
+    let document: LibraryDocument
+    @Environment(\.dismiss) private var dismiss
+    @State private var pdf: PDFDocument?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let pdf {
+                    StandalonePdfSurface(document: pdf)
+                } else if let error {
+                    ContentUnavailableView("Can't open PDF", systemImage: "doc.text", description: Text(error))
+                } else {
+                    ProgressView("Loading PDF…")
+                }
+            }
+            .navigationTitle(document.displayName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close PDF", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly)
+                }
+            }
+        }
+        .tint(Color("BrandAccent"))
+        .task {
+            do {
+                let path: String = try await client.call("document_path", LibraryDocumentArgs(id: document.id))
+                try Task.checkCancellation()
+                guard let loaded = PDFDocument(url: URL(fileURLWithPath: path)) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                pdf = loaded
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct StandalonePdfSurface: UIViewRepresentable {
+    let document: PDFDocument
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.displayMode = .singlePageContinuous
+        view.document = document
+        view.autoScales = true
+        return view
+    }
+
+    func updateUIView(_ view: PDFView, context: Context) {
+        if view.document !== document { view.document = document }
     }
 }

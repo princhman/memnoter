@@ -6,7 +6,8 @@ import { Node, mergeAttributes } from "@tiptap/core";
 type MentionEnvelope = { kind: string; id: string; nodeId: string | null; locator: string | null };
 
 export type MentionTarget =
-  | { kind: "module" | "file"; id: string; nodeId: null; locator: null }
+  | { kind: "module"; id: string; nodeId: null; locator: null }
+  | { kind: "file"; id: string; nodeId: null; locator: string | null }
   | { kind: "heading" | "image" | "question" | "worksheet"; id: string; nodeId: string; locator: null }
   | { kind: "pdf-page"; id: string; nodeId: null; locator: string };
 export function mentionTarget(value: unknown): MentionEnvelope | null {
@@ -21,6 +22,15 @@ export const targetKey = (target: MentionEnvelope) => JSON.stringify([target.kin
 export function mentionPage(locator: string | null): number | undefined {
   const page = Number(locator);
   return locator && /^\d+$/.test(locator) && Number.isSafeInteger(page) && page > 0 ? page : undefined;
+}
+
+// Ranges are file mentions so older clients can still display and open the file.
+export function mentionPageRange(locator: string | null) {
+  const parts = locator?.split("-");
+  if (parts?.length !== 2) return;
+  const start = mentionPage(parts[0]);
+  const end = mentionPage(parts[1]);
+  if (start && end && start < end) return { start, end };
 }
 
 export const Mention = Node.create({

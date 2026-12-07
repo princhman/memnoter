@@ -24,7 +24,7 @@
 pub mod crypto;
 pub mod session;
 
-use crate::{db_err, CommandResult, ContentUpdate, Db};
+use crate::{db_err, CommandResult, ContentUpdate, Db, DbGuard};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -33,6 +33,17 @@ use yrs::{updates::decoder::Decode, Any, Doc, Map, Out, ReadTxn, StateVector, Tr
 pub const VAULT_DOC: &str = "vault";
 const MODULES_MAP: &str = "modules";
 const FILES_MAP: &str = "files";
+const DOCUMENT_OWNERS_MAP: &str = "documentOwnersV1";
+const DOCUMENT_RETENTION_MAP: &str = "documentRetentionV1";
+const OWNERSHIP_FENCE: &str = "pdf_ownership_fence";
+const OWNERSHIP_READY: &str = "pdf_ownership_ready";
+const OWNERSHIP_QUARANTINE: &str = "pdf_ownership_quarantine";
+const DETACHED_OWNERSHIP: &str = "pdf_ownership_detached";
+#[cfg(debug_assertions)]
+pub(crate) const OFFLINE_PREVIEW_MARKER: &str = ".memnoter-offline-preview";
+// Written by the snapshot launcher so the lock survives marker loss and relocation.
+const OFFLINE_PREVIEW: &str = "offline_preview";
+const OWNERSHIP_QUEUE_ERROR: &str = "This device has pre-upgrade Files changes or deletes that could conflict with a moved PDF. Sync is paused and the changes are kept on this device.";
 const REVIEW_PREFIX: &str = "r-";
 const REVIEW_CARDS_MAP: &str = "cards";
 const REVIEW_LOG_MAP: &str = "log";
@@ -131,13 +142,174 @@ pub(crate) fn push_outbox(conn: &Connection, doc: &str, bytes: &[u8]) -> Command
     .map_err(db_err)
 }
 
-pub fn is_enabled(conn: &Connection) -> CommandResult<bool> {
-    conn.query_row("select 1 from sync_state where key = 'account'", [], |_| {
-        Ok(())
+pub(crate) fn vault_outbox_tail(conn: &Connection) -> CommandResult<i64> {
+    conn.query_row("select coalesce(max(id), 0) from sync_outbox", [], |row| {
+        row.get(0)
     })
-    .optional()
-    .map(|row| row.is_some())
     .map_err(db_err)
+}
+
+pub(crate) fn join_vault_outbox(conn: &Connection, after: i64) -> CommandResult<()> {
+    let entries: Vec<(i64, Vec<u8>)> = conn
+        .prepare("select id, bytes from sync_outbox where doc=?1 and id>?2 order by id")
+        .map_err(db_err)?
+        .query_map(params![VAULT_DOC, after], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_err)?;
+    if entries.len() > 1 {
+        let joined = yrs::merge_updates_v1(entries.iter().map(|(_, bytes)| bytes.as_slice()))
+            .map_err(db_err)?;
+        conn.execute(
+            "update sync_outbox set bytes=?2 where id=?1",
+            params![entries[0].0, joined],
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "delete from sync_outbox where doc=?1 and id>?2",
+            params![VAULT_DOC, entries[0].0],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+pub fn is_enabled(conn: &Connection) -> CommandResult<bool> {
+    conn.query_row(
+        "select exists(select 1 from sync_state where key = 'account')
+             and not exists(select 1 from sync_state where key = ?1)",
+        [OFFLINE_PREVIEW],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
+}
+
+pub(crate) fn offline_preview(conn: &Connection) -> CommandResult<bool> {
+    conn.query_row(
+        "select exists(select 1 from sync_state where key = ?1)",
+        [OFFLINE_PREVIEW],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
+}
+
+pub(crate) fn lock_offline_preview(conn: &Connection) -> CommandResult<()> {
+    conn.execute(
+        "insert or ignore into sync_state (key, value) values (?1, 1)",
+        [OFFLINE_PREVIEW],
+    )
+    .map(|_| ())
+    .map_err(db_err)
+}
+
+fn require_online_vault(conn: &Connection) -> CommandResult<()> {
+    if offline_preview(conn)? {
+        return Err("This development preview is permanently offline".into());
+    }
+    Ok(())
+}
+
+fn sync_lock(db: &Db) -> CommandResult<DbGuard<'_>> {
+    let conn = db.lock()?;
+    require_online_vault(&conn)?;
+    Ok(conn)
+}
+
+pub fn require_sync_available(db: &Db) -> CommandResult<()> {
+    sync_lock(db).map(drop)
+}
+
+pub(crate) fn ownership_mode(conn: &Connection) -> CommandResult<bool> {
+    Ok(get_value::<String>(conn, OWNERSHIP_FENCE)?.is_some()
+        || get_value::<String>(conn, OWNERSHIP_QUARANTINE)?.is_some())
+}
+
+pub(crate) fn ownership_moves_enabled(conn: &Connection) -> CommandResult<bool> {
+    Ok(get_value::<String>(conn, OWNERSHIP_FENCE)?.is_some()
+        && get_value(conn, OWNERSHIP_READY)?.unwrap_or(false))
+}
+
+fn legacy_vault_writes_pending(conn: &Connection) -> CommandResult<bool> {
+    conn.query_row(
+        "select exists(select 1 from sync_outbox where doc = ?1)
+                or exists(select 1 from sync_file_deletes)",
+        [VAULT_DOC],
+        |r| r.get(0),
+    )
+    .map_err(db_err)
+}
+
+// The v2 client used the same Yjs tombstones and file DELETE for explicit
+// deletes and cascades. Even a new binary cannot safely replay a pending vault
+// update after the fence. Keep the original database and all queues intact.
+fn prepare_ownership(conn: &Connection, fence: &str) -> CommandResult<Option<&'static str>> {
+    uuid::Uuid::parse_str(fence).map_err(db_err)?;
+    if let Some(previous) = get_value::<String>(conn, OWNERSHIP_FENCE)? {
+        if previous == fence {
+            return Ok(None);
+        }
+        return Ok(Some(
+            "This vault changed its sync fence. Preserve the local vault before reconnecting.",
+        ));
+    }
+    crate::db::protect_fenced_vault(conn)?;
+    if legacy_vault_writes_pending(conn)? {
+        set_value(conn, OWNERSHIP_QUARANTINE, fence)?;
+        return Ok(Some(OWNERSHIP_QUEUE_ERROR));
+    }
+    conn.execute(
+        "delete from sync_state where key=?1",
+        [OWNERSHIP_QUARANTINE],
+    )
+    .map_err(db_err)?;
+    set_value(conn, OWNERSHIP_FENCE, fence)?;
+    set_value(conn, OWNERSHIP_READY, false)?;
+    Ok(None)
+}
+
+pub fn sync_ownership_preflight(db: &Db, generation: String) -> CommandResult<()> {
+    let conn = sync_lock(db)?;
+    check_generation(&conn, &generation)?;
+    if legacy_vault_writes_pending(&conn)? {
+        return Err(
+            "Finish syncing this device's Files changes and deletes before enabling PDF moves."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn sync_prepare_ownership(db: &Db, fence: String, generation: String) -> CommandResult<()> {
+    let mut conn = sync_lock(db)?;
+    check_generation(&conn, &generation)?;
+    if !is_enabled(&conn)? {
+        return Err("Sync is off".into());
+    }
+    let tx = conn.transaction().map_err(db_err)?;
+    let blocked = prepare_ownership(&tx, &fence)?;
+    tx.commit().map_err(db_err)?;
+    if let Some(error) = blocked {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+pub fn sync_ownership_ready(
+    db: &Db,
+    fence: String,
+    head: i64,
+    generation: String,
+) -> CommandResult<()> {
+    let conn = sync_lock(db)?;
+    check_generation(&conn, &generation)?;
+    if get_value::<String>(&conn, OWNERSHIP_FENCE)?.as_deref() != Some(&fence)
+        || cursor(&conn)? < head
+    {
+        return Err("Sync must catch up before PDF moves are available.".into());
+    }
+    set_value(&conn, OWNERSHIP_READY, true)
 }
 
 pub fn record_update(conn: &Connection, module_id: &str, bytes: &[u8]) -> CommandResult<bool> {
@@ -320,8 +492,9 @@ fn remember_file_gone(conn: &Connection, file_id: &str) -> CommandResult<()> {
 }
 
 pub fn sync_file_gone(db: &Db, file_id: String, generation: String) -> CommandResult<()> {
-    let mut conn = db.lock()?;
+    let mut conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     let tx = conn.transaction().map_err(db_err)?;
     remember_file_gone(&tx, &file_id)?;
     tx.commit().map_err(db_err)
@@ -342,6 +515,7 @@ const DOCUMENTS_MAP: &str = "documents";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DocumentMetadata {
+    // Empty means unassigned. Older clients skip it as a missing module.
     module: String,
     name: String,
     size: i64,
@@ -357,7 +531,7 @@ fn document_entries(conn: &Connection) -> CommandResult<Vec<(String, String)>> {
             Ok((
                 r.get::<_, String>(0)?,
                 DocumentMetadata {
-                    module: r.get(1)?,
+                    module: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                     name: r.get(2)?,
                     size: r.get(3)?,
                     created_at: r.get(4)?,
@@ -376,7 +550,11 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
     if deleted {
         crate::pdf_annotations::publish_deleted(conn, id)?;
     }
-    if !is_enabled(conn)? || (!deleted && file_gone(conn, id)?) {
+    if !is_enabled(conn)?
+        || (!deleted
+            && (file_gone(conn, id)?
+                || (ownership_mode(conn)? && crate::pdf_annotations::is_retired(conn, id)?)))
+    {
         return Ok(());
     }
     let record = if deleted {
@@ -399,6 +577,60 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
     push_outbox(conn, VAULT_DOC, &update)
 }
 
+pub(crate) fn record_document_move(
+    conn: &Connection,
+    id: &str,
+    module_id: Option<&str>,
+) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    if !ownership_mode(conn)? {
+        return record_document(conn, id, false);
+    }
+    // Leave the base metadata intact. A concurrent rename and ownership
+    // move can then both survive.
+    write_document_owner(conn, DOCUMENT_OWNERS_MAP, id, module_id.unwrap_or_default())
+}
+
+pub(crate) fn record_document_retention(
+    conn: &Connection,
+    id: &str,
+    deleted_owner: &str,
+    survivor: &str,
+) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    if !ownership_mode(conn)? {
+        return record_document(conn, id, false);
+    }
+    // This fallback is relevant only when that particular owner is deleted.
+    write_document_owner(conn, DOCUMENT_RETENTION_MAP, &format!("{id}.{deleted_owner}"), survivor)
+}
+
+fn write_document_owner(conn: &Connection, map: &str, key: &str, owner: &str) -> CommandResult<()> {
+    let doc = load_vault(conn)?;
+    let owners = doc.get_or_insert_map(map);
+    let update = {
+        let mut txn = doc.transact_mut();
+        owners.insert(&mut txn, key, owner);
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn permanent_document_deletes(conn: &Connection, doc: &Doc) -> CommandResult<HashSet<String>> {
+    let mut ids = deleted_documents(doc);
+    if ownership_mode(conn)? {
+        // The document metadata is a concurrent register. An explicit delete
+        // stays authoritative even if a rename or move wins that register.
+        ids.extend(crate::pdf_annotations::wire_tombstones(doc)?);
+    }
+    Ok(ids)
+}
+
 fn deleted_documents(doc: &Doc) -> HashSet<String> {
     string_entries(doc, DOCUMENTS_MAP)
         .into_iter()
@@ -413,7 +645,12 @@ pub(crate) fn deleted_annotation_documents(
     conn: &Connection,
     doc: &Doc,
 ) -> CommandResult<Vec<String>> {
-    let mut ids: Vec<_> = deleted_documents(doc).into_iter().collect();
+    let mut ids: Vec<_> = permanent_document_deletes(conn, doc)?.into_iter().collect();
+    if ownership_mode(conn)? {
+        // A module delete only retires its current PDFs from local views.
+        // Their checkpoints survive so an offline move can restore them.
+        return Ok(ids);
+    }
     let modules = vault_modules(doc);
     for (id, record) in string_entries(doc, DOCUMENTS_MAP) {
         if serde_json::from_str::<DocumentMetadata>(&record)
@@ -426,11 +663,18 @@ pub(crate) fn deleted_annotation_documents(
         .prepare("select id,module_id from documents")
         .map_err(db_err)?;
     for row in stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
         .map_err(db_err)?
     {
         let (id, module) = row.map_err(db_err)?;
-        if file_gone(conn, &id)? || modules.get(&module).is_some_and(|m| m.deleted) {
+        if file_gone(conn, &id)?
+            || module
+                .as_ref()
+                .and_then(|id| modules.get(id))
+                .is_some_and(|m| m.deleted)
+        {
             ids.push(id);
         }
     }
@@ -439,32 +683,95 @@ pub(crate) fn deleted_annotation_documents(
 
 fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     let modules = vault_modules(doc);
+    let ownership = ownership_mode(conn)?;
+    let owners: BTreeMap<_, _> = if ownership {
+        string_entries(doc, DOCUMENT_OWNERS_MAP)
+            .into_iter()
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let retention: BTreeMap<_, _> = if ownership {
+        string_entries(doc, DOCUMENT_RETENTION_MAP).into_iter().collect()
+    } else {
+        BTreeMap::new()
+    };
+    let deleted = permanent_document_deletes(conn, doc)?;
     for (id, record) in string_entries(doc, DOCUMENTS_MAP) {
-        if uuid::Uuid::parse_str(&id).is_err() {
+        if uuid::Uuid::parse_str(&id).is_err() || deleted.contains(&id) {
             continue;
         }
         let Ok(record) = serde_json::from_str::<DocumentMetadata>(&record) else {
             continue;
         };
-        if record.size < 0
-            || file_gone(conn, &id)?
-            || modules.get(&record.module).is_some_and(|m| m.deleted)
-            || !module_exists(conn, &record.module)?
-        {
+        let mut owner = owners.get(&id).unwrap_or(&record.module);
+        // A retained PDF can outlive several deleted owners. Bound the walk
+        // because concurrent cascades can point two deleted owners at each other.
+        for _ in 0..modules.len() {
+            if !modules.get(owner).is_some_and(|m| m.deleted) {
+                break;
+            }
+            let Some(survivor) = retention.get(&format!("{id}.{owner}")) else {
+                break;
+            };
+            owner = survivor;
+        }
+        let module = (!owner.is_empty()).then_some(owner.as_str());
+        if record.size < 0 || file_gone(conn, &id)? {
             continue;
         }
+        if modules.get(owner).is_some_and(|m| m.deleted) {
+            if ownership {
+                // The previous local materialization can have a different
+                // owner when a concurrent move targeted the deleted module.
+                conn.execute("delete from documents where id=?1", [&id])
+                    .map_err(db_err)?;
+                conn.execute(
+                    "update files set module_id=?2 where id=?1 and file_type='application/pdf' and module_id<>?2",
+                    params![id, owner],
+                ).map_err(db_err)?;
+            }
+            continue;
+        }
+        if module.is_some() && !module_exists(conn, owner)? {
+            continue;
+        }
+        // Released clients already publish a metadata owner change when a
+        // surviving worksheet retains a PDF from a deleted module.
+        let previous_owner: Option<String> = conn
+            .query_row(
+                "select module_id from documents where id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .flatten();
+        let update_owner = ownership
+            || previous_owner
+                .as_ref()
+                .and_then(|owner| modules.get(owner))
+                .is_some_and(|owner| owner.deleted);
         conn.execute(
             "insert into documents(id,module_id,name,size,created_at) values (?1,?2,?3,?4,?5)
-            on conflict(id) do update set name=excluded.name,size=excluded.size",
+             on conflict(id) do update set name=excluded.name,size=excluded.size,
+             module_id=case when ?6 then excluded.module_id else documents.module_id end",
             params![
                 id,
-                record.module,
+                module,
                 record.name,
                 record.size,
-                record.created_at
+                record.created_at,
+                update_owner
             ],
         )
         .map_err(db_err)?;
+        if update_owner {
+            conn.execute(
+                "update files set module_id=?2 where id=?1 and file_type='application/pdf' and module_id<>?2",
+                params![id, owner],
+            ).map_err(db_err)?;
+        }
     }
     crate::documents::remember_arrivals(conn)
 }
@@ -935,7 +1242,8 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
 
 // Queues everything stored locally: the vault (with every module added) and
 // each note's snapshot and saved updates.
-fn seed(conn: &Connection) -> CommandResult<()> {
+fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<()> {
+    require_online_vault(conn)?;
     conn.execute("delete from sync_outbox", [])
         .map_err(db_err)?;
     let doc = load_vault(conn)?;
@@ -985,12 +1293,20 @@ fn seed(conn: &Connection) -> CommandResult<()> {
         set_value(conn, SEED_DOCUMENT_ORDER, true)?;
     }
     let files: Vec<(String, String, String)> = {
-        // PDFs are announced through the documents map only; see record_document.
+        // Document PDFs are announced through the documents map. Older
+        // worksheets can also reference a PDF stored directly as an asset.
+        // An archived document PDF belongs to a module that no longer exists.
         let mut stmt = conn
-            .prepare("select id, module_id, file_type from files where id not in (select id from documents) and id not in (select file_id from sync_files_gone)")
+            .prepare("select id, module_id, file_type from files
+                     where id not in (select id from documents)
+                       and id not in (select file_id from sync_files_gone)
+                       and (not ?1 or id not in (select document_id from pdf_annotation_tombstones))
+                       and (file_type <> 'application/pdf' or module_id in (select id from modules))")
             .map_err(db_err)?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .query_map([scoped_deletes.is_some()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
@@ -1009,15 +1325,22 @@ fn seed(conn: &Connection) -> CommandResult<()> {
         let map = doc.get_or_insert_map(DOCUMENTS_MAP);
         let mut txn = doc.transact_mut();
         for (id, record) in document_entries(conn)? {
-            if file_gone(conn, &id)? {
+            if file_gone(conn, &id)?
+                || (scoped_deletes.is_some() && crate::pdf_annotations::is_retired(conn, &id)?)
+            {
                 continue;
             }
             map.insert(&mut txn, id, record);
         }
     }
-    conn.execute_batch("delete from sync_file_uploads; insert into sync_file_uploads (file_id) select id from files where id not in (select file_id from sync_files_gone);")
-        .map_err(db_err)?;
-    crate::pdf_annotations::seed(conn, &doc)?;
+    conn.execute("delete from sync_file_uploads", []).map_err(db_err)?;
+    conn.execute(
+        "insert into sync_file_uploads (file_id) select id from files
+         where id not in (select file_id from sync_files_gone)
+           and (not ?1 or id not in (select document_id from pdf_annotation_tombstones))",
+        [scoped_deletes.is_some()],
+    ).map_err(db_err)?;
+    crate::pdf_annotations::seed(conn, &doc, scoped_deletes)?;
     save_vault(conn, &doc)?;
     let state = doc
         .transact()
@@ -1103,7 +1426,7 @@ fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResul
 
 fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> CommandResult<()> {
     let data_dir = files_dir.parent().ok_or("Invalid files directory")?;
-    for id in deleted_documents(&load_vault(conn)?) {
+    for id in permanent_document_deletes(conn, &load_vault(conn)?)? {
         crate::documents::remove_local(data_dir, conn, &id)?;
     }
     for id in ids {
@@ -1121,6 +1444,12 @@ pub struct SyncStatus {
     pub(crate) account: Option<String>,
     cursor: i64,
     pending: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) offline_preview: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ownership_fence: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ownership_quarantined: bool,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1157,10 +1486,24 @@ pub struct ApplyResult {
 }
 
 pub(crate) fn status(conn: &Connection) -> CommandResult<SyncStatus> {
+    if offline_preview(conn)? {
+        return Ok(SyncStatus {
+            generation: generation(conn)?,
+            account: None,
+            cursor: 0,
+            pending: 0,
+            offline_preview: true,
+            ownership_fence: None,
+            ownership_quarantined: false,
+        });
+    }
     Ok(SyncStatus {
         generation: generation(conn)?,
         account: get_value(conn, "account")?,
         cursor: cursor(conn)?,
+        offline_preview: false,
+        ownership_fence: get_value(conn, OWNERSHIP_FENCE)?,
+        ownership_quarantined: get_value::<String>(conn, OWNERSHIP_QUARANTINE)?.is_some(),
         pending: conn
             .query_row("select count(*) from sync_outbox", [], |row| row.get(0))
             .map_err(db_err)?,
@@ -1183,41 +1526,170 @@ fn account_identity(raw: &str) -> String {
     }
 }
 
+// Only tombstones recorded in that account's fenced vault can be replayed into
+// that account. Local annotation tombstones can also come from v2 cascades.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct OwnershipReplay {
+    account: String,
+    fence: String,
+    deleted_pdfs: Vec<String>,
+    pending_deletes: Vec<String>,
+}
+
+impl OwnershipReplay {
+    fn matches(&self, account: &str, fence: &str) -> bool {
+        self.account == account_identity(account) && self.fence == fence
+    }
+
+    fn queue_deletes(&self, conn: &Connection) -> CommandResult<()> {
+        for id in &self.pending_deletes {
+            queue_file_delete(conn, id)?;
+        }
+        Ok(())
+    }
+}
+
+fn detached_ownership(conn: &Connection) -> CommandResult<Vec<OwnershipReplay>> {
+    let Some(raw) = get_value::<String>(conn, DETACHED_OWNERSHIP)? else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str::<Vec<OwnershipReplay>>(&raw)
+        .or_else(|_| serde_json::from_str::<OwnershipReplay>(&raw).map(|old| vec![old]))
+        .map_err(db_err)
+}
+
+fn ownership_replay(conn: &Connection) -> CommandResult<Option<OwnershipReplay>> {
+    if let (Some(account), Some(fence)) = (
+        get_value::<String>(conn, "account")?,
+        get_value::<String>(conn, OWNERSHIP_FENCE)?,
+    ) {
+        let deleted_pdfs = crate::pdf_annotations::wire_tombstones(&load_vault(conn)?)?;
+        let known: HashSet<_> = deleted_pdfs.iter().collect();
+        let pending_deletes = conn
+            .prepare("select file_id from sync_file_deletes")
+            .map_err(db_err)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?
+            .into_iter()
+            .filter(|id| known.contains(id))
+            .collect();
+        return Ok(Some(OwnershipReplay {
+            account: account_identity(&account),
+            fence,
+            deleted_pdfs,
+            pending_deletes,
+        }));
+    }
+    Ok(detached_ownership(conn)?.pop())
+}
+
+// Detached fenced deletions belong to their original account, even when this
+// database joins a legacy account that shares an imported PDF ID.
+pub(crate) fn legacy_pdf_tombstones(conn: &Connection) -> CommandResult<Vec<String>> {
+    let mut ids = crate::pdf_annotations::tombstones(conn)?;
+    let detached: HashSet<_> = detached_ownership(conn)?
+        .into_iter().flat_map(|replay| replay.deleted_pdfs).collect();
+    ids.retain(|id| !detached.contains(id));
+    Ok(ids)
+}
+
 pub(crate) fn enable(conn: &mut Connection, account: &str) -> CommandResult<()> {
     let tx = conn.transaction().map_err(db_err)?;
+    require_online_vault(&tx)?;
     let was_enabled = is_enabled(&tx)?;
-    set_value(&tx, "account", account_identity(account))?;
+    let account = account_identity(account);
+    if ownership_mode(&tx)?
+        && get_value::<String>(&tx, "account")?.is_some_and(|old| account_identity(&old) != account)
+    {
+        return Err("Sign out before changing the sync account for a fenced vault".into());
+    }
+    set_value(&tx, "account", account)?;
     rotate_generation(&tx)?;
     if !was_enabled {
         set_value(&tx, "cursor", 0)?;
-        seed(&tx)?;
+        seed(&tx, None)?;
     }
     tx.commit().map_err(db_err)
 }
 
-/// A snapshot owns notes, but must not change the device's signed-in account.
-/// Both hosts persist only the server and user ID.
+pub(crate) struct RestoreSync {
+    account: Option<String>,
+    offline_preview: bool,
+    fence: Option<String>,
+    replay: Option<OwnershipReplay>,
+    detached: Vec<OwnershipReplay>,
+}
+
+pub(crate) fn restore_sync(conn: &Connection) -> CommandResult<RestoreSync> {
+    Ok(RestoreSync {
+        account: get_value(conn, "account")?,
+        offline_preview: offline_preview(conn)?,
+        fence: get_value::<String>(conn, OWNERSHIP_FENCE)?.or(get_value(conn, OWNERSHIP_QUARANTINE)?),
+        replay: ownership_replay(conn)?,
+        detached: detached_ownership(conn)?,
+    })
+}
+
+/// Restore the snapshot's notes under the live connection and its fence.
 pub(crate) fn reconcile_restored_account(
     conn: &mut Connection,
-    current: Option<&str>,
+    current: &RestoreSync,
 ) -> CommandResult<()> {
+    if current.offline_preview {
+        return lock_offline_preview(conn);
+    }
+    require_online_vault(conn)?;
+    let account = current.account.as_deref();
     let restored = get_value::<String>(conn, "account")?;
-    let same = restored.as_deref().map(account_identity) == current.map(account_identity)
-        && current.is_some();
+    let same = restored.as_deref().map(account_identity) == account.map(account_identity)
+        && account.is_some();
+    let restored_fence = get_value::<String>(conn, OWNERSHIP_FENCE)?;
+    let fence = current
+        .fence
+        .as_deref()
+        .or(restored_fence.as_deref().filter(|_| same));
     let tx = conn.transaction().map_err(db_err)?;
     if !same {
-        disable(&tx)?;
-    }
-    if let Some(account) = current {
-        set_value(&tx, "account", account_identity(account))?;
-        if !same {
-            set_value(&tx, "cursor", 0)?;
-            seed(&tx)?;
+        if fence.is_some() && restored_fence.is_none() && legacy_vault_writes_pending(&tx)? {
+            return Err("This backup still has pre-upgrade Files changes or deletes for another account.".into());
         }
+        clear_sync(&tx)?;
     }
-    if same {
+    for replay in &current.detached {
+        store_detached_ownership(&tx, Some(replay))?;
+    }
+    rotate_generation(&tx)?;
+    let Some(account) = account else {
+        store_detached_ownership(&tx, current.replay.as_ref())?;
+        return tx.commit().map_err(db_err);
+    };
+    set_value(&tx, "account", account_identity(account))?;
+    store_detached_ownership(&tx, current.replay.as_ref().filter(|_| fence.is_none()))?;
+    let replay = current
+        .replay
+        .as_ref()
+        .filter(|replay| fence.is_some_and(|fence| replay.matches(account, fence)));
+    let scoped_deletes = fence.map(|_| replay.map_or(&[][..], |r| r.deleted_pdfs.as_slice()));
+    if let Some(fence) = fence {
+        // Check the original queues before seeding annotations or local state.
+        // A blocked same-account snapshot retains those queues for recovery.
+        if let Some(error) = prepare_ownership(&tx, fence)? {
+            if restored_fence.is_some() {
+                return Err(error.into());
+            }
+            store_detached_ownership(&tx, replay)?;
+            return tx.commit().map_err(db_err);
+        }
+        set_value(&tx, OWNERSHIP_READY, false)?;
+    }
+    if !same {
+        set_value(&tx, "cursor", 0)?;
+        seed(&tx, scoped_deletes)?;
+    } else {
         let doc = load_vault(&tx)?;
-        crate::pdf_annotations::seed(&tx, &doc)?;
+        crate::pdf_annotations::seed(&tx, &doc, scoped_deletes)?;
         save_vault(&tx, &doc)?;
         let has_history: bool = tx.query_row("select exists(select 1 from pdf_annotations) or exists(select 1 from pdf_annotation_tombstones)", [], |r| r.get(0)).map_err(db_err)?;
         if has_history {
@@ -1229,16 +1701,36 @@ pub(crate) fn reconcile_restored_account(
             )?;
         }
     }
-    rotate_generation(&tx)?;
+    if let Some(replay) = replay {
+        replay.queue_deletes(&tx)?;
+    }
     tx.commit().map_err(db_err)
 }
 
-pub(crate) fn disable(conn: &Connection) -> CommandResult<()> {
+fn store_detached_ownership(conn: &Connection, replay: Option<&OwnershipReplay>) -> CommandResult<()> {
+    let Some(replay) = replay else { return Ok(()); };
+    let mut saved = detached_ownership(conn)?;
+    saved.retain(|old| !old.matches(&replay.account, &replay.fence));
+    saved.push(replay.clone());
+    set_value(conn, DETACHED_OWNERSHIP, serde_json::to_string(&saved).map_err(db_err)?)
+}
+
+fn clear_sync(conn: &Connection) -> CommandResult<()> {
+    // Provenance belongs to local deletion records, not the active connection.
+    conn.execute("delete from sync_state where key<>?1", [DETACHED_OWNERSHIP]).map_err(db_err)?;
     conn.execute_batch(
-        "delete from sync_outbox; delete from sync_state; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
+        "delete from sync_outbox; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
     )
-    .map_err(db_err)?;
-    rotate_generation(conn)
+    .map_err(db_err)
+}
+
+pub(crate) fn disable(conn: &Connection) -> CommandResult<()> {
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    let replay = ownership_replay(&tx)?;
+    clear_sync(&tx)?;
+    store_detached_ownership(&tx, replay.as_ref())?;
+    rotate_generation(&tx)?;
+    tx.commit().map_err(db_err)
 }
 
 pub(crate) fn outbox(conn: &Connection, limit_bytes: i64) -> CommandResult<Vec<OutboxEntry>> {
@@ -1479,7 +1971,7 @@ pub struct MissingFile {
 fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
     let doc = load_vault(conn)?;
     let mut missing = Vec::new();
-    let deleted_documents = deleted_documents(&doc);
+    let deleted_documents = permanent_document_deletes(conn, &doc)?;
     for (file_id, record) in string_entries(&doc, FILES_MAP) {
         if file_gone(conn, &file_id)? || deleted_documents.contains(&file_id) {
             continue;
@@ -1517,7 +2009,7 @@ fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
     // no row, and the documents row cascades with its module.
     let mut stmt = conn
         .prepare(
-            "select id, module_id from documents d
+            "select id, coalesce(module_id, '') from documents d
              where not exists (select 1 from files f where f.id = d.id)",
         )
         .map_err(db_err)?;
@@ -1573,9 +2065,54 @@ fn store_file(
     file_type: &str,
     bytes: &[u8],
 ) -> CommandResult<crate::FileType> {
-    if !module_exists(conn, module_id)? {
-        return Err("The image's note no longer exists".into());
+    if file_gone(conn, file_id)? {
+        return Err("The file has been deleted".into());
     }
+    // A download can finish after reconciliation changes the PDF's owner.
+    // Resolve it by ID under the caller's database lock, including when the
+    // current document is unassigned. A removed PDF must not resurrect bytes.
+    let file_owner = if file_type == "application/pdf" {
+        let vault = load_vault(conn)?;
+        if permanent_document_deletes(conn, &vault)?.contains(file_id) {
+            return Err("The file has been deleted".into());
+        }
+        let owner = conn
+            .query_row(
+                "select module_id from documents where id=?1",
+                [file_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some(owner) = owner {
+            owner.unwrap_or_default()
+        } else {
+            // Legacy worksheets also sync PDF assets in the files map
+            // without a documents row. Use the current vault owner there.
+            let files = vault.get_or_insert_map(FILES_MAP);
+            let record = match files.get(&vault.transact(), file_id) {
+                Some(Out::Any(Any::String(record))) => {
+                    serde_json::from_str::<serde_json::Value>(&record).map_err(db_err)?
+                }
+                _ => return Err("The PDF no longer exists".into()),
+            };
+            let owner = record["module"]
+                .as_str()
+                .ok_or("The PDF no longer exists")?;
+            if record["deleted"] == true
+                || record["type"] != file_type
+                || !module_exists(conn, owner)?
+            {
+                return Err("The PDF no longer exists".into());
+            }
+            owner.to_owned()
+        }
+    } else {
+        if !module_exists(conn, module_id)? {
+            return Err("The image's note no longer exists".into());
+        }
+        module_id.to_owned()
+    };
     let data_dir = files_dir.parent().ok_or("Invalid files directory")?;
     let path = crate::files::assets::path(data_dir, file_id)?;
     if !path.is_file() {
@@ -1588,7 +2125,7 @@ fn store_file(
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     tx.execute(
         "insert or ignore into files (id, module_id, path, file_type) values (?1, ?2, ?3, ?4)",
-        params![file_id, module_id, path_str, file_type],
+        params![file_id, file_owner, path_str, file_type],
     )
     .map_err(db_err)?;
     // Downloads can outrun the note update that publishes their references.
@@ -1612,13 +2149,55 @@ pub fn sync_status(db: &Db) -> CommandResult<SyncStatus> {
 // Turns sync on (seeding the outbox) or replaces the stored account, e.g. a
 // renewed token. `account` is the frontend's JSON.
 pub fn sync_enable(db: &Db, account: String) -> CommandResult<()> {
-    if db.data_dir.join(crate::worksheets::bank::DEV_MARKER).exists() { return Err("This development vault cannot sync".into()); }
-    enable(&mut *db.lock()?, &account)?;
+    if db.data_dir.join(crate::worksheets::bank::DEV_MARKER).exists() {
+        return Err("This development vault cannot sync".into());
+    }
+    enable(&mut *sync_lock(db)?, &account)
+}
+
+pub fn sync_enable_fenced(db: &Db, account: String, fence: String) -> CommandResult<()> {
+    if db
+        .data_dir
+        .join(crate::worksheets::bank::DEV_MARKER)
+        .exists()
+    {
+        return Err("This development vault cannot sync".into());
+    }
+    let mut conn = sync_lock(db)?;
+    let tx = conn.transaction().map_err(db_err)?;
+    if is_enabled(&tx)? {
+        return Err("Use the existing sync connection to upgrade this vault".into());
+    }
+    let replay = ownership_replay(&tx)?.filter(|replay| replay.matches(&account, &fence))
+        .or(detached_ownership(&tx)?.into_iter().find(|replay| replay.matches(&account, &fence)));
+    if replay.is_none() && !crate::pdf_annotations::tombstones(&tx)?.is_empty() {
+        return Err("This local vault has older PDF deletions. Use a fresh vault to join the upgraded account and keep this device's database for recovery.".into());
+    }
+    if let Some(error) = prepare_ownership(&tx, &fence)? {
+        return Err(error.into());
+    }
+    set_value(&tx, "account", account_identity(&account))?;
+    store_detached_ownership(&tx, None)?;
+    rotate_generation(&tx)?;
+    set_value(&tx, "cursor", 0)?;
+    seed(&tx, Some(replay.as_ref().map_or(&[][..], |r| r.deleted_pdfs.as_slice())))?;
+    if let Some(replay) = replay {
+        replay.queue_deletes(&tx)?;
+    }
+    tx.commit().map_err(db_err)
+}
+
+fn require_ownership_replay_safe(conn: &Connection) -> CommandResult<()> {
+    if get_value::<String>(conn, OWNERSHIP_QUARANTINE)?.is_some() {
+        return Err(OWNERSHIP_QUEUE_ERROR.into());
+    }
     Ok(())
 }
 
 pub fn sync_disable(db: &Db) -> CommandResult<()> {
-    disable(&*db.lock()?)
+    let conn = sync_lock(db)?;
+    require_ownership_replay_safe(&conn)?;
+    disable(&conn)
 }
 
 pub fn sync_outbox(
@@ -1626,8 +2205,9 @@ pub fn sync_outbox(
     limit_bytes: i64,
     generation: String,
 ) -> CommandResult<Vec<OutboxEntry>> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     // Both clients start draining the outbox after catching up on remote changes.
     if get_value::<bool>(&conn, SEED_DOCUMENT_ORDER)?.unwrap_or(false) {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
@@ -1647,16 +2227,18 @@ pub fn sync_outbox(
 }
 
 pub fn sync_ack(db: &Db, max_id: i64, generation: String) -> CommandResult<()> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     conn.execute("delete from sync_outbox where id <= ?1", [max_id])
         .map(|_| ())
         .map_err(db_err)
 }
 
 pub fn sync_set_cursor(db: &Db, cursor: i64, generation: String) -> CommandResult<()> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     if !is_enabled(&conn)? {
         return Ok(());
     }
@@ -1671,33 +2253,39 @@ pub fn sync_apply(
     cursor: i64,
     generation: String,
 ) -> CommandResult<ApplyResult> {
-    let mut conn = db.lock()?;
+    let mut conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     let result = apply_remote(&mut conn, &data_dir.join("files"), entries, cursor)?;
     Ok(result)
 }
 
 pub fn sync_snapshot(db: &Db, doc: String, generation: String) -> CommandResult<Option<Vec<u8>>> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     snapshot(&conn, &doc)
 }
 
 pub fn sync_missing_files(db: &Db, generation: String) -> CommandResult<Vec<MissingFile>> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
     missing_files(&conn)
 }
 
 pub fn sync_pending_uploads(db: &Db, generation: String) -> CommandResult<Vec<String>> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     pending_uploads(&conn)
 }
 
 // A drained vault outbox proves every queued tombstone is durable on the
 // server. This also holds after seed replaces the outbox with a snapshot.
 fn pending_deletes(conn: &Connection) -> CommandResult<Vec<String>> {
+    if get_value::<String>(conn, OWNERSHIP_QUARANTINE)?.is_some() {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn
         .prepare(
             "select file_id from sync_file_deletes where not exists
@@ -1711,14 +2299,15 @@ fn pending_deletes(conn: &Connection) -> CommandResult<Vec<String>> {
 }
 
 pub fn sync_pending_deletes(db: &Db, generation: String) -> CommandResult<Vec<String>> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
     pending_deletes(&conn)
 }
 
 pub fn sync_delete_done(db: &Db, file_id: String, generation: String) -> CommandResult<()> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     conn.execute(
         "delete from sync_file_deletes where file_id = ?1",
         [file_id],
@@ -1728,8 +2317,9 @@ pub fn sync_delete_done(db: &Db, file_id: String, generation: String) -> Command
 }
 
 pub fn sync_upload_done(db: &Db, file_id: String, generation: String) -> CommandResult<()> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     conn.execute(
         "delete from sync_file_uploads where file_id = ?1",
         [file_id],
@@ -1747,8 +2337,9 @@ pub fn sync_store_file(
     bytes: Vec<u8>,
     generation: String,
 ) -> CommandResult<crate::FileType> {
-    let conn = db.lock()?;
+    let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     let dir = data_dir.join("files");
     store_file(&conn, &dir, &file_id, &module_id, &file_type, &bytes)
 }
@@ -1756,8 +2347,9 @@ pub fn sync_store_file(
 // Finishes deletions the vault asked for, e.g. after a crash between storing
 // the vault and removing the module's files.
 pub fn sync_reconcile(data_dir: &Path, db: &Db, generation: String) -> CommandResult<ApplyResult> {
-    let mut conn = db.lock()?;
+    let mut conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
+    require_ownership_replay_safe(&conn)?;
     if !is_enabled(&conn)? {
         return Ok(ApplyResult::default());
     }
@@ -2104,7 +2696,7 @@ mod tests {
                     crate::add_document_bytes(
                         &a_dir,
                         &a.db,
-                        module.clone(),
+                        Some(module.clone()),
                         name.into(),
                         b"%PDF-1.7".to_vec(),
                     )
@@ -2186,7 +2778,7 @@ mod tests {
         let pdf = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module,
+            Some(module),
             "Book.pdf".into(),
             b"%PDF-1.7".to_vec(),
         )
@@ -2203,7 +2795,7 @@ mod tests {
         sync_file_gone(&b_db, pdf.id.clone(), epoch).unwrap();
         let b = b_db.lock().unwrap();
         assert!(missing_files(&b).unwrap().is_empty());
-        seed(&b).unwrap();
+        seed(&b, None).unwrap();
         assert!(missing_files(&b).unwrap().is_empty());
         assert!(pending_uploads(&b).unwrap().is_empty());
         assert!(string_entries(&load_vault(&b).unwrap(), FILES_MAP).is_empty());
@@ -2219,13 +2811,95 @@ mod tests {
 
     #[test]
     fn pdf_metadata_precedes_bytes_and_syncs_rename_delete_and_module_deletion() {
+        for assigned in [true, false] {
+            pdf_metadata_round_trip(assigned);
+        }
+    }
+
+    #[test]
+    fn pdf_download_commits_to_reconciled_owner_and_cannot_outlive_deletion() {
+        let (a_dir, mut a) = db();
+        enable(&mut a, "{}").unwrap();
+        let source = crate::open_db(&a_dir).unwrap();
+        let old_owner = crate::create_module(&source, "Source".into()).unwrap();
+        let new_owner = crate::create_module(&source, "Destination".into()).unwrap();
+        let bytes = b"%PDF-1.7\npending";
+        let pdf = crate::add_document_bytes(
+            &a_dir,
+            &source,
+            Some(old_owner.clone()),
+            "Book.pdf".into(),
+            bytes.to_vec(),
+        )
+        .unwrap();
+        let (b_dir, mut b) = db();
+        enable(&mut b, "{}").unwrap();
+        let mut seq = 0;
+        transfer(&a, &mut b, &mut seq);
+        let pending = missing_files(&b).unwrap().pop().unwrap();
+        assert_eq!(pending.module_id, old_owner);
+
+        // The owner's worksheet lease already uses this wire representation.
+        a.execute(
+            "update documents set module_id=?2 where id=?1",
+            params![pdf.id, new_owner],
+        )
+        .unwrap();
+        a.execute(
+            "update files set module_id=?2 where id=?1",
+            params![pdf.id, new_owner],
+        )
+        .unwrap();
+        record_document(&a, &pdf.id, false).unwrap();
+        crate::delete_module(&a_dir, &source, old_owner.clone()).unwrap();
+        transfer(&a, &mut b, &mut seq);
+        assert!(!module_exists(&b, &old_owner).unwrap());
+        assert_eq!(missing_files(&b).unwrap()[0].module_id, new_owner);
+        store_file(
+            &b,
+            &b_dir.join("files"),
+            &pdf.id,
+            &pending.module_id,
+            &pending.file_type,
+            bytes,
+        )
+        .unwrap();
+        let received_owner: String = b
+            .query_row(
+                "select module_id from files where id=?1",
+                [&pdf.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(received_owner, new_owner);
+
+        crate::delete_document(&a_dir, &source, pdf.id.clone()).unwrap();
+        transfer(&a, &mut b, &mut seq);
+        assert!(store_file(
+            &b,
+            &b_dir.join("files"),
+            &pdf.id,
+            &pending.module_id,
+            &pending.file_type,
+            bytes
+        )
+        .is_err());
+        assert!(!b_dir.join("files").join(&pdf.id).exists());
+        drop(source);
+        drop(a);
+        drop(b);
+        std::fs::remove_dir_all(a_dir).unwrap();
+        std::fs::remove_dir_all(b_dir).unwrap();
+    }
+
+    fn pdf_metadata_round_trip(assigned: bool) {
         let a_dir = std::env::temp_dir().join(format!("pdf-sync-{}", uuid::Uuid::new_v4()));
         let a = crate::Core::open(&a_dir).unwrap();
         let module = crate::create_module(&a.db, "PDFs".into()).unwrap();
         let pdf = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module.clone(),
+            assigned.then(|| module.clone()),
             "Book.pdf".into(),
             b"%PDF-1.7".to_vec(),
         )
@@ -2253,13 +2927,21 @@ mod tests {
             "Book.pdf"
         );
         assert!(!b_dir.join("files").join(&pdf.id).exists());
-        assert_eq!(missing_files(&b).unwrap().len(), 1);
+        let transfer_queue = missing_files(&b).unwrap();
+        let [download] = transfer_queue.as_slice() else {
+            panic!("Expected one pending PDF")
+        };
+        assert_eq!(
+            download.module_id,
+            if assigned { module.as_str() } else { "" }
+        );
+        assert_eq!(download.file_id, pdf.id);
         let bytes = std::fs::read(a_dir.join("files").join(&pdf.id)).unwrap();
         store_file(
             &b,
             &b_dir.join("files"),
             &pdf.id,
-            &module,
+            &download.module_id,
             "application/pdf",
             &bytes,
         )
@@ -2288,7 +2970,7 @@ mod tests {
         let second = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module.clone(),
+            Some(module.clone()),
             "Second.pdf".into(),
             bytes.clone(),
         )
@@ -2303,13 +2985,37 @@ mod tests {
             &bytes,
         )
         .unwrap();
+        let loose =
+            crate::add_document_bytes(&a_dir, &a.db, None, "Loose.pdf".into(), bytes.clone())
+                .unwrap();
+        transfer(&a.db.lock().unwrap(), &mut b, &mut seq);
+        store_file(
+            &b,
+            &b_dir.join("files"),
+            &loose.id,
+            "",
+            "application/pdf",
+            &bytes,
+        )
+        .unwrap();
         crate::delete_module(&a_dir, &a.db, module).unwrap();
         transfer(&a.db.lock().unwrap(), &mut b, &mut seq);
         assert_eq!(
             b.query_row("select count(*) from documents", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            0
+            1
         );
+        assert_eq!(
+            std::fs::read(b_dir.join("files").join(&loose.id)).unwrap(),
+            bytes
+        );
+        assert!(b
+            .query_row(
+                "select module_id is null from documents where id=?1",
+                [&loose.id],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
         assert!(!b_dir.join("files").join(&second.id).exists());
         drop(b);
         drop(a);
@@ -2582,7 +3288,7 @@ mod tests {
         delete_module_data(&mut a, &a_dir.join("files"), "m").unwrap();
         assert!(pending_deletes(&a).unwrap().is_empty());
         assert!(pending_uploads(&a).unwrap().is_empty());
-        seed(&a).unwrap();
+        seed(&a, None).unwrap();
         assert!(pending_deletes(&a).unwrap().is_empty());
         transfer(&a, &mut b, &mut seq);
         assert!(missing_files(&b).unwrap().is_empty());
@@ -2618,7 +3324,7 @@ mod tests {
         assert_eq!(std::fs::read(stored.path).unwrap(), b"image");
         assert!(!publish_file_owners(&b).unwrap());
         assert!(!record_file(&b, &file, "m", "image/png").unwrap());
-        seed(&b).unwrap();
+        seed(&b, None).unwrap();
         assert!(pending_uploads(&b).unwrap().is_empty());
         assert!(string_entries(&load_vault(&b).unwrap(), FILES_MAP)
             .iter()

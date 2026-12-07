@@ -1,7 +1,10 @@
 // Talks to the sync server's HTTP API: email sign-in and the encryption
 // parameters. The passphrase and the derived key never leave the device.
 
-import { PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT } from "./protocol";
+import {
+  CAPABILITY_PDF_OWNERSHIP_MOVES, OWNERSHIP_FENCE_HEADER, OWNERSHIP_MOVES_PROTOCOL,
+  PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT, type VaultCapabilities,
+} from "./protocol";
 import { reportSyncRefusal } from "../update-required.ts";
 import { syncRequest, transferTimeout, readTransfer } from "./http";
 import { deriveKey, exportKey, makeKeyCheck, newSalt, verifyKeyCheck } from "./crypto";
@@ -29,12 +32,13 @@ export class SyncApiError extends Error {
   }
 }
 
-async function api<T>(server: string, path: string, init: { method?: string; body?: unknown; token?: string; signal?: AbortSignal } = {}) {
+async function api<T>(server: string, path: string, init: { method?: string; body?: unknown; token?: string; signal?: AbortSignal; fence?: string; version?: number } = {}) {
   return syncRequest(`${server.replace(/\/+$/, "")}${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers: {
       ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
-      ...(init.token ? { Authorization: `Bearer ${init.token}`, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) } : {}),
+      ...(init.token ? { Authorization: `Bearer ${init.token}`, [PROTOCOL_HEADER]: String(init.version ?? (init.fence ? OWNERSHIP_MOVES_PROTOCOL : PROTOCOL_VERSION)) } : {}),
+      ...(init.fence ? { [OWNERSHIP_FENCE_HEADER]: init.fence } : {}),
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   }, async response => {
@@ -57,6 +61,22 @@ export async function getKeyInfo(server: string, token: string, signal?: AbortSi
   return (await api<{ key: KeyInfo | null }>(server, SYNC_CONTRACT.paths.key, { token, signal })).key;
 }
 
+export async function getVaultCapabilities(account: SyncAccount, signal?: AbortSignal) {
+  return api<VaultCapabilities>(account.server, SYNC_CONTRACT.paths.capabilities, { token: account.token, signal })
+    .catch(error => {
+      if (error instanceof SyncApiError && error.status === 404) return null;
+      throw error;
+    });
+}
+
+export function requestOwnershipFence(account: SyncAccount) {
+  return api<VaultCapabilities>(account.server, SYNC_CONTRACT.paths.capabilities, {
+    token: account.token,
+    version: OWNERSHIP_MOVES_PROTOCOL,
+    body: { capability: CAPABILITY_PDF_OWNERSHIP_MOVES },
+  });
+}
+
 // Whether the token still works; false only when the server says it doesn't.
 export async function isTokenValid(server: string, token: string, signal?: AbortSignal) {
   try {
@@ -68,10 +88,15 @@ export async function isTokenValid(server: string, token: string, signal?: Abort
 }
 
 // Encrypted images ("files") and log blobs too large for the log ("blobs").
-export async function putObject(server: string, token: string, kind: "files" | "blobs", id: string, bytes: Uint8Array, signal?: AbortSignal) {
+export async function putObject(server: string, token: string, kind: "files" | "blobs", id: string, bytes: Uint8Array, signal?: AbortSignal, fence?: string) {
   return syncRequest(`${server.replace(/\/+$/, "")}${SYNC_CONTRACT.paths[kind]}${id}`, {
     method: "PUT",
-    headers: { Authorization: `Bearer ${token}`, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION), "Content-Type": "application/octet-stream" },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [PROTOCOL_HEADER]: String(fence ? OWNERSHIP_MOVES_PROTOCOL : PROTOCOL_VERSION),
+      ...(fence ? { [OWNERSHIP_FENCE_HEADER]: fence } : {}),
+      "Content-Type": "application/octet-stream",
+    },
     body: bytes,
   }, async response => {
     // Consume even success responses under the same cancellation deadline.
@@ -80,8 +105,8 @@ export async function putObject(server: string, token: string, kind: "files" | "
   }, signal, transferTimeout(bytes.length));
 }
 
-export function deleteObject(server: string, token: string, id: string, signal?: AbortSignal) {
-  return api(server, SYNC_CONTRACT.paths.files + id, { method: "DELETE", token, signal });
+export function deleteObject(server: string, token: string, id: string, signal?: AbortSignal, fence?: string) {
+  return api(server, SYNC_CONTRACT.paths.files + id, { method: "DELETE", token, signal, fence });
 }
 
 // 404 is temporary; 410 is surfaced to file sync as a permanent deletion.

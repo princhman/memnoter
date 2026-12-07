@@ -26,9 +26,11 @@ export type FileSyncOptions = {
   key: CryptoKey;
   onStored: (moduleId: string, file: FileType) => void;
   onUnauthorized: () => void;
+  ownershipFence?: string;
+  canTransfer?: () => boolean;
 };
 
-export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized }: FileSyncOptions) {
+export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized, ownershipFence, canTransfer = () => true }: FileSyncOptions) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
@@ -52,7 +54,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
   async function upload(fileId: string) {
     const contents = await invoke<{ bytes: number[] }>("read_file", { moduleId: "", fileId });
     const blob = await encryptBlob(key, fileDoc(fileId), new Uint8Array(contents.bytes));
-    await putObject(server, token, "files", fileId, blob, controller.signal);
+    await putObject(server, token, "files", fileId, blob, controller.signal, ownershipFence);
     if (!running) return;
     await invoke("sync_upload_done", { fileId, generation });
   }
@@ -76,7 +78,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     });
     notYetAttempts.delete(file.fileId);
     wanted.delete(file.fileId);
-    onStored(file.moduleId, stored);
+    onStored(file.fileType === "application/pdf" ? "" : file.moduleId, stored);
   }
 
   async function attempt(fileId: string, task: () => Promise<void>) {
@@ -106,6 +108,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
   }
 
   async function uploadPending(): Promise<string | null> {
+    if (!canTransfer()) return null;
     let uploadError: string | null = null;
     for (const fileId of await invoke<string[]>("sync_pending_uploads", { generation })) {
       if (!running) break;
@@ -127,7 +130,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     for (const fileId of await invoke<string[]>("sync_pending_deletes", { generation })) {
       if (!running) return uploadError;
       await attempt(fileId, async () => {
-        await deleteObject(server, token, fileId, controller.signal);
+        await deleteObject(server, token, fileId, controller.signal, ownershipFence);
         if (!running) return;
         await invoke("sync_delete_done", { fileId, generation });
       });
@@ -169,7 +172,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
   }
 
   function run() {
-    if (!running) return Promise.resolve(null);
+    if (!running || !canTransfer()) return Promise.resolve(null);
     if (draining) {
       again = true;
       return draining;

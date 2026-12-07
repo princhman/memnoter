@@ -21,7 +21,7 @@ export function useModuleSectionScope() {
   const location = useRouterState({ select: state => state.location });
   const { data: documents = [] } = useDocuments();
   const readerId = location.pathname.match(/^\/files\/([^/]+)\/?$/)?.[1];
-  if (readerId) return documents.find(doc => doc.id === decodeURIComponent(readerId))?.moduleId;
+  if (readerId) return documents.find(doc => doc.id === decodeURIComponent(readerId))?.moduleId ?? undefined;
   if (/^\/(files|questions|review)\/?$/.test(location.pathname)) {
     const scope = (location.search as { module?: unknown }).module;
     return typeof scope === "string" ? scope : undefined;

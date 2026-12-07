@@ -464,7 +464,8 @@ body {
 
 .note-code-language {
     position: relative;
-    display: inline-flex;
+    display: grid;
+    grid-template-columns: minmax(0, max-content) auto;
     align-items: center;
     gap: 0.25rem;
     min-width: 0;
@@ -483,7 +484,7 @@ body {
 
 .note-code-language::after {
     content: "";
-    flex: 0 0 0.3125rem;
+    width: 0.3125rem;
     height: 0.3125rem;
     border: solid currentColor;
     border-width: 0 1px 1px 0;
@@ -1293,6 +1294,17 @@ body {
     padding-left: 0.75rem;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+    /* The rail is fixed outside the note's layout. */
+    .toc-rail { transition: height 120ms cubic-bezier(0.25, 0.46, 0.45, 0.94); }
+    .toc-dash > span { animation: toc-dash-enter 120ms cubic-bezier(0.25, 0.46, 0.45, 0.94); }
+}
+
+@keyframes toc-dash-enter {
+    from { opacity: 0.65; }
+    to { opacity: 1; }
+}
+
 /* All rows shrink together; no heading is lost to a rail scrollbar. */
 .toc-dash {
     display: flex;
@@ -1309,16 +1321,27 @@ body {
     height: 2px;
     max-height: 50%;
     border-radius: 1px;
-    background: var(--muted-foreground);
+    background: color-mix(in oklch, var(--muted-foreground) 75%, var(--background));
     pointer-events: none;
 }
 
+.toc-dash > span { width: var(--toc-dash-width); }
+.toc-dash[data-ancestor="true"] > span,
+.toc-dash[data-ancestor="true"]::before,
 .toc-dash[data-related="true"] > span,
 .toc-dash[data-related="true"]::before { background: var(--rail-related); }
 .toc-dash[data-active="true"] > span,
-.toc-dash[data-active="true"]::before { background: var(--link); }
+.toc-dash[data-active="true"]::before {
+    background: var(--primary);
+}
+.toc-dash[data-active="true"] > span {
+    width: max(18px, var(--toc-dash-width));
+    height: 4px;
+    max-height: 75%;
+    border-radius: 999px;
+}
 .toc-dash:focus-visible { outline: none; }
-.toc-dash:focus-visible > span { background: var(--link); }
+.toc-dash:focus-visible > span { box-shadow: 0 0 0 1px var(--link); }
 
 .toc-dash[data-folded="true"]::before {
     content: "";
@@ -2418,4 +2441,54 @@ body {
   #worksheet-actions-slot .worksheet-beside-open {
     height: 32px;
   }
+}
+
+.navigation-swipe-preview {
+    --swipe-progress: 0;
+    --swipe-side: 1;
+    position: fixed;
+    top: 50%;
+    left: 12px;
+    z-index: 50;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: 0 2px 12px rgb(0 0 0 / 25%);
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(calc(var(--swipe-side) * -24px), -50%);
+    transition: transform 120ms ease-out, opacity 120ms ease-out;
+}
+
+.navigation-swipe-preview[data-direction="forward"] {
+    --swipe-side: -1;
+    left: auto;
+    right: 12px;
+}
+
+.navigation-swipe-preview[data-tracking] {
+    opacity: calc(0.5 + var(--swipe-progress) * 0.5);
+    transform: translate(calc(var(--swipe-side) * (var(--swipe-progress) - 1) * 24px), -50%);
+    transition: none;
+}
+
+.navigation-swipe-preview[data-ready] {
+    background: var(--primary);
+    color: var(--primary-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .navigation-swipe-preview,
+    .navigation-swipe-preview[data-tracking] {
+        transform: translateY(-50%);
+        transition: none;
+    }
+
+    .navigation-swipe-preview[data-tracking] {
+        opacity: 1;
+    }
 }

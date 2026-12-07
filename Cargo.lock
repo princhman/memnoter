@@ -2382,9 +2382,12 @@ checksum = "88904434abc2901f197fe8cc55f0445e7ded921dba5911dad2e2b39b48e663c4"
 name = "memnoter"
 version = "0.1.15"
 dependencies = [
+ "block2",
  "keyring",
  "memnoter-core",
  "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rfd",
  "serde",
  "serde_json",

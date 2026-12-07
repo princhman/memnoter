@@ -1,5 +1,5 @@
 import { useEffect, useState, type RefObject } from "react";
-import { Download, Keyboard, List, Mail, Sparkles } from "lucide-react";
+import { Download, Keyboard, Mail, Sparkles } from "lucide-react";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
@@ -69,11 +69,8 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
           <Keyboard className="size-3" /> Keyboard shortcuts
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={!version} onClick={() => version && openExternalLink(`${changelog}#v${version}`)}>
+        <DropdownMenuItem onClick={() => openExternalLink(version ? `${changelog}#v${version}` : changelog)}>
           <Sparkles className="size-3" /> What's new
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => openExternalLink(changelog)}>
-          <List className="size-3" /> Changelog
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink(`mailto:${feedbackEmail}`)}>

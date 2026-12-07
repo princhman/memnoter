@@ -327,7 +327,7 @@ test('PDF arrow keys turn pages only when focus is in the reader', async () => {
       } } });
     });
     await page.route('**/slides.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes(3) }));
-    await page.goto(`http://localhost:${server.httpServer.address().port}/files/slides`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/slides`, { waitUntil: 'commit' });
 
     const pageNumber = page.getByRole('textbox', { name: 'Page number' });
     const viewport = page.locator('.pdf-viewport');
@@ -348,9 +348,10 @@ test('PDF arrow keys turn pages only when focus is in the reader', async () => {
       await atPage(number);
     };
 
+    await viewport.getByText('Page 1 first line', { exact: true }).waitFor({ timeout: 30000 });
     await atPage(1);
-    const openBeside = page.getByRole('button', { name: 'Open beside note' });
-    await openBeside.focus();
+    const destinationMenu = page.getByRole('button', { name: 'Choose PDF destination' });
+    await destinationMenu.focus();
     await page.keyboard.press('Tab');
     assert.equal(await viewport.evaluate(element => element === document.activeElement), true, 'one Tab moves from the toolbar to the scrolling PDF');
     await viewport.getByText('Page 1 first line', { exact: true }).click();
@@ -366,7 +367,7 @@ test('PDF arrow keys turn pages only when focus is in the reader', async () => {
     assert.equal(await pageNumber.evaluate(input => input.selectionStart), 1);
     await atPage(2);
 
-    await openBeside.click();
+    await page.getByRole('button', { name: 'Open beside note', exact: true }).click();
     await atPage(2);
     const editor = page.locator('.tiptap[contenteditable=true]');
     await editor.click();

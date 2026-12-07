@@ -3,6 +3,7 @@ type FolderItem = {
   id: string;
   name: string;
   parent_id: string | null;
+  module_id?: string;
   sort_order: number;
   deleted: boolean;
 };
@@ -15,7 +16,7 @@ type PlacementItem = {
 };
 
 export type FileFolderItem = FolderItem | PlacementItem;
-export type FileFolder = Pick<FolderItem, "id" | "name"> & { folderId: string | null };
+export type FileFolder = Pick<FolderItem, "id" | "name"> & { folderId: string | null; moduleId?: string };
 export type FileFolderSource = { kind: "folder" | "document"; id: string; folderId: string | null };
 
 export function fileFolderLayout(items: FileFolderItem[], documents: { id: string }[]) {
@@ -73,8 +74,12 @@ export function fileFolderLayout(items: FileFolderItem[], documents: { id: strin
   }
   return {
     folders: [...folders.values()].filter(item => !item.deleted)
-      .sort((a, b) => a.name.localeCompare(b.name) || a.sort_order - b.sort_order || a.id.localeCompare(b.id))
-      .map(({ id, name }): FileFolder => ({ id, name, folderId: liveParent(parents.get(id) ?? null) })),
+      // Legacy and newly created folders have rank zero and stay alphabetical after ranked siblings.
+      .sort((a, b) => Number(a.sort_order === 0) - Number(b.sort_order === 0)
+        || a.sort_order - b.sort_order || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map(({ id, name, module_id }): FileFolder => ({
+        id, name, moduleId: module_id, folderId: liveParent(parents.get(id) ?? null),
+      })),
     locations,
   };
 }
