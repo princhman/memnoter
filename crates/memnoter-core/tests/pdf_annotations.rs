@@ -855,6 +855,175 @@ fn an_upgraded_legacy_replica_keeps_ambiguous_deletes_and_unsent_edits_through_r
 }
 
 #[test]
+fn restoring_a_backup_replays_under_the_live_fence_only_when_safe() {
+    let fence = uuid::Uuid::new_v4().to_string();
+    for (same_account, pending_legacy_delete) in [(true, false), (true, true), (false, false)] {
+        let a = Device::new();
+        a.enable();
+        let (_, kept) = a.pdf();
+        let (_, deleted) = a.pdf();
+        a.save(&kept, edit(&Doc::new(), "kept", "saved before the fence"));
+        a.ack_outbox();
+        if pending_legacy_delete {
+            a.call("delete_document", json!({"id":deleted}));
+        }
+        let original_pending = a.count("sync_outbox");
+        let backup = a.call("backup_now", json!({}));
+        a.ack_outbox();
+        if pending_legacy_delete {
+            a.call(
+                "sync_delete_done",
+                json!({"fileId":deleted,"generation":a.generation()}),
+            );
+        }
+        if same_account {
+            a.call(
+                "sync_prepare_ownership",
+                json!({"fence":fence,"generation":a.generation()}),
+            );
+        } else {
+            a.call("sync_disable", json!({}));
+            a.call(
+                "sync_enable_fenced",
+                json!({"account":"live-account","fence":fence}),
+            );
+        }
+        a.mark_ready(&fence, 0);
+        if same_account && !pending_legacy_delete {
+            a.call("delete_document", json!({"id":deleted}));
+        }
+        a.call("restore_backup", json!({"id":backup["id"]}));
+        let status = a.call("sync_status", json!({}));
+        assert_eq!(
+            status["account"],
+            if same_account {
+                "test-account"
+            } else {
+                "live-account"
+            }
+        );
+        let prepare = json!({"fence":fence,"generation":a.generation()});
+        if pending_legacy_delete {
+            assert!(a
+                .error("sync_prepare_ownership", prepare)
+                .contains("pre-upgrade Files changes or deletes"));
+            assert_eq!(a.count("sync_outbox"), original_pending);
+            assert_eq!(a.count("sync_file_deletes"), 1);
+            assert_eq!(a.deletes(), json!([]));
+        } else {
+            a.call("sync_prepare_ownership", prepare);
+            assert_eq!(status["ownershipFence"], fence);
+            assert!(a
+                .outbox()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["doc"] == "vault"));
+            let b = Device::new();
+            b.call(
+                "sync_enable_fenced",
+                json!({"account":status["account"],"fence":fence}),
+            );
+            b.apply(a.snapshot(), 1);
+            assert!(contains(&receipt_doc(b.load(&kept)), "kept"));
+            if same_account {
+                assert_eq!(
+                    b.call("list_documents", json!({}))
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                a.ack_outbox();
+                assert_eq!(a.deletes(), json!([deleted]));
+            }
+        }
+    }
+}
+
+#[test]
+fn rejoining_the_same_account_and_fence_replays_a_pending_explicit_pdf_delete() {
+    let fence = uuid::Uuid::new_v4().to_string();
+    let mut a = Device::new();
+    let peer = Device::new();
+    a.enable_fenced(&fence);
+    peer.enable_fenced(&fence);
+    let (_, id) = a.pdf();
+    let (legacy_owner, legacy_pdf) = a.pdf();
+    peer.apply(a.snapshot(), 1);
+    a.ack_outbox();
+    a.call("delete_document", json!({"id":id}));
+    assert!(a
+        .error("sync_enable", json!({"account":"other-account"}))
+        .contains("Sign out"));
+    a.call("sync_disable", json!({}));
+    a.call("delete_module", json!({"moduleId":legacy_owner}));
+    a.core = Core::open(&a.dir).unwrap();
+    for (account, candidate) in [
+        ("other-account", fence.clone()),
+        ("test-account", uuid::Uuid::new_v4().to_string()),
+    ] {
+        assert!(a
+            .error(
+                "sync_enable_fenced",
+                json!({"account":account,"fence":candidate})
+            )
+            .contains("older PDF deletions"));
+    }
+    a.enable_fenced(&fence);
+    assert_eq!(a.deletes(), json!([]));
+    peer.apply(a.snapshot(), 2);
+    let documents = peer.call("list_documents", json!({}));
+    assert_eq!(documents.as_array().unwrap().len(), 1);
+    assert_eq!(documents[0]["id"], legacy_pdf);
+    a.ack_outbox();
+    assert_eq!(a.deletes(), json!([id]));
+}
+
+#[test]
+fn a_worksheet_retention_fallback_yields_to_a_concurrent_explicit_pdf_move() {
+    let fence = uuid::Uuid::new_v4().to_string();
+    let a = Device::new();
+    a.enable_fenced(&fence);
+    let (source, id) = a.pdf();
+    let worksheet = a.call("create_module", json!({"name":"Surviving worksheet"}));
+    let opaque = Doc::new();
+    opaque
+        .get_or_insert_map("futureRoot")
+        .insert(&mut opaque.transact_mut(), "version", 2);
+    a.call("sync_apply", json!({"entries":[{"seq":1,"doc":worksheet,"bytes":encode(&opaque)}],"cursor":1,"generation":a.generation()}));
+
+    // A low client ID makes this concurrent register write lose if the local
+    // cascade incorrectly writes its fallback into the explicit owner map.
+    let movement = Doc::with_client_id(0);
+    movement
+        .transact_mut()
+        .apply_update(Update::decode_v1(&a.snapshot()).unwrap())
+        .unwrap();
+    movement.get_or_insert_map("documentOwnersV1").insert(
+        &mut movement.transact_mut(),
+        id.as_str().unwrap(),
+        "",
+    );
+    a.call("delete_module", json!({"moduleId":source}));
+    assert_eq!(
+        a.call("list_documents", json!({}))[0]["moduleId"],
+        worksheet
+    );
+    let b = Device::new();
+    b.enable_fenced(&fence);
+    b.apply(a.snapshot(), 2);
+    assert_eq!(
+        b.call("list_documents", json!({}))[0]["moduleId"],
+        worksheet
+    );
+    for device in [&a, &b] {
+        device.apply(encode(&movement), 3);
+        assert_eq!(device.call("list_documents", json!({}))[0]["moduleId"], "");
+    }
+}
+
+#[test]
 fn place_folder_gates_document_reownership_and_moves_subtrees_atomically() {
     let a = Device::new();
     let mod_a = a.call("create_module", json!({"name":"Algebra"}));

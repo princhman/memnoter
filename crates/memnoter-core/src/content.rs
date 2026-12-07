@@ -158,14 +158,14 @@ fn delete_module_data_inner(
     tx.execute("update documents set module_id=(select files.module_id from files where files.id=documents.id)
         where module_id=?1 and exists(select 1 from files where files.id=documents.id and files.module_id<>?1)", [module_id]).map_err(db_err)?;
     for id in moved_documents {
-        let owner: Option<String> = tx
+        let owner: String = tx
             .query_row(
                 "select module_id from documents where id=?1",
                 [&id],
                 |row| row.get(0),
             )
             .map_err(db_err)?;
-        sync::record_document_move(&tx, &id, owner.as_deref())?;
+        sync::record_document_retention(&tx, &id, module_id, &owner)?;
     }
     // Other devices learn the new owner, or a new device would look for the
     // image under the deleted note and never download it.

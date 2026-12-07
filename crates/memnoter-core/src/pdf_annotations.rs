@@ -293,18 +293,26 @@ pub(crate) fn retire(conn: &Connection, id: &str) -> CommandResult<()> {
     Ok(())
 }
 
-fn seed_deleted(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+pub(crate) fn is_retired(conn: &Connection, id: &str) -> CommandResult<bool> {
+    conn.query_row(
+        "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(db_err)
+}
+
+fn seed_deleted(doc: &Doc, ids: &[String]) -> CommandResult<()> {
     let deleted = doc.get_or_insert_map(DELETED);
     let updates = doc.get_or_insert_map(UPDATES);
     let keys = checkpoints(doc)?;
-    let ids = tombstones(conn)?;
     let mut txn = doc.transact_mut();
     for id in ids {
-        if deleted.get(&txn, &id) != Some(Out::Any(Any::Bool(true))) {
+        if deleted.get(&txn, id) != Some(Out::Any(Any::Bool(true))) {
             deleted.insert(&mut txn, id.as_str(), true);
         }
         for (key, pdf, _) in &keys {
-            if pdf == &id {
+            if pdf == id {
                 updates.remove(&mut txn, key);
             }
         }
@@ -312,7 +320,11 @@ fn seed_deleted(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     Ok(())
 }
 
-pub(crate) fn seed(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+pub(crate) fn seed(
+    conn: &Connection,
+    doc: &Doc,
+    scoped_deletes: Option<&[String]>,
+) -> CommandResult<()> {
     reconcile(conn, doc)?;
     let before = Doc::new();
     before
@@ -331,7 +343,10 @@ pub(crate) fn seed(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     for (id, state) in &rows {
         publish_into(conn, doc, id, state)?;
     }
-    seed_deleted(conn, doc)?;
+    match scoped_deletes {
+        Some(ids) => seed_deleted(doc, ids)?,
+        None => seed_deleted(doc, &tombstones(conn)?)?,
+    }
     if !rows.is_empty() {
         admit_incoming(&before, doc)?;
     }
@@ -342,7 +357,11 @@ pub(crate) fn publish_deleted(conn: &Connection, id: &str) -> CommandResult<()> 
     retire(conn, id)?;
     if sync::is_enabled(conn)? {
         let doc = sync::load_vault(conn)?;
-        seed_deleted(conn, &doc)?;
+        if sync::ownership_mode(conn)? {
+            seed_deleted(&doc, &[id.to_owned()])?;
+        } else {
+            seed_deleted(&doc, &tombstones(conn)?)?;
+        }
         sync::save_vault(conn, &doc)?;
         sync::push_outbox(conn, sync::VAULT_DOC, &encoded(&doc))?;
     }
@@ -400,13 +419,7 @@ pub(crate) fn reconcile(conn: &Connection, doc: &Doc) -> CommandResult<Vec<Strin
     ids.dedup();
     let mut changed = Vec::new();
     for id in ids {
-        let known: bool = conn
-            .query_row(
-                "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
-                [&id],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
+        let known = is_retired(conn, &id)?;
         if !known || row(conn, &id)?.0.is_some() {
             changed.push(id.clone());
         }
