@@ -335,6 +335,11 @@ export class Vault extends DurableObject<Env> {
 
   private closeForFence(ws: WebSocket, ownershipAware?: boolean) {
     if (ws.readyState !== WebSocket.OPEN) return;
+    if (this.ownershipState().pending) {
+      this.fail(ws, "PDF move upgrade is in progress. Retry shortly.");
+      ws.close(1013, "PDF move upgrade is in progress");
+      return;
+    }
     if (ownershipAware) ws.close(CLOSE_OWNERSHIP_FENCE_CHANGED, "The vault's sync requirements changed");
     else this.fail(ws, UPDATE_REQUIRED_MESSAGE, true);
   }
@@ -467,6 +472,9 @@ export class Vault extends DurableObject<Env> {
   ): Promise<Response> {
     if (!this.tokenAllowed(issuedAt)) return Response.json({ error: "Sign in again" }, { status: 401 });
     const state = this.ownershipState();
+    if (state.pending) return Response.json({ error: "PDF move upgrade is in progress. Retry shortly." }, {
+      status: 503, headers: { "Retry-After": "1" },
+    });
     // Released headerless uploads still work on unaffected vaults.
     if (!(legacyUpload && !fence && !state.pending && !state.fence) && !this.protocolAllowed(version, fence)) {
       return Response.json({ error: UPDATE_REQUIRED_MESSAGE }, { status: 426 });

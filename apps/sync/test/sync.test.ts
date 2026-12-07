@@ -270,7 +270,7 @@ describe("PDF ownership fence", () => {
       })).json<VaultCapabilities>();
       await waitFor(async () => (await state()).pending);
       expect((await state()).fence).toBeNull();
-      expect((await remove(token, PROTOCOL_VERSION)).status).toBe(426);
+      expect((await remove(token, PROTOCOL_VERSION)).status).toBe(503);
 
       await writer.write(new Uint8Array([3, 4]));
       await writer.close();
@@ -282,7 +282,7 @@ describe("PDF ownership fence", () => {
   });
 
   it("keeps protocol 2 syncing when an interrupted R2 upload blocks activation", async () => {
-    const { token } = await signIn("files-fence-interrupted@example.com");
+    const { token, userId } = await signIn("files-fence-interrupted@example.com");
     const stream = new FixedLengthStream(4);
     const writer = stream.writable.getWriter();
     const writing = SELF.fetch(BASE + contract.paths.files + file, {
@@ -291,9 +291,23 @@ describe("PDF ownership fence", () => {
       body: stream.readable,
     });
     await writer.write(new Uint8Array([1, 2]));
+    const vault = env.VAULT.getByName(userId);
+    await waitFor(async () => runInDurableObject(vault, async (_instance, state) =>
+      state.storage.sql.exec("select 1 from legacy_object_writes").toArray().length === 1));
+    const activation = activate(token);
+    await waitFor(async () => (await (await SELF.fetch(BASE + contract.paths.capabilities, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json<VaultCapabilities>()).pending);
+    const during = await rawSocket(token);
+    const duringClosed = closed(during);
+    during.send({ t: "hello", cursor: 0, v: PROTOCOL_VERSION });
+    await waitFor(() => during.received.length > 0);
+    expect(during.received[0]).toMatchObject({ t: "error", fatal: false });
+    expect(await duringClosed).toBe(1013);
+    expect((await remove(token, PROTOCOL_VERSION)).status).toBe(503);
     await writer.abort(new Error("Interrupted upload"));
     expect((await writing).status).toBe(500);
-    expect((await activate(token)).status).toBe(409);
+    expect((await activation).status).toBe(409);
 
     const legacy = await rawSocket(token);
     try {
