@@ -1,13 +1,49 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { parsePdfSource } from "@/lib/pdf-quote";
+import { parsePdfSource, type PdfSource } from "@/lib/pdf-quote";
 import { listDocuments } from "@/lib/documents";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
+import { openPdfDestination, type PdfDestination } from "@/lib/pdf-destinations";
+import { IS_MAC } from "@/lib/platform";
+import { documentsKey } from "@/lib/use-documents";
+import { PdfViewDestination } from "./pdf-view-destination";
 
 export function PdfSourceCaption({ value }: { value: unknown }) {
   const source = parsePdfSource(value);
   // Native editor hosts do not mount the desktop router.
   const router: ReturnType<typeof useRouter> | undefined = useRouter({ warn: false });
+  if (!source) return null;
+  if (IS_MAC && router) return <MacPdfSourceCaption source={source} router={router} />;
+  return <PdfSourceLink source={source} router={router} />;
+}
+
+function MacPdfSourceCaption({ source, router }: { source: PdfSource; router: ReturnType<typeof useRouter> }) {
+  // The desktop document catalog already invalidates this query when files change.
+  const { data: documents } = useQuery({ queryKey: documentsKey, queryFn: () => listDocuments(), staleTime: Infinity });
+  const doc = documents?.find(doc => doc.id === source.documentId);
+  const [error, setError] = useState("");
+  if (!doc) return <PdfSourceLink source={source} router={router} />;
+  const sameModule = router.state.matches.some(match => "moduleId" in match.params && match.params.moduleId === doc.moduleId);
+  const open = (destination: PdfDestination) => () => {
+    setError("");
+    void openPdfDestination(router.navigate, destination, { ...doc, page: source.page })
+      .catch(() => setError("Could not open source PDF. Try again."));
+  };
+  return <span className="flex flex-wrap items-center gap-x-2 py-1 text-xs text-muted-foreground" contentEditable={false}>
+    <span>{sourceLabel(source)}</span>
+    <PdfViewDestination split defaultDestination={sameModule ? "beside" : "fullscreen"}
+      fullscreen={open("fullscreen")} beside={doc.moduleId ? open("beside") : undefined} files={open("files")} />
+    {error && <span role="status">{error}</span>}
+  </span>;
+}
+
+function sourceLabel(source: PdfSource) {
+  const name = source.name.split(/[\\/]/).pop()?.trim() || "PDF";
+  return `${name}, page ${source.page}`;
+}
+
+function PdfSourceLink({ source, router }: { source: PdfSource; router?: ReturnType<typeof useRouter> }) {
   const [error, setError] = useState("");
   const [opening, setOpening] = useState(false);
   const request = useRef(0);
@@ -15,9 +51,7 @@ export function PdfSourceCaption({ value }: { value: unknown }) {
     setError("");
     setOpening(false);
     return () => { request.current++; };
-  }, [source?.documentId, source?.page]);
-  if (!source) return null;
-  const name = source.name.split(/[\\/]/).pop()?.trim() || "PDF";
+  }, [source.documentId, source.page]);
   const open = async () => {
     const token = ++request.current;
     setError("");
@@ -51,7 +85,7 @@ export function PdfSourceCaption({ value }: { value: unknown }) {
     }
   };
   return <span className="block py-1 text-xs text-muted-foreground" contentEditable={false}>
-    <button type="button" disabled={opening} className="text-left underline underline-offset-2 hover:text-foreground disabled:opacity-50" onClick={() => void open()}>{name}, page {source.page}</button>
+    <button type="button" disabled={opening} className="text-left underline underline-offset-2 hover:text-foreground disabled:opacity-50" onClick={() => void open()}>{sourceLabel(source)}</button>
     {error && <span role="status" className="ml-2">{error}</span>}
   </span>;
 }

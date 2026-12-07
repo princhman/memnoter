@@ -32,6 +32,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
   { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open PDF full screen", keys: "Mod-Shift-o" },
+  { id: "pdf.open-files", title: "Open PDF in Files", keys: "Mod-Alt-Shift-o" },
   { id: "pdf.zoom-in", title: "Zoom in PDF", keys: "Mod-Alt-ArrowUp" },
   { id: "pdf.zoom-out", title: "Zoom out PDF", keys: "Mod-Alt-ArrowDown" },
   { id: "pdf.go-to-page", title: "Go to PDF page", keys: "Mod-Alt-p" },

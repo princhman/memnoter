@@ -28,7 +28,8 @@ import { isNativeHost, postNativeEvent } from "@/lib/backend";
 import { parsePage, readPdfView, writePdfView, visiblePages } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
-import { openPdfPane, pdfPageRequest } from "@/lib/pdf-pane";
+import { pdfPageRequest } from "@/lib/pdf-pane";
+import { openPdfDestination, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination } from "@/lib/pdf-destinations";
 import { registerCommand } from "@/lib/commands";
 import { ToolButton } from "./ui/tool-button";
 import { PdfRegionSelection } from "./pdf-region-selection";
@@ -39,8 +40,6 @@ import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
 import { useSelector } from "@tanstack/react-store";
 import { Button } from "./ui/button";
 import { PdfViewDestination } from "./pdf-view-destination";
-import { writeFilesPreview } from "@/lib/files-preview-state";
-import { setModulePage } from "@/lib/store";
 
 const PAGE_GAP = 8;
 type ZoomAnchor = { page: number; x: number; y: number; clientX: number; clientY: number };
@@ -118,7 +117,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const moduleId = doc.moduleId;
   const quoteModuleId = paneModuleId ?? moduleId;
   const showOpenBeside = filesPreview || (fullscreen && !!moduleId);
-  const canOpenFullscreen = !fullscreen && !worksheetReference && !nativeTools;
+  const canOpenBeside = !!moduleId && (IS_MAC && !nativeTools ? !notePane : showOpenBeside);
+  const canOpenFullscreen = !fullscreen && !nativeTools && (IS_MAC || !worksheetReference);
+  const canOpenInFiles = IS_MAC && !nativeTools && !filesPreview;
   const bankEnabled = useBankGate() && !!moduleId && !worksheetReference;
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
@@ -759,23 +760,18 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     const finalZoom = finishPinch.current?.() ?? zoomValue.current;
     writePdfView(doc.id, { page: shownPage.current, zoom: finalZoom });
   }, [doc.id]);
-  const openFullscreen = useCallback(() => {
+  const moveTo = useCallback((destination: PdfDestination) => {
     saveViewForMove();
-    void navigate({ to: "/files/$documentId", params: { documentId: doc.id } }).catch(error => setQuoteError(String(error)));
-  }, [doc.id, navigate, saveViewForMove]);
-  const openBeside = useCallback(() => {
-    if (!moduleId) return;
-    saveViewForMove();
-    if (IS_MAC) setModulePage(moduleId, "notes");
-    openPdfPane(moduleId, doc.id);
-    void navigate({ to: "/$moduleId", params: { moduleId } }).catch(error => setQuoteError(String(error)));
+    void openPdfDestination(navigate, destination, { id: doc.id, moduleId }).catch(error => setQuoteError(String(error)));
   }, [doc.id, moduleId, navigate, saveViewForMove]);
-  const openInFiles = () => {
-    saveViewForMove();
-    const scope = moduleId ?? undefined;
-    writeFilesPreview(scope, doc.id);
-    void navigate({ to: "/files", search: { module: scope } }).catch(error => setQuoteError(String(error)));
-  };
+  const openBeside = useCallback(() => {
+    if (moduleId) moveTo("beside");
+  }, [moduleId, moveTo]);
+  const destinations = useMemo(() => ({
+    fullscreen: canOpenFullscreen ? () => moveTo("fullscreen") : undefined,
+    beside: canOpenBeside ? openBeside : undefined,
+    files: canOpenInFiles ? () => moveTo("files") : undefined,
+  }), [canOpenFullscreen, canOpenBeside, canOpenInFiles, moveTo, openBeside]);
   const showCursorAction = useCallback(() => {
     if (!moduleId) return;
     void navigate({ to: "/$moduleId", params: { moduleId } }).catch(error => setQuoteError(String(error)));
@@ -785,13 +781,23 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     return registerCommand({ ...action("pdf.select-region"), keywords: ["pdf", "quote"], run: toggleSelection });
   }, [moduleId, worksheetReference, pdf, pending, cropping, toggleSelection]);
   useEffect(() => {
-    if (!canOpenFullscreen) return;
-    return registerCommand({ ...action("pdf.open-fullscreen"), keywords: ["pdf", "reader"], run: openFullscreen });
-  }, [canOpenFullscreen, openFullscreen]);
+    const unregister = pdfDestinations.flatMap(mode => {
+      const run = destinations[mode];
+      return run ? [registerCommand({ ...pdfDestinationActions[mode], keywords: ["pdf", "reader"], run })] : [];
+    });
+    return () => unregister.forEach(remove => remove());
+  }, [destinations]);
   useEffect(() => {
-    if (!showOpenBeside || !moduleId) return;
-    return registerCommand({ ...action("pdf.open-beside"), keywords: ["pdf", "note"], run: openBeside });
-  }, [showOpenBeside, moduleId, openBeside]);
+    const handle = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-pdf-destination]")) return;
+      const scopes = [root.current, root.current?.closest("[data-pdf-note]") ?? null,
+        fullscreen ? document.getElementById("pdf-toolbar") : null,
+        filesPreview ? root.current?.closest("[data-files-view]") ?? null : null];
+      if (acceptsPdfShortcut(event, scopes)) runPdfDestinationShortcut(event, destinations);
+    };
+    document.addEventListener("keydown", handle, true);
+    return () => document.removeEventListener("keydown", handle, true);
+  }, [fullscreen, filesPreview, destinations]);
   useEffect(() => {
     if (!textAction || annotationEditor || !annotations.ready || writeBlocked) return;
     return registerCommand({ ...action("text.highlight"), id: "pdf.highlight", title: "Highlight selected PDF text", shortcut: formatKeys(action("text.highlight").keys), run: () => annotateText("highlight") });
@@ -799,17 +805,6 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       const scopes = [root.current, root.current?.closest("[data-pdf-note]") ?? null, fullscreen ? document.getElementById("pdf-toolbar") : null];
-      const filesView = filesPreview ? root.current?.closest("[data-files-view]") ?? null : null;
-      if (canOpenFullscreen && matchesShortcut(event, action("pdf.open-fullscreen").keys)) {
-        if (!acceptsPdfShortcut(event, [...scopes, filesView])) return;
-        event.preventDefault(); event.stopPropagation(); openFullscreen();
-        return;
-      }
-      if (showOpenBeside && moduleId && matchesShortcut(event, action("pdf.open-beside").keys)) {
-        if (!acceptsPdfShortcut(event, [...scopes, filesView])) return;
-        event.preventDefault(); event.stopPropagation(); openBeside();
-        return;
-      }
       if (!acceptsPdfShortcut(event, scopes)) return;
       if (matchesShortcut(event, action("pdf.zoom-in").keys) || matchesShortcut(event, action("pdf.zoom-out").keys)) {
         // Leave note-editor zoom/movement keys to the editor beside the PDF.
@@ -837,7 +832,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     };
     window.addEventListener("keydown", handle, true);
     return () => window.removeEventListener("keydown", handle, true);
-  }, [fullscreen, filesPreview, canOpenFullscreen, showOpenBeside, quoteInNote, worksheetReference, pdf, pending, cropping, moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, openFullscreen, openBeside, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom]);
+  }, [fullscreen, quoteInNote, worksheetReference, pdf, pending, cropping, moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom]);
   useEffect(() => {
     if (!quoteInNote || pending?.moduleId !== doc.moduleId || pending.status !== "draft") return;
     return registerCommand({ ...action("pdf.quote.insert"), keywords: ["pdf", "quote", "cursor"], run: showCursorAction });
@@ -915,7 +910,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     </div>}
     {moduleId && bankEnabled && questionDraft && <QuestionCropDialog moduleId={moduleId} draft={questionDraft} onClose={() => setQuestionDraft(null)} onSaved={() => { setQuestionCropping(true); setAnnotationArea(false); setSelecting(true); }} />}
     {!nativeTools && <ReaderTools fullscreen={fullscreen} leading={leading} trailing={trailing ??
-      (!IS_MAC && canOpenFullscreen && <PdfViewDestination fullscreen={openFullscreen} />)}>
+      (!IS_MAC && canOpenFullscreen && <PdfViewDestination fullscreen={destinations.fullscreen} />)}>
       <PdfToolGroup>
         {(!IS_IPAD || pageCount > 1) && <div className="pdf-page-picker flex shrink-0 items-center gap-1 text-xs tabular-nums"><IconTooltip label="Go to page" hint={formatKeys(action("pdf.go-to-page").keys)}><input ref={pageInput} aria-label="Page number" inputMode={IS_IPAD ? "numeric" : undefined} disabled={!pages.length} className="rounded bg-transparent px-1 text-center focus:bg-accent focus:outline-none" style={{ width: `calc(${Math.max(2, String(pageCount).length)}ch + 0.5rem)` }} value={input} onInput={event => setInput(event.currentTarget.value)} onBlur={() => setInput(String(current))} onKeyDown={event => {
           if (event.key !== "Enter") return;
@@ -941,11 +936,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         <ToolButton label="Annotate area" hint={formatKeys(action("pdf.annotate-area").keys)} pressed={annotationArea} disabled={!!pending || cropping || !pdf || !annotations.ready || writeBlocked} onClick={toggleAnnotate}><Highlighter /></ToolButton>
         {find.button}
       </PdfToolGroup>
-      {IS_MAC ? (canOpenFullscreen || fullscreen) && <PdfToolGroup divided>
-        <PdfViewDestination split fullscreen={canOpenFullscreen ? openFullscreen : undefined}
-          beside={showOpenBeside ? !!moduleId && openBeside : undefined}
-          files={notePane || fullscreen ? openInFiles : undefined} />
-      </PdfToolGroup> : showOpenBeside && <PdfViewDestination beside={!!moduleId && openBeside} />}
+      {IS_MAC ? <PdfToolGroup divided><PdfViewDestination split {...destinations} /></PdfToolGroup>
+        : showOpenBeside && <PdfViewDestination beside={destinations.beside ?? false} />}
     </ReaderTools>}
     {nativeTools && <div className="native-pdf-find-launcher flex justify-end">{find.button}</div>}
     {find.bar}
