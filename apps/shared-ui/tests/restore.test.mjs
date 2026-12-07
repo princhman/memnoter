@@ -6,6 +6,10 @@ globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEve
 globalThis.document = { addEventListener() {}, removeEventListener() {} };
 const { retrySync, restoreBackup, disableSync } = await import('../src/lib/sync/manager.ts');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+globalThis.fetch = async url => {
+  assert.equal(new URL(url).pathname, '/v1/capabilities');
+  return new Response('{}', { status: 404 });
+};
 for (const fails of [false, true]) {
   test(`restore drains sync and restarts against resulting database on ${fails ? 'failure' : 'success'}`, async () => {
     const events = [];
@@ -117,6 +121,7 @@ for (const kind of ['upload', 'delete', 'blob-body']) {
       }
     } };
     globalThis.fetch = async (_url, init) => {
+      if (new URL(_url).pathname === '/v1/capabilities') return new Response('{}', { status: 404 });
       requested = true;
       signal = init.signal;
       if (release) return new Response();
