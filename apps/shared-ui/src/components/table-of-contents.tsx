@@ -1,10 +1,12 @@
 import { useEditorHost } from "@/lib/editor-host-context";
 import { beginHostNavigation, editorHost } from "@/lib/editor-host";
 import { TOC_ID_ATTRIBUTE, outlineBlocks } from "../lib/outline.ts";
-import { pointInTriangle, type Point } from "@/lib/menu-aim";
 import { headingNumbers } from "@/lib/heading-numbering";
+import { surfaceClass } from "@/components/ui/surface";
 import {
   type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
   Fragment,
   useEffect,
   useLayoutEffect,
@@ -22,7 +24,7 @@ import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { renderLatex } from "@/lib/latex-render";
-import { ChevronRight, Maximize2, Scan } from "lucide-react";
+import { ChevronLeft, ChevronRight, Maximize2, Scan } from "lucide-react";
 import { getFocusedSectionRange, showWholeNote } from "@/lib/section-focus";
 import { getFoldedRanges } from "@/lib/heading-fold";
 import { appStore, moduleNavigationPreference } from "@/lib/store";
@@ -33,10 +35,12 @@ export function createTocStore() {
   return createStore<TableOfContentData>([]);
 }
 
-// Dash width in the rail, by nesting level.
-const DASH_WIDTHS = [28, 20, 14, 9];
-// Keeps the popup this far from the window edges.
 const VIEWPORT_MARGIN = 16;
+const PANEL_GAP = 6;
+const MIN_PANEL_WIDTH = 128;
+const OPEN_DELAY = 120;
+const SWITCH_DELAY = 260;
+const CLOSE_DELAY = 300;
 
 function sameHeadings(previous: TableOfContentData, next: TableOfContentData) {
   return previous.length === next.length && previous.every((item, index) => {
@@ -132,6 +136,12 @@ export function HeadingTitle({ node }: { node: PMNode }) {
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+function showTruncatedTitle({ currentTarget }: PointerEvent<HTMLSpanElement>) {
+  currentTarget.title = currentTarget.scrollWidth > currentTarget.clientWidth
+    ? currentTarget.parentElement?.getAttribute("aria-label") ?? ""
+    : "";
+}
+
 function DesktopTableOfContents({
   moduleId,
   editor,
@@ -183,164 +193,214 @@ function DesktopTableOfContents({
         && !(range && item.pos >= range.from && item.pos < range.to);
     });
   }, [allItems, focusRange, folded]);
-  const blocks = useMemo(() => {
-    if (!showBlocks || !doc) return [];
-    const [from, to] = focusRange?.split(":").map(Number) ?? [];
-    return outlineBlocks(doc).filter(block =>
-      (!focusRange || (block.pos >= from && block.pos < to)) &&
-      !folded.some(range => block.pos >= range.from && block.pos < range.to));
-  }, [showBlocks, doc, focusRange, folded]);
-  const minLevel = items.reduce((min, item) => Math.min(min, item.originalLevel), Infinity);
-  const activeId = useReadingHeading(editor, items);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const { railItems, readingPath } = useMemo(() => {
+  const blocksByHeading = useMemo(() => {
+    const blocks = new Map<number, ReturnType<typeof outlineBlocks>>();
+    if (!showBlocks || !doc) return blocks;
+    const visiblePositions = new Set(items.map(item => item.pos));
+    for (const block of outlineBlocks(doc)) {
+      if (block.headingPos === null || !visiblePositions.has(block.headingPos) ||
+        folded.some(range => block.pos >= range.from && block.pos < range.to)) continue;
+      const siblings = blocks.get(block.headingPos) ?? [];
+      siblings.push(block);
+      blocks.set(block.headingPos, siblings);
+    }
+    return blocks;
+  }, [showBlocks, doc, items, folded]);
+  const { children, parents, byId } = useMemo(() => {
+    const children = new Map<string | null, TableOfContentData>();
     const parents = new Map<string, string>();
+    const byId = new Map<string, TableOfContentDataItem>();
     const path: TableOfContentData = [];
     for (const item of items) {
       while (path.length && path[path.length - 1].originalLevel >= item.originalLevel) path.pop();
-      if (path.length) parents.set(item.id, path[path.length - 1].id);
+      const parent = path[path.length - 1]?.id ?? null;
+      const siblings = children.get(parent) ?? [];
+      siblings.push(item);
+      children.set(parent, siblings);
+      if (parent !== null) parents.set(item.id, parent);
+      byId.set(item.id, item);
       path.push(item);
     }
-    const readingPath = new Set<string>();
-    for (let id: string | undefined = activeId ?? items[0]?.id; id; id = parents.get(id)) readingPath.add(id);
-    const railItems = items.filter(item => {
-      const parent = parents.get(item.id);
-      // Keep the popup anchor mounted while the reader scrolls with it open.
-      return !parent || readingPath.has(parent) || item.id === hoveredId;
-    });
-    return { railItems, readingPath };
-  }, [items, activeId, hoveredId]);
-  const hoveredIndex = items.findIndex(item => item.id === hoveredId);
-  const hovered = items[hoveredIndex];
-  const descendants: TableOfContentData = [];
-  if (hovered) {
-    for (const item of items.slice(hoveredIndex + 1)) {
-      if (item.originalLevel <= hovered.originalLevel) break;
-      descendants.push(item);
-    }
-  }
-  const relatedIds = new Set([hovered?.id, ...descendants.map(item => item.id)]);
+    return { children, parents, byId };
+  }, [items]);
+  const focusedPos = focusRange ? Number(focusRange.split(":")[0]) : null;
+  const scope = items[0]?.pos === focusedPos ? items[0] : null;
+  const rootItems = children.get(scope?.id ?? null) ?? [];
+  const railItems = rootItems.length || !scope ? rootItems : [scope];
+  const activeId = useReadingHeading(editor, items);
+  const readingPath = useMemo(() => {
+    const path = new Set<string>();
+    for (let id: string | undefined = activeId ?? items[0]?.id; id; id = parents.get(id)) path.add(id);
+    return path;
+  }, [activeId, items, parents]);
+
+  const [anchorId, setAnchorId] = useState<string | null>(null);
+  const [openPath, setOpenPath] = useState<string[]>([]);
   const [pinned, setPinned] = useState(false);
   const navRef = useRef<HTMLElement>(null);
-  const [focusRequest, setFocusRequest] = useState(0);
-  useLayoutEffect(() => {
-    if (focusRequest && popupRef.current) {
-      popupRef.current.querySelector<HTMLButtonElement>(".toc-item")?.focus();
-    }
-  }, [focusRequest]);
-  const popupRef = useRef<HTMLDivElement>(null);
-  const dashRefs = useRef(new Map<string, HTMLButtonElement>());
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pointer = useRef<Point | null>(null);
-  const aimOrigin = useRef<Point | null>(null);
-  const pendingAim = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const focusRequest = useRef<number | null>(null);
   const pressType = useRef("");
   const suppressFocus = useRef(false);
+  const revealedRows = useRef(new WeakMap<HTMLElement, HTMLElement>());
   const popupId = useId();
+  const panelId = (depth: number) => `${popupId}-${depth}`;
   const foldedHeadings = useMemo(() => new Set(folded.map(range => range.heading)), [folded]);
-  const isFolded = (item: TableOfContentDataItem) => foldedHeadings.has(item.pos);
+  const anchor = anchorId ? byId.get(anchorId) : null;
+  const panelParents: TableOfContentDataItem[] = anchor ? [anchor] : [];
+  for (const id of openPath) {
+    const item = byId.get(id);
+    const parentId = parents.get(id);
+    const panelParent = panelParents[panelParents.length - 1];
+    // The rail panel starts with the hovered section itself. Flyouts keep
+    // their two tiers of descendants, so their branches start one level deeper.
+    const branchParentId = panelParents.length === 1 ? parentId : parentId && parents.get(parentId);
+    if (!item || !panelParent || branchParentId !== panelParent.id ||
+      !children.has(id)) break;
+    panelParents.push(item);
+  }
 
+  function cancelHover() {
+    if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+  }
   function cancelClose() {
-    if (closeTimer.current) clearTimeout(closeTimer.current);
+    if (closeTimer.current !== null) clearTimeout(closeTimer.current);
     closeTimer.current = null;
   }
-  function cancelAim() {
-    if (pendingAim.current) clearTimeout(pendingAim.current.timer);
-    pendingAim.current = null;
-    aimOrigin.current = null;
-  }
-  function closePopup() {
-    cancelAim();
-    pointer.current = null;
+  function enterNav() {
+    cancelHover();
     cancelClose();
-    setHoveredId(null);
+  }
+  function closeOutline() {
+    enterNav();
+    focusRequest.current = null;
+    setAnchorId(null);
+    setOpenPath([]);
     setPinned(false);
   }
-  function openPopup(id: string) {
-    cancelAim();
-    cancelClose();
-    setHoveredId(id);
+  function openOutline(id: string) {
+    enterNav();
+    if (anchorId !== id) setOpenPath([]);
+    setAnchorId(id);
   }
-  function trackPointer(event: React.PointerEvent<HTMLElement>) {
-    if (event.pointerType === "touch" || pinned) return;
-    const point = { x: event.clientX, y: event.clientY };
-    const previous = pointer.current;
-    pointer.current = point;
-    const dash = (event.target as Element).closest<HTMLButtonElement>(".toc-dash");
-    const id = dash?.dataset.headingId;
-    if (!id || id === hoveredId) { cancelAim(); return; }
-    const bounds = popupRef.current?.getBoundingClientRect();
-    const origin = aimOrigin.current ?? previous;
-    // The popup sits to the left. Vertical scrubbing must never be delayed.
-    if (bounds && origin && previous && point.x < previous.x && pointInTriangle(point, origin,
-      { x: bounds.right, y: bounds.top }, { x: bounds.right, y: bounds.bottom })) {
-      aimOrigin.current = origin;
-      if (pendingAim.current) clearTimeout(pendingAim.current.timer);
-      pendingAim.current = { id, timer: setTimeout(() => openPopup(id), 150) };
-      return;
-    }
-    openPopup(id);
+  function selectBranch(depth: number, id: string | null) {
+    cancelHover();
+    setOpenPath(path => {
+      if (path[depth] === id || (id === null && depth >= path.length)) return path;
+      const next = path.slice(0, depth);
+      if (id !== null) next.push(id);
+      return next;
+    });
+  }
+  function hoverRow(depth: number, id: string | null) {
+    cancelHover();
+    const branch = openPath[depth];
+    if ((branch ?? null) === id) return;
+    // Leave the old panel in place while the pointer crosses a sibling row
+    // diagonally. Entering any panel cancels that pending switch.
+    hoverTimer.current = setTimeout(() => selectBranch(depth, id), branch ? SWITCH_DELAY : OPEN_DELAY);
+  }
+  function findDash(id: string) {
+    return navRef.current?.querySelector<HTMLButtonElement>(`.toc-dash[data-heading-id="${CSS.escape(id)}"]`);
+  }
+  function findRow(id: string) {
+    return navRef.current?.querySelector<HTMLElement>(`.toc-row[data-heading-id="${CSS.escape(id)}"]`);
+  }
+  function findPanel(depth: number) {
+    return document.getElementById(panelId(depth));
   }
   function returnToDash() {
+    if (!navRef.current?.contains(document.activeElement)) return;
     suppressFocus.current = true;
-    if (hoveredId) dashRefs.current.get(hoveredId)?.focus({ preventScroll: true });
+    const dash = (anchorId ? findDash(anchorId) : null) ?? navRef.current.querySelector<HTMLButtonElement>(".toc-dash");
+    dash?.focus({ preventScroll: true });
     suppressFocus.current = false;
   }
-  useEffect(() => () => { cancelClose(); cancelAim(); }, []);
-  useEffect(() => {
-    closePopup();
-  }, [editor, focusRange, foldedRanges]);
+
+  useEffect(() => () => { cancelHover(); cancelClose(); }, []);
+  useEffect(() => { closeOutline(); }, [editor, focusRange, foldedRanges]);
   useEffect(() => {
     if (!pinned) return;
-    const close = (event: PointerEvent) => {
-      if (event.target instanceof Node && !navRef.current?.contains(event.target)) closePopup();
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !navRef.current?.contains(event.target)) closeOutline();
     };
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
   }, [pinned]);
 
   useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!anchorId || !nav) return;
+    const panels = [...nav.querySelectorAll<HTMLDivElement>(".toc-popup")];
     const position = () => {
-      const popup = popupRef.current;
-      const nav = navRef.current;
-      const dash = hoveredId ? dashRefs.current.get(hoveredId) : null;
-      if (!popup || !nav || !dash) return;
       const bounds = nav.getBoundingClientRect();
-      const anchor = dash.getBoundingClientRect();
-      const contentTop = (editor ? editorHost.scrollContainer(editor.view.dom) : null)?.getBoundingClientRect().top ?? 0;
+      const dash = findDash(anchorId)?.getBoundingClientRect() ?? bounds;
+      const contentTop = (editor && !editor.isDestroyed
+        ? editorHost.scrollContainer(editor.view.dom)?.getBoundingClientRect().top : null) ?? 0;
       const minTop = Math.max(VIEWPORT_MARGIN, contentTop + VIEWPORT_MARGIN);
-      popup.style.maxHeight = `${Math.max(0, window.innerHeight - minTop - VIEWPORT_MARGIN)}px`;
-      popup.style.top = `${Math.max(minTop, Math.min(anchor.top + anchor.height / 2 - popup.offsetHeight / 2,
-        window.innerHeight - VIEWPORT_MARGIN - popup.offsetHeight)) - bounds.top}px`;
+      const maxHeight = Math.max(0, window.innerHeight - minTop - VIEWPORT_MARGIN);
+      let right = bounds.left - PANEL_GAP;
+      let visible = true;
+      for (const [depth, panel] of panels.entries()) {
+        const parent = panels[depth - 1]?.getBoundingClientRect();
+        const row = depth > 0 ? findRow(openPath[depth - 1])?.getBoundingClientRect() : null;
+        if (parent && row) visible &&= row.bottom > parent.top && row.top < parent.bottom;
+        panel.style.visibility = visible ? "visible" : "hidden";
+        panel.style.maxHeight = `${maxHeight}px`;
+        panel.style.setProperty("--toc-panel-width", `${Math.min(
+          window.innerWidth - 2 * VIEWPORT_MARGIN,
+          Math.max(MIN_PANEL_WIDTH, right - VIEWPORT_MARGIN),
+        )}px`);
+        const left = Math.max(VIEWPORT_MARGIN, right - panel.offsetWidth);
+        const top = row ? row.top - 4 : dash.top + (dash.height - panel.offsetHeight) / 2;
+        panel.style.left = `${left - bounds.left}px`;
+        panel.style.top = `${Math.max(minTop, Math.min(top, minTop + maxHeight - panel.offsetHeight)) - bounds.top}px`;
+        right = left - PANEL_GAP;
+      }
     };
     position();
     const observer = new ResizeObserver(position);
-    if (navRef.current) observer.observe(navRef.current);
-    if (popupRef.current) observer.observe(popupRef.current);
+    observer.observe(nav);
+    panels.forEach(panel => observer.observe(panel));
+    nav.addEventListener("scroll", position, true);
     window.addEventListener("resize", position);
-    return () => { observer.disconnect(); window.removeEventListener("resize", position); };
-  }, [hoveredId, railItems, editor]);
+    return () => {
+      observer.disconnect();
+      nav.removeEventListener("scroll", position, true);
+      window.removeEventListener("resize", position);
+    };
+  }, [anchorId, openPath, items, blocksByHeading, editor]);
 
   useLayoutEffect(() => {
-    const popup = popupRef.current;
-    const active = popup?.querySelector<HTMLElement>('[data-active="true"]');
-    if (!popup || !active) return;
-    const bounds = popup.getBoundingClientRect();
-    const row = active.getBoundingClientRect();
-    if (row.top < bounds.top) popup.scrollTop -= bounds.top - row.top;
-    else if (row.bottom > bounds.bottom) popup.scrollTop += row.bottom - bounds.bottom;
-  }, [hoveredId, activeId]);
+    for (const panel of navRef.current?.querySelectorAll<HTMLElement>(".toc-popup") ?? []) {
+      const activeRows = panel.querySelectorAll<HTMLElement>('.toc-row[data-active="true"]');
+      const active = activeRows[activeRows.length - 1];
+      if (!active || revealedRows.current.get(panel) === active) continue;
+      revealedRows.current.set(panel, active);
+      const bounds = panel.getBoundingClientRect();
+      const row = active.getBoundingClientRect();
+      if (row.top < bounds.top) panel.scrollTop -= bounds.top - row.top;
+      else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom;
+    }
+    if (focusRequest.current !== null) {
+      findPanel(focusRequest.current)?.querySelector<HTMLButtonElement>(".toc-item")?.focus();
+      focusRequest.current = null;
+    }
+  }, [anchorId, openPath, readingPath]);
 
-  function scrollTo(item: TableOfContentDataItem) {
+  function jumpTo(item: TableOfContentDataItem) {
     const heading = editor?.view.dom.querySelector<HTMLElement>(`[${TOC_ID_ATTRIBUTE}="${CSS.escape(item.id)}"]`) ?? item.dom;
     heading.scrollIntoView({ behavior: "smooth", block: "start" });
+    returnToDash();
+    closeOutline();
   }
   function toggleFocus(item: TableOfContentDataItem) {
     if (!editor) return;
     const heading = editor.view.nodeDOM(item.pos);
     if (!(heading instanceof HTMLElement)) return;
-    const returnFocus = popupRef.current?.contains(document.activeElement);
-    if (getFocusedSectionRange(editor.state)?.from === item.pos) {
+    if (focusedPos === item.pos) {
       showWholeNote(editor, heading);
     } else {
       const container = editorHost.scrollContainer(editor.view.dom);
@@ -348,20 +408,68 @@ function DesktopTableOfContents({
       editor.chain().setTextSelection(item.pos + 1).showSection(item.pos).run();
       heading.scrollIntoView({ behavior: "instant", block: "start" });
     }
-    if (returnFocus) returnToDash();
-    closePopup();
+    returnToDash();
+    closeOutline();
   }
-  function renderRow(item: TableOfContentDataItem) {
-    const focused = focusRange?.split(":")[0] === String(item.pos);
+  function openWithKeyboard(depth: number, item: TableOfContentDataItem) {
+    if (openPath[depth] === item.id) {
+      findPanel(depth + 1)?.querySelector<HTMLButtonElement>(".toc-item")?.focus();
+    } else {
+      focusRequest.current = depth + 1;
+      selectBranch(depth, item.id);
+    }
+  }
+  function onPanelKeyDown(event: KeyboardEvent<HTMLDivElement>, depth: number) {
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (depth === 0) {
+        returnToDash();
+      } else {
+        findRow(openPath[depth - 1])?.querySelector<HTMLButtonElement>(".toc-item")?.focus();
+        selectBranch(depth - 1, null);
+      }
+      return;
+    }
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".toc-item")];
+    const current = document.activeElement?.closest(".toc-row")?.querySelector<HTMLButtonElement>(".toc-item");
+    const index = buttons.indexOf(current ?? document.activeElement as HTMLButtonElement);
+    const target = event.key === "ArrowDown" ? Math.min(index + 1, buttons.length - 1)
+      : event.key === "ArrowUp" ? Math.max(index - 1, 0)
+      : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : null;
+    if (target !== null) { event.preventDefault(); buttons[target]?.focus(); }
+  }
+  function renderRow(item: TableOfContentDataItem, depth: number, nested = false) {
+    const focused = focusedPos === item.pos;
     const focusLabel = `${focused ? "Unfocus" : "Focus on"} ${item.textContent}`;
-    return <div key={item.id} className="toc-row" data-active={item.id === activeId}>
-      <button type="button" className="toc-item"
-        aria-label={numberAt(item.pos) + item.textContent} aria-current={item.id === activeId ? "location" : undefined}
-        style={{ paddingLeft: `${0.625 + Math.max(0, item.originalLevel - hovered!.originalLevel) * 0.625}rem` }}
+    const title = numberAt(item.pos) + item.textContent;
+    const canOpen = nested && children.has(item.id);
+    const expanded = canOpen && panelParents[depth + 1]?.id === item.id;
+    const rowClass = nested ? "toc-row toc-child" : focused ? "toc-row toc-scope" : "toc-row";
+    return <div className={rowClass}
+      data-heading-id={item.id} data-active={readingPath.has(item.id)} data-expanded={expanded}
+      onPointerEnter={event => { if (event.pointerType !== "touch") hoverRow(depth, canOpen ? item.id : null); }}
+      onPointerLeave={cancelHover}
+      onKeyDown={event => {
+        if (event.key === "ArrowLeft" && canOpen) {
+          event.preventDefault();
+          openWithKeyboard(depth, item);
+        }
+      }}>
+      {canOpen && <button type="button" className="toc-subsections-action"
+        aria-label={`Subsections of ${title}`} aria-expanded={expanded}
+        aria-controls={expanded ? panelId(depth + 1) : undefined}
         onMouseDown={event => event.preventDefault()}
-        onClick={() => { scrollTo(item); closePopup(); }}>
-        <span className="toc-item-title">{numberAt(item.pos)}<HeadingTitle node={item.node} /></span>
-        {isFolded(item) && <ChevronRight aria-label="Folded" />}
+        onClick={event => {
+          if (event.detail === 0) openWithKeyboard(depth, item);
+          else selectBranch(depth, pinned && expanded ? null : item.id);
+        }}>
+        <ChevronLeft aria-hidden="true" />
+      </button>}
+      <button type="button" className="toc-item" aria-label={title}
+        aria-current={item.id === activeId ? "location" : undefined}
+        onMouseDown={event => event.preventDefault()} onClick={() => jumpTo(item)}>
+        <span className="toc-item-title" onPointerEnter={showTruncatedTitle}>{numberAt(item.pos)}<HeadingTitle node={item.node} /></span>
+        {foldedHeadings.has(item.pos) && <ChevronRight aria-label="Folded" />}
       </button>
       <div className="toc-row-actions">
         <button type="button" className="toc-focus-action" aria-label={focusLabel}
@@ -373,91 +481,103 @@ function DesktopTableOfContents({
     </div>;
   }
 
-  // A block belongs to the heading above it, up to the next heading.
-  function renderBlockRows(item: TableOfContentDataItem) {
-    const level = Math.max(0, item.originalLevel - hovered!.originalLevel) + 1;
-    return blocks.filter((block) => block.headingPos === item.pos).map((block) =>
-      <button key={`block:${block.pos}`} type="button" className="toc-item toc-block"
-        aria-label={block.title.textContent || "Untitled block"}
-        style={{ paddingLeft: `${0.5 + level * 0.625}rem` }}
+  function renderBlockRows(parent: TableOfContentDataItem, depth: number, nested = false) {
+    return blocksByHeading.get(parent.pos)?.map(block => {
+      const title = block.title.textContent || "Untitled block";
+      return <button key={block.pos} type="button" className="toc-item toc-block"
+        aria-label={title} data-nested={nested}
+        onPointerEnter={event => { if (event.pointerType !== "touch") hoverRow(depth, null); }}
+        onPointerLeave={cancelHover}
         onMouseDown={event => event.preventDefault()}
         onClick={() => {
           const element = editor?.view.nodeDOM(block.pos);
           if (element instanceof Element) element.scrollIntoView({ behavior: "smooth", block: "start" });
-          closePopup();
+          returnToDash();
+          closeOutline();
         }}>
-        <span className="toc-item-title"><ChevronRight className="toc-block-icon" aria-hidden="true" />
-          {block.title.childCount ? <HeadingTitle node={block.title} /> : "Untitled block"}</span>
-      </button>);
+        <ChevronRight aria-hidden="true" />
+        <span className="toc-item-title" onPointerEnter={showTruncatedTitle}>{block.title.childCount ? <HeadingTitle node={block.title} /> : title}</span>
+      </button>;
+    });
   }
 
-  if (!editor || !items.length) return null;
+  if (!editor || !railItems.length) return null;
   return <nav ref={navRef} className="toc" aria-label="Table of contents"
     onKeyDown={event => {
-      if (event.key === "Escape") {
-        event.preventDefault(); returnToDash(); closePopup();
+      if (event.key === "Escape" && anchorId) {
+        event.preventDefault();
+        returnToDash();
+        closeOutline();
       }
     }}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) closePopup(); }}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) closeOutline(); }}
     onPointerEnter={cancelClose}
-    onPointerMove={trackPointer}
     onPointerLeave={event => {
-      cancelAim();
+      enterNav();
       if (event.pointerType !== "touch" && !pinned && !navRef.current?.contains(document.activeElement)) {
-        cancelClose(); closeTimer.current = setTimeout(closePopup, 300);
+        closeTimer.current = setTimeout(closeOutline, CLOSE_DELAY);
       }
     }}>
-    {hovered && <div ref={popupRef} id={popupId} className="toc-popup" role="region"
-      aria-label={`Contents of ${numberAt(hovered.pos) + hovered.textContent}`}
-      onWheel={event => event.stopPropagation()}
-      onKeyDown={event => {
-        const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".toc-item")];
-        const current = document.activeElement?.closest(".toc-row")?.querySelector<HTMLButtonElement>(".toc-item");
-        const index = buttons.indexOf(current ?? document.activeElement as HTMLButtonElement);
-        const target = event.key === "ArrowDown" ? Math.min(index + 1, buttons.length - 1)
-          : event.key === "ArrowUp" ? Math.max(index - 1, 0)
-          : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : null;
-        if (target !== null) { event.preventDefault(); buttons[target]?.focus(); }
-        if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-          event.preventDefault(); returnToDash();
-        }
-      }}>
-      {[hovered, ...descendants].map(item => <Fragment key={item.id}>
-        {renderRow(item)}
-        {renderBlockRows(item)}
-      </Fragment>)}
-    </div>}
     <div className="toc-rail" style={{ "--toc-rows": railItems.length } as CSSProperties}>
       {railItems.map((item, index) => <button key={item.id} type="button" className="toc-dash"
-        ref={node => { if (node) dashRefs.current.set(item.id, node); else dashRefs.current.delete(item.id); }}
-        data-heading-id={item.id} data-active={item.id === activeId}
-        data-ancestor={activeId !== null && item.id !== activeId && readingPath.has(item.id)}
-        data-folded={isFolded(item)} data-related={relatedIds.has(item.id)}
-        aria-label={numberAt(item.pos) + item.textContent} aria-expanded={hoveredId === item.id}
+        data-heading-id={item.id} data-active={readingPath.has(item.id)}
+        data-folded={foldedHeadings.has(item.pos)}
+        aria-label={numberAt(item.pos) + item.textContent} aria-expanded={anchorId === item.id}
         aria-current={item.id === activeId ? "location" : undefined}
-        aria-controls={hoveredId === item.id ? popupId : undefined}
+        aria-controls={anchorId === item.id ? panelId(0) : undefined}
+        onPointerEnter={event => {
+          enterNav();
+          if (event.pointerType === "touch" || pinned || anchorId === item.id) return;
+          if (anchorId) openOutline(item.id);
+          else hoverTimer.current = setTimeout(() => openOutline(item.id), OPEN_DELAY);
+        }}
+        onPointerLeave={cancelHover}
         onMouseDown={event => event.preventDefault()}
         onPointerDown={event => { pressType.current = event.pointerType; }}
-        onFocus={event => { if (!suppressFocus.current && event.currentTarget.matches(":focus-visible")) openPopup(item.id); }}
+        onFocus={event => {
+          if (!suppressFocus.current && event.currentTarget.matches(":focus-visible")) openOutline(item.id);
+        }}
         onKeyDown={event => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
             event.preventDefault();
             const target = event.key === "Home" ? 0 : event.key === "End" ? railItems.length - 1
               : Math.max(0, Math.min(railItems.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
-            dashRefs.current.get(railItems[target].id)?.focus();
+            findDash(railItems[target].id)?.focus();
           } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-            event.preventDefault(); setFocusRequest(request => request + 1); openPopup(item.id);
+            event.preventDefault();
+            const first = anchorId === item.id ? findPanel(0)?.querySelector<HTMLButtonElement>(".toc-item") : null;
+            if (first) first.focus();
+            else focusRequest.current = 0;
+            openOutline(item.id);
           }
         }}
-        onClick={() => {
-          const touch = pressType.current === "touch";
+        onClick={event => {
+          const touch = event.detail > 0 && pressType.current === "touch";
           pressType.current = "";
-          if (touch && (!pinned || hoveredId !== item.id)) { openPopup(item.id); setPinned(true); return; }
-          scrollTo(item); closePopup();
+          if (touch && (!pinned || anchorId !== item.id)) {
+            openOutline(item.id);
+            setPinned(true);
+          } else jumpTo(item);
         }}>
-        <span style={{ "--toc-dash-width": `${DASH_WIDTHS[Math.min(item.originalLevel - minLevel, DASH_WIDTHS.length - 1)]}px` } as CSSProperties} />
+        <span />
       </button>)}
     </div>
+    {panelParents.map((parent, depth) =>
+      <div key={parent.id} id={panelId(depth)}
+        className={`toc-popup ${surfaceClass}`} role="region"
+        aria-label={`Contents of ${numberAt(parent.pos) + parent.textContent}`}
+        onPointerEnter={enterNav}
+        onWheel={event => event.stopPropagation()}
+        onKeyDown={event => onPanelKeyDown(event, depth)}>
+        {(depth === 0 ? [parent] : children.get(parent.id) ?? []).map(item => <Fragment key={item.id}>
+          {renderRow(item, depth)}
+          {renderBlockRows(item, depth)}
+          {children.get(item.id)?.map(child => <Fragment key={child.id}>
+            {renderRow(child, depth, true)}
+            {renderBlockRows(child, depth, true)}
+          </Fragment>)}
+        </Fragment>)}
+      </div>)}
   </nav>;
 }
 
