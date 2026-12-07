@@ -69,8 +69,9 @@ private final class AuthServer: URLProtocol, @unchecked Sendable {
         let responses = fixture["httpFixtures"] as! [String: Any]
         let verified = request.url?.path == paths["authVerify"]
         let authorized = request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token"
-        let status = verified || authorized ? 200 : 401
-        let body = try! JSONSerialization.data(withJSONObject: responses[verified ? "verify" : authorized ? "newKey" : "expired"]!)
+        let missingCapabilities = request.url?.path == paths["capabilities"]
+        let status = missingCapabilities ? 404 : (verified || authorized ? 200 : 401)
+        let body = try! JSONSerialization.data(withJSONObject: missingCapabilities ? ["error": "Not found"] : responses[verified ? "verify" : authorized ? "newKey" : "expired"]!)
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body); client?.urlProtocolDidFinishLoading(self)
     }
@@ -88,6 +89,30 @@ final class SyncTransportTests: XCTestCase {
         XCTAssertEqual(token, "test-token"); XCTAssertEqual(user, "user"); XCTAssertTrue(isNew)
         do { _ = try await sync.api("https://mock.local", "/v1/key", token: "expired"); XCTFail("401 must reject") }
         catch { XCTAssertEqual(error.localizedDescription, "Sign in again") }
+    }
+
+    @MainActor func testPreviouslyFencedVaultPausesWhenServerHasNoCapabilitiesEndpoint() async throws {
+        try requireKeychainAccess()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try await CoreClient.open(directory)
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [AuthServer.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let keychain = SyncKeychain(service: "sync.ownership.missing.\(UUID().uuidString)")
+        defer { try? keychain.delete() }
+        let server = "http://127.0.0.1:1"
+        try keychain.save(SyncAccount(server: server, email: "a@example.com", userId: "user", token: "test-token", key: Array(repeating: 17, count: 32)))
+        let sync = SyncClient(core: core, session: session, keychain: keychain)
+        defer { sync.stop() }
+        let fence = UUID().uuidString
+        _ = try await sync.command("sync_enable_fenced", ["account": #"{"server":"http://127.0.0.1:1","userId":"user"}"#, "fence": fence])
+        await sync.start()
+        do { try await sync.syncNow(); XCTFail("Sync must pause when the server cannot confirm the local fence") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("hasn't confirmed")) }
+        XCTAssertEqual(sync.status, "Sync paused.")
+        XCTAssertFalse(sync.updateRequired)
+        let state = try await sync.command("sync_status") as? [String: Any]
+        XCTAssertEqual(state?["ownershipFence"] as? String, fence)
     }
 }
 
@@ -144,12 +169,180 @@ final class NativeSyncEndToEndTests: XCTestCase {
         XCTAssertTrue(modules.contains { $0.id == module }, "Signing out retains local notes")
         XCTAssertNil(try ka.load())
     }
-    @MainActor private func eventually(_ predicate: () async throws -> Bool) async throws {
+
+    @MainActor func testUpgradedVaultReplaysMovesAndSyncsFencedPDFWrites() async throws {
+        try await withUpgradableVault { vault, connected, joining, _ in
+            let module = try await connected.core.call("create_module", NameArgs(name: "Ownership"), as: String.self)
+            let pdf = try await addPDF(to: connected, module: module)
+            connected.nudge()
+            try await eventually("The legacy PDF did not reach the server") {
+                let state = try await connected.command("sync_status") as? [String: Any]
+                return try await vault.fileStatus(pdf) == 200 && state?["pending"] as? Int == 0
+            }
+
+            try await vault.upgrade()
+            // This client must rediscover the fence after the server closes its v2 socket.
+            try await eventually("The connected client did not rediscover the fence") {
+                try await connected.core.call("document_ownership_moves_enabled", Empty(), as: Bool.self)
+            }
+            _ = try await connected.command("place_documents", ["ids": [pdf], "target": ["moduleId": NSNull(), "after": false]])
+            let uploadedAfterUpgrade = try await addPDF(to: connected, module: module)
+            let update = largeNoteUpdate()
+            _ = try await connected.command("add_update", ["moduleId": module, "bytes": update])
+            connected.nudge()
+            try await eventually("The fenced PDF and large note update did not reach the server") {
+                let state = try await connected.command("sync_status") as? [String: Any]
+                return try await vault.fileStatus(uploadedAfterUpgrade) == 200 && state?["pending"] as? Int == 0
+            }
+
+            try await vault.signIn(joining)
+            try await eventually("The new client did not replay the Unassigned PDF") {
+                let ready = try await joining.core.call("document_ownership_moves_enabled", Empty(), as: Bool.self)
+                guard ready, let documents = try await joining.command("list_documents") as? [[String: Any]] else { return false }
+                return documents.contains { $0["id"] as? String == pdf && $0["moduleId"] as? String == "" && $0["available"] as? Bool == true }
+            }
+            let state = try await joining.command("sync_status") as? [String: Any]
+            let downloaded = try await joining.command("sync_snapshot", ["doc": module, "generation": state?["generation"] ?? ""]) as? [UInt8]
+            XCTAssertTrue(downloaded == update, "The new client replayed the large note update from its encrypted blob")
+            _ = try await joining.command("delete_document", ["id": uploadedAfterUpgrade])
+            joining.nudge()
+            try await eventually("The fenced PDF deletion did not reach the server") { try await vault.fileStatus(uploadedAfterUpgrade) == 410 }
+            XCTAssertFalse(connected.updateRequired || joining.updateRequired)
+        }
+    }
+
+    @MainActor func testLateLegacyPDFDeleteRemainsLocalAfterUpgradeAndRestart() async throws {
+        try await withUpgradableVault { vault, connected, late, lateKeychain in
+            let module = try await connected.core.call("create_module", NameArgs(name: "Legacy"), as: String.self)
+            let pdf = try await addPDF(to: connected, module: module)
+            connected.nudge()
+            try await vault.signIn(late)
+            try await eventually("The late client did not download the original PDF") {
+                (try? await late.command("document_path", ["id": pdf])) is String
+            }
+
+            late.pause()
+            _ = try await late.command("delete_document", ["id": pdf])
+            let before = try await late.command("sync_status") as? [String: Any]
+            let queued = try XCTUnwrap(before?["pending"] as? Int)
+            XCTAssertGreaterThan(queued, 0)
+
+            try await vault.upgrade()
+            late.resume()
+            try await eventually("The late client did not quarantine its legacy queue") {
+                let state = try await late.command("sync_status") as? [String: Any]
+                return state?["ownershipQuarantined"] as? Bool == true && late.status == "Sync paused."
+            }
+            late.stop()
+            let reopened = SyncClient(core: late.core, session: vault.session, keychain: lateKeychain)
+            defer { reopened.stop() }
+            await reopened.start()
+            XCTAssertEqual(reopened.status, "Sync paused.")
+            XCTAssertTrue(reopened.error?.contains("Back up now") == true)
+            XCTAssertEqual(reopened.pending, queued)
+            XCTAssertFalse(reopened.updateRequired)
+            do { try await reopened.signOut(); XCTFail("Sign-out must preserve a quarantined queue") }
+            catch { XCTAssertNotNil(try lateKeychain.load()) }
+            let cloudStatus = try await vault.fileStatus(pdf)
+            XCTAssertEqual(cloudStatus, 200, "The late delete never reached the server")
+        }
+    }
+
+    private struct UpgradableVault {
+        let session: URLSession
+        let server: String
+        let token: String
+        let user: String
+        let email: String
+
+        @MainActor func signIn(_ sync: SyncClient) async throws {
+            try await sync.unlock(server: server, email: email, token: token, user: user, passphrase: "native sync test passphrase")
+        }
+
+        func upgrade() async throws {
+            let fixture = syncProtocolFixture()
+            let path = try XCTUnwrap((fixture["paths"] as? [String: String])?["capabilities"])
+            let capability = try XCTUnwrap((fixture["capabilities"] as? [String: String])?["pdfOwnershipMoves"])
+            let version = try XCTUnwrap(fixture["ownershipMovesVersion"] as? Int)
+            var request = URLRequest(url: try XCTUnwrap(URL(string: server + path)))
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(String(version), forHTTPHeaderField: "X-Memnoter-Protocol-Version")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(["capability": capability])
+            let (data, response) = try await session.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: data, as: UTF8.self))
+            let state = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            XCTAssertNotNil(state?["fence"] as? [String: Any])
+        }
+
+        func fileStatus(_ id: String) async throws -> Int {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: server + "/v1/files/" + id)))
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (_, response) = try await session.data(for: request)
+            return try XCTUnwrap(response as? HTTPURLResponse).statusCode
+        }
+    }
+
+    @MainActor private func withUpgradableVault(_ test: (UpgradableVault, SyncClient, SyncClient, SyncKeychain) async throws -> Void) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let server = "http://localhost:8787"
+        do { _ = try await session.data(from: URL(string: server)!) }
+        catch { throw XCTSkip("Start the local sync Worker on port 8787 for native E2E") }
+        try requireKeychainAccess()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = try await CoreClient.open(root.appendingPathComponent("a"))
+        let b = try await CoreClient.open(root.appendingPathComponent("b"))
+        let ka = SyncKeychain(service: "sync.ownership.a.\(UUID().uuidString)")
+        let kb = SyncKeychain(service: "sync.ownership.b.\(UUID().uuidString)")
+        defer { try? ka.delete(); try? kb.delete() }
+        let first = SyncClient(core: a, session: session, keychain: ka)
+        let second = SyncClient(core: b, session: session, keychain: kb)
+        defer { first.stop(); second.stop() }
+        let email = "native-ownership-\(UUID().uuidString)@example.com"
+        let start = try await first.api(server, "/v1/auth/start", method: "POST", body: ["email": email])
+        let code = try XCTUnwrap(start["devCode"] as? String)
+        let (token, user, _) = try await first.signIn(server: server, email: email, code: code)
+        let capabilities = try await first.api(server, "/v1/capabilities", token: token)
+        try XCTSkipUnless(capabilities["canEnable"] as? Bool == true, "Set PDF_OWNERSHIP_UPGRADES=1 on the local Worker")
+        let vault = UpgradableVault(session: session, server: server, token: token, user: user, email: email)
+        try await vault.signIn(first)
+        try await test(vault, first, second, kb)
+    }
+
+    @MainActor private func addPDF(to client: SyncClient, module: String) async throws -> String {
+        let record = try await client.command("add_document_bytes", [
+            "moduleId": module, "name": "Sync test.pdf", "bytes": Array("%PDF-1.7\n%%EOF".utf8)
+        ]) as? [String: Any]
+        return try XCTUnwrap(record?["id"] as? String)
+    }
+
+    private func largeNoteUpdate() -> [UInt8] {
+        // Yjs v1 update containing one paragraph and one text block. The text
+        // length exceeds the server's inline limit, so the note uses R2.
+        let length = (syncProtocolFixture()["MAX_BLOB_BYTES"] as! Int) + 128
+        var update: [UInt8] = [2,2,3,0,7,1,7,100,101,102,97,117,108,116,3,9,112,97,114,97,103,114,97,112,104,7,0,3,0,6,1,1,0,4,0,3,1]
+        var remaining = length
+        while remaining >= 128 {
+            update.append(UInt8(remaining & 127) | 128)
+            remaining >>= 7
+        }
+        update.append(UInt8(remaining))
+        update.append(contentsOf: repeatElement(UInt8(ascii: "a"), count: length))
+        update.append(0)
+        return update
+    }
+
+    @MainActor private func eventually(_ failure: String = "Native clients did not converge", _ predicate: () async throws -> Bool) async throws {
         for _ in 0..<100 {
             if try await predicate() { return }
             try await Task.sleep(for: .milliseconds(200))
         }
-        XCTFail("Native clients did not converge within 20 seconds")
+        throw SyncFailure(message: "\(failure) within 20 seconds")
     }
 }
 

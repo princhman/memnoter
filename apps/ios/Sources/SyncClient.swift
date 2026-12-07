@@ -7,6 +7,7 @@ import MemnoterCore
     static func integer(_ key: String) -> Int { contract[key] as! Int }
     static func text(_ key: String) -> String { contract[key] as! String }
     static func path(_ key: String) -> String { (contract["paths"] as! [String: String])[key]! }
+    static let closeOwnershipFenceChanged = 4004
     static func server(_ value: String) -> String {
         var value = value
         while value.hasSuffix("/") { value.removeLast() }
@@ -30,6 +31,26 @@ struct SyncHTTPFailure: LocalizedError {
     let status: Int
     let message: String
     var errorDescription: String? { message }
+}
+private struct SyncOwnershipFence: Decodable {
+    let id: String
+    let head: Int64
+}
+private struct SyncVaultCapabilities: Decodable {
+    let pending: Bool
+    let fence: SyncOwnershipFence?
+}
+private struct SyncPaused: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+
+    static let pendingUpgrade = Self(message: "Finish the PDF move upgrade on your Mac, then tap Sync now.")
+    static let unconfirmedFence = Self(message: "The server hasn't confirmed this device's PDF move upgrade. Check the upgrade on your Mac, then try again.")
+    static let quarantined = Self(message: "Pre-upgrade Files changes are still on this device. Use Back up now in Settings to preserve them, then contact Support for help recovering them.")
+}
+private struct RejectedObjectWrite {
+    let fenceID: String?
+    let failure: SyncHTTPFailure
 }
 struct SyncKeychain {
     var service = "com.memnoter.sync"
@@ -100,6 +121,7 @@ struct SyncKeychain {
     var pending = 0
     var lastSynced: Date?
     private(set) var isSyncingNow = false
+    private(set) var ownershipQuarantined = false
     var accessibilityStatus: String {
         [status, "\(pending) pending changes", lastSynced.map { "Last synced \($0.formatted(date: .abbreviated, time: .shortened))" }]
             .compactMap { $0 }.joined(separator: ". ")
@@ -115,30 +137,39 @@ struct SyncKeychain {
     private var ready = false
     private var engine: SyncSession?
     private var databaseGeneration = ""
-    private var pushing = false
+    private var ownershipFence: SyncOwnershipFence?
+    private var rejectedObjectWrite: RejectedObjectWrite?
     private var generation = UUID()
     private var suspended = false
     private var fatal = false
-    private var deletingAccount = false
+    private var changingAccount = false
     init(core: CoreClient, session: URLSession = .shared, keychain: SyncKeychain = SyncKeychain()) {
         self.core = core; self.session = session; self.keychain = keychain
         transfers = SyncTransferWorker(pass: { [weak self] in
             guard let self else { return }
             try await push()
+            try Task.checkCancellation()
             guard ready, let account else { return }
-            do { try await fileTransfers.run(account: account, owner: generation)
-                scheduleFileRetry() }
+            do {
+                try await fileTransfers.run(account: account, owner: generation)
+                try Task.checkCancellation()
+                scheduleFileRetry()
+            }
             catch let failure as SyncHTTPFailure where failure.status == 401 {
-                fatal = true; self.error = failure.localizedDescription; stop(); status = "Sync stopped."
+                try Task.checkCancellation()
+                requireSignIn()
                 throw failure
             }
-        }, onError: { [weak self] in self?.error = $0.localizedDescription })
+        }, onError: { [weak self] failure in
+            guard let self, rejectedObjectWrite == nil else { return }
+            error = failure.localizedDescription
+        })
         fileTransfers = SyncFileTransfers(command: { [unowned self] in
             try await command($0, $1)
         }, object: { [unowned self] id, account, data in
-            try await object("files", id, account: account, put: data)
+            try await object("files", id, account: account, method: data == nil ? "GET" : "PUT", body: data)
         }, deleteObject: { [unowned self] id, account in
-            _ = try await request(server: account.server, path: SyncConfiguration.path("files") + id, token: account.token, method: "DELETE")
+            _ = try await object("files", id, account: account, method: "DELETE")
         }, isCurrent: { [unowned self] in $0 == generation }, onFile: { [unowned self] in
             try await onFile?($0, $1)
         }, onError: { [weak self] in self?.error = $0.localizedDescription })
@@ -148,22 +179,39 @@ struct SyncKeychain {
         return try JSONSerialization.jsonObject(with: Data(try await core.raw(name, json: json).utf8), options: .fragmentsAllowed)
     }
     func request(server: String, path: String, token: String? = nil, method: String = "GET", body: Data? = nil, binary: Bool = false) async throws -> Data {
+        try Task.checkCancellation()
         guard let url = URL(string: SyncConfiguration.server(server) + path), ["https", "http"].contains(url.scheme) else { throw SyncFailure(message: "Invalid sync server") }
         var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = body; req.timeoutInterval = 20
-        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        if path.hasPrefix(SyncConfiguration.path("files")) || path.hasPrefix(SyncConfiguration.path("blobs")) {
-            req.setValue(String(SyncConfiguration.integer("version")), forHTTPHeaderField: "X-Memnoter-Protocol-Version")
+        let isObject = path.hasPrefix(SyncConfiguration.path("files")) || path.hasPrefix(SyncConfiguration.path("blobs"))
+        let writeSocket = isObject && method != "GET" ? socket : nil
+        let fenceID = writeSocket == nil ? nil : ownershipFence?.id
+        let owner = generation
+        if let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue(String(SyncConfiguration.integer(fenceID == nil ? "version" : "ownershipMovesVersion")), forHTTPHeaderField: "X-Memnoter-Protocol-Version")
         }
+        if let fenceID { req.setValue(fenceID, forHTTPHeaderField: "X-Memnoter-Ownership-Fence") }
         if body != nil { req.setValue(binary ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type") }
         let (data, response) = try await session.data(for: req)
+        try Task.checkCancellation()
+        guard owner == generation, writeSocket == nil || writeSocket === socket else { throw CancellationError() }
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            if (response as? HTTPURLResponse)?.statusCode == 426 {
-                updateRequired = true; fatal = true; stop(); status = "Sync stopped."
-            }
             var message: String?
             do { message = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String }
             catch { NSLog("Sync HTTP error response was not JSON: %@", error.localizedDescription) }
-            throw SyncHTTPFailure(status: (response as? HTTPURLResponse)?.statusCode ?? 0, message: message ?? "Sync server refused the request. Sign in again if your session expired.")
+            let failure = SyncHTTPFailure(status: (response as? HTTPURLResponse)?.statusCode ?? 0, message: message ?? "Sync server refused the request. Sign in again if your session expired.")
+            if failure.status == 426 {
+                if let writeSocket {
+                    // The vault can be fenced between replay and an object write.
+                    // Discover its new state before offering an app update.
+                    rejectedObjectWrite = RejectedObjectWrite(fenceID: fenceID, failure: failure)
+                    ready = false
+                    writeSocket.cancel(with: .goingAway, reason: nil)
+                } else {
+                    requireUpdate(failure.localizedDescription)
+                }
+            }
+            throw failure
         }
         return data
     }
@@ -175,7 +223,60 @@ struct SyncKeychain {
     private func identity(_ account: SyncAccount) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: ["server": SyncConfiguration.server(account.server), "userId": account.userId], options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
     }
+    private func vaultCapabilities(_ account: SyncAccount) async throws -> SyncVaultCapabilities? {
+        do {
+            let data = try await request(server: account.server, path: SyncConfiguration.path("capabilities"), token: account.token)
+            let capabilities = try JSONDecoder().decode(SyncVaultCapabilities.self, from: data)
+            if let fence = capabilities.fence, UUID(uuidString: fence.id) == nil || fence.head < 0 {
+                throw SyncPaused.unconfirmedFence
+            }
+            return capabilities
+        } catch let failure as SyncHTTPFailure where failure.status == 404 {
+            // Servers that predate vault capabilities still support protocol 2.
+            return nil
+        }
+    }
+    private func localStatus() async throws -> [String: Any] {
+        guard let state = try await command("sync_status") as? [String: Any], state["generation"] is String else {
+            throw SyncFailure(message: "Invalid local sync state")
+        }
+        return state
+    }
+    private func enableLocalAccount(_ account: SyncAccount, state: [String: Any], fence: SyncOwnershipFence?) async throws -> [String: Any] {
+        let identity = try identity(account)
+        let stored = state["account"] as? String
+        if stored == identity { return state }
+        guard stored == nil || stored == account.userId else {
+            throw SyncPaused(message: "Sign in with the account linked to this device to keep its pending changes.")
+        }
+        if let fence, stored == nil {
+            do {
+                _ = try await command("sync_enable_fenced", ["account": identity, "fence": fence.id])
+            } catch {
+                throw SyncPaused(message: error.localizedDescription)
+            }
+        } else {
+            _ = try await command("sync_enable", ["account": identity])
+        }
+        return try await localStatus()
+    }
+    private func requireUpdate(_ message: String) {
+        updateRequired = true; fatal = true; stop(); status = "Sync stopped."; error = message
+    }
+    private func showPaused(_ pause: SyncPaused) {
+        fatal = true; stop(); status = "Sync paused."; error = pause.localizedDescription
+    }
+    private func requireSignIn() {
+        // Refresh credentials without clearing an outbox that may precede a fence.
+        account = nil
+        showPaused(SyncPaused(message: "Sign in again to sync the changes kept on this device."))
+    }
+    private func checkCurrent(_ owner: UUID) throws {
+        guard owner == generation, !Task.isCancelled else { throw CancellationError() }
+    }
     func start() async {
+        stop()
+        let owner = generation
         do {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--simulate-sync-update-required") {
@@ -185,17 +286,20 @@ struct SyncKeychain {
             }
             #endif
             account = try keychain.load()
-            if let account {
-                let state = try await command("sync_status") as? [String: Any] ?? [:]
-                let storedIdentity = try identity(account)
-                if let old = state["account"] as? String, old != account.userId && old != storedIdentity { _ = try await command("sync_disable") }
-                _ = try await command("sync_enable", ["account": try identity(account)])
-                let current = try await command("sync_status") as? [String: Any] ?? [:]
-                let result = try await command("sync_reconcile", ["generation": current["generation"] ?? ""])
-                try await deliver(result)
+            let state = try await localStatus()
+            try checkCurrent(owner)
+            pending = state["pending"] as? Int ?? 0
+            ownershipQuarantined = state["ownershipQuarantined"] as? Bool == true
+            if ownershipQuarantined {
+                showPaused(.quarantined)
+            } else if account != nil {
+                fatal = false
                 resume()
-            } else { _ = try await command("sync_disable") }
-        } catch { self.error = error.localizedDescription }
+            } else if state["account"] is String {
+                requireSignIn()
+            }
+        } catch is CancellationError { return }
+        catch { self.error = error.localizedDescription }
     }
     func signIn(server: String, email: String, code: String) async throws -> (String, String, Bool) {
         let auth = try await api(server, SyncConfiguration.path("authVerify"), method: "POST", body: ["email": email, "code": code])
@@ -218,41 +322,70 @@ struct SyncKeychain {
         if let freshKey, freshKey.salt == info["salt"] { key = freshKey.key }
         else { key = await Task.detached { nativeDeriveKey(passphrase: passphrase, salt: Array(salt)) }.value }
         _ = try syncKeyCheck(key: Data(key), check: check)
-        stop()
-        // Switching accounts must reset the old cursor/outbox before seeding.
-        if let old = try keychain.load(), old.userId != user || SyncConfiguration.server(old.server) != SyncConfiguration.server(server) { _ = try await command("sync_disable") }
         let account = SyncAccount(server: SyncConfiguration.server(server), email: email, userId: user, token: token, key: key)
+        let capabilities = try await vaultCapabilities(account)
+        if capabilities?.pending == true {
+            throw SyncPaused(message: "Finish the PDF move upgrade on your Mac, then try turning on sync again.")
+        }
+        changingAccount = true
+        stop()
+        defer { changingAccount = false; if !suspended { resume() } }
+        try await requireRecoveryClear()
+        let state = try await localStatus()
+        if let previous = state["ownershipFence"] as? String, previous != capabilities?.fence?.id {
+            throw SyncPaused.unconfirmedFence
+        }
+        _ = try await enableLocalAccount(account, state: state, fence: capabilities?.fence)
         try keychain.save(account)
-        _ = try await command("sync_enable", ["account": try identity(account)])
-        self.account = account; fatal = false; resume()
+        self.account = account; fatal = false; updateRequired = false
+    }
+    func requireRecoveryClear() async throws {
+        let state = try await localStatus()
+        ownershipQuarantined = state["ownershipQuarantined"] as? Bool == true
+        if ownershipQuarantined {
+            showPaused(.quarantined)
+            throw SyncPaused.quarantined
+        }
     }
     func signOut() async throws {
-        stop(); try keychain.delete(); account = nil
-        _ = try await command("sync_disable"); pending = 0; lastSynced = nil; status = "Not running."
+        let wasChangingAccount = changingAccount
+        changingAccount = true
+        defer { changingAccount = wasChangingAccount }
+        stop()
+        try await requireRecoveryClear()
+        _ = try await command("sync_disable")
+        try keychain.delete(); account = nil
+        pending = 0; lastSynced = nil; status = "Not running."; error = nil
     }
     func deleteAccount() async throws {
         guard let account else { throw SyncFailure(message: "Sign in again") }
         // Preserve the credentials for a retry if the server cannot finish.
-        deletingAccount = true
+        changingAccount = true
         stop()
         defer {
-            deletingAccount = false
+            changingAccount = false
             if !suspended { resume() }
         }
+        try await requireRecoveryClear()
         _ = try await request(server: account.server, path: SyncConfiguration.path("account"), token: account.token, method: "DELETE")
         try await signOut()
         error = nil
     }
     func stop() {
-        generation = UUID(); connection?.cancel(); ticker?.cancel(); fileRetryTask?.cancel(); transfers.cancel()
+        generation = UUID(); connection?.cancel(); ticker?.cancel()
+        connection = nil; ticker = nil; engine = nil; rejectedObjectWrite = nil
+        disconnect()
         finishPushWaiters(false)
-        connection = nil; ticker = nil; socket?.cancel(with: .goingAway, reason: nil); socket = nil
-        ready = false; engine = nil; fileTransfers.reset()
+    }
+    private func disconnect() {
+        ready = false; ownershipFence = nil
+        fileRetryTask?.cancel(); fileRetryTask = nil; transfers.cancel(); fileTransfers.reset()
+        socket?.cancel(with: .goingAway, reason: nil); socket = nil
     }
     func pause() { suspended = true; stop() }
     func resume() {
         suspended = false
-        guard !fatal, !deletingAccount else { return }
+        guard !fatal, !changingAccount else { return }
         guard account != nil, connection == nil else { nudge(); return }
         let owner = generation
         connection = Task { [weak self] in
@@ -261,34 +394,37 @@ struct SyncKeychain {
                 do { try await connect(owner) }
                 catch {
                     guard !Task.isCancelled, owner == generation else { return }
-                    if socket?.closeCode.rawValue == SyncConfiguration.integer("closeSignedOut") {
+                    let closeCode = socket?.closeCode.rawValue
+                    disconnect()
+                    if closeCode == SyncConfiguration.integer("closeSignedOut") {
                         do { try await signOut(); self.error = "Signed out because the cloud data was deleted." }
                         catch { self.error = "Cloud data was deleted, but local sign-out failed: \(error.localizedDescription)" }
                         return
                     }
-                    if !fatal {
+                    if let pause = error as? SyncPaused { showPaused(pause); return }
+                    let fenceChanged = closeCode == SyncConfiguration.closeOwnershipFenceChanged || rejectedObjectWrite != nil
+                    if (error as? SyncHTTPFailure)?.status == 401 { requireSignIn(); return }
+                    if !fatal, !fenceChanged {
                         do {
                             guard let current = account else { return }
                             _ = try await api(current.server, SyncConfiguration.path("key"), token: current.token)
                         }
                         catch let auth as SyncHTTPFailure where auth.status == 401 {
                             guard !Task.isCancelled, owner == generation else { return }
-                            fatal = true
+                            requireSignIn(); return
                         }
                         catch { NSLog("Sync authentication probe failed: %@", error.localizedDescription) }
                     }
                     guard !Task.isCancelled, owner == generation else { return }
-                    if fatal || socket?.closeCode == .policyViolation {
+                    if fatal || closeCode == SyncConfiguration.integer("closePolicy") {
                         stop(); self.error = error.localizedDescription; status = "Sync stopped."; return
                     }
-                    self.error = error.localizedDescription
-                    status = "Offline. Changes are kept on this device and sync when you're back online."
-                    ready = false; socket?.cancel(with: .goingAway, reason: nil)
+                    self.error = fenceChanged ? nil : error.localizedDescription
+                    status = fenceChanged ? "Checking the PDF move upgrade…" : "Offline. Changes are kept on this device and sync when you're back online."
                     do {
-                        let actions = try drive("closed", ["code": socket?.closeCode.rawValue ?? 1006, "reason": error.localizedDescription])
-                        if let delay = actions.first?["delay_ms"] as? Int {
-                            try await Task.sleep(for: .milliseconds(delay))
-                        } else { try await execute(actions, owner: owner) }
+                        let actions = try engine.map { _ in try drive("closed", ["code": closeCode ?? 1006, "reason": error.localizedDescription]) }
+                        let delay = actions?.first?["delay_ms"] as? Int ?? 1_000
+                        try await Task.sleep(for: .milliseconds(delay))
                     } catch is CancellationError { return }
                     catch { self.error = error.localizedDescription; stop(); return }
                 }
@@ -298,9 +434,12 @@ struct SyncKeychain {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(SyncConfiguration.integer("PING_EVERY_MS"))) } catch { return }
                 guard !Task.isCancelled, let self else { return }
-                if socket != nil {
+                if rejectedObjectWrite == nil, let current = socket {
                     do { try await execute(drive("tick", [:]), owner: generation) }
-                    catch { self.error = error.localizedDescription; socket?.cancel(with: .goingAway, reason: nil) }
+                    catch {
+                        guard !Task.isCancelled, current === socket else { continue }
+                        self.error = error.localizedDescription; current.cancel(with: .goingAway, reason: nil)
+                    }
                 }
             }
         }
@@ -308,6 +447,7 @@ struct SyncKeychain {
     /// Reconnect to pull from the durable cursor, then wait for upload acknowledgments.
     func syncNow() async throws {
         guard account != nil, !isSyncingNow else { return }
+        if ownershipQuarantined { throw SyncPaused.quarantined }
         isSyncingNow = true
         defer { isSyncingNow = false }
         stop(); fatal = false; error = nil; resume()
@@ -338,7 +478,7 @@ struct SyncKeychain {
         }
     }
     func nudge() {
-        guard !suspended else { return }
+        guard !suspended, ready else { return }
         transfers.nudge()
     }
 
@@ -356,7 +496,8 @@ struct SyncKeychain {
         for waiter in waiters { waiter.resume(returning: acknowledged) }
     }
     private func checkPushWaiters() async throws {
-        let state = try await command("sync_status") as? [String: Any] ?? [:]
+        let state = try await localStatus()
+        try Task.checkCancellation()
         pending = state["pending"] as? Int ?? 0
         if pending == 0 { finishPushWaiters(true) }
     }
@@ -364,6 +505,7 @@ struct SyncKeychain {
         guard account != nil else { return true }
         try await checkPushWaiters()
         if pending == 0 { return true }
+        guard !fatal, !ownershipQuarantined else { return false }
         let id = UUID()
         return await withCheckedContinuation { continuation in
             pushWaiters[id] = continuation
@@ -387,10 +529,11 @@ struct SyncKeychain {
             guard owner == generation, !Task.isCancelled else { throw CancellationError() }
             switch action["action"] as? String {
             case "send":
-                guard let socket, let text = action["text"] as? String else { throw URLError(.networkConnectionLost) }
+                guard rejectedObjectWrite == nil, let socket, let text = action["text"] as? String else { throw URLError(.networkConnectionLost) }
                 try await socket.send(.string(text))
             case "apply":
                 let result = try await command("sync_apply", ["entries": action["entries"] ?? [], "cursor": action["cursor"] ?? 0, "generation": databaseGeneration])
+                try checkCurrent(owner)
                 try await deliver(result)
                 lastSynced = Date()
             case "ack":
@@ -401,7 +544,7 @@ struct SyncKeychain {
             case "cursor": _ = try await command("sync_set_cursor", ["cursor": action["cursor"] ?? 0, "generation": databaseGeneration])
             case "upload":
                 guard let account, let id = action["id"] as? String, let bytes = action["bytes"] as? [UInt8] else { throw SyncFailure(message: "Invalid upload") }
-                _ = try await object("blobs", id, account: account, put: Data(bytes))
+                _ = try await object("blobs", id, account: account, method: "PUT", body: Data(bytes))
             case "download":
                 guard let account, let id = action["id"] as? String, let frame else { throw SyncFailure(message: "Invalid download") }
                 let bytes = try await object("blobs", id, account: account)
@@ -409,10 +552,18 @@ struct SyncKeychain {
                 _ = try drive("blob", ["id": id, "bytes": Array(bytes)])
                 try await execute(drive("frame", frame), owner: owner, frame: frame)
             case "snapshot":
-                guard let doc = action["doc"] as? String else { continue }
+                guard ready, let doc = action["doc"] as? String else { continue }
                 let bytes = try await command("sync_snapshot", ["doc": doc, "generation": databaseGeneration])
+                try checkCurrent(owner)
                 try await execute(drive("compact", ["doc": doc, "cursor": action["cursor"] ?? 0, "bytes": bytes]), owner: owner)
-            case "ready": ready = true; error = nil; lastSynced = Date(); status = "Up to date"; nudge()
+            case "ready":
+                guard rejectedObjectWrite == nil else { throw URLError(.networkConnectionLost) }
+                if !ready, let fence = ownershipFence {
+                    // The engine has already applied replay and persisted the ready cursor.
+                    _ = try await command("sync_ownership_ready", ["fence": fence.id, "head": fence.head, "generation": databaseGeneration])
+                    try checkCurrent(owner)
+                }
+                ready = true; error = nil; lastSynced = Date(); status = "Up to date"; nudge()
             case "close":
                 if action["reason"] as? String == "Please update Memnoter to keep syncing" { updateRequired = true }
                 if action["code"] as? Int == SyncConfiguration.integer("closePolicy") { fatal = true }
@@ -424,16 +575,69 @@ struct SyncKeychain {
         }
     }
     private func connect(_ owner: UUID) async throws {
-        guard let account, var url = URLComponents(string: SyncConfiguration.server(account.server) + SyncConfiguration.path("sync")) else { throw SyncFailure(message: "Invalid sync connection URL") }
-        url.scheme = url.scheme == "https" ? "wss" : "ws"
-        let ws = session.webSocketTask(with: url.url!, protocols: [SyncConfiguration.text("protocol"), SyncConfiguration.text("authPrefix") + account.token])
-        ws.maximumMessageSize = SyncConfiguration.integer("MAX_FRAME_BYTES"); socket = ws; ws.resume()
+        guard let account, var url = URLComponents(string: SyncConfiguration.server(account.server) + SyncConfiguration.path("sync")),
+              let scheme = url.scheme, ["https", "http"].contains(scheme) else { throw SyncFailure(message: "Invalid sync connection URL") }
         status = "Syncing…"; error = nil
-        let state = try await command("sync_status") as? [String: Any] ?? [:]
-        guard owner == generation, !Task.isCancelled else { throw CancellationError() }
+        let local = try await localStatus()
+        try checkCurrent(owner)
+        pending = local["pending"] as? Int ?? 0
+        ownershipQuarantined = local["ownershipQuarantined"] as? Bool == true
+        if ownershipQuarantined { throw SyncPaused.quarantined }
+
+        let capabilities = try await vaultCapabilities(account)
+        try checkCurrent(owner)
+        if capabilities?.pending == true { throw SyncPaused.pendingUpgrade }
+        let fence = capabilities?.fence
+        if let previous = local["ownershipFence"] as? String, previous != fence?.id {
+            throw SyncPaused.unconfirmedFence
+        }
+        if let rejectedObjectWrite, rejectedObjectWrite.fenceID == fence?.id {
+            requireUpdate(rejectedObjectWrite.failure.localizedDescription)
+            throw CancellationError()
+        }
+        rejectedObjectWrite = nil
+
+        let state = try await enableLocalAccount(account, state: local, fence: fence)
+        try checkCurrent(owner)
         databaseGeneration = state["generation"] as? String ?? ""
-        if engine == nil { engine = try SyncSession(key: Data(account.key), cursor: Int64(state["cursor"] as? Int ?? 0)) }
-        try await execute(drive("hello", ["cursor": state["cursor"] ?? 0]), owner: owner)
+        if let fence {
+            do {
+                _ = try await command("sync_prepare_ownership", ["fence": fence.id, "generation": databaseGeneration])
+            } catch {
+                try checkCurrent(owner)
+                let updated = try await localStatus()
+                try checkCurrent(owner)
+                ownershipQuarantined = updated["ownershipQuarantined"] as? Bool == true
+                if ownershipQuarantined { throw SyncPaused.quarantined }
+                throw SyncPaused(message: error.localizedDescription)
+            }
+        }
+        try checkCurrent(owner)
+        let result = try await command("sync_reconcile", ["generation": databaseGeneration])
+        try checkCurrent(owner)
+        try await deliver(result)
+        try checkCurrent(owner)
+
+        url.scheme = url.scheme == "https" ? "wss" : "ws"
+        guard let endpoint = url.url else { throw SyncFailure(message: "Invalid sync connection URL") }
+        let ws = session.webSocketTask(with: endpoint, protocols: [SyncConfiguration.text("protocol"), SyncConfiguration.text("authPrefix") + account.token])
+        ownershipFence = fence
+        if fence != nil { status = "Catching up after the PDF move upgrade…" }
+        ws.maximumMessageSize = SyncConfiguration.integer("MAX_FRAME_BYTES"); socket = ws; ws.resume()
+        let cursor = state["cursor"] as? Int64 ?? 0
+        if engine == nil { engine = try SyncSession(key: Data(account.key), cursor: cursor) }
+        // Let the engine reset replay state. Swift supplies the transport's negotiated envelope.
+        let actions = try drive("hello", ["cursor": cursor])
+        guard let text = actions.first?["text"] as? String,
+              var hello = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            throw SyncFailure(message: "Invalid core sync hello")
+        }
+        hello["ownershipAware"] = true
+        if let fence {
+            hello["v"] = SyncConfiguration.integer("ownershipMovesVersion")
+            hello["fence"] = fence.id
+        }
+        try await ws.send(.string(String(decoding: try JSONSerialization.data(withJSONObject: hello), as: UTF8.self)))
         while !Task.isCancelled && owner == generation {
             let frame = try await ws.receive()
             guard owner == generation else { return }
@@ -446,23 +650,24 @@ struct SyncKeychain {
         let json = String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self)
         NotificationCenter.default.post(name: .syncDidApply, object: SyncApplyResult(json: json))
         // Remote changes can announce images this device has yet to download.
-        if (result as? [String: Any])?["filesChanged"] as? Bool == true { transfers.nudge() }
+        if (result as? [String: Any])?["filesChanged"] as? Bool == true { nudge() }
     }
-    private func object(_ kind: String, _ id: String, account: SyncAccount, put: Data? = nil) async throws -> Data {
-        return try await request(server: account.server, path: SyncConfiguration.path(kind) + id, token: account.token, method: put == nil ? "GET" : "PUT", body: put, binary: true)
+    private func object(_ kind: String, _ id: String, account: SyncAccount, method: String = "GET", body: Data? = nil) async throws -> Data {
+        if method != "GET", !ready || socket == nil { throw URLError(.networkConnectionLost) }
+        return try await request(server: account.server, path: SyncConfiguration.path(kind) + id, token: account.token, method: method, body: body, binary: true)
     }
     private func push() async throws {
-        let state = try await command("sync_status") as? [String: Any] ?? [:]; pending = state["pending"] as? Int ?? 0
-        try Task.checkCancellation()
-        guard ready, !pushing, engine != nil else { return }
-        pushing = true; defer { pushing = false }
         let owner = generation
+        let state = try await localStatus()
+        try checkCurrent(owner)
+        pending = state["pending"] as? Int ?? 0
+        guard ready, engine != nil else { return }
         let rows = try await command("sync_outbox", ["limitBytes": SyncConfiguration.integer("PUSH_BATCH_BYTES"), "generation": databaseGeneration])
         do {
             guard owner == generation, !Task.isCancelled else { throw CancellationError() }
             try await execute(drive("push", rows), owner: owner)
         } catch {
-            if owner == generation { socket?.cancel(with: .goingAway, reason: nil) }
+            if owner == generation, !Task.isCancelled { socket?.cancel(with: .goingAway, reason: nil) }
             throw error
         }
     }
@@ -511,11 +716,13 @@ private func nativeCrypt(key: [UInt8], doc: String, bytes: [UInt8], decrypt: Boo
         guard policy.ready(id: id, nowMs: now), (awaitingUpload[id]?.deadline ?? 0) <= now else { return }
         do {
             try await transfer()
+            try Task.checkCancellation()
+            guard isCurrent(owner) else { return }
             policy.completed(id: id)
             awaitingUpload.removeValue(forKey: id)
         } catch {
             try Task.checkCancellation()
-            if let failure = error as? SyncHTTPFailure, failure.status == 401 { throw failure }
+            if let failure = error as? SyncHTTPFailure, [401, 426].contains(failure.status) { throw failure }
             if let failure = error as? SyncHTTPFailure, failure.status == 410 {
                 guard isCurrent(owner) else { return }
                 _ = try await command("sync_file_gone", ["fileId": fileId, "generation": generation])
@@ -552,6 +759,7 @@ private func nativeCrypt(key: [UInt8], doc: String, bytes: [UInt8], decrypt: Boo
             guard isCurrent(owner) && !Task.isCancelled else { return }
             try await attempt("upload:" + id, fileId: id, generation: databaseGeneration, owner: owner) {
                 let file = try await command("read_file", ["moduleId": "", "fileId": id]) as? [String: Any] ?? [:]
+                guard isCurrent(owner) && !Task.isCancelled else { return }
                 guard let bytes = file["bytes"] as? [UInt8] else { throw SyncFailure(message: "Core returned no bytes for image \(id)") }
                 _ = try await object(id, account, Data(nativeCrypt(key: account.key, doc: SyncConfiguration.text("fileAadPrefix") + id, bytes: bytes, decrypt: false)))
                 guard isCurrent(owner) && !Task.isCancelled else { return }
