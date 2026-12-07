@@ -128,6 +128,8 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
         });
       }
       await page.keyboard.press('ArrowDown'); await page.keyboard.press('Tab');
+      await page.getByRole('region', { name: 'Mention preview' }).waitFor();
+      await page.keyboard.press('Tab');
       if (immediate) {
         await page.waitForFunction(() => window.mentionHandoff !== null);
         assert.deepEqual(await page.evaluate(() => window.mentionHandoff), {
@@ -217,7 +219,7 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     await page.reload(); await page.getByRole('button', { name: '@Life science › Living cells', exact: true }).waitFor();
     await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.type(' @Field');
     await page.getByRole('option', { name: 'Field guide.pdf', exact: true }).click();
-    await page.getByRole('button', { name: '@Field guide.pdf', exact: true }).click();
+    await page.getByRole('button', { name: '@Field guide.pdf', exact: true }).click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
     await page.waitForURL(`${origin}/files/pdf1`);
     await page.locator('.textLayer span').first().waitFor();
     await page.getByRole('button', { name: /^1 incoming reference/, exact: false }).click();
@@ -394,7 +396,7 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
     await option('Page 12').click();
     await chip('@Study guide.pdf p.12').waitFor();
     await pause(page);
-    await chip('@Study guide.pdf p.12').click();
+    await chip('@Study guide.pdf p.12').click({ modifiers: ['Meta'] });
     await page.waitForURL(`${origin}/files/pdf1?page=12`);
     await page.waitForFunction(() => {
       const viewport = document.querySelector('.pdf-viewport')?.getBoundingClientRect();
