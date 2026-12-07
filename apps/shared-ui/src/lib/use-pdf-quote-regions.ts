@@ -9,6 +9,8 @@ import { pendingPdfQuote } from "./pending-pdf-quote";
 import { parsePdfSource, type PdfRegion, type PdfSource } from "./pdf-quote";
 import { applyPendingSaves, saveQueue, saveStatusStore } from "./saves";
 import { orderedBlocks } from "./section-order";
+import { useModules } from "./modules";
+import { useDocumentOwnershipMoves } from "./use-documents";
 
 type PdfQuoteUse = { moduleId?: string; quoteId: string; label: string };
 export interface PdfQuoteRegion extends PdfRegion {
@@ -63,8 +65,10 @@ const combineNotes = (results: UseQueryResult<GetContentResponse>[]) => results.
 
 /** Pages are one-based. Unchanged page arrays retain identity for memoized PDF pages. */
 export function usePdfQuoteRegions(moduleId: string | null, documentId: string, paneModuleId?: string): PdfQuoteRegionsByPage {
+  const crossModule = useDocumentOwnershipMoves();
+  const { data: modules } = useModules({ enabled: crossModule });
   const { activeEditor } = useActiveEditor();
-  const editor = activeEditor && (activeEditor.moduleId === moduleId || activeEditor.moduleId === paneModuleId) &&
+  const editor = activeEditor && (crossModule || activeEditor.moduleId === moduleId || activeEditor.moduleId === paneModuleId) &&
     activeEditor.isReady && !activeEditor.editor.isDestroyed
     ? activeEditor.editor : null;
   const editorModule = editor ? activeEditor?.moduleId : undefined;
@@ -78,7 +82,8 @@ export function usePdfQuoteRegions(moduleId: string | null, documentId: string, 
   const noteIds = useMemo(() => [...new Set([
     ...(moduleId ? [moduleId] : []),
     ...(paneModuleId ? [paneModuleId] : []),
-  ])].filter(id => id !== editorModule), [moduleId, paneModuleId, editorModule]);
+    ...(crossModule ? modules?.map(module => module.id) ?? [] : []),
+  ])].filter(id => id !== editorModule), [moduleId, paneModuleId, crossModule, modules, editorModule]);
   const notes = useQueries({
     queries: noteIds.map(id => ({
       ...contentQueryOptions(id),
@@ -105,7 +110,7 @@ export function usePdfQuoteRegions(moduleId: string | null, documentId: string, 
   return useMemo(() => {
     const pages = new Map<number, Map<string, PdfQuoteRegion>>();
     const drafts: QuoteSource[] = [];
-    if (pending && (pending.moduleId === moduleId || pending.moduleId === paneModuleId)) {
+    if (pending && (crossModule || pending.moduleId === moduleId || pending.moduleId === paneModuleId)) {
       const candidates = pending.kind === "image" ? [pending.source] : pending.parts.map(part => part.source);
       for (const candidate of candidates) {
         const source = parsePdfSource(candidate);
@@ -119,7 +124,8 @@ export function usePdfQuoteRegions(moduleId: string | null, documentId: string, 
       const key = regionKey(source.region);
       const region = page.get(key) ?? { ...source.region, uses: [] };
       if (typeof quoteId === "string" && quoteId.trim() && !region.uses.some(use => use.quoteId === quoteId && (use.moduleId ?? moduleId) === noteId)) {
-        region.uses = [...region.uses, { quoteId, ...(noteId !== moduleId ? { moduleId: noteId } : {}), label }];
+        const title = noteId !== moduleId && modules?.find(module => module.id === noteId)?.name;
+        region.uses = [...region.uses, { quoteId, ...(noteId !== moduleId ? { moduleId: noteId } : {}), label: title ? `${title} / ${label}` : label }];
       }
       page.set(key, region);
     }
@@ -135,5 +141,5 @@ export function usePdfQuoteRegions(moduleId: string | null, documentId: string, 
     }
     previous.current = grouped;
     return grouped;
-  }, [sources, pending, moduleId, documentId, paneModuleId]);
+  }, [sources, pending, moduleId, documentId, paneModuleId, crossModule, modules]);
 }

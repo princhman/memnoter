@@ -1,9 +1,9 @@
 import { memo, useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
+import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Ellipsis, FilePlus, FileText, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
-import { documentsKey, useDocuments } from "@/lib/use-documents";
+import { documentsKey, useDocumentOwnershipMoves, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
 import { useModules } from "@/lib/modules";
@@ -62,6 +62,45 @@ function FileDropTarget({ id, after }: { id: string; after: boolean }) {
   </div>;
 }
 
+function FileRootDropTarget({ scope, enabled, position = "after", tall = false }: {
+  scope: string | null; enabled: boolean; position?: "header" | "after"; tall?: boolean;
+}) {
+  const { setNodeRef } = useDroppable({
+    id: `root:${JSON.stringify(scope)}:${position}`, data: { kind: "root", scope, position }, disabled: !enabled,
+  });
+  if (!enabled) return null;
+  const area = position === "header" ? "inset-0" : `inset-x-0 top-full ${tall ? "h-9" : "h-5"}`;
+  return <div ref={setNodeRef} aria-hidden className={`pointer-events-none absolute ${area}`} />;
+}
+
+function UnassignedTopDropTarget({ enabled }: { enabled: boolean }) {
+  const { setNodeRef, isOver } = useDroppable({
+    id: "root:unassigned-top", data: { kind: "root", scope: null, position: "header", surface: "unassigned-top" }, disabled: !enabled,
+  });
+  return <div aria-hidden className="pointer-events-none sticky top-0 z-20 h-0">
+    <div ref={setNodeRef} className="absolute inset-x-0 top-0 h-8">
+      {isOver && <div className="mx-auto flex h-full max-w-md items-center bg-background px-6">
+        <div data-file-drop-indicator className="h-0.5 w-full rounded-full bg-primary" />
+      </div>}
+    </div>
+  </div>;
+}
+
+function FileRootIndicator({ scope, position, indent = 0 }: {
+  scope: string | null; position: "first-folder" | "first-pdf" | "last-pdf"; indent?: number;
+}) {
+  const { active, over } = useDndContext();
+  const target = over?.data.current;
+  if (target?.kind !== "root" || target.scope !== scope || target.surface === "unassigned-top") return null;
+  const folder = active?.data.current?.kind === "folder";
+  const location = target.position === "header"
+    ? (folder ? "first-folder" : "first-pdf")
+    : (folder ? "first-pdf" : "last-pdf");
+  if (position !== location) return null;
+  return <li aria-hidden className="relative list-none"><div data-file-drop-indicator
+    className="pointer-events-none absolute end-2 -top-px z-10 h-0.5 rounded-full bg-primary" style={{ insetInlineStart: indent + 8 }} /></li>;
+}
+
 function receivePdfs(event: DragEvent, moduleId?: string | null) {
   if (!event.dataTransfer.files.length) return;
   event.preventDefault();
@@ -117,7 +156,7 @@ function FolderRow(props: FolderRowProps) {
   const { folder, scope, open, disabled, onOpen } = props;
   const rowId = JSON.stringify([scope, folder.id]);
   const { setNodeRef: setDragRef, listeners, isDragging } = useDraggable({ id: `folder:${rowId}`, data: { id: folder.id, kind: "folder", scope }, disabled });
-  const { setNodeRef: setDropRef, isOver } = useDroppable({ id: `inside:${rowId}`, data: { kind: "folder", id: folder.id } });
+  const { setNodeRef: setDropRef, isOver } = useDroppable({ id: `inside:${rowId}`, data: { kind: "folder", id: folder.id, scope } });
   const before = useDroppable({ id: `folder-before:${rowId}`, data: { kind: "folder-edge", id: folder.id, scope, after: false } });
   const after = useDroppable({ id: `folder-after:${rowId}`, data: { kind: "folder-edge", id: folder.id, scope, after: true } });
   useEffect(() => {
@@ -192,6 +231,10 @@ type DocumentMove = {
   placements: FileFolderItem[];
   orderMoves: DocumentOrderMove[];
   preview: DocumentRecord[];
+  ownership?: {
+    ids: string[];
+    target: { moduleId: string | null; folderId: string | null; anchor?: string; after: boolean };
+  };
 };
 
 type FolderContents = { documentIds: string[]; subfolderIds: string[] };
@@ -200,12 +243,13 @@ type FolderDeletion = { kind: "deleteContents"; folder: FileFolder; contents: Fo
 type FolderDialog =
   | { kind: "create"; folderId: string | null; moduleId?: string }
   | { kind: "rename"; folder: FileFolder }
-  | { kind: "move"; sources: FileFolderSource[] }
+  | { kind: "move"; sources: FileFolderSource[]; scope?: string | null }
   | FolderDeletion;
 
 type FileBrowserProps = {
   moduleId?: string;
   onOpen: OpenFile;
+  onUnassigned?: () => void;
   alternateOpen?: { label: string; run: OpenFile };
   activeDocumentId?: string;
   renderModuleHeading?: (moduleId: string, title: string, className: string) => ReactNode;
@@ -215,12 +259,13 @@ type FileBrowserProps = {
 };
 
 export function FileBrowser({
-  moduleId, onOpen, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
+  moduleId, onOpen, onUnassigned, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
   listClassName, compact = false,
 }: FileBrowserProps) {
   const native = isNativeHost();
+  const canChangeOwner = useDocumentOwnershipMoves();
   const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
-  const { data: modules = [] } = useModules({ enabled: !moduleId });
+  const { data: modules = [] } = useModules();
   const docs = moduleId ? allDocs.filter(doc => doc.moduleId === moduleId) : allDocs;
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
@@ -246,10 +291,23 @@ export function FileBrowser({
   for (const doc of allDocs) addFolderScope(fileParent(doc.id), doc.moduleId);
   const moduleScopes = new Set(docsByModule.keys());
   for (const folder of folders) {
-    if (!folder.moduleId) continue;
+    if (!folder.moduleId || (modules.length && !modules.some(module => module.id === folder.moduleId))) continue;
     addFolderScope(folder.id, folder.moduleId);
     moduleScopes.add(folder.moduleId);
   }
+  if (!moduleId) {
+    for (const folder of foldersByParent.get(null) ?? []) {
+      if (!folder.moduleId && !folderModules.has(folder.id)) {
+        addFolderScope(folder.id, null);
+        moduleScopes.add(null);
+      }
+    }
+  }
+  const visibleScopes = modules.map(module => module.id).filter(id => moduleScopes.has(id));
+  const orderedScopes: (string | null)[] = [
+    ...(moduleScopes.has(null) ? [null] : []),
+    ...visibleScopes, ...[...moduleScopes].filter(scope => scope !== null && !visibleScopes.includes(scope)),
+  ];
   const emptyFolderScope = (parent: string | null) =>
     parent === null ? undefined : folderModules.get(parent)?.values().next().value;
   const visibleFolders = (parent: string | null, scope?: string | null) =>
@@ -374,13 +432,14 @@ export function FileBrowser({
     onSettled: () => client.invalidateQueries({ queryKey: fileFoldersKey }),
   });
   const documentMove = useMutation({
-    mutationFn: ({ placements, orderMoves }: DocumentMove) => writeOperation(async () => {
+    mutationFn: ({ placements, orderMoves, ownership }: DocumentMove) => writeOperation(async () => {
+      if (ownership) return call<void>("place_documents", ownership);
       for (const step of orderMoves) await moveDocument(step);
       for (const item of placements) await call<void>("save_file_folder_item", { item });
     }),
-    onMutate: async ({ placements, orderMoves, preview }) => {
+    onMutate: async ({ placements, orderMoves, preview, ownership }) => {
       await client.cancelQueries({ queryKey: documentsKey });
-      if (orderMoves.length) client.setQueryData(documentsKey, preview);
+      if (orderMoves.length || ownership) client.setQueryData(documentsKey, preview);
       if (placements.length) {
         const movedIds = new Set(placements.map(item => item.id));
         client.setQueryData<FileFolderItem[]>(fileFoldersKey, saved => [
@@ -392,17 +451,23 @@ export function FileBrowser({
     // after an error, since some writes may already have succeeded.
     onSettled: () => client.invalidateQueries({ queryKey: documentsKey }),
   });
+  const folderPlaceMutation = useMutation({
+    mutationFn: ({ id, target }: { id: string; target: { moduleId: string | null; parentId: string | null; anchor?: string; after?: boolean } }) =>
+      writeOperation(() => call<void>("place_folder", { id, target })),
+    onSettled: () => client.invalidateQueries({ queryKey: documentsKey }),
+  });
   const deleteMutation = useMutation({
     mutationFn: ({ folder, contents }: FolderDeletion) => writeOperation(() =>
       call<FolderContents | null>("delete_file_folder_contents", { folderId: folder.id, expected: contents })),
     onSettled: () => client.invalidateQueries({ queryKey: documentsKey }),
   });
   const savingFolders = useIsMutating({ mutationKey: fileFoldersKey }) > 0;
-  const busy = savingFolders || documentMove.isPending || deleteMutation.isPending;
+  const busy = savingFolders || folderPlaceMutation.isPending || documentMove.isPending || deleteMutation.isPending;
   const createDisabled = busy || loadingFolders || !!folderError;
   const openDialog = (next: FolderDialog) => {
     folderMutation.reset();
     documentMove.reset();
+    folderPlaceMutation.reset();
     deleteMutation.reset();
     setName(next.kind === "rename" ? next.folder.name : "");
     setDialog(next);
@@ -417,7 +482,7 @@ export function FileBrowser({
       collapsed.has(folder.id) ? [] : visibleFiles(folder.id, scope)),
     ...filesIn(parent, scope),
   ];
-  const visibleDocs = (moduleId ? [moduleId] : [...docsByModule.keys()])
+  const visibleDocs = (moduleId ? [moduleId] : orderedScopes)
     .flatMap(scope => visibleFiles(null, scope));
   const activeSelection = selection && selection.scope === moduleId ? selection : undefined;
   const selectFile = (event: ReactMouseEvent<HTMLElement>, id: string) => {
@@ -448,6 +513,47 @@ export function FileBrowser({
     sources.some(source => source.kind === "document"
       ? fileParent(source.id) !== folderId
       : canMoveTo(source, folderId, byId));
+  const canPlace = (folderId: string | null, scope: string | null, sources = draggedDocuments) =>
+    !busy && sources.length > 0 && sources.every(({ id }) => {
+      const doc = docsById.get(id);
+      return !!doc && (canChangeOwner || doc.moduleId === scope);
+    }) && sources.some(({ id }) => fileParent(id) !== folderId || docsById.get(id)?.moduleId !== scope);
+  const folderSubtreeIds = (folderId: string) => {
+    const ids = new Set<string>([folderId]);
+    const queue = [folderId];
+    for (const current of queue) {
+      for (const child of foldersByParent.get(current) ?? []) {
+        if (!ids.has(child.id)) {
+          ids.add(child.id);
+          queue.push(child.id);
+        }
+      }
+    }
+    return ids;
+  };
+  const canPlaceFolder = (folderId: string | null, scope: string | null, source = dragged, sourceScope = draggedFolderScope) => {
+    if (busy || source?.kind !== "folder") return false;
+    if (source.folderId === folderId && sourceScope === scope) return false;
+    for (let ancestor = folderId; ancestor !== null; ancestor = byId.get(ancestor)?.folderId ?? null) {
+      if (ancestor === source.id) return false;
+    }
+    if (!canChangeOwner) {
+      const subtree = folderSubtreeIds(source.id);
+      const crossesDocOwner = allDocs.some(doc => {
+        const parent = fileParent(doc.id);
+        return parent !== null && subtree.has(parent) && doc.moduleId !== scope;
+      });
+      if (crossesDocOwner) return false;
+    }
+    return true;
+  };
+  const canDropAtRoot = (scope: string | null) => canPlace(null, scope) || canPlaceFolder(null, scope);
+  const placeFolder = (id: string, scope: string | null, parentId: string | null, anchor?: string, after = false, closeDialog = false, onPlaced?: () => void) => {
+    folderPlaceMutation.mutate({ id, target: { moduleId: scope, parentId, anchor, after } }, {
+      onSuccess: () => { if (closeDialog) setDialog(null); onPlaced?.(); },
+    });
+    if (parentId !== null) setFolderOpen(parentId, true);
+  };
   const moveDocuments = (sources: FileFolderSource[], folderId: string | null, edge?: Omit<DocumentOrderMove, "id">, closeDialog = false) => {
     const documents = sources.flatMap(source => {
       const doc = docsById.get(source.id);
@@ -471,7 +577,14 @@ export function FileBrowser({
       }
     };
     if (edge) {
-      place(documents, edge.targetId, edge.after);
+      const target = docsById.get(edge.targetId);
+      const siblings = target ? filesIn(folderId, target.moduleId).map(({ id }) => id) : [];
+      const selected = new Set(documents.map(({ id }) => id));
+      const next = siblings.filter(id => !selected.has(id));
+      next.splice(next.indexOf(edge.targetId) + Number(edge.after), 0, ...selected);
+      if (placements.length || siblings.some((id, index) => id !== next[index])) {
+        place(documents, edge.targetId, edge.after);
+      }
     } else if (placements.length && documents.length > 1) {
       for (const group of groupByParent(documents, doc => doc.moduleId).values()) {
         const last = group[group.length - 1];
@@ -498,11 +611,30 @@ export function FileBrowser({
   };
   const canInsert = (targetId: string) => {
     const target = docsById.get(targetId);
-    return !!target && draggedDocuments.length > 0 && draggedDocuments.every(source =>
-      source.id !== targetId && docsById.get(source.id)?.moduleId === target.moduleId);
+    return !busy && !!target && draggedDocuments.length > 0 && draggedDocuments.every(source =>
+      source.id !== targetId && docsById.has(source.id) && (canChangeOwner || docsById.get(source.id)?.moduleId === target.moduleId));
   };
+  const placeAcrossModules = (scope: string | null, folderId: string | null, anchor?: string, after = false, sources = draggedDocuments, closeDialog = false, onPlaced?: () => void) => {
+    const ids = sources.map(source => source.id);
+    const selected = new Set(ids);
+    const moduleName = modules.find(module => module.id === scope)?.name ?? null;
+    const batch = ids.map(id => ({ ...docsById.get(id)!, moduleId: scope, moduleName }));
+    const preview = allDocs.filter(doc => !selected.has(doc.id));
+    const index = anchor === undefined ? preview.length : preview.findIndex(doc => doc.id === anchor) + Number(after);
+    preview.splice(index, 0, ...batch);
+    const placements: FileFolderItem[] = ids.filter(id => fileParent(id) !== folderId).map(id => ({
+      kind: "placement", id, folder_id: folderId, sort_order: savedItems.get(id)?.sort_order ?? 0,
+    }));
+    documentMove.mutate({ placements, orderMoves: [], preview, ownership: { ids, target: { moduleId: scope, folderId, anchor, after } } }, { onSuccess: () => { if (closeDialog) setDialog(null); onPlaced?.(); } });
+    if (folderId !== null) setFolderOpen(folderId, true);
+  };
+  const crossesModules = (scope: string | null) => draggedDocuments.some(({ id }) => docsById.get(id)?.moduleId !== scope);
   const insert = (targetId: string, after: boolean) => {
-    if (canInsert(targetId)) moveDocuments(draggedDocuments, fileParent(targetId), { targetId, after });
+    const target = docsById.get(targetId);
+    if (!target || !canInsert(targetId)) return;
+    const folderId = fileParent(targetId);
+    if (crossesModules(target.moduleId)) placeAcrossModules(target.moduleId, folderId, targetId, after);
+    else moveDocuments(draggedDocuments, folderId, { targetId, after });
   };
   const folderSiblings = (targetId: string, scope?: string | null) => {
     if (dragged?.kind !== "folder" || scope !== draggedFolderScope || targetId === dragged.id) return;
@@ -531,10 +663,9 @@ export function FileBrowser({
     });
     if (updates.length) folderMutation.mutate(updates);
   };
-  const folderMove = (folder: FileFolder) => {
+  const folderMove = (folder: FileFolder, scope?: string | null) => {
     const source: FileFolderSource = { ...folder, kind: "folder" };
-    return folder.folderId !== null || foldersByParent.get(null)?.some(root => root.id !== folder.id)
-      ? () => openDialog({ kind: "move", sources: [source] }) : undefined;
+    return () => openDialog({ kind: "move", sources: [source], scope });
   };
   const confirmDeletion = (folder: FileFolder) => {
     const descendants = [folder];
@@ -553,12 +684,14 @@ export function FileBrowser({
   };
   const itemRows = (parent: string | null, depth: number, scope?: string | null): ReactNode => {
     const indent = Math.min(depth, 8) * 16;
+    const fileIndent = indent + (parent === null && scope === null ? 0 : folders.length ? 20 : 0);
     return <>
+      {parent === null && scope !== undefined && <FileRootIndicator scope={scope} position="first-folder" />}
       {visibleFolders(parent, scope).map(folder => <FolderRow key={folder.id} folder={folder} scope={scope} indent={indent}
         open={!collapsed.has(folder.id)} onOpen={setFolderOpen} disabled={busy} draggingFolder={dragged?.kind === "folder"}
         onNew={() => createFolder(folder.id, scope)}
         onRename={() => openDialog({ kind: "rename", folder })}
-        onMove={folderMove(folder)}
+        onMove={folderMove(folder, scope)}
         onDeleteContents={!native && !loadingDocs && !error
           ? () => confirmDeletion(folder) : undefined}
         onDelete={() => {
@@ -567,18 +700,35 @@ export function FileBrowser({
         }}>
         {!collapsed.has(folder.id) && itemRows(folder.id, depth + 1, scope)}
       </FolderRow>)}
+      {parent === null && scope !== undefined && <FileRootIndicator scope={scope} position="first-pdf" indent={dragged?.kind === "folder" ? 0 : fileIndent} />}
       {filesIn(parent, scope).map(doc => <FileRow key={doc.id} doc={doc} disabled={busy}
           selected={activeSelection?.ids.has(doc.id) ?? false}
           active={activeDocumentId === doc.id}
           dragging={draggedDocuments.some(source => source.id === doc.id)}
           onSelect={event => selectFile(event, doc.id)}
           onOpen={onOpen} alternateOpen={alternateOpen}
-          indent={indent + (folders.length ? 20 : 0)}
+          indent={fileIndent}
           onNewFolder={!native && !createDisabled ? () => createFolder(parent, scope) : undefined}
-          onMove={!busy && folders.length ? () => openDialog({ kind: "move", sources: documentSources(doc.id) }) : undefined} />)}
+          onMove={!busy && (canChangeOwner || folders.length) ? () => openDialog({ kind: "move", sources: documentSources(doc.id), scope }) : undefined} />)}
     </>;
   };
+  const moveToScope = (sources: FileFolderSource[], destination: string | null) => {
+    const source = sources[0];
+    if (source.kind === "folder") {
+      const roots = visibleFolders(null, destination).filter(folder => folder.id !== source.id);
+      placeFolder(source.id, destination, null, roots[roots.length - 1]?.id, true, true);
+    } else {
+      placeAcrossModules(destination, null, undefined, false, sources, true);
+    }
+  };
   const moving = dialog?.kind === "move" ? dialog.sources : null;
+  const movingScope = dialog?.kind === "move" ? dialog.scope : undefined;
+  const moduleDestinations = moving?.[0]?.kind === "folder" || canChangeOwner
+    ? [...modules, { id: null, name: "Unassigned" }].filter(({ id }) =>
+      moving?.[0]?.kind === "folder"
+        ? canPlaceFolder(null, id, moving[0], movingScope)
+        : moving && canPlace(null, id, moving) && moving.some(({ id: pdf }) => docsById.get(pdf)?.moduleId !== id))
+    : [];
   const deletion = dialog?.kind === "deleteContents" ? dialog : null;
   const pdfCount = deletion?.contents.documentIds.length ?? 0;
   const subfolderCount = deletion?.contents.subfolderIds.length ?? 0;
@@ -595,7 +745,7 @@ export function FileBrowser({
   });
   const draggedDoc = dragged?.kind === "document" ? docsById.get(dragged.id) : undefined;
   const draggedFolder = dragged?.kind === "folder" ? byId.get(dragged.id) : undefined;
-  const problem = error ?? folderError ?? (!dialog ? folderMutation.error : null) ?? (!dialog ? documentMove.error : null);
+  const problem = error ?? folderError ?? (!dialog ? folderMutation.error : null) ?? (!dialog ? folderPlaceMutation.error : null) ?? (!dialog ? documentMove.error : null);
 
   const dragSources = dragged?.kind === "folder" ? [dragged] : draggedDocuments;
   const clearDrag = () => {
@@ -615,20 +765,31 @@ export function FileBrowser({
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   }} onDrop={(event: DragEvent) => receivePdfs(event, moduleId)}>
-    <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
-      {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
-      {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
-      {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !moduleScopes.size) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
-      <DndContext sensors={sensors} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} collisionDetection={args => pointerWithin({
-        ...args, droppableContainers: args.droppableContainers.filter(container => {
-          const target = container.data.current;
-          if (!dragged || !target) return false;
-          if (typeof target.id !== "string") return false;
-          if (target.kind === "folder") return canMove(dragSources, target.id);
-          if (target.kind === "folder-edge") return !!folderSiblings(target.id, target.scope);
-          return target.kind === "edge" && canInsert(target.id);
-        }),
-      })}
+      <DndContext sensors={sensors} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} collisionDetection={args => {
+        const hits = pointerWithin({
+          ...args, droppableContainers: args.droppableContainers.filter(container => {
+            const target = container.data.current;
+            if (!dragged || !target) return false;
+            if (target.kind === "root") return canDropAtRoot(target.scope);
+            if (typeof target.id !== "string") return false;
+            if (target.kind === "folder" && dragged.kind === "document" && target.scope !== undefined)
+              return canPlace(target.id, target.scope);
+            if (target.kind === "folder" && dragged.kind === "folder" && target.scope !== undefined)
+              return canPlaceFolder(target.id, target.scope);
+            if (target.kind === "folder") return canMove(dragSources, target.id);
+            if (target.kind === "folder-edge") return !!folderSiblings(target.id, target.scope)
+              || (target.scope !== undefined && canPlaceFolder(byId.get(target.id)?.folderId ?? null, target.scope));
+            return target.kind === "edge" && canInsert(target.id);
+          }),
+        });
+        if (hits.length <= 1) return hits;
+        const priority = (id: unknown) => {
+          const target = args.droppableContainers.find(container => container.id === id)?.data.current;
+          if (target?.surface === "unassigned-top") return -1;
+          return target?.kind === "root" && target.position === "after" ? 1 : 0;
+        };
+        return [...hits].sort((a, b) => priority(a.id) - priority(b.id));
+      }}
         onDragStart={({ active }) => {
           draggingPointer.current = true;
           clearRowHover();
@@ -649,40 +810,92 @@ export function FileBrowser({
         }}
         onDragCancel={clearDrag}
         onDragEnd={({ over }) => {
-          clearDrag();
           const target = over?.data.current;
-          if (!dragged || busy || !target) return;
-          if (typeof target.id !== "string") return;
-          if (target.kind === "folder") move(dragSources, target.id);
-          else if (target.kind === "folder-edge" && typeof target.after === "boolean") insertFolder(target.id, target.after, target.scope);
-          else if (target.kind === "edge" && typeof target.after === "boolean") insert(target.id, target.after);
+          try {
+            if (!dragged || busy || !target) return;
+            if (target.kind === "root") {
+              const onPlaced = moduleId && target.surface === "unassigned-top" ? onUnassigned : undefined;
+              if (dragged.kind === "folder") {
+                if (!canPlaceFolder(null, target.scope)) return;
+                const roots = visibleFolders(null, target.scope).filter(folder => folder.id !== dragged.id);
+                const anchor = target.position === "header" ? roots[0]?.id : roots[roots.length - 1]?.id;
+                placeFolder(dragged.id, target.scope, null, anchor, target.position === "after", false, onPlaced);
+                return;
+              }
+              if (!canPlace(null, target.scope)) return;
+              if (crossesModules(target.scope)) {
+                const selected = new Set(draggedDocuments.map(source => source.id));
+                const anchor = target.position === "after" ? undefined : filesIn(null, target.scope).find(doc => !selected.has(doc.id))?.id;
+                placeAcrossModules(target.scope, null, anchor, false, draggedDocuments, false, onPlaced);
+              } else {
+                const selected = new Set(draggedDocuments.map(source => source.id));
+                const roots = filesIn(null, target.scope).filter(doc => !selected.has(doc.id));
+                const anchor = target.position === "after" ? roots[roots.length - 1] : roots[0];
+                moveDocuments(dragSources, null, anchor ? { targetId: anchor.id, after: target.position === "after" } : undefined);
+              }
+              return;
+            }
+            if (typeof target.id !== "string") return;
+            if (target.kind === "folder") {
+              if (dragged.kind === "document" && target.scope !== undefined) {
+                if (!canPlace(target.id, target.scope)) return;
+                if (crossesModules(target.scope)) placeAcrossModules(target.scope, target.id);
+                else move(dragSources, target.id);
+              } else if (dragged.kind === "folder" && target.scope !== undefined) {
+                if (!canPlaceFolder(target.id, target.scope)) return;
+                placeFolder(dragged.id, target.scope, target.id);
+              } else move(dragSources, target.id);
+            }
+            else if (target.kind === "folder-edge" && typeof target.after === "boolean") {
+              if (folderSiblings(target.id, target.scope)) insertFolder(target.id, target.after, target.scope);
+              else if (dragged.kind === "folder" && target.scope !== undefined) {
+                const parentId = byId.get(target.id)?.folderId ?? null;
+                if (canPlaceFolder(parentId, target.scope)) placeFolder(dragged.id, target.scope, parentId, target.id, target.after);
+              }
+            }
+            else if (target.kind === "edge" && typeof target.after === "boolean") insert(target.id, target.after);
+          } finally {
+            clearDrag();
+          }
         }}>
-        <div className="relative">
-          {moduleId ? <ul aria-label="Files">{itemRows(null, 0, moduleId)}</ul> : <div className="space-y-5">
-            {foldersByParent.get(null)?.some(folder => !folderModules.has(folder.id)) &&
-              <ul aria-label="Empty folders">{itemRows(null, 0)}</ul>}
-            {[...moduleScopes].map(scope => {
-              const title = docsByModule.get(scope)?.[0]?.moduleName || modules.find(module => module.id === scope)?.name || "Unassigned";
-              return <section key={scope ?? "unassigned"} aria-label={title}>
-                <h2 className="mb-1 text-sm font-semibold">
-                  {(scope && renderModuleHeading?.(scope, title, `${rowInteraction} block truncate rounded-md px-2 py-1.5`))
-                    || <span className="block px-2 py-1.5">{title}</span>}
-                </h2>
-                <ul>{itemRows(null, 0, scope)}</ul>
-              </section>;
-            })}
-          </div>}
-        </div>
-        {createPortal(<DragOverlay dropAnimation={null} style={{ pointerEvents: "none" }}>{(draggedDoc || draggedFolder) && <div inert aria-hidden className="relative isolate">
-          {draggedDocuments.length > 2 && <div className="floating-surface absolute inset-0 -z-20 translate-x-2 translate-y-2 rounded-md shadow-md" />}
-          {draggedDocuments.length > 1 && <div className="floating-surface absolute inset-0 -z-10 translate-x-1 translate-y-1 rounded-md shadow-md" />}
-          <div className={`${rowClass} floating-surface cursor-grabbing shadow-md`}>
-            {draggedFolder && <FolderLabel folder={draggedFolder} open={!collapsed.has(draggedFolder.id)} />}
-            {draggedDoc && <FileLabel doc={draggedDoc} />}
+        {!compact && <UnassignedTopDropTarget enabled={canDropAtRoot(null)} />}
+        <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
+          {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
+          {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
+          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
+          <div className="relative">
+            {moduleId ? <div className="relative">
+              <ul aria-label="Files">{itemRows(null, 0, moduleId)}
+                <FileRootIndicator scope={moduleId} position="last-pdf" indent={folders.length ? 20 : 0} />
+              </ul>
+              <FileRootDropTarget scope={moduleId} enabled={canDropAtRoot(moduleId)} tall />
+            </div> : <div className="space-y-5">
+              {orderedScopes.map((scope, index, list) => {
+                const title = docsByModule.get(scope)?.[0]?.moduleName || modules.find(module => module.id === scope)?.name || "Unassigned";
+                return <section key={scope ?? "unassigned"} aria-label={title} className="relative">
+                  {scope !== null && <h2 className="relative mb-1 text-sm font-semibold">
+                    {(scope && renderModuleHeading?.(scope, title, `${rowInteraction} block truncate rounded-md px-2 py-1.5`))
+                      || <span className="block px-2 py-1.5">{title}</span>}
+                    <FileRootDropTarget scope={scope} position="header" enabled={canDropAtRoot(scope)} />
+                  </h2>}
+                  <ul>{itemRows(null, 0, scope)}
+                    <FileRootIndicator scope={scope} position="last-pdf" indent={scope === null ? 0 : folders.length ? 20 : 0} />
+                  </ul>
+                  <FileRootDropTarget scope={scope} enabled={canDropAtRoot(scope)} tall={index === list.length - 1} />
+                </section>;
+              })}
+            </div>}
           </div>
-        </div>}</DragOverlay>, document.body)}
+          {createPortal(<DragOverlay dropAnimation={null} style={{ pointerEvents: "none" }}>{(draggedDoc || draggedFolder) && <div inert aria-hidden className="relative isolate">
+            {draggedDocuments.length > 2 && <div className="floating-surface absolute inset-0 -z-20 translate-x-2 translate-y-2 rounded-md shadow-md" />}
+            {draggedDocuments.length > 1 && <div className="floating-surface absolute inset-0 -z-10 translate-x-1 translate-y-1 rounded-md shadow-md" />}
+            <div className={`${rowClass} floating-surface cursor-grabbing shadow-md`}>
+              {draggedFolder && <FolderLabel folder={draggedFolder} open={!collapsed.has(draggedFolder.id)} />}
+              {draggedDoc && <FileLabel doc={draggedDoc} />}
+            </div>
+          </div>}</DragOverlay>, document.body)}
+        </div>
       </DndContext>
-    </div>
     </ListTrigger>
     <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
@@ -708,14 +921,18 @@ export function FileBrowser({
         }
       }} />
     <Dialog open={!!moving} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent>
-      <DialogHeader><DialogTitle>Move to folder</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>Move to…</DialogTitle></DialogHeader>
       {moving && <div className="max-h-[50vh] overflow-auto">
         <Button variant="ghost" className="w-full justify-start" disabled={busy || !canMove(moving, null)} onClick={() => move(moving, null, true)}>
           <Folder className="text-muted-foreground" />Files
         </Button>
         {destinations(null, 1)}
+        {moduleDestinations.map(({ id, name }) => <Button key={id ?? "unassigned"} variant="ghost" className="w-full justify-start"
+          onClick={() => moveToScope(moving, id)}>
+          <FolderInput className="text-muted-foreground" /><span className="truncate">{name}</span>
+        </Button>)}
       </div>}
-      {moving && (folderMutation.error || documentMove.error) && <p role="alert" className="text-sm text-destructive">{(folderMutation.error ?? documentMove.error)?.message}</p>}
+      {moving && (folderMutation.error || folderPlaceMutation.error || documentMove.error) && <p role="alert" className="text-sm text-destructive">{(folderMutation.error ?? folderPlaceMutation.error ?? documentMove.error)?.message}</p>}
       <DialogFooter><DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} /></DialogFooter>
     </DialogContent></Dialog>
     <Dialog open={!!deletion} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent showCloseButton={false}>

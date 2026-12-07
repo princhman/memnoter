@@ -375,21 +375,26 @@ pub(crate) fn admit_incoming(before: &Doc, after: &Doc) -> CommandResult<()> {
     Ok(())
 }
 
-/// Materialization never publishes: receiving/consolidating cannot echo forever.
-pub(crate) fn reconcile(conn: &Connection, doc: &Doc) -> CommandResult<Vec<String>> {
-    let entries = checkpoints(doc)?;
+pub(crate) fn wire_tombstones(doc: &Doc) -> CommandResult<Vec<String>> {
     let deleted = doc.get_or_insert_map(DELETED);
-    let mut ids = tombstones(conn)?;
-    {
-        let txn = doc.transact();
-        for (id, value) in deleted.iter(&txn) {
+    let txn = doc.transact();
+    deleted
+        .iter(&txn)
+        .map(|(id, value)| {
             Uuid::parse_str(id).map_err(db_err)?;
             if value != Out::Any(Any::Bool(true)) {
                 return Err("Invalid PDF annotation tombstone".into());
             }
-            ids.push(id.to_owned());
-        }
-    }
+            Ok(id.to_owned())
+        })
+        .collect()
+}
+
+/// Materialization never publishes: receiving/consolidating cannot echo forever.
+pub(crate) fn reconcile(conn: &Connection, doc: &Doc) -> CommandResult<Vec<String>> {
+    let entries = checkpoints(doc)?;
+    let mut ids = tombstones(conn)?;
+    ids.extend(wire_tombstones(doc)?);
     ids.extend(sync::deleted_annotation_documents(conn, doc)?);
     ids.sort();
     ids.dedup();

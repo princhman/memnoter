@@ -8,6 +8,7 @@ fn error(e: impl std::fmt::Display) -> CoreError {
     CoreError::Storage(format!("Sync keyring: {e}"))
 }
 pub fn save(core: &Core, account: &Value) -> Result<(), CoreError> {
+    memnoter_core::sync::require_sync_available(&core.db)?;
     if !account["key"].is_string() || !account["token"].is_string() {
         return Err(error("Missing credentials"));
     }
@@ -16,6 +17,7 @@ pub fn save(core: &Core, account: &Value) -> Result<(), CoreError> {
         .map_err(error)
 }
 pub fn load(core: &Core) -> Result<Value, CoreError> {
+    memnoter_core::sync::require_sync_available(&core.db)?;
     match entry(core)?.get_password() {
         Ok(raw) => serde_json::from_str(&raw).map_err(error),
         Err(keyring::Error::NoEntry) => Ok(Value::Null),
@@ -23,6 +25,7 @@ pub fn load(core: &Core) -> Result<Value, CoreError> {
     }
 }
 pub fn delete(core: &Core) -> Result<(), CoreError> {
+    memnoter_core::sync::require_sync_available(&core.db)?;
     match entry(core)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(error(e)),

@@ -31,7 +31,7 @@ function FilesView({ moduleId }: { moduleId?: string }) {
     writeFilesPreview(moduleId, id);
   }, [moduleId]);
   const [paneWidth, setPaneWidth] = useState(() => parsePdfPane(null).width);
-  const active = docs?.find(doc => doc.id === activeId && (!moduleId || doc.moduleId === moduleId));
+  const active = docs?.find(doc => doc.id === activeId);
   useEffect(() => {
     if (activeId && isSuccess && !isFetching && !active) setPreview(null);
   }, [activeId, active, isSuccess, isFetching, setPreview]);
@@ -52,6 +52,10 @@ function FilesView({ moduleId }: { moduleId?: string }) {
       ? "flex min-h-0 min-w-0 basis-1/3 flex-col @min-[44rem]:max-w-sm"
       : "flex min-h-0 min-w-0 flex-1 flex-col"}>
       <FileBrowser moduleId={moduleId} activeDocumentId={active?.id} onOpen={doc => setPreview(doc.id)}
+        onUnassigned={() => {
+          if (activeId) writeFilesPreview(undefined, activeId);
+          void navigate({ to: "/files", search: {} });
+        }}
         alternateOpen={{ label: "Open full screen", run: doc => openFullscreen(doc.id) }}
         listClassName="app-scroll-container min-h-0 flex-1 select-auto overflow-y-auto overscroll-contain"
         renderModuleHeading={(scope, title, className) => <Link to="/files" search={{ module: scope }} className={className}>{title}</Link>}

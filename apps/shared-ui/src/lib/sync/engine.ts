@@ -12,7 +12,7 @@
 import { reportSyncRefusal } from "../update-required.ts";
 import { decryptBlob, encryptBlob } from "./crypto";
 import {
-  CLOSE_SIGNED_OUT, CLOSE_POLICY, PUSH_BATCH_BYTES, SYNC_CONTRACT, MAX_LARGE_BLOB_BYTES,
+  CLOSE_OWNERSHIP_FENCE_CHANGED, CLOSE_SIGNED_OUT, CLOSE_POLICY, PUSH_BATCH_BYTES, SYNC_CONTRACT, MAX_LARGE_BLOB_BYTES,
   MAX_BLOB_BYTES,
   makeBlobRef,
   newBlobId,
@@ -20,6 +20,7 @@ import {
   PING,
   PONG,
   PROTOCOL_VERSION,
+  OWNERSHIP_MOVES_PROTOCOL,
   fromBase64,
   toBase64,
   type ClientMessage,
@@ -80,6 +81,9 @@ export type SyncEngineOptions = {
   onStatus?: (status: SyncStatus) => void;
   // Called after remote entries were applied, with the documents they touched.
   onApplied?: (docs: Set<string>) => void;
+  ownershipFence?: string;
+  onReady?: () => Promise<void>;
+  onFenceChanged?: () => void;
   pushDelayMs?: number;
   pingEveryMs?: number;
   now?: () => number;
@@ -102,6 +106,9 @@ export function createSyncEngine({
   merge,
   onStatus,
   onApplied,
+  ownershipFence,
+  onReady,
+  onFenceChanged,
   pushDelayMs = SYNC_CONTRACT.PUSH_DELAY_MS,
   pingEveryMs = SYNC_CONTRACT.PING_EVERY_MS,
   now = () => Date.now(),
@@ -143,7 +150,9 @@ export function createSyncEngine({
     const owner = generation;
     const cursor = await store.cursor();
     if (owner !== generation) return;
-    send({ t: "hello", cursor, v: PROTOCOL_VERSION });
+    send(ownershipFence
+      ? { t: "hello", cursor, v: OWNERSHIP_MOVES_PROTOCOL, fence: ownershipFence, ownershipAware: true }
+      : { t: "hello", cursor, v: PROTOCOL_VERSION, ...(onFenceChanged ? { ownershipAware: true } : {}) });
   }
 
   function open() {
@@ -187,6 +196,10 @@ export function createSyncEngine({
         stopEngine();
         setStatus({ state: "error", error: "Signed out because the cloud data was deleted." });
         onSignedOut?.();
+        return;
+      }
+      if (code === CLOSE_OWNERSHIP_FENCE_CHANGED && onFenceChanged) {
+        onFenceChanged();
         return;
       }
       if (code === CLOSE_POLICY) {
@@ -235,6 +248,8 @@ export function createSyncEngine({
         const cursor = await store.cursor();
         if (owner !== generation) return;
         if (message.head > cursor) await store.setCursor(message.head);
+        if (owner !== generation) return;
+        await onReady?.();
         if (owner !== generation) return;
         ready = true;
         return push();

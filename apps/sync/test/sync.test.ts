@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { deriveKey, encryptBlob, newSalt } from "../../shared-ui/src/lib/sync/crypto";
 import { createSyncEngine, type SyncEngine } from "../../shared-ui/src/lib/sync/engine";
-import { PROTOCOL_VERSION, toBase64, type ServerMessage } from "../../shared-ui/src/lib/sync/protocol";
+import { OWNERSHIP_FENCE_HEADER, OWNERSHIP_MOVES_PROTOCOL, PROTOCOL_HEADER, PROTOCOL_VERSION, toBase64, type ServerMessage, type VaultCapabilities } from "../../shared-ui/src/lib/sync/protocol";
 import { BASE, MemoryDevice, blobStore, connector, signIn, waitFor } from "./helpers";
 import contract from "./fixtures/protocol.json";
 
@@ -229,6 +229,108 @@ function put(kind: string, id: string, token: string, bytes: Uint8Array) {
     body: bytes,
   });
 }
+
+describe("PDF ownership fence", () => {
+  const file = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const activate = (token: string) => SELF.fetch(BASE + contract.paths.capabilities, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, [PROTOCOL_HEADER]: String(OWNERSHIP_MOVES_PROTOCOL) },
+    body: JSON.stringify({ capability: contract.capabilities.pdfOwnershipMoves }),
+  });
+  const closed = (socket: Awaited<ReturnType<typeof rawSocket>>) => new Promise<number>(resolve => {
+    socket.ws.addEventListener("close", event => { socket.ws.close(); resolve(event.code); }, { once: true });
+  });
+  const remove = (token: string, version: number, fence?: string) => SELF.fetch(BASE + contract.paths.files + file, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [PROTOCOL_HEADER]: String(version),
+      ...(fence ? { [OWNERSHIP_FENCE_HEADER]: fence } : {}),
+    },
+  });
+
+  it("withholds the receipt while a previously admitted R2 upload is still writing", async () => {
+    const { token, userId } = await signIn("files-fence-drain@example.com");
+    const vault = env.VAULT.getByName(userId);
+    // Real R2 receives part of a legacy upload, then waits for the rest.
+    const stream = new FixedLengthStream(4);
+    const writer = stream.writable.getWriter();
+    const writing = SELF.fetch(BASE + contract.paths.files + file, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Length": "4" },
+      body: stream.readable,
+    });
+    await writer.write(new Uint8Array([1, 2]));
+    try {
+      await waitFor(async () => runInDurableObject(vault, async (_instance, state) =>
+        state.storage.sql.exec("select 1 from legacy_object_writes").toArray().length === 1));
+      const activation = activate(token);
+      const state = async () => (await SELF.fetch(BASE + contract.paths.capabilities, {
+        headers: { Authorization: `Bearer ${token}` },
+      })).json<VaultCapabilities>();
+      await waitFor(async () => (await state()).pending);
+      expect((await state()).fence).toBeNull();
+      expect((await remove(token, PROTOCOL_VERSION)).status).toBe(426);
+
+      await writer.write(new Uint8Array([3, 4]));
+      await writer.close();
+      expect((await writing).status).toBe(200);
+      expect((await (await activation).json<VaultCapabilities>()).fence?.id).toBeTruthy();
+    } finally {
+      await writer.abort().catch(() => {});
+    }
+  });
+
+  it("blocks legacy replay, a persisted ready socket, and file deletes without this vault's receipt", async () => {
+    const { token, userId } = await signIn("files-fence@example.com");
+    const other = await signIn("files-unfenced@example.com");
+    const before = await rawSocket(token);
+    before.send({ t: "hello", cursor: 0, v: PROTOCOL_VERSION });
+    await waitFor(() => before.received.some(m => m.t === "ready"));
+    before.send({ t: "push", id: 1, entries: [{ doc: "vault", data: "AA==" }] });
+    await waitFor(() => before.received.some(m => m.t === "ack"));
+    expect((await put("files", file, token, new Uint8Array([1, 2, 3]))).status).toBe(200);
+    expect((await put("files", file, other.token, new Uint8Array([1, 2, 3]))).status).toBe(200);
+
+    const beforeClosed = closed(before);
+    const response = await activate(token);
+    expect(response.status).toBe(200);
+    const { fence } = await response.json<VaultCapabilities>();
+    expect(fence?.head).toBe(1);
+    expect(await beforeClosed).toBe(contract.closePolicy);
+    expect((await remove(token, PROTOCOL_VERSION)).status).toBe(426);
+    expect((await remove(token, OWNERSHIP_MOVES_PROTOCOL)).status).toBe(426);
+    expect((await remove(token, OWNERSHIP_MOVES_PROTOCOL, crypto.randomUUID())).status).toBe(426);
+    expect((await SELF.fetch(BASE + contract.paths.files + file, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
+    expect((await remove(other.token, PROTOCOL_VERSION)).status).toBe(200);
+
+    const legacy = await rawSocket(token);
+    const legacyClosed = closed(legacy);
+    legacy.send({ t: "hello", cursor: 0, v: PROTOCOL_VERSION });
+    expect(await legacyClosed).toBe(contract.closePolicy);
+    expect(legacy.received.some(m => m.t === "entries" || m.t === "ready")).toBe(false);
+
+    const hibernating = await rawSocket(token);
+    const hibernatingClosed = closed(hibernating);
+    await runInDurableObject(env.VAULT.getByName(userId), async (_instance, state) => {
+      const socket = state.getWebSockets().find(ws => ws.readyState === WebSocket.OPEN)!;
+      socket.serializeAttachment({ ready: true, version: PROTOCOL_VERSION });
+    });
+    // A stored ready flag alone could drop the whole vault or publish an old delete.
+    hibernating.send({ t: "drop", doc: "vault" });
+    expect(await hibernatingClosed).toBe(contract.closePolicy);
+
+    const upgraded = await rawSocket(token);
+    upgraded.send({ t: "hello", cursor: 0, v: OWNERSHIP_MOVES_PROTOCOL, fence: fence!.id });
+    await waitFor(() => upgraded.received.some(m => m.t === "ready"));
+    expect(upgraded.received[0]).toEqual({ t: "entries", entries: [{ seq: 1, doc: "vault", data: "AA==" }] });
+    upgraded.send({ t: "push", id: 2, entries: [{ doc: "vault", data: "AQ==" }] });
+    await waitFor(() => upgraded.received.some(m => m.t === "ack" && m.id === 2));
+    expect((await remove(token, OWNERSHIP_MOVES_PROTOCOL, fence!.id)).status).toBe(200);
+    expect((await SELF.fetch(BASE + contract.paths.files + file, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(410);
+    upgraded.ws.close();
+  });
+});
 
 describe("account deletion", () => {
   it("erases the vault and account, and leaves a replacement account safe from retries", async () => {

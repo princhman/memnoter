@@ -216,7 +216,7 @@ fn maintenance(result: CommandResult<()>) {
 fn stage_restore(
     source: &Path,
     app_dir: &Path,
-    account: Option<&str>,
+    sync_status: &crate::sync::SyncStatus,
     gone: &[String],
     annotation_deleted: &[String],
 ) -> CommandResult<PathBuf> {
@@ -243,7 +243,7 @@ fn stage_restore(
     for id in annotation_deleted {
         crate::pdf_annotations::retire(&conn, id)?;
     }
-    super::sync::reconcile_restored_account(&mut conn, account)?;
+    super::sync::reconcile_restored_account(&mut conn, sync_status)?;
     Ok(staging)
 }
 
@@ -272,13 +272,13 @@ pub fn restore(
     }
     // Keep the current data restorable in case this restore was a mistake.
     create(conn, app_dir, now)?;
-    let account = super::sync::status(conn)?.account;
+    let sync_status = super::sync::status(conn)?;
     let gone = super::sync::deleted_file_ids(conn)?;
     let annotation_deleted = crate::pdf_annotations::tombstones(conn)?;
     let staging = match stage_restore(
         &source,
         app_dir,
-        account.as_deref(),
+        &sync_status,
         &gone,
         &annotation_deleted,
     ) {

@@ -24,7 +24,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const root = useRef<HTMLDivElement>(null);
   const setPaneWidth = useCallback((width: number) => updatePdfPane(moduleId, { width }), [moduleId]);
   // A remembered file that was since deleted falls back to the list.
-  const active = docs.find(doc => doc.id === pane.active && doc.moduleId !== null);
+  const active = docs.find(doc => doc.id === pane.active);
   const open = pane.open;
   // The pane's width depends on its container (paneWidth uses %), so publish
   // the measured width for page-level overlays positioned beside it.

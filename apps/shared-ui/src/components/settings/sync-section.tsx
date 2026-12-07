@@ -25,6 +25,7 @@ import {
   deleteCloudData,
   disableSync,
   enableSync,
+  enableSyncedPdfMoves,
   retrySync,
   syncStatusStore,
   type SyncUiStatus,
@@ -234,6 +235,18 @@ const SyncSection = () => {
   const status = useSelector(syncStatusStore, (state) => state);
   const [signingOut, setSigningOut] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+
+  if (status.offlinePreview) {
+    return (
+      <section className="flex flex-col gap-1">
+        <h2 id={settingsCopy.sync.id} className="font-medium">{settingsCopy.sync.label}</h2>
+        <p className="text-sm text-muted-foreground">
+          This preview is permanently offline. Changes stay in this copy.
+        </p>
+      </section>
+    );
+  }
 
   return (
     <section className="flex flex-col gap-3">
@@ -256,7 +269,7 @@ const SyncSection = () => {
             <Button
               variant="outline"
               size="sm"
-              disabled={signingOut}
+              disabled={signingOut || status.ownershipQuarantined}
               onClick={async () => {
                 setSigningOut(true);
                 try {
@@ -277,15 +290,63 @@ const SyncSection = () => {
         </p>
       )}
       {status.loaded && !status.account && <SignIn />}
-      {status.account && (
+      {status.account && status.ownershipUpgrade && (
+        <div>
+          <Button variant="outline" size="sm" onClick={() => setUpgrading(true)}>
+            {status.ownershipUpgrade === "pending" ? "Resume PDF move upgrade…" : "Enable PDF moves between modules…"}
+          </Button>
+        </div>
+      )}
+      {status.account && !status.ownershipQuarantined && (
         <div>
           <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setDeleting(true)}>
             Delete cloud data…
           </Button>
         </div>
       )}
+      <EnablePdfMoves open={upgrading} onOpenChange={setUpgrading} />
       <DeleteCloudData open={deleting} onOpenChange={setDeleting} />
     </section>
+  );
+};
+
+const EnablePdfMoves = ({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Dialog open={open} onOpenChange={next => {
+      if (busy) return;
+      setError(null);
+      onOpenChange(next);
+    }}>
+      <DialogContent showCloseButton={!busy}>
+        <DialogHeader>
+          <DialogTitle>Enable PDF moves between modules?</DialogTitle>
+          <DialogDescription>
+            Update and finish syncing every device first. Enabling this upgrade changes this vault permanently.
+            Older apps will need an update to sync it.
+          </DialogDescription>
+        </DialogHeader>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <DialogFooter>
+          <DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} />
+          <Button disabled={busy} onClick={async () => {
+            setBusy(true);
+            setError(null);
+            try {
+              await enableSyncedPdfMoves();
+              onOpenChange(false);
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : String(cause));
+            } finally {
+              setBusy(false);
+            }
+          }}>
+            {busy ? "Enabling…" : "Enable PDF moves"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 };
 
