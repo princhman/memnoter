@@ -22,7 +22,7 @@ export function SettingSwitch({ setting, checked, disabled, onCheckedChange, mod
               checked={checked}
               disabled={disabled}
               onChange={event => onCheckedChange(event.target.checked)}
-              className="peer size-full cursor-pointer appearance-none rounded border border-muted-foreground checked:border-primary checked:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50 forced-colors:appearance-auto"
+              className={"peer size-full cursor-pointer appearance-none rounded border border-muted-foreground checked:border-primary checked:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50 forced-colors:appearance-auto" /* lint-allow: surface-outline (checkbox control) */}
             />
           } />
           <Check aria-hidden="true" className="pointer-events-none absolute inset-0 hidden size-full p-0.5 text-primary-foreground peer-checked:block peer-disabled:opacity-50 forced-colors:invisible" />
