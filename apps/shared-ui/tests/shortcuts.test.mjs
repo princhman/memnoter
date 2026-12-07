@@ -51,15 +51,16 @@ test("Rust menu dispatch IDs and accelerators match the shared action table", ()
 
 
 test("PDF actions accept their public bindings with the shared pane/fullscreen toggle binding", () => {
-  for (const [id, key, shiftKey] of [
+  for (const [id, key, shiftKey, altKey = false] of [
     ["pdf.toggle-pane", "d", true],
-    ["pdf.open-beside", "o", true],
+    ["pdf.open-beside", "o", false, true],
+    ["pdf.open-fullscreen", "o", true],
     ["pdf.select-region", "x", true],
     ["pdf.quote.insert", "Enter", false],
   ]) {
     for (const modifiers of [{ metaKey: true, ctrlKey: false }, { metaKey: false, ctrlKey: true }]) {
-      const event = { key, code: key === "Enter" ? "Enter" : `Key${key.toUpperCase()}`, altKey: false, shiftKey, ...modifiers };
-      assert.deepEqual(SHORTCUTS.filter(entry => entry.keys && matchesShortcut(event, entry.keys)).map(entry => entry.id), id === "pdf.open-beside" ? [id, "pdf.open-fullscreen"] : [id]);
+      const event = { key, code: key === "Enter" ? "Enter" : `Key${key.toUpperCase()}`, altKey, shiftKey, ...modifiers };
+      assert.deepEqual(SHORTCUTS.filter(entry => entry.keys && matchesShortcut(event, entry.keys)).map(entry => entry.id), [id]);
     }
   }
 });
