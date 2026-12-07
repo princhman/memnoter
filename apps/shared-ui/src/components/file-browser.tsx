@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,6 +21,7 @@ import { call, isNativeHost, isTauri } from "@/lib/backend";
 
 const rowClass = "flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm";
 const rowInteraction = "hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none";
+const trackedRowInteraction = "data-[file-hovered]:bg-accent data-[file-hovered]:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none";
 const fileFoldersKey = [...documentsKey, "folders"];
 const folderFoldPrefix = "file-folders-collapsed:";
 const folderDropHighlight = "bg-primary/15";
@@ -70,20 +71,30 @@ function receivePdfs(event: DragEvent, moduleId?: string | null) {
 
 type OpenFile = (doc: DocumentRecord) => void;
 
-function FileRow({ doc, disabled, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, onNewFolder }: {
+type FileRowProps = {
   doc: DocumentRecord; disabled: boolean; indent: number;
   selected: boolean; active: boolean; dragging: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
   onOpen: OpenFile; alternateOpen?: FileBrowserProps["alternateOpen"];
   onMove?: () => void; onNewFolder?: () => void;
-}) {
+};
+type DragRowBindings = Pick<ReturnType<typeof useDraggable>, "setNodeRef" | "listeners">;
+
+function FileRow(props: FileRowProps) {
+  const { doc, disabled } = props;
   const { setNodeRef, listeners } = useDraggable({ id: `document:${doc.id}`, data: { id: doc.id, kind: "document" }, disabled });
+  return <FileRowView {...props} setNodeRef={setNodeRef} listeners={listeners} />;
+}
+
+const FileRowView = memo(function FileRowView({
+  doc, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, onNewFolder, setNodeRef, listeners,
+}: FileRowProps & DragRowBindings) {
   return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId)}>
     <div ref={setNodeRef} className={`relative ${dragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} onOpen={() => onOpen(doc)}
         alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
         onMove={onMove} onNewFolder={onNewFolder}>
-        <button type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
-          className={`${rowClass} ${active ? "bg-primary/25" : selected ? folderDropHighlight : rowInteraction} w-full select-none text-left focus-visible:outline-primary`}
+        <button type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined} data-file-hover-row
+          className={`${rowClass} ${active ? "bg-primary/25" : selected ? folderDropHighlight : trackedRowInteraction} w-full select-none text-left focus-visible:outline-primary`}
           onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={event => {
             onSelect(event);
             if (!event.defaultPrevented) onOpen(doc);
@@ -93,14 +104,17 @@ function FileRow({ doc, disabled, indent, selected, active, dragging, onSelect, 
       <FileDropTarget id={doc.id} after />
     </div>
   </li>;
-}
+});
 
-function FolderRow({ folder, scope, open, indent, disabled, draggingFolder, onOpen, onNew, onRename, onMove, onDelete, onDeleteContents, children }: {
+type FolderRowProps = {
   folder: FileFolder; scope?: string | null; open: boolean; indent: number; disabled: boolean; draggingFolder: boolean;
   onOpen: (id: string, open: boolean) => void;
   onNew: () => void; onRename: () => void; onMove?: () => void;
   onDelete: () => void; onDeleteContents?: () => void; children: ReactNode;
-}) {
+};
+
+function FolderRow(props: FolderRowProps) {
+  const { folder, scope, open, disabled, onOpen } = props;
   const rowId = JSON.stringify([scope, folder.id]);
   const { setNodeRef: setDragRef, listeners, isDragging } = useDraggable({ id: `folder:${rowId}`, data: { id: folder.id, kind: "folder", scope }, disabled });
   const { setNodeRef: setDropRef, isOver } = useDroppable({ id: `inside:${rowId}`, data: { kind: "folder", id: folder.id } });
@@ -112,6 +126,18 @@ function FolderRow({ folder, scope, open, indent, disabled, draggingFolder, onOp
     return () => window.clearTimeout(timer);
   }, [folder.id, isOver, open, onOpen]);
 
+  return <FolderRowView {...props} setNodeRef={setDragRef} listeners={listeners} isDragging={isDragging}
+    setDropRef={setDropRef} isOver={isOver} setBeforeRef={before.setNodeRef} setAfterRef={after.setNodeRef}
+    overBefore={before.isOver} overAfter={after.isOver} />;
+}
+
+const FolderRowView = memo(function FolderRowView({
+  folder, open, indent, disabled, draggingFolder, onOpen, onNew, onRename, onMove, onDelete, onDeleteContents, children,
+  setNodeRef, listeners, isDragging, setDropRef, isOver, setBeforeRef, setAfterRef, overBefore, overAfter,
+}: FolderRowProps & DragRowBindings & {
+  isDragging: boolean; isOver: boolean; overBefore: boolean; overAfter: boolean;
+  setDropRef: DragRowBindings["setNodeRef"]; setBeforeRef: DragRowBindings["setNodeRef"]; setAfterRef: DragRowBindings["setNodeRef"];
+}) {
   const RowTrigger = isNativeHost() ? "div" : ContextMenuTrigger;
   const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) => <>
     <Item onClick={onNew}><FolderPlus />New folder</Item>
@@ -124,9 +150,9 @@ function FolderRow({ folder, scope, open, indent, disabled, draggingFolder, onOp
   return <li className="relative">
     <div className="relative" style={{ marginInlineStart: indent }}>
       <ContextMenu disabled={disabled || isNativeHost()}>
-        <RowTrigger data-file-folder-drop={isOver || undefined}
-          className={`flex items-center rounded-md ${isOver ? folderDropHighlight : "hover:bg-accent hover:text-accent-foreground has-[>button:focus-visible]:bg-accent has-[>button:focus-visible]:text-accent-foreground"}`}>
-          <button ref={setDragRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
+        <RowTrigger data-file-folder-drop={isOver || undefined} data-file-hover-row
+          className={`flex items-center rounded-md ${isOver ? folderDropHighlight : "data-[file-hovered]:bg-accent data-[file-hovered]:text-accent-foreground has-[>button:focus-visible]:bg-accent has-[>button:focus-visible]:text-accent-foreground"}`}>
+          <button ref={setNodeRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
             onPointerDown={event => listeners?.onPointerDown?.(event)}
             className={`${rowClass} flex-1 select-none text-left ${isOver ? "" : "focus-visible:outline-none"} ${isDragging ? "opacity-40" : ""}`}>
             <FolderLabel folder={folder} open={open} />
@@ -141,15 +167,15 @@ function FolderRow({ folder, scope, open, indent, disabled, draggingFolder, onOp
         <ContextMenuContent>{menuItems(ContextMenuItem)}</ContextMenuContent>
       </ContextMenu>
       <div ref={setDropRef} aria-hidden className={`pointer-events-none absolute inset-x-0 ${draggingFolder ? "inset-y-1/4" : "inset-y-0"}`} />
-      <div ref={before.setNodeRef} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/4" />
-      <div ref={after.setNodeRef} aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-1/4" />
+      <div ref={setBeforeRef} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/4" />
+      <div ref={setAfterRef} aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-1/4" />
     </div>
     {open && <ul aria-label={folder.name}>{children}</ul>}
-    {(before.isOver || after.isOver) && <div aria-hidden data-file-drop-indicator
-      className={`pointer-events-none absolute end-2 z-10 h-0.5 rounded-full bg-primary ${after.isOver ? "-bottom-px" : "-top-px"}`}
+    {(overBefore || overAfter) && <div aria-hidden data-file-drop-indicator
+      className={`pointer-events-none absolute end-2 z-10 h-0.5 rounded-full bg-primary ${overAfter ? "-bottom-px" : "-top-px"}`}
       style={{ insetInlineStart: indent + 8 }} />}
   </li>;
-}
+});
 
 function groupByParent<T>(items: T[], parentOf: (item: T) => string | null) {
   const groups = new Map<string | null, T[]>();
@@ -238,6 +264,41 @@ export function FileBrowser({
   const filesIn = (parent: string | null, scope?: string | null) =>
     (docsByParent.get(parent) ?? []).filter(doc => doc.moduleId === scope);
   const client = useQueryClient();
+  const hoverBoundary = useRef<HTMLDivElement>(null);
+  const hoveredRow = useRef<HTMLElement | null>(null);
+  const draggingPointer = useRef(false);
+  const clearRowHover = useCallback(() => {
+    // Clear every row: React may reuse a DOM node while its file changes after a drop.
+    hoverBoundary.current?.querySelectorAll("[data-file-hovered]").forEach(row => row.removeAttribute("data-file-hovered"));
+    hoveredRow.current?.removeAttribute("data-file-hovered");
+    hoveredRow.current = null;
+  }, []);
+  useEffect(() => {
+    const updateHover = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || draggingPointer.current) {
+        clearRowHover();
+        return;
+      }
+      // Pointer capture during a drag keeps event.target on the picked-up row.
+      const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-file-hover-row]");
+      const next = row && hoverBoundary.current?.contains(row) ? row : null;
+      if (next === hoveredRow.current) return;
+      clearRowHover();
+      next?.setAttribute("data-file-hovered", "");
+      hoveredRow.current = next;
+    };
+    window.addEventListener("pointermove", updateHover, true);
+    window.addEventListener("pointerup", clearRowHover, true);
+    window.addEventListener("pointercancel", clearRowHover, true);
+    window.addEventListener("blur", clearRowHover);
+    return () => {
+      clearRowHover();
+      window.removeEventListener("pointermove", updateHover, true);
+      window.removeEventListener("pointerup", clearRowHover, true);
+      window.removeEventListener("pointercancel", clearRowHover, true);
+      window.removeEventListener("blur", clearRowHover);
+    };
+  }, [clearRowHover]);
   const [dragged, setDragged] = useState<FileFolderSource>();
   const [draggedFolderScope, setDraggedFolderScope] = useState<string | null>();
   const [draggedDocuments, setDraggedDocuments] = useState<FileFolderSource[]>([]);
@@ -538,6 +599,8 @@ export function FileBrowser({
 
   const dragSources = dragged?.kind === "folder" ? [dragged] : draggedDocuments;
   const clearDrag = () => {
+    draggingPointer.current = false;
+    clearRowHover();
     setDragged(undefined);
     setDraggedFolderScope(undefined);
     setDraggedDocuments([]);
@@ -552,7 +615,7 @@ export function FileBrowser({
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   }} onDrop={(event: DragEvent) => receivePdfs(event, moduleId)}>
-    <div className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
+    <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
       {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
       {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
       {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !moduleScopes.size) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
@@ -567,6 +630,8 @@ export function FileBrowser({
         }),
       })}
         onDragStart={({ active }) => {
+          draggingPointer.current = true;
+          clearRowHover();
           suppressDragClick.current = true;
           const source = active.data.current;
           if (typeof source?.id !== "string") return;
