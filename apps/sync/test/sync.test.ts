@@ -281,6 +281,36 @@ describe("PDF ownership fence", () => {
     }
   });
 
+  it("keeps protocol 2 syncing when an interrupted R2 upload blocks activation", async () => {
+    const { token } = await signIn("files-fence-interrupted@example.com");
+    const stream = new FixedLengthStream(4);
+    const writer = stream.writable.getWriter();
+    const writing = SELF.fetch(BASE + contract.paths.files + file, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Length": "4" },
+      body: stream.readable,
+    });
+    await writer.write(new Uint8Array([1, 2]));
+    await writer.abort(new Error("Interrupted upload"));
+    expect((await writing).status).toBe(500);
+    expect((await activate(token)).status).toBe(409);
+
+    const legacy = await rawSocket(token);
+    try {
+      legacy.send({ t: "hello", cursor: 0, v: PROTOCOL_VERSION });
+      await waitFor(() => legacy.received.length > 0);
+      expect(legacy.received[0]).toEqual({ t: "ready", head: 0 });
+
+      expect((await put("files", file, token, new Uint8Array([1, 2, 3, 4]))).status).toBe(200);
+      expect((await activate(token)).status).toBe(409);
+      legacy.send({ t: "push", id: 1, entries: [{ doc: "vault", data: "AA==" }] });
+      await waitFor(() => legacy.received.length > 1);
+      expect(legacy.received[1]).toEqual({ t: "ack", id: 1, seq: 1 });
+    } finally {
+      legacy.ws.close();
+    }
+  });
+
   it("blocks legacy replay, a persisted ready socket, and file deletes without this vault's receipt", async () => {
     const { token, userId } = await signIn("files-fence@example.com");
     const other = await signIn("files-unfenced@example.com");

@@ -399,20 +399,37 @@ export class Vault extends DurableObject<Env> {
 
     // Set the write barrier before yielding. Replay, push, compaction and new
     // object writes all check this durable state. No receipt exists yet.
-    this.sql.exec("insert or ignore into meta (key, value) values ('ownership_fence', ?)", crypto.randomUUID());
+    const barrier = this.sql.exec<{ value: string }>(
+      `insert into meta (key, value) values ('ownership_fence', ?)
+       on conflict(key) do update set value = meta.value returning value`,
+      crypto.randomUUID(),
+    ).one().value;
+    if (this.objectWrites.size > 0) await Promise.allSettled(this.objectWrites);
+    if (!this.tokenAllowed(issuedAt)) return Response.json({ error: "Sign in again" }, { status: 401 });
+
+    const current = this.ownershipState();
+    if (current.fence) return Response.json(current);
+    // A failed or interrupted transfer leaves its intent in place. Withhold
+    // activation and lift only this attempt's barrier so legacy sync can resume.
+    if (this.sql.exec("select 1 from legacy_object_writes limit 1").toArray().length > 0) {
+      this.sql.exec("delete from meta where key = 'ownership_fence' and value = ?", barrier);
+      return Response.json({ error: "A pre-upgrade file transfer has no completion receipt. PDF moves are still disabled." }, { status: 409 });
+    }
+    this.sql.exec(
+      `insert into meta (key, value) select 'ownership_head', ?
+       from meta where key = 'ownership_fence' and value = ?`,
+      String(this.head()),
+      barrier,
+    );
+    const activated = this.ownershipState();
+    if (!activated.fence) {
+      return Response.json({ error: "The PDF move upgrade was interrupted. Try again." }, { status: 409 });
+    }
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment | null;
       this.closeForFence(ws, attachment?.ownershipAware);
     }
-    await Promise.allSettled(this.objectWrites);
-    if (!this.tokenAllowed(issuedAt)) return Response.json({ error: "Sign in again" }, { status: 401 });
-    // An interrupted actor may have sent an R2 write without recording its
-    // completion. Keep the vault fenced but withhold activation in that case.
-    if (this.sql.exec("select 1 from legacy_object_writes limit 1").toArray().length > 0) {
-      return Response.json({ error: "A pre-upgrade file transfer has no completion receipt. PDF moves are still disabled." }, { status: 409 });
-    }
-    this.sql.exec("insert or ignore into meta (key, value) values ('ownership_head', ?)", String(this.head()));
-    return Response.json(this.ownershipState());
+    return Response.json(activated);
   }
 
   async putObject(
