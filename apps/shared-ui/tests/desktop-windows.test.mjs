@@ -175,8 +175,9 @@ test("desktop windows show each other's saved edits and converge after concurren
     await settle();
 
     holdPeerEvents = true;
-    await editor(main).click();
-    await main.keyboard.press("Home");
+    // Home scrolls without moving the caret in macOS WebKit.
+    await editor(main).evaluate(element => element.editor.commands.focus("start"));
+    await main.waitForFunction(selector => document.querySelector(selector)?.editor.state.selection.from === 1, selector);
     await main.keyboard.insertText("Left: ");
     await editor(peer).click();
     await peer.keyboard.press("End");
