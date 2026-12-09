@@ -180,3 +180,47 @@ test('a remote revision may return to previously loaded content', async t => {
   await session.refresh(record);
   assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'base');
 });
+test('autosave adapts to measured serialization time and waits for browser idle', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0, duration = 0, calls = 0, idle;
+  t.mock.method(performance, 'now', () => now);
+  window.requestIdleCallback = callback => { idle = callback; return 1; };
+  window.cancelIdleCallback = () => { idle = undefined; };
+  t.after(() => { delete window.requestIdleCallback; delete window.cancelIdleCallback; });
+  const { session, record } = setup(t);
+  await session.refresh(record);
+  session.attach(() => { calls++; now += duration; return Promise.resolve(bytes('essay')); });
+  for (const [cost, delay] of [[20, 1500], [200, 3000], [1000, 10000]]) {
+    duration = cost;
+    session.change(); await session.flush();
+    const previous = calls;
+    session.change();
+    t.mock.timers.tick(delay - 1);
+    assert.equal(idle, undefined);
+    t.mock.timers.tick(1);
+    assert.equal(typeof idle, 'function');
+    assert.equal(calls, previous, 'debounce schedules idle work without serializing yet');
+    const callback = idle; idle = undefined; callback();
+    await new Promise(r => setImmediate(r));
+    assert.equal(calls, previous + 1);
+  }
+});
+test('continuous typing still saves within thirty seconds and explicit flush skips idle', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  window.requestIdleCallback = (callback, options) => setTimeout(callback, options.timeout);
+  window.cancelIdleCallback = handle => clearTimeout(handle);
+  t.after(() => { delete window.requestIdleCallback; delete window.cancelIdleCallback; });
+  let calls = 0;
+  const { session, record } = setup(t);
+  await session.refresh(record);
+  session.attach(() => { calls++; return Promise.resolve(bytes('essay')); });
+  session.change();
+  for (let second = 1; second <= 30; second++) {
+    t.mock.timers.tick(1000);
+    session.change();
+    await new Promise(r => setImmediate(r));
+  }
+  assert.equal(calls, 1);
+  await session.flush(true);
+  assert.equal(calls, 2, 'hide/close/quit serialize immediately instead of waiting for idle');
+});

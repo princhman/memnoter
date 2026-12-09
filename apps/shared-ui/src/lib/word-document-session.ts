@@ -39,6 +39,36 @@ class WordDocumentSession {
   timer: ReturnType<typeof setTimeout> | undefined;
   idle: ReturnType<typeof setTimeout> | undefined;
   epoch = 0;
+  serializerDuration = 0;
+  maximum: ReturnType<typeof setTimeout> | undefined;
+  quietIdle: number | undefined;
+  hardIdle: number | undefined;
+  cancelIdle() {
+    if (typeof window.cancelIdleCallback === "function") {
+      if (this.quietIdle !== undefined) window.cancelIdleCallback(this.quietIdle);
+      if (this.hardIdle !== undefined) window.cancelIdleCallback(this.hardIdle);
+    }
+    this.quietIdle = this.hardIdle = undefined;
+  }
+  backgroundFlush(hard = false) {
+    if (typeof window.requestIdleCallback !== "function") { void this.flush(); return; }
+    const callback = () => {
+      if (hard) this.hardIdle = undefined; else this.quietIdle = undefined;
+      void this.flush();
+    };
+    const handle = window.requestIdleCallback(callback, { timeout: 1000 });
+    if (hard) this.hardIdle = handle; else this.quietIdle = handle;
+  }
+  serialize(serializer: Serializer) {
+    const started = performance.now();
+    // Start immediately: detach must capture before React destroys the view.
+    try {
+      return Promise.resolve(serializer()).finally(() => { this.serializerDuration = performance.now() - started; });
+    } catch (error) {
+      this.serializerDuration = performance.now() - started;
+      return Promise.reject(error);
+    }
+  }
   readonly originalId: string;
   constructor(record: DocumentRecord) { this.record = record; this.originalId = record.id; }
   getSnapshot = () => this.snapshot;
@@ -77,7 +107,12 @@ class WordDocumentSession {
     this.generation++;
     this.update({ pending: true });
     clearTimeout(this.timer); clearTimeout(this.idle);
-    this.timer = setTimeout(() => { void this.flush(); }, this.record.size >= 10 * 1024 * 1024 ? 5000 : 1500);
+    if (this.quietIdle !== undefined && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(this.quietIdle);
+    this.quietIdle = undefined;
+    const delay = Math.min(10000, Math.max(1500, 15 * this.serializerDuration));
+    this.timer = setTimeout(() => this.backgroundFlush(), delay);
+    // Leave one second for the idle callback's timeout, even under continuous typing.
+    this.maximum ??= setTimeout(() => this.backgroundFlush(true), 29000);
     this.idle = setTimeout(() => { void this.flush(true); }, 15000);
   }
   // Start serialization before React destroys the editor; the session owns the
@@ -88,7 +123,7 @@ class WordDocumentSession {
       const capture = this.serializer;
       // Convert synchronous throws into save failures and keep the last good bytes.
       let promise: Promise<ArrayBuffer | null>;
-      try { promise = Promise.resolve(capture()); } catch (error) { promise = Promise.reject(error); }
+      try { promise = this.serialize(capture); } catch (error) { promise = Promise.reject(error); }
       void promise.catch(() => {});
       this.detachedCapture = { generation: this.generation, promise };
     }
@@ -107,7 +142,7 @@ class WordDocumentSession {
     }, 60000);
   }
   flush(publish = false): Promise<boolean> {
-    clearTimeout(this.timer); clearTimeout(this.retry);
+    clearTimeout(this.timer); clearTimeout(this.retry); clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle();
     if (this.saving) return this.saving.then(ok => ok ? this.flush(publish) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
     const epoch = this.epoch;
@@ -117,7 +152,7 @@ class WordDocumentSession {
     const capture = this.serializer;
     this.saving = (async () => {
       try {
-        const captured = detached?.promise ?? (generation > this.savedGeneration && capture ? capture() : null);
+        const captured = detached?.promise ?? (generation > this.savedGeneration && capture ? this.serialize(capture) : null);
         if (captured) {
           const bytes = await captured;
           if (epoch !== this.epoch) return true;
@@ -177,7 +212,7 @@ class WordDocumentSession {
     });
     return this.saving;
   }
-  discard() { this.epoch++; clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
+  discard() { this.epoch++; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
 }
 const persist = registerWriteParticipant({
   flush: async () => (await Promise.all([...sessions.values()].map(session => session.flush(true)))).every(Boolean),
