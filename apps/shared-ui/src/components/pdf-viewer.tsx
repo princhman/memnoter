@@ -28,8 +28,8 @@ import { isNativeHost, postNativeEvent } from "@/lib/backend";
 import { parsePage, readPdfView, writePdfView, visiblePages } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
-import { pdfPageRequest } from "@/lib/pdf-pane";
-import { openPdfDestination, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination } from "@/lib/pdf-destinations";
+import { pdfPageRequest, readOpenWorksheet } from "@/lib/pdf-pane";
+import { openBesideWorksheetLabel, openPdfDestination, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination } from "@/lib/pdf-destinations";
 import { registerCommand } from "@/lib/commands";
 import { ToolButton } from "./ui/tool-button";
 import { PdfRegionSelection } from "./pdf-region-selection";
@@ -117,10 +117,11 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const moduleId = doc.moduleId;
   const quoteModuleId = paneModuleId ?? moduleId;
   const showOpenBeside = filesPreview || (fullscreen && !!moduleId);
-  const canOpenBeside = !!moduleId && (IS_MAC && !nativeTools ? !notePane : showOpenBeside);
+  const canOpenBeside = !!moduleId && !worksheetReference && (IS_MAC && !nativeTools ? !notePane : showOpenBeside);
   const canOpenFullscreen = !fullscreen && !nativeTools && (IS_MAC || !worksheetReference);
   const canOpenInFiles = IS_MAC && !nativeTools && !filesPreview;
   const bankEnabled = useBankGate() && !!moduleId && !worksheetReference;
+  const worksheetId = IS_MAC && !nativeTools && canOpenBeside && bankEnabled && moduleId ? readOpenWorksheet(moduleId) : null;
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
   useEffect(() => () => { if (questionDraft) URL.revokeObjectURL(questionDraft.url); }, [questionDraft]);
@@ -762,8 +763,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   }, [doc.id]);
   const moveTo = useCallback((destination: PdfDestination) => {
     saveViewForMove();
-    void openPdfDestination(navigate, destination, { id: doc.id, moduleId }).catch(error => setQuoteError(String(error)));
-  }, [doc.id, moduleId, navigate, saveViewForMove]);
+    void openPdfDestination(navigate, destination, { id: doc.id, moduleId, worksheetId }).catch(error => setQuoteError(String(error)));
+  }, [doc.id, moduleId, navigate, saveViewForMove, worksheetId]);
   const openBeside = useCallback(() => {
     if (moduleId) moveTo("beside");
   }, [moduleId, moveTo]);
@@ -783,10 +784,15 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   useEffect(() => {
     const unregister = pdfDestinations.flatMap(mode => {
       const run = destinations[mode];
-      return run ? [registerCommand({ ...pdfDestinationActions[mode], keywords: ["pdf", "reader"], run })] : [];
+      if (!run) return [];
+      const shortcut = pdfDestinationActions[mode];
+      const command = mode === "beside" && worksheetId
+        ? { id: "pdf.open-beside-worksheet", title: openBesideWorksheetLabel, shortcut: formatKeys(shortcut.keys) }
+        : shortcut;
+      return [registerCommand({ ...command, keywords: ["pdf", "reader"], run })];
     });
     return () => unregister.forEach(remove => remove());
-  }, [destinations]);
+  }, [destinations, worksheetId]);
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest("[data-pdf-destination]")) return;
@@ -936,7 +942,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         <ToolButton label="Annotate area" hint={formatKeys(action("pdf.annotate-area").keys)} pressed={annotationArea} disabled={!!pending || cropping || !pdf || !annotations.ready || writeBlocked} onClick={toggleAnnotate}><Highlighter /></ToolButton>
         {find.button}
       </PdfToolGroup>
-      {IS_MAC ? <PdfToolGroup divided><PdfViewDestination split {...destinations} /></PdfToolGroup>
+      {IS_MAC ? <PdfToolGroup divided><PdfViewDestination split besideWorksheet={!!worksheetId} {...destinations} /></PdfToolGroup>
         : showOpenBeside && <PdfViewDestination beside={destinations.beside ?? false} />}
     </ReaderTools>}
     {nativeTools && <div className="native-pdf-find-launcher flex justify-end">{find.button}</div>}

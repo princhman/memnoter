@@ -182,7 +182,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
       refresh={(...args) => answers.refreshDocument(pin!.revisionId, partId, ...args)}
       save={(document, expected, text, hasContent) => answers.setDocument(pin!.revisionId, partId, document, expected, text, hasContent)} flush={() => { void answers.flush(); }} />;
   };
-  return <WorksheetBeside toolbar={slots.actions}><section ref={page} aria-label={attempt.title || "Worksheet"} className={cn(questionReadingWidth, "question-bank-page space-y-5")}>
+  return <WorksheetBeside moduleId={moduleId} attemptId={attemptId} toolbar={slots.actions}><section ref={page} aria-label={attempt.title || "Worksheet"} className={cn(questionReadingWidth, "question-bank-page space-y-5")}>
     <Dialog open={confirmFinish} onOpenChange={open => { if (!finishing) setConfirmFinish(open); }}>
       <DialogContent><DialogTitle>Finish worksheet?</DialogTitle>
         <p className="text-sm text-muted-foreground">Answers become read-only.</p>

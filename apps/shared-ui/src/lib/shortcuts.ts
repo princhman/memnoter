@@ -103,14 +103,14 @@ export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", 
 
 // PDF commands may run from the adjacent note cursor, but never from find,
 // page-number fields, unrelated editors, or portalled menus and dialogs.
-export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[]): boolean {
+export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[], allowScopedEditor = false): boolean {
   if (event.defaultPrevented || event.repeat || event.isComposing) return false;
   const target = event.target;
   if (!(target instanceof Element)) return false;
   if (target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], input, textarea, select, [role="textbox"]:not(.ProseMirror)')) return false;
   if (target !== document.body && !scopes.some(scope => scope?.contains(target))) return false;
   const editable = target.closest('[contenteditable="true"]');
-  return !editable || editable.matches('.ProseMirror') && !!editable.closest('[data-pdf-note]');
+  return !editable || editable.matches('.ProseMirror') && (allowScopedEditor || !!editable.closest('[data-pdf-note]'));
 }
 
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';

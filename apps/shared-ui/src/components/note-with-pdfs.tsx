@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 
 import { ChevronLeft } from "lucide-react";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
-import { updatePdfPane, usePdfPane } from "@/lib/pdf-pane";
+import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { acceptsPdfShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { registerCommand } from "@/lib/commands";
 import { PdfFileList } from "./pdf-file-list";
@@ -22,6 +22,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
   const showingQuestions = bankEnabled && (!showModulePage || modulePage === "questions");
+  const worksheetOpen = useWorksheetOpen(moduleId);
   const root = useRef<HTMLDivElement>(null);
   const setPaneWidth = useCallback((width: number) => updatePdfPane(moduleId, { width }), [moduleId]);
   // A remembered file that was since deleted falls back to the list.
@@ -41,9 +42,13 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
     observer.observe(element);
     return () => { observer.disconnect(); root.removeProperty("--pdf-pane-width"); };
   }, [open, pane.width]);
-  useEffect(() => registerCommand({ id: "pdf.toggle-pane", title: "Toggle files panel", keywords: ["pdf"],
-    run: () => updatePdfPane(moduleId, { open: !pane.open }) }), [moduleId, pane.open]);
   useEffect(() => {
+    if (worksheetOpen) return;
+    return registerCommand({ id: "pdf.toggle-pane", title: "Toggle files panel", keywords: ["pdf"],
+      run: () => updatePdfPane(moduleId, { open: !pane.open }) });
+  }, [moduleId, pane.open, worksheetOpen]);
+  useEffect(() => {
+    if (worksheetOpen) return;
     const toggle = (event: KeyboardEvent) => {
       if (!matchesShortcut(event, action("pdf.toggle-pane").keys) || !acceptsPdfShortcut(event, [root.current])) return;
       event.preventDefault(); event.stopPropagation();
@@ -51,7 +56,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [moduleId, pane.open]);
+  }, [moduleId, pane.open, worksheetOpen]);
   return <div ref={root} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
     <div className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
     {open && <ResizablePdfPane width={pane.width} onWidthChange={setPaneWidth} label="Files" paneRef={aside}>

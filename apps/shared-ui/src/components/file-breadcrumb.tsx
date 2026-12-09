@@ -1,48 +1,22 @@
+import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
 import { MiddleTruncate } from "./middle-truncate";
-import { HeadingTitle } from "./table-of-contents";
-import type { Node as PMNode } from "@tiptap/pm/model";
 import { closeOpenWorksheet, useAnyWorksheetOpen, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
 import { useModulePage } from "@/lib/store";
 import { useBankGate } from "@/lib/question-bank";
-import { IconTooltip } from "@/components/icon-tooltip";
 import {
   Breadcrumb,
-  BreadcrumbEllipsis,
   BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { cn } from "@/lib/utils";
 import { useMatchRoute, useSearch } from "@tanstack/react-router";
-import { useEditorState } from "@tiptap/react";
-import { headingNumberingKey, headingNumbers } from "@/lib/heading-numbering";
-import { getFocusedSectionPath, showWholeNote } from "@/lib/section-focus";
 import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
-import { Fragment } from "react";
 import { ReviewScopeMenu } from "./review-scope-menu";
 import { ModuleSectionMenu, useModuleSectionNavigation, type ModuleSection } from "./module-section-menu";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "./ui/dropdown-menu";
-import { Button } from "./ui/button";
-
-const sectionNumbers = new WeakMap<PMNode, Map<number, string>>();
-
-function SectionTitle({ title, node, number }: { title: string; node: PMNode | null; number?: string }) {
-  const prefix = number ? `${number}\u00a0` : "";
-  if (node?.children.some(child => child.type.name === "inlineMath")) {
-    return <span className="block min-w-0 truncate [&_.katex]:text-[1em]" title={prefix + title}>{prefix}<HeadingTitle node={node} /></span>;
-  }
-  return <MiddleTruncate text={prefix + title} />;
-}
 
 export function FileBreadcrumb() {
   const matchRoute = useMatchRoute();
@@ -68,53 +42,7 @@ export function FileBreadcrumb() {
   const editor =
     moduleId && page === "notes" && activeEditor?.moduleId === moduleId ? activeEditor.editor : null;
 
-  const sectionPath =
-    useEditorState({
-      editor,
-      // TipTap's snapshot can retain the previous editor until a transaction.
-      // Read heading crumbs from the editor selected by the current route.
-      selector: () => {
-        if (!editor) return [];
-        const path = getFocusedSectionPath(editor);
-        const { state } = editor;
-        let numbers: Map<number, string> | undefined;
-        if (path.length && headingNumberingKey.getState(state)) {
-          numbers = sectionNumbers.get(state.doc);
-          if (!numbers) {
-            numbers = headingNumbers(state.doc);
-            sectionNumbers.set(state.doc, numbers);
-          }
-        }
-        return path.map(crumb => ({
-          ...crumb,
-          node: state.doc.nodeAt(crumb.pos),
-          number: numbers?.get(crumb.pos),
-        }));
-      },
-      equalityFn: (previous, next) => {
-        if (previous === next) return true;
-        if (!previous || !next) return false;
-        return (
-          previous.length === next.length &&
-          previous.every(
-            (crumb, index) =>
-              crumb.pos === next[index].pos &&
-              crumb.node === next[index].node &&
-              crumb.number === next[index].number,
-          )
-        );
-      },
-    }) ?? [];
-
-  const hiddenSections = sectionPath.slice(0, -2);
-  const visibleSections = sectionPath.slice(-2);
-  const focusedSection = sectionPath[sectionPath.length - 1];
-  const onWholeNote = () => {
-    if (!editor || !focusedSection) return;
-    const heading = editor.view.nodeDOM(focusedSection.pos);
-    if (heading instanceof HTMLElement) showWholeNote(editor, heading);
-    else editor.commands.showDocument();
-  };
+  const { sectionPath, onWholeNote } = useNoteBreadcrumb(editor);
   const onSectionRoot = () => {
     switch (page) {
       case "notes":
@@ -141,7 +69,7 @@ export function FileBreadcrumb() {
       {!desktop && <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />}
       <div className={cn("min-w-0 overflow-hidden", worksheet && !desktop && "hidden")}>
         <Breadcrumb>
-          <BreadcrumbList className="flex-nowrap whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">
+          <FileBreadcrumbList>
             {moduleId || isFiles || isReview || isQuestions ? (
               <>
                 <BreadcrumbItem className="shrink-0 overflow-visible!">
@@ -166,57 +94,7 @@ export function FileBreadcrumb() {
                 <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "Home"}</BreadcrumbPage>
               </BreadcrumbItem>
             )}
-            {hiddenSections.length > 0 && (
-              <>
-                <BreadcrumbSeparator>›</BreadcrumbSeparator>
-                <BreadcrumbItem className="shrink-0 overflow-visible!">
-                  <DropdownMenu>
-                    <IconTooltip label="Show parent sections">
-                      <DropdownMenuTrigger
-                        render={
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            className="inline-flex! px-1.5 aria-expanded:bg-transparent aria-expanded:hover:bg-(--ghost-hover)"
-                            aria-label="Show parent sections"
-                          >
-                            <BreadcrumbEllipsis className="size-4" />
-                          </Button>
-                        }
-                      />
-                    </IconTooltip>
-                    <DropdownMenuContent align="start">
-                      {hiddenSections.map(crumb => (
-                        <DropdownMenuItem
-                          key={crumb.pos}
-                          onClick={() => editor?.commands.showSection(crumb.pos)}
-                        >
-                          <SectionTitle {...crumb} />
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </BreadcrumbItem>
-              </>
-            )}
-            {visibleSections.map((crumb, index) => (
-              <Fragment key={crumb.pos}>
-                <BreadcrumbSeparator>{index === 0 && hiddenSections.length === 0 ? "›" : "/"}</BreadcrumbSeparator>
-                <BreadcrumbItem>
-                  {crumb === focusedSection ? (
-                    <BreadcrumbPage data-tauri-drag-region="deep"><SectionTitle {...crumb} /></BreadcrumbPage>
-                  ) : (
-                    <BreadcrumbLink
-                      render={
-                        <button type="button" onClick={() => editor?.commands.showSection(crumb.pos)}>
-                          <SectionTitle {...crumb} />
-                        </button>
-                      }
-                    />
-                  )}
-                </BreadcrumbItem>
-              </Fragment>
-            ))}
+            <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} windowDragRegion />
             {desktop && <>
               {worksheet && <BreadcrumbSeparator>›</BreadcrumbSeparator>}
               <BreadcrumbItem className={cn(!worksheet && "hidden")}>
@@ -224,7 +102,7 @@ export function FileBreadcrumb() {
                 <div id={WORKSHEET_CRUMB_SLOT} className="[&_button]:hidden" />
               </BreadcrumbItem>
             </>}
-          </BreadcrumbList>
+          </FileBreadcrumbList>
         </Breadcrumb>
       </div>
     </>

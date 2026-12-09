@@ -1,7 +1,7 @@
 import { useSyncExternalStore, type ComponentProps } from "react";
 import { ArrowUpRight, ChevronDown, ListStart, Maximize2, PanelRight } from "lucide-react";
 import { formatKeys } from "@/lib/shortcuts";
-import { pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
+import { openBesideWorksheetLabel, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { IconTooltip } from "./ui/icon-tooltip";
@@ -12,14 +12,14 @@ const preferenceKey = "app-preference:pdfDestination";
 let inMemoryPreference: PdfDestination | null = null;
 const preferenceListeners = new Set<() => void>();
 
-function BesideNoteIcon() {
+function BesideIcon() {
   return <span className="relative"><PanelRight /><ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>;
 }
 
 const modes = {
   fullscreen: { label: "Open full screen", Icon: Maximize2 },
   files: { label: "Open in Files", Icon: ListStart },
-  beside: { label: "Open beside note", Icon: BesideNoteIcon },
+  beside: { label: "Open beside note", Icon: BesideIcon },
 };
 
 function readDestination(): PdfDestination | null {
@@ -53,10 +53,11 @@ function rememberDestination(destination: PdfDestination) {
   for (const notify of preferenceListeners) notify();
 }
 
-export function PdfViewDestination({ fullscreen, beside, files, split = false, defaultDestination = "fullscreen", container }: {
+export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet = false, split = false, defaultDestination = "fullscreen", container }: {
   fullscreen?: () => void;
   beside?: (() => void) | false;
   files?: () => void;
+  besideWorksheet?: boolean;
   split?: boolean;
   defaultDestination?: PdfDestination;
   container?: ComponentProps<typeof DropdownMenuContent>["container"];
@@ -67,10 +68,11 @@ export function PdfViewDestination({ fullscreen, beside, files, split = false, d
   const primaryDestination = preferred ?? defaultDestination;
   const active = handlers[primaryDestination] ? primaryDestination : options[0];
   if (!active) return beside === false ? <ToolButton label={modes.beside.label} hint="Requires a module"
-    disabled focusableWhenDisabled className="aria-disabled:opacity-50"><BesideNoteIcon /></ToolButton> : null;
+    disabled focusableWhenDisabled className="aria-disabled:opacity-50"><BesideIcon /></ToolButton> : null;
 
-  const { label, Icon } = modes[active];
-  const primary = <ToolButton label={label} hint={formatKeys(pdfDestinationActions[active].keys)} className={split ? "rounded-r-none" : undefined}
+  const labelFor = (mode: PdfDestination) => mode === "beside" && besideWorksheet ? openBesideWorksheetLabel : modes[mode].label;
+  const { Icon } = modes[active];
+  const primary = <ToolButton label={labelFor(active)} hint={formatKeys(pdfDestinationActions[active].keys)} className={split ? "rounded-r-none" : undefined}
     onClick={handlers[active]}><Icon /></ToolButton>;
   if (!split) return primary;
 
@@ -88,12 +90,12 @@ export function PdfViewDestination({ fullscreen, beside, files, split = false, d
       <DropdownMenuContent align="end" container={container}>
         <DropdownMenuRadioGroup value={active}>
           {options.map(mode => {
-            const { label, Icon } = modes[mode];
+            const { Icon } = modes[mode];
             return <DropdownMenuRadioItem key={mode} value={mode} showIndicator={false} onClick={() => {
               rememberDestination(mode);
               handlers[mode]?.();
             }}>
-              <Icon />{label}<Kbd className="ml-auto bg-transparent pl-3">{formatKeys(pdfDestinationActions[mode].keys)}</Kbd>
+              <Icon />{labelFor(mode)}<Kbd className="ml-auto bg-transparent pl-3">{formatKeys(pdfDestinationActions[mode].keys)}</Kbd>
             </DropdownMenuRadioItem>;
           })}
         </DropdownMenuRadioGroup>

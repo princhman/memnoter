@@ -21,6 +21,20 @@ export function requestPdfPage(id: string, page: number, paneModuleId?: string) 
   pdfPageRequest.setState(old => ({ id, page, paneModuleId, serial: (old?.serial ?? 0) + 1 }));
 }
 export function openPdfPane(moduleId: string, active: string) { updatePdfPane(moduleId, { open: true, active }); }
+export function readOpenWorksheet(moduleId: string) {
+  try { return windowViewStorage().getItem(`worksheet-open:${moduleId}`); }
+  catch { return null; }
+}
+export function rememberWorksheet(moduleId: string, id: string | null) {
+  try {
+    const storage = windowViewStorage();
+    const key = `worksheet-open:${moduleId}`;
+    if (id) storage.setItem(key, id);
+    else storage.removeItem(key);
+  } catch { /* Storage may be unavailable; the worksheet just won't reopen. */ }
+}
+export const worksheetPdfRequest = createStore<{ moduleId: string; attemptId: string; documentId: string } | null>(null);
+
 // Track open attempts independently of whether their surface is visible.
 const worksheetModules = createStore<readonly { moduleId: string; close: () => void }[]>([]);
 export function setWorksheetOpen(moduleId: string, close: (() => void) | null) {

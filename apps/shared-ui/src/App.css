@@ -2404,6 +2404,10 @@ body {
   grid-template-rows: minmax(0, 1fr);
 }
 
+.worksheet-beside[data-desktop-pane][data-split] {
+  display: flex;
+}
+
 .worksheet-beside-main {
   min-width: 0;
   overflow: auto;
