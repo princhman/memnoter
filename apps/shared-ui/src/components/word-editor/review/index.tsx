@@ -19,7 +19,9 @@ function EditComment({ comment, apply }: { comment: Comment; apply: (request: Ca
   const [text, setText] = useState(wordText(comment.content));
   return editing ? <form className="word-comment-edit" onClick={event => event.stopPropagation()} onSubmit={event => {
     event.preventDefault();
-    if (apply({ type: "update", id: comment.id, content: [{ type: "paragraph", content: [{ type: "run", content: [{ type: "text", text }] }] }] })) setEditing(false);
+    const paragraph = comment.content.find(block => block.type === "paragraph");
+    if (!paragraph) return;
+    if (apply({ type: "update", id: comment.id, content: [{ ...paragraph, content: [{ type: "run", content: [{ type: "text", text }] }] }] })) setEditing(false);
   }}><textarea aria-label="Edit comment" autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="flex justify-end gap-1"><Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" size="sm" disabled={!text.trim()}>Save</Button></div></form> : <Button size="sm" variant="ghost" onClick={event => { event.stopPropagation(); setEditing(true); setText(wordText(comment.content)); }}>Edit</Button>;
 }
 export function ReviewTools({ editor, source, disabled, onChange }: { editor: RefObject<DocxEditorRef | null>; source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => unknown }; disabled: boolean; onChange: () => void }) {
@@ -43,7 +45,7 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
     if (disabled) return false;
     const result = editor.current?.getEditor()?.applyCanonicalComment(request);
     if (result?.status === "refused") { toast.error(result.message); return false; }
-    if (result?.status === "applied") onChange();
+    if (result?.status === "applied") { onChange(); if (request.type === "resolve" && request.status === "open") setPanel(null); }
     setVersion(value => value + 1);
     return result?.status === "applied";
   };
@@ -66,7 +68,7 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
       </div>
       {panel && <aside className="word-review-history" aria-label={panel === "changes" ? "Suggested changes" : "Resolved comments"} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPanel(null); } }}>
         {panel === "changes" ? <>
-          <div className="flex gap-1"><Button size="sm" disabled={disabled} onClick={() => changes.forEach(change => resolveChange(change.id, true))}>Accept all</Button><Button variant="ghost" size="sm" disabled={disabled} onClick={() => changes.forEach(change => resolveChange(change.id, false))}>Reject all</Button></div>
+          <div className="flex gap-1"><Button size="sm" disabled={disabled} onClick={() => { changes.forEach(change => resolveChange(change.id, true)); setPanel(null); }}>Accept all</Button><Button variant="ghost" size="sm" disabled={disabled} onClick={() => { changes.forEach(change => resolveChange(change.id, false)); setPanel(null); }}>Reject all</Button></div>
           {changes.length === 0 && <p>No suggested changes</p>}
           {changes.map(change => <article className="word-review-change" key={change.id}>
             <button className="text-left" onClick={() => editor.current?.scrollToAIEditOperation(change.id)}><span className="block font-medium">{change.author || "You"}</span><span className="block text-xs text-muted-foreground">{change.type === "insertion" ? "Insert" : change.type === "deletion" ? "Delete" : change.type}</span><span className="whitespace-pre-wrap">{change.text}</span></button>
