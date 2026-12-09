@@ -19,7 +19,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, FilePlus, FileText, House, Files, CircleHelp, Layers, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, FileText, House, Files, CircleHelp, Layers, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -73,7 +73,7 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
       {sidebarSections && <Item onClick={() => {
         openSidebarSection(moduleId, { kind: "add" }, router);
       }}><Plus className="size-3" />Add section</Item>}
-      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><FilePlus className="size-3" />Add file…</Item>}
+      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload className="size-3" />Add file…</Item>}
       <Item onClick={() => setRenameOpen(true)}>
         <Pencil className="size-3" />
         Rename

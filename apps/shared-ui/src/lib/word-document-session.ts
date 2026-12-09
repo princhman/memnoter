@@ -1,3 +1,4 @@
+import { createStore } from "@tanstack/react-store";
 import { toast } from "sonner";
 import { addDocumentBytes, publishDocument, readDocumentContent, saveDocumentContent, STALE_DOCUMENT_CONTENT, type DocumentRecord } from "./documents";
 import { assertWritable, registerWriteParticipant } from "./write-lifecycle";
@@ -6,8 +7,11 @@ import { queryClient } from "./query-client";
 type Snapshot = { bytes: Uint8Array | null; revision: number; downloading: boolean; pending: boolean; error: string | null };
 type Serializer = () => Promise<ArrayBuffer | null>;
 const sessions = new Map<string, WordDocumentSession>();
+export const wordDocumentSaveStatusStore = createStore<{ pending: number; failing: boolean; lastError: string | null }>({ pending: 0, failing: false, lastError: null });
+function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null })); }
+export async function retryWordDocumentSaves() { await Promise.all([...sessions.values()].map(session => session.flush(true))); }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-export const decodeWordBytes = (base64: string) => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+const decodeWordBytes = (base64: string) => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
 function encode(bytes: ArrayBuffer) {
   const view = new Uint8Array(bytes);
   let binary = "";
@@ -34,7 +38,7 @@ class WordDocumentSession {
   constructor(record: DocumentRecord) { this.record = record; }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  update(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(fn => fn()); }
+  update(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(fn => fn()); status(); }
   adopt(record: DocumentRecord) { this.record = record; this.known.add(record.contentId); void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
     if (this.known.has(record.contentId)) return;
@@ -85,6 +89,7 @@ class WordDocumentSession {
       try {
         if (captured) {
           const bytes = await captured;
+          if (epoch !== this.epoch) return true;
           if (!bytes) throw new Error("Document serialization failed. Keep the document open and retry.");
           this.serialized = { generation, bytes };
         }
@@ -119,7 +124,7 @@ class WordDocumentSession {
     })().finally(() => { this.saving = null; });
     return this.saving;
   }
-  discard() { this.epoch++; clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.known.clear(); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
+  discard() { this.epoch++; clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.known.clear(); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
 }
 const persist = registerWriteParticipant({
   flush: async () => (await Promise.all([...sessions.values()].map(session => session.flush(true)))).every(Boolean),

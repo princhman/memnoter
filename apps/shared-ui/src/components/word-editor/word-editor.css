@@ -11,3 +11,13 @@
 }
 .word-editor .layout-page { background: white; color: #171717; box-shadow: 0 2px 10px #0002; }
 .word-editor .folio-root button, .word-editor .folio-root input, .word-editor .folio-root textarea { font-family: var(--font-sans); }
+.word-editor [data-testid="folio-editor"] { width: 0; min-width: 0; flex: 1 1 0%; }
+.word-editor > [role="toolbar"] { color: var(--foreground); }
+.word-folio-dialog { font-family: var(--font-sans); }
+.word-folio-dialog .border-t, .word-folio-dialog .border-b { border: 0; }
+.word-folio-dialog .uppercase { text-transform: none; letter-spacing: normal; }
+.word-folio-dialog select, .word-folio-dialog input { border: 0; border-radius: 8px; background: var(--muted); }
+.word-folio-dialog { max-height: calc(100vh - 48px); overflow-y: auto; }
+.word-folio-dialog .grid-cols-10 { display: grid; grid-template-columns: repeat(10, 20px); gap: 4px; }
+.word-folio-dialog > .flex-col { display: flex; flex-direction: column; gap: 14px; padding: 12px 0; }
+.word-folio-dialog .flex { gap: 12px; }

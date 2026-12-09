@@ -1,5 +1,5 @@
 diff --git a/dist/renderAsync-BcJHeF4V.js b/dist/renderAsync-BcJHeF4V.js
-index 6544891884199e05b34ef2195634708e67dabb89..64a36d6cce39592b35830cf933831463f60a8b90 100644
+index 6544891884199e05b34ef2195634708e67dabb89..11a6b35116c0d813367863bfbda8bc3707120289 100644
 --- a/dist/renderAsync-BcJHeF4V.js
 +++ b/dist/renderAsync-BcJHeF4V.js
 @@ -12044,11 +12044,12 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
@@ -16,3 +16,24 @@ index 6544891884199e05b34ef2195634708e67dabb89..64a36d6cce39592b35830cf933831463
  			const tr = view_7.state.tr.setSelection(TextSelection.create(view_7.state.doc, savedSelection.from, savedSelection.to));
  			view_7.dispatch(tr);
  		} catch {}
+@@ -12652,6 +12653,7 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+ 	}, [onError, t]);
+ 	useImperativeHandle(ref, () => ({
+ 		getReadOnlyReason: () => readOnlyReason,
++        editHeaderFooter: (position, pageNumber) => { if (readOnlyReason === null) handleHeaderFooterStoryOpen(position, pageNumber); },
+ 		getDocument: () => buildCurrentDocument(),
+ 		find: (searchText, options_2) => handleFind(searchText, {
+ 			...createDefaultFindOptions(),
+diff --git a/dist/renderAsync-C91YEA3T.d.ts b/dist/renderAsync-C91YEA3T.d.ts
+index 68068d8922d12c2bb2922a42089cf92215265097..3678d67c82d7d7097666edbf7744ae8a2a78ebdc 100644
+--- a/dist/renderAsync-C91YEA3T.d.ts
++++ b/dist/renderAsync-C91YEA3T.d.ts
+@@ -1011,6 +1011,8 @@ type HighlightPassageOptions = {
+ type DocxEditorRef = {
+   /** Current reason user editing is refused, or null in an editable view. */
+   getReadOnlyReason: () => EditorReadOnlyReason | null;
++  /** Open the existing canonical inline header/footer editor. */
++  editHeaderFooter: (position: "header" | "footer", pageNumber?: number) => void;
+   /** Find and highlight every occurrence in the document's stories. */
+   find: (searchText: string, options?: Partial<FindOptions>) => FindResult | null;
+   findNext: () => FindMatch | null;

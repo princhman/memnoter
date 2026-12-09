@@ -1,4 +1,4 @@
-import { FileType, FileText, Plus } from "lucide-react";
+import { FileType, FileText, Upload } from "lucide-react";
 import { isNativeHost, isTauri } from "@/lib/backend";
 import type { DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
@@ -12,7 +12,7 @@ export function PdfFileList({ moduleId, docs, hideHeader = false }: { moduleId: 
   return <>
     {!hideHeader && <div className="flex h-9 shrink-0 items-center gap-1 border-b bg-background px-1.5">
       <span className="min-w-0 flex-1 truncate px-1.5 text-sm font-medium">Files</span>
-      {canAdd && <ToolButton label="Add file" onClick={() => pickPdfs(moduleId)}><Plus /></ToolButton>}
+      {canAdd && <ToolButton label="Add file" onClick={() => pickPdfs(moduleId)}><Upload /></ToolButton>}
     </div>}
     <div className="min-h-0 flex-1 overflow-y-auto p-2">
       {docs.length ? <ul className="grid gap-0.5">{docs.map(doc => <li key={doc.id}>

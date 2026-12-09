@@ -1,10 +1,23 @@
 import { pdfAssets } from "./pdf-assets.mjs";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { execSync } from "node:child_process";
+
+function folioNotices(): Plugin {
+  return { name: "folio-notices", generateBundle() {
+    const root = new URL("../../THIRD-PARTY-NOTICES/folio/", import.meta.url);
+    const emit = (directory: URL, prefix: string) => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        if (entry.isDirectory()) emit(new URL(`${entry.name}/`, directory), `${prefix}${entry.name}/`);
+        else this.emitFile({ type: "asset", fileName: `THIRD-PARTY-NOTICES/folio/${prefix}${entry.name}`, source: readFileSync(new URL(entry.name, directory)) });
+      }
+    };
+    emit(root, "");
+  } };
+}
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
@@ -33,6 +46,7 @@ export default defineConfig(async ({ mode }) => ({
     "import.meta.env.VITE_BUILD_STAMP": JSON.stringify(buildStamp()),
   },
   plugins: [
+    folioNotices(),
     tanstackRouter({
       target: "react",
       autoCodeSplitting: true,

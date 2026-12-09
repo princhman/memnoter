@@ -1,4 +1,3 @@
-import { documentName } from "@/lib/pdf-state";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { Popover } from "@base-ui/react/popover";
 import { FileType, FileText, ArrowUpRight } from "lucide-react";
@@ -192,7 +191,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     }
     if (!scope && !pdfScope) {
       const files = catalog.files.filter(file => matches([file.name]));
-      for (const file of files) candidates.push({ id: `file:${file.id}`, title: documentName(file.name), label: <span className="flex items-center gap-2">{file.kind === "docx" && <FileType className="size-4 shrink-0" />}{documentName(file.name)}</span>, group: "Files", target: { kind: "file", id: file.id, nodeId: null, locator: null } });
+      for (const file of files) candidates.push({ id: `file:${file.id}`, title: file.name, label: <span className="flex items-center gap-2">{file.kind === "docx" && <FileType className="size-4 shrink-0" />}{file.name}</span>, group: "Files", target: { kind: "file", id: file.id, nodeId: null, locator: null } });
       for (const note of notes) for (const image of note.note.images) {
         if (matches([note.name, image.title, "image"])) candidates.push({
           id: `image:${note.id}:${image.id}`, title: image.title, detail: note.name, group: "Images",

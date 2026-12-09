@@ -1,3 +1,4 @@
+import { wordDocumentSaveStatusStore, retryWordDocumentSaves } from "@/lib/word-document-session";
 import { toast } from "sonner";
 import { pdfAnnotationSaveStatusStore, retryPdfAnnotationSaves } from "@/lib/pdf-annotation-store";
 import { capabilities } from "@/lib/backend";
@@ -60,6 +61,7 @@ async function confirmExitAfterRestore(discard = false, retryImages = false) {
 // Shown once saving has failed repeatedly. Editing carries on meanwhile and
 // the queue keeps retrying in the background.
 const SaveStatus = () => {
+  const wordDocuments = useSelector(wordDocumentSaveStatusStore, state => state);
   const annotations = useSelector(pdfAnnotationSaveStatusStore, state => state);
   const imageErrors = useSelector(imageStatusStore, state => state.errors);
   const showingImageError = useRef(false);
@@ -83,6 +85,12 @@ const SaveStatus = () => {
     toast(message, { id, duration: Infinity, description: annotations.lastError ?? undefined,
       action: annotations.failing ? { label: "Retry annotations", onClick: event => { event.preventDefault(); if (!blocked) retryPdfAnnotationSaves(); } } : undefined });
   }, [annotations, blocked]);
+
+  useEffect(() => {
+    const id = "word-document-saves";
+    if (!wordDocuments.pending) { toast.dismiss(id); return; }
+    toast(wordDocuments.failing ? "Document not saved" : "Saving document…", { id, duration: Infinity, description: wordDocuments.lastError ?? undefined, action: wordDocuments.failing ? { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } } : undefined });
+  }, [wordDocuments, blocked]);
 
   // Both messages stay for as long as the problem does. Their actions keep
   // the toast open (preventDefault): it goes away only when the cause does.
