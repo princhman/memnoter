@@ -1,3 +1,20 @@
+diff --git a/dist/controller/canonicalInput.js b/dist/controller/canonicalInput.js
+index 1c6a82abbf53c9645bef40799e862ac2a6a315e4..ac0d9093d61fb3479c7be0bbc1efe4b993f0a976 100644
+--- a/dist/controller/canonicalInput.js
++++ b/dist/controller/canonicalInput.js
+@@ -1,3 +1,4 @@
++import { goToPrevCell } from "../prosemirror/extensions/nodes/TableExtension.js";
+ import { Selection, TextSelection } from "prosemirror-state";
+ import { CellSelection } from "prosemirror-tables";
+ import { ReplaceStep } from "prosemirror-transform";
+@@ -278,6 +279,7 @@ const createCanonicalInputBoundary = (options) => {
+ 			}
+ 			if (event.key === "Tab" && !modifier && !event.altKey && options.structure !== void 0) {
+ 				event.preventDefault();
++				if (event.shiftKey && goToPrevCell()(view.state, (tr) => view.dispatch(tr), view)) return true;
+ 				const action = tabKeyAction(view.state, event.shiftKey ? "decrease" : "increase");
+ 				if (action.kind === "list") options.structure(event.shiftKey ? "outdent" : "indent");
+ 				else if (action.kind === "indent") options.structure(event.shiftKey ? "outdentParagraphs" : "indentParagraphs");
 diff --git a/dist/controller/folioEditor.js b/dist/controller/folioEditor.js
 index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..d8e92ac529d84c7b48830a6e3ec59eed7e3602c1 100644
 --- a/dist/controller/folioEditor.js
