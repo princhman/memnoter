@@ -1,4 +1,5 @@
 @source "../node_modules/@stll/folio-react/dist";
+@source not inline("group-has-data-[sidebar=menu-action]/menu-item:pr-8");
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -6,6 +7,14 @@
 @import "@fontsource-variable/dm-sans";
 
 @custom-variant dark (&:is(.dark *));
+
+/* Keep :has() on the sidebar item. Tailwind's nested :is(... *) form
+   invalidates unrelated editor subtrees when their content changes. */
+@layer utilities {
+    [data-sidebar="menu-item"]:has([data-sidebar="menu-action"]) :where([data-sidebar="menu-button"]) {
+        padding-right: calc(var(--spacing) * 8);
+    }
+}
 
 :root {
     --background: oklch(1 0 0);
