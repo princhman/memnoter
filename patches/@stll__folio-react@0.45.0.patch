@@ -1,0 +1,18 @@
+diff --git a/dist/renderAsync-BcJHeF4V.js b/dist/renderAsync-BcJHeF4V.js
+index 6544891884199e05b34ef2195634708e67dabb89..64a36d6cce39592b35830cf933831463f60a8b90 100644
+--- a/dist/renderAsync-BcJHeF4V.js
++++ b/dist/renderAsync-BcJHeF4V.js
+@@ -12044,11 +12044,12 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+ 	const handleFormat = useCallback((action_1) => {
+ 		const view_7 = getActiveEditorView();
+ 		if (!view_7) return;
++		const wasFocused = view_7.hasFocus();
+ 		view_7.focus();
+ 		const isBodyEditor = view_7 === pagedEditorRef.current?.getView();
+ 		const { from: from_2, to: to_2 } = view_7.state.selection;
+ 		const savedSelection = lastSelectionRef.current;
+-		if (isBodyEditor && savedSelection && (from_2 !== savedSelection.from || to_2 !== savedSelection.to)) try {
++		if (!wasFocused && isBodyEditor && savedSelection && (from_2 !== savedSelection.from || to_2 !== savedSelection.to)) try {
+ 			const tr = view_7.state.tr.setSelection(TextSelection.create(view_7.state.doc, savedSelection.from, savedSelection.to));
+ 			view_7.dispatch(tr);
+ 		} catch {}
