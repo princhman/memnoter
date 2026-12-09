@@ -117,15 +117,16 @@ index 36d0a7e629b096b9cee1d36f03e85540aa74233a..5dcb7b48454b503ef93be045e8582db6
  	return /* @__PURE__ */ jsx("ol", {
  		ref: listRef,
 diff --git a/dist/renderAsync-BcJHeF4V.js b/dist/renderAsync-BcJHeF4V.js
-index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e5e8bf710 100644
+index 6544891884199e05b34ef2195634708e67dabb89..fb1d9a7d6e1e1d1fc62ead9a41eaa16817c4bad5 100644
 --- a/dist/renderAsync-BcJHeF4V.js
 +++ b/dist/renderAsync-BcJHeF4V.js
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
++import { Slice, Fragment as ProseFragment } from "prosemirror-model";
 +import { parseFieldType } from "@stll/folio-core/docx/fieldParser";
  import React, { Component, Suspense, cloneElement, createContext, forwardRef, isValidElement, lazy, memo, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
  import { createRoot } from "react-dom/client";
  import { IntlProvider, useTranslations } from "use-intl";
-@@ -5549,7 +5550,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5549,7 +5551,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		},
  		undo() {
  			const target_5 = getActiveEditorStory();
@@ -134,7 +135,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e
  			return hiddenPMRef.current?.applyCanonicalStoryHistory({
  				view: target_5.view,
  				story: getCanonicalActiveStory(),
-@@ -5558,7 +5559,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5558,7 +5560,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		},
  		redo() {
  			const target_6 = getActiveEditorStory();
@@ -143,7 +144,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e
  			return hiddenPMRef.current?.applyCanonicalStoryHistory({
  				view: target_6.view,
  				story: getCanonicalActiveStory(),
-@@ -5566,11 +5567,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5566,11 +5568,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			}) ?? false;
  		},
  		canUndo() {
@@ -155,7 +156,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e
  			return hiddenPMRef.current?.canRedo() ?? false;
  		},
  		setSelection(anchor_3, head_1) {
-@@ -11199,7 +11198,7 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -11199,7 +11199,7 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  	const visibleOutlineHeadings = useMemo(() => filterHeadingsByDepth(outlineHeadings, outlineDepth), [outlineDepth, outlineHeadings]);
  	const { rowRef: attachPanelsRow, layout: panelLayout, overlay: panelOverlay, setOverlay: setPanelOverlay, layoutWithCommentsOpen } = usePanelLayout({
  		pageWidth: (widestLaidOutPageWidth ?? getPageSize(effectiveSectionProperties).w) * zoom,
@@ -164,7 +165,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e
  		comments: showCommentsSidebar ? "open" : "closed",
  		scrollContainer
  	});
-@@ -12044,11 +12043,12 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -12044,11 +12044,12 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  	const handleFormat = useCallback((action_1) => {
  		const view_7 = getActiveEditorView();
  		if (!view_7) return;
@@ -178,7 +179,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e
  			const tr = view_7.state.tr.setSelection(TextSelection.create(view_7.state.doc, savedSelection.from, savedSelection.to));
  			view_7.dispatch(tr);
  		} catch {}
-@@ -12652,6 +12652,17 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -12652,6 +12653,17 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  	}, [onError, t]);
  	useImperativeHandle(ref, () => ({
  		getReadOnlyReason: () => readOnlyReason,
@@ -196,7 +197,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e
  		getDocument: () => buildCurrentDocument(),
  		find: (searchText, options_2) => handleFind(searchText, {
  			...createDefaultFindOptions(),
-@@ -13043,7 +13054,24 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -13043,7 +13055,34 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  		getPositionPage: (position_1) => pagedEditorRef.current?.getEditor()?.getPositionPage(position_1) ?? null,
  		autocomplete: delegateAutocomplete(() => pagedEditorRef.current?.getEditor()?.autocomplete ?? NO_AUTOCOMPLETE),
  		getAnonymizationMatches: () => pagedEditorRef.current?.getEditor()?.getAnonymizationHighlights().matches ?? NO_ANONYMIZATION_HIGHLIGHTS.matches,
@@ -208,21 +209,31 @@ index 6544891884199e05b34ef2195634708e67dabb89..37b94dee90be6dc8b82d10ca0646107e
 +            const view = active.view;
 +            const type = view?.state.schema.nodes.field;
 +            if (!view || !type) return false;
-+            const before = view.state.doc;
-+            view.dispatch(view.state.tr.replaceSelectionWith(type.create({
++            const story = active.type === "headerFooter" && hfEditPosition && activeHfRId
++                ? { kind: hfEditPosition, rId: activeHfRId }
++                : active.type === "note" && activeNoteStory
++                    ? { kind: activeNoteStory.kind, id: activeNoteStory.noteId }
++                    : null;
++            if (!story) return false;
++            const node = type.create({
 +                instruction: field.instruction,
 +                displayText: field.displayText,
 +                fieldType: parseFieldType(field.instruction),
 +                fieldKind: "simple",
 +                fldLock: field.locked ?? null
-+            })).scrollIntoView());
++            });
++            const applied = pagedEditorRef.current?.getEditor()?.pasteCanonicalStory({
++                view, story,
++                event: new ClipboardEvent("paste"),
++                slice: new Slice(ProseFragment.from(node), 0, 0)
++            }) ?? false;
 +            view.focus();
-+            return !before.eq(view.state.doc);
++            return applied;
 +        },
  		getBlockRect: (blockId_1) => pagedEditorRef.current?.getBlockRect(blockId_1) ?? null,
  		getBlockRects: (blockIds) => pagedEditorRef.current?.getBlockRects(blockIds) ?? /* @__PURE__ */ new Map(),
  		getScrollRoot: () => pagedEditorRef.current?.getScrollRoot() ?? null,
-@@ -13774,18 +13802,18 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -13774,18 +13813,18 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  									children: [
  										panelLayout.outline !== "none" && panelLayout.outline !== "drawer" && /* @__PURE__ */ jsx(DocumentOutline, {
  											headings: visibleOutlineHeadings,
