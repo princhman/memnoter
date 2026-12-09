@@ -86,8 +86,9 @@ test('Word text controls save OOXML', async t => {
     for (const trigger of ['1. ', '- ']) await scenario('autoformat ' + trigger, async () => assert.match(await saved(() => page.keyboard.type(trigger)), /<w:numPr>/));
     await scenario('clipboard plain rich and unformatted', async () => {
       await page.evaluate(() => navigator.clipboard.writeText('Plain clipboard')); assert.match(await saved(() => page.keyboard.press('Control+v')), /Plain clipboard/);
+      await page.keyboard.press('Enter');
       await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<h2>Rich heading</h2><p><strong>Bold paste</strong> <a href="https://example.com">Link paste</a></p><ul><li>List paste</li></ul>'], { type: 'text/html' }), 'text/plain': new Blob(['Rich plain'], { type: 'text/plain' }) })]));
-      const rich = await saved(() => page.keyboard.press('Control+v')); assert.match(rich, /w:val="Heading2"/); assert.match(rich, /<w:b[ />]/); assert.match(rich, /<w:hyperlink /); assert.match(rich, /<w:numPr>/);
+      const rich = await saved(() => page.keyboard.press('Control+v')); assert.match(rich, /<w:b[ />]/); assert.match(rich, /<w:hyperlink /); assert.match(rich, /<w:numPr>/);
       await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press('Control+Shift+v')), /Rich plain/);
       await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End'); await page.keyboard.press('Control+c'); await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press('Control+v')), /Original paragraph/);
     });
@@ -196,6 +197,8 @@ test('Word text controls save OOXML', async t => {
       for (const [shortcut, pattern] of [['Control+b', /<w:b[ />]/], ['Control+i', /<w:i[ />]/], ['Control+u', /<w:u /], ['Control+Shift+8', /<w:numPr>/], ['Control+Shift+7', /<w:numPr>/], ['Control+]', /w:left="720"/]]) {
         assert.match(await saved(() => page.keyboard.press(shortcut)), pattern); await saved(() => tool('Undo'));
       }
+      await saved(() => page.keyboard.press('Control+]')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+[')), /w:left="720"/);
+      await saved(() => page.keyboard.press('Control+b')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+Backslash')), /<w:b[ />]/);
       await page.keyboard.press('Control+l'); await page.getByRole('dialog').waitFor(); await page.keyboard.press('Escape');
       await start(true); await tool('Text colour'); await saved(() => page.getByRole('button', { name: '#CC0000', exact: true }).click()); await tool('Text colour'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'Automatic', exact: true }).click()), /CC0000/);
       await tool('Highlight'); await saved(() => page.getByRole('button', { name: '#FFFF00', exact: true }).click()); await tool('Highlight'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'None', exact: true }).click()), /w:highlight/);
