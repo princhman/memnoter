@@ -1,3 +1,4 @@
+import { availableImageWidth, connectImageInsertion } from "./insert-image";
 import type { DocxEditorRef } from "@stll/folio-react";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
@@ -20,9 +21,38 @@ const connected = new WeakSet<EditorView>();
 export function connectImageTransactions(view: EditorView, current: () => DocxEditorRef | null) {
   if (connected.has(view)) return;
   connected.add(view);
+  connectImageInsertion(view);
+  const document = view.dom.ownerDocument;
+  let resizingCorner = false;
+  const listeners = new AbortController();
+  const destroy = view.destroy;
+  view.destroy = function () {
+    listeners.abort();
+    destroy.call(this);
+  };
+  document.addEventListener("mousedown", (event) => {
+    resizingCorner = false;
+    if (view.state.selection.$from.nodeAfter?.type.name !== "image") return;
+    if (!(event.target instanceof Element) || !["nw", "ne", "sw", "se"].includes(event.target.getAttribute("data-handle") ?? "")) return;
+    resizingCorner = true;
+  }, { capture: true, signal: listeners.signal });
+  document.addEventListener("keydown", () => { resizingCorner = false; }, { capture: true, signal: listeners.signal });
   const dispatch = view.props.dispatchTransaction;
   view.setProps({ dispatchTransaction(transaction) {
     if (!transaction.docChanged) { dispatch?.call(view, transaction); return; }
+    if (resizingCorner) {
+      resizingCorner = false;
+      const limit = availableImageWidth(view);
+      transaction.doc.descendants((node, pos) => {
+        const before = transaction.before.nodeAt(pos);
+        if (node.type.name !== "image" || before?.eq(node)) return;
+        const { width, height } = node.attrs;
+        if (typeof width === "number" && typeof height === "number" && width > limit) {
+          transaction.setNodeMarkup(pos, undefined, { ...node.attrs, width: limit, height: height * limit / width });
+        }
+      });
+      if (transaction.doc.eq(transaction.before)) return;
+    }
     const ids = new Set<string>();
     let normalized = transaction.doc;
     transaction.doc.descendants((node, pos) => {

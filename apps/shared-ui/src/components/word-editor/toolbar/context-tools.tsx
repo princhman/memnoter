@@ -1,8 +1,9 @@
 import { Suspense, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Command } from "@tiptap/pm/state";
+import type { Command, Selection } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
 import { paintedStartSelector } from "@stll/folio-core/utils/paintedPositions";
+import { expectTableAttrs } from "@stll/folio-core/prosemirror/attrs";
 import { applyImageWrapType } from "@stll/folio-core/prosemirror/commands/image";
 import { TablePropertiesDialog } from "@stll/folio-react/dialogs";
 import {
@@ -13,6 +14,7 @@ import {
   Merge,
   Split,
   PaintBucket,
+  Palette,
   Square,
   MoreHorizontal,
   WrapText,
@@ -43,6 +45,8 @@ export function ContextTools({
   const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const [properties, setProperties] = useState(false);
+  const tableSelection = useRef<Selection | null>(null);
+  const tableProperties = useRef<ReturnType<typeof expectTableAttrs> | undefined>(undefined);
   const bar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!table?.isInTable && image === null) {
@@ -130,6 +134,13 @@ export function ContextTools({
                   none="None"
                   onChange={(value) => run(commands.setCellFillColor(value))}
                 />
+                <ColourPicker
+                  label="Border colour"
+                  none="Automatic"
+                  icon={<Palette className="size-4" />}
+                  disabled={disabled}
+                  onChange={(value) => run(commands.setTableBorderColor(value ?? "000000"))}
+                />
                 <Menu label="Table borders" disabled={disabled} icon={<Square className="size-4" />}>
                   {item("All borders", () =>
                     run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } })),
@@ -144,7 +155,11 @@ export function ContextTools({
                   {item("Distribute columns", () => run(commands.distributeColumns()))}
                   {item("Fit columns to content", () => run(commands.autoFitContents()))}
                   {item("Repeat header row", () => run(commands.toggleHeaderRow()))}
-                  {item("Table properties", () => setProperties(true))}
+                  {item("Table properties", () => {
+                    tableSelection.current = editor.current?.getEditorRef()?.getActiveView()?.state.selection ?? null;
+                    tableProperties.current = table?.table ? expectTableAttrs(table.table) : undefined;
+                    setProperties(true);
+                  })}
                   {item("Delete table", () => run(commands.singletonManager.requireCommand("deleteTable")()))}
                 </Menu>
               </>
@@ -190,8 +205,11 @@ export function ContextTools({
         {properties && (
           <TablePropertiesDialog
             isOpen
+            currentProps={tableProperties.current}
             onClose={() => setProperties(false)}
             onApply={(value) => {
+              const view = editor.current?.getEditorRef()?.getActiveView();
+              if (view && tableSelection.current) view.dispatch(view.state.tr.setSelection(tableSelection.current));
               run(commands.setTableProperties(value));
               setProperties(false);
             }}

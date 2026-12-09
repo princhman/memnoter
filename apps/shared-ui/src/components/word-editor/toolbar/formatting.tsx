@@ -42,6 +42,7 @@ import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { Menu, MenuItem, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
 import { ContextTools } from "./context-tools";
+import { insertImageFile } from "../insert-image";
 import { ImageSizeDialog } from "./image-size";
 import { caretSectionIndex } from "./section";
 import { PageSetupDialog } from "./page-setup";
@@ -489,29 +490,9 @@ export function WordToolbar(props: WordControlsProps) {
               const file = event.target.files?.[0];
               const view = editor.current?.getEditorRef()?.getActiveView();
               if (file && view) {
-                const reader = new FileReader();
-                reader.onload = () => {
-                  if (typeof reader.result !== "string") return;
-                  const image = new window.Image();
-                  image.onload = () => {
-                    const width = Math.min(624, image.naturalWidth);
-                    const height = (image.naturalHeight * width) / image.naturalWidth;
-                    if (replacingImage.current && imageTarget.current) {
-                      const target = imageTarget.current;
-                      view.dispatch(
-                        view.state.tr.setNodeMarkup(target.pos, undefined, {
-                          ...target.node.attrs,
-                          src: image.src,
-                          rId: undefined,
-                        }),
-                      );
-                      replacingImage.current = false;
-                    } else view.pasteHTML(`<img src="${image.src}" width="${width}" height="${height}" />`);
-                    view.focus();
-                  };
-                  image.src = reader.result;
-                };
-                reader.readAsDataURL(file);
+                const replaceAt = replacingImage.current ? imageTarget.current?.pos : undefined;
+                replacingImage.current = false;
+                void insertImageFile(view, file, replaceAt);
               }
               event.target.value = "";
             }}
