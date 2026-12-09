@@ -1,4 +1,5 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { readPdfCanvasMarks, createPdfCanvasMark, removePdfCanvasMark, updatePdfTextBox, type PdfCanvasMark, type PdfCanvasMarkInput } from "./pdf-canvas-marks.ts";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { createStore } from "@tanstack/react-store";
 import * as Y from "yjs";
 import { call } from "./backend.ts";
@@ -11,7 +12,7 @@ import {
 
 type Receipt = { state: number[] | null; revision: number; generation: string };
 type Update = { bytes: number[]; generation: string };
-type Snapshot = { annotations: PdfAnnotation[]; ready: boolean; saving: boolean; error: string | null };
+type Snapshot = { marks: PdfCanvasMark[]; annotations: PdfAnnotation[]; ready: boolean; saving: boolean; error: string | null };
 type Session = {
   id: string; doc: Y.Doc | null; generation: string | null; revision: number;
   snapshot: Snapshot; listeners: Set<() => void>; loading: Promise<void> | null;
@@ -42,7 +43,7 @@ function documentFor(session: Session) {
     if (origin === LOCAL && session.generation !== null) {
       queue.enqueue(session.id, { bytes: Array.from(bytes), generation: session.generation });
     }
-    publish(session, { annotations: readPdfAnnotations(doc) });
+    publish(session, { annotations: readPdfAnnotations(doc), marks: readPdfCanvasMarks(doc) });
   });
   return doc;
 }
@@ -128,7 +129,7 @@ export function resetPdfAnnotationSessions() {
     session.generation = null;
     session.revision = 0;
     session.retired = false;
-    publish(session, { annotations: [], ready: false, saving: false, error: null });
+    publish(session, { annotations: [], marks: [], ready: false, saving: false, error: null });
     collect(session);
   }
 }
@@ -149,7 +150,7 @@ export function openPdfAnnotations(documentId: string) {
   if (!session) {
     session = {
       id: documentId, doc: null, generation: null, revision: 0,
-      snapshot: { annotations: [], ready: false, saving: false, error: null },
+      snapshot: { annotations: [], marks: [], ready: false, saving: false, error: null },
       listeners: new Set(), loading: null, epoch: 0, retired: false,
     };
     sessions.set(documentId, session);
@@ -167,6 +168,14 @@ export function openPdfAnnotations(documentId: string) {
       void load(current);
       return () => { current.listeners.delete(listener); collect(current); };
     },
+    createMark(input: PdfCanvasMarkInput) {
+      const doc = writableDoc();
+      let id = "";
+      doc.transact(() => { id = createPdfCanvasMark(doc, input); }, LOCAL);
+      return id;
+    },
+    removeMark(id: string) { const doc = writableDoc(); doc.transact(() => removePdfCanvasMark(doc, id), LOCAL); },
+    updateTextBox(id: string, patch: { x?: number; y?: number; body?: string }) { const doc = writableDoc(); doc.transact(() => updatePdfTextBox(doc, id, patch), LOCAL); },
     create(input: PdfAnnotationInput): string {
       const doc = writableDoc();
       let id = "";
@@ -194,7 +203,7 @@ export function openPdfAnnotations(documentId: string) {
       if (current.retired) {
         current.doc?.destroy(); current.doc = null; current.generation = null;
         current.revision = 0; current.retired = false;
-        publish(current, { annotations: [], ready: false, error: null });
+        publish(current, { annotations: [], marks: [], ready: false, error: null });
       }
       queue.retryNow();
       void load(current);
@@ -207,8 +216,9 @@ export function usePdfAnnotations(documentId: string) {
   const subscribe = useCallback((listener: () => void) => owner().subscribe(listener), [owner]);
   const getSnapshot = useCallback(() => owner().getSnapshot(), [owner]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return { ...snapshot, create: (input: PdfAnnotationInput) => owner().create(input),
+  const actions = useMemo(() => ({ createMark: (input: PdfCanvasMarkInput) => owner().createMark(input), removeMark: (id: string) => owner().removeMark(id), updateTextBox: (id: string, patch: { x?: number; y?: number; body?: string }) => owner().updateTextBox(id, patch), create: (input: PdfAnnotationInput) => owner().create(input),
     updateComment: (input: { id: string; body: string }) => owner().updateComment(input),
     updateColor: (input: { id: string; color: PdfAnnotationColor }) => owner().updateColor(input),
-    remove: (id: string) => owner().remove(id), retry: () => owner().retry() };
+    remove: (id: string) => owner().remove(id), retry: () => owner().retry() }), [owner]);
+  return { ...snapshot, ...actions };
 }

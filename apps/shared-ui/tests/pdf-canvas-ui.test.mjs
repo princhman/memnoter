@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import * as Y from 'yjs';
+import { browserHarness, installTestBridge } from './support/browser.mjs';
+import { textPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
+import { readPdfCanvasMarks } from '../src/lib/pdf-canvas-marks.ts';
+
+test('PDF workspace draws across page edges, edits boxes, pans, and reopens without losing marks', async () => {
+  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  const disk = new Y.Doc();
+  let saves = 0;
+  try {
+    await server.listen();
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.exposeFunction('annotationBackend', (command, args) => {
+      if (command === 'save_annotation_update') { Y.applyUpdate(disk, new Uint8Array(args.bytes)); saves++; }
+      return { state: Array.from(Y.encodeStateAsUpdate(disk)), revision: saves, generation: 'test' };
+    });
+    await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async (command, args) => {
+      if (command === 'list_documents') return [{ id: 'workspace', moduleId: 'note', moduleName: 'Research', name: 'Reading.pdf', size: 2000, pageCount: 3, createdAt: 0, available: true }];
+      if (command === 'document_path') return '/reading.pdf';
+      if (command === 'load_annotations' || command === 'save_annotation_update') return window.annotationBackend(command, args);
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      return [];
+    } } });`);
+    await page.route('**/reading.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes() }));
+    const url = `http://localhost:${server.httpServer.address().port}/files/workspace`;
+    await page.goto(url);
+    await page.locator('[data-pdf-page="1"] .textLayer span').first().waitFor();
+    const button = name => page.getByRole('button', { name, exact: true });
+    await button('Draw on PDF').click();
+    const box = await page.locator('[data-pdf-page="1"]').boundingBox();
+    await page.mouse.move(box.x + box.width - 50, box.y + 190); await page.mouse.down();
+    await page.mouse.move(box.x + box.width + 90, box.y + 230, { steps: 25 });
+    assert.equal(saves, 0, 'pointer moves must not persist partial strokes');
+    await page.mouse.up();
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(saves, 1, 'one update per finished stroke');
+    const ink = readPdfCanvasMarks(disk)[0];
+    assert.equal(ink.kind, 'ink');
+    assert.ok(ink.points[0].x < 1 && ink.points.at(-1).x > 1);
+    await button('Undo ink').click();
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(readPdfCanvasMarks(disk).length, 0);
+    await button('Redo ink').click();
+    await button('Text box').click();
+    await page.mouse.click(box.x + box.width + 25, box.y + 270);
+    const text = page.getByRole('textbox', { name: 'PDF text box' });
+    await text.fill('Outside the page');
+    const handle = await button('Move text box').boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await page.mouse.down();
+    await page.mouse.move(handle.x + handle.width / 2 + 30, handle.y + handle.height / 2 + 10, { steps: 5 }); await page.mouse.up();
+    await button('Pan PDF').click();
+    await page.mouse.move(box.x + 180, box.y + 90); await page.mouse.down();
+    await page.mouse.move(box.x + 40, box.y + 90, { steps: 15 }); await page.mouse.up();
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    const expected = readPdfCanvasMarks(disk);
+    assert.equal(expected.length, 2);
+    assert.equal(expected.find(mark => mark.kind === 'text').body, 'Outside the page');
+    assert.ok(expected.find(mark => mark.kind === 'text').x > 1.1);
+    const left = await page.locator('[data-pdf-page="1"]').evaluate(el => el.getBoundingClientRect().left);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
+    await page.goto(url);
+    await text.waitFor();
+    assert.equal(await text.inputValue(), 'Outside the page');
+    assert.deepEqual(readPdfCanvasMarks(disk), expected);
+    assert.ok(Math.abs(left - await page.locator('[data-pdf-page="1"]').evaluate(el => el.getBoundingClientRect().left)) < 1);
+    await button('Zoom in').click();
+    await page.getByLabel('Zoom level').filter({ hasText: '110%' }).waitFor();
+    assert.deepEqual(readPdfCanvasMarks(disk), expected);
+    await button('Text box').click();
+    await button('Delete text box').click();
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(readPdfCanvasMarks(disk).length, 1);
+    await button('Draw on PDF').click();
+    await button('Eraser').click();
+    const currentPage = await page.locator('[data-pdf-page="1"]').boundingBox();
+    const firstInk = readPdfCanvasMarks(disk)[0];
+    const middle = firstInk.points[Math.floor(firstInk.points.length / 2)];
+    await page.mouse.click(currentPage.x + middle.x * currentPage.width, currentPage.y + middle.y * currentPage.height);
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(readPdfCanvasMarks(disk).length, 0, 'eraser removes the whole intersected stroke');
+  } finally { await browser?.close(); await server.close(); disk.destroy(); }
+});
