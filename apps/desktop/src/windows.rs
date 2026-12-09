@@ -230,6 +230,7 @@ pub fn announce(
         "add_document"
         | "add_document_bytes"
         | "save_document_content"
+        | "resolve_document_conflict"
         | "publish_document"
         | "publish_dirty_documents"
         | "rename_document"

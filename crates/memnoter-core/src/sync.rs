@@ -549,7 +549,22 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     crate::documents::remember_arrivals(conn)
 }
 
-fn preserve_word_conflict(conn: &Connection, id: &str, content: &str) -> CommandResult<()> {
+pub(crate) fn preserve_word_conflict(
+    conn: &Connection,
+    id: &str,
+    content: &str,
+) -> CommandResult<String> {
+    if let Some(copy) = conn
+        .query_row(
+            "select copy_id from word_document_conflicts where original_id=?1 and base_id=?2",
+            params![id, content],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db_err)?
+    {
+        return Ok(copy);
+    }
     let copy = uuid::Uuid::new_v4().to_string();
     conn.execute("insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size,dirty)
                     select ?2,module_id,case when lower(substr(name,-5))='.docx' then substr(name,1,length(name)-5) else name end || ' (conflicted copy).docx',size,created_at+1,'docx',content_id,content_id,size,1 from documents where id=?1",params![id,copy]).map_err(db_err)?;
@@ -572,7 +587,12 @@ fn preserve_word_conflict(conn: &Connection, id: &str, content: &str) -> Command
             }
         }
     }
-    Ok(())
+    conn.execute(
+        "insert into word_document_conflicts(original_id,base_id,copy_id) values (?1,?2,?3)",
+        params![id, content, copy],
+    )
+    .map_err(db_err)?;
+    Ok(copy)
 }
 
 fn file_deleted(record: &str) -> bool {
@@ -2442,6 +2462,80 @@ mod tests {
         drop(b);
         std::fs::remove_dir_all(a_dir).unwrap();
         std::fs::remove_dir_all(b_dir).unwrap();
+    }
+
+    #[test]
+    fn live_editor_reuses_the_conflict_already_preserved_by_sync() {
+        let dir = std::env::temp_dir().join(format!("word-receipt-{}", uuid::Uuid::new_v4()));
+        let core = crate::Core::open(&dir).unwrap();
+        let module = crate::create_module(&core.db, "Words".into()).unwrap();
+        let doc = crate::add_document_bytes(
+            &dir,
+            &core.db,
+            module,
+            "Essay.docx".into(),
+            word_bytes("base"),
+        )
+        .unwrap();
+        let local = crate::save_document_content(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            crate::encode_document_content(&word_bytes("saved local")),
+            doc.content_id.clone(),
+        )
+        .unwrap();
+        let copy = {
+            let conn = core.db.lock().unwrap();
+            let copy = preserve_word_conflict(&conn, &doc.id, &local.content_id).unwrap();
+            // Remote apply replaces the original after preserving its dirty revision.
+            conn.execute(
+                "update documents set content_id=?2,dirty=0 where id=?1",
+                params![doc.id, doc.content_id],
+            )
+            .unwrap();
+            copy
+        };
+        let latest = crate::encode_document_content(&word_bytes("typed during remote apply"));
+        let saved = crate::resolve_document_conflict(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            latest.clone(),
+            local.content_id.clone(),
+        )
+        .unwrap();
+        assert_eq!(saved.id, copy);
+        // A retry after a lost acknowledgement is also idempotent.
+        let retried = crate::resolve_document_conflict(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            latest.clone(),
+            local.content_id.clone(),
+        )
+        .unwrap();
+        assert_eq!(retried.id, copy);
+        assert!(crate::resolve_document_conflict(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            crate::encode_document_content(&word_bytes("different window")),
+            local.content_id.clone()
+        )
+        .is_err());
+        assert_eq!(
+            crate::list_documents(&dir, &core.db, None).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            crate::read_document_content(&dir, &core.db, copy)
+                .unwrap()
+                .base64,
+            latest
+        );
+        drop(core);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

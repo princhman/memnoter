@@ -1,4 +1,5 @@
-import { call } from "./backend";
+import { invoke } from "@tauri-apps/api/core";
+import { call, isTauri } from "./backend";
 
 export interface DocumentRecord {
   id: string;
@@ -42,3 +43,26 @@ export const publishDirtyDocuments = () => call<void>("publish_dirty_documents")
 export type PickedDocument = { kind: "document"; document: DocumentRecord } | { kind: "legacy_doc"; name: string; base64: string };
 export const pickDocuments = (args: { moduleId: string }) =>
   call<({ Ok: PickedDocument } | { Err: string })[]>("pick_documents", args);
+
+
+export const resolveDocumentConflict = (args: { id: string; bytesBase64: string; expectedContentId: string }) =>
+  call<DocumentRecord>("resolve_document_conflict", args);
+
+export async function downloadDocument({ id }: { id: string }) {
+  if (isTauri()) { await invoke("save_document_as", { id }); return; }
+  const records = await listDocuments();
+  const record = records.find(record => record.id === id);
+  if (!record) throw new Error("Document not found");
+  const content = await readDocumentContent({ id });
+  const bytes = Uint8Array.from(atob(content.base64), char => char.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: record.kind === "docx" ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/pdf" }));
+  const anchor = document.createElement("a");
+  anchor.href = url; anchor.download = record.name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+export async function printDocument() {
+  if (isTauri()) await invoke("print_document");
+  else window.print();
+}

@@ -53,3 +53,44 @@ pub(crate) async fn pick_documents(
             }).collect()
     }).await.map_err(|e|CoreError::Storage(e.to_string()))
 }
+
+#[tauri::command]
+pub(crate) async fn save_document_as(
+    state: tauri::State<'_, Arc<Core>>,
+    id: String,
+) -> Result<(), CoreError> {
+    let core = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let value = memnoter_core::dispatch(&core, "list_documents", "{}")?;
+        let records: serde_json::Value =
+            serde_json::from_str(&value).map_err(|e| CoreError::Storage(e.to_string()))?;
+        let record = records
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+            .ok_or_else(|| CoreError::Storage("Document not found".into()))?;
+        let name = record["name"].as_str().unwrap_or("Document.docx");
+        let Some(destination) = rfd::FileDialog::new()
+            .set_title("Download document")
+            .set_file_name(name)
+            .save_file()
+        else {
+            return Ok(());
+        };
+        let value = memnoter_core::dispatch(
+            &core,
+            "document_path",
+            &serde_json::json!({"id":id}).to_string(),
+        )?;
+        let source: String =
+            serde_json::from_str(&value).map_err(|e| CoreError::Storage(e.to_string()))?;
+        std::fs::copy(source, destination).map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| CoreError::Storage(e.to_string()))?
+}
+
+#[tauri::command]
+pub(crate) fn print_document(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.print().map_err(|error| error.to_string())
+}

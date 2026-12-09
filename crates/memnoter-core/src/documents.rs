@@ -493,6 +493,7 @@ pub(crate) fn migrate_word(conn: &Connection) -> CommandResult<()> {
     }
     conn.execute_batch("update documents set content_id=id,published_id=id,published_size=size where content_id is null;
         create table if not exists document_assets(document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, content_id TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(document_id,content_id));
+        create table if not exists word_document_conflicts(original_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, base_id TEXT NOT NULL, copy_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, PRIMARY KEY(original_id,base_id));
         insert or ignore into document_assets(document_id,content_id,published) select id,content_id,1 from documents;").map_err(db_err)
 }
 
@@ -563,6 +564,27 @@ pub fn save_document_content(
     bytes_base64: String,
     expected_content_id: String,
 ) -> CommandResult<DocumentRecord> {
+    save_content(data_dir, db, id, bytes_base64, expected_content_id, false)
+}
+
+pub fn resolve_document_conflict(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    bytes_base64: String,
+    expected_content_id: String,
+) -> CommandResult<DocumentRecord> {
+    save_content(data_dir, db, id, bytes_base64, expected_content_id, true)
+}
+
+fn save_content(
+    data_dir: &Path,
+    db: &Db,
+    mut id: String,
+    bytes_base64: String,
+    expected_content_id: String,
+    resolve_conflict: bool,
+) -> CommandResult<DocumentRecord> {
     use base64::Engine;
     if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
         return Err("Document exceeds the 50 MB limit".into());
@@ -575,7 +597,7 @@ pub fn save_document_content(
         return Err("Editable content must be a Word document (.docx)".into());
     }
     let conn = db.lock()?;
-    let record = document_record(data_dir, &conn, &id)?;
+    let mut record = document_record(data_dir, &conn, &id)?;
     let retired: bool = conn
         .query_row(
             "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
@@ -589,13 +611,36 @@ pub fn save_document_content(
     if record.kind != "docx" {
         return Err("PDF documents cannot be edited".into());
     }
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
     if record.content_id != expected_content_id {
-        return Err(STALE_DOCUMENT_CONTENT.into());
+        if !resolve_conflict {
+            return Err(STALE_DOCUMENT_CONTENT.into());
+        }
+        let existing: Option<String> = tx
+            .query_row(
+                "select copy_id from word_document_conflicts where original_id=?1 and base_id=?2",
+                params![id, expected_content_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some(copy) = existing {
+            let copy = document_record(data_dir, &tx, &copy)?;
+            if copy.content_id != expected_content_id {
+                let previous = std::fs::read(files::assets::path(data_dir, &copy.content_id)?)
+                    .map_err(db_err)?;
+                if previous == bytes {
+                    return Ok(copy);
+                }
+                return Err("The conflicted copy has newer edits from another window. Keep this document open to preserve your unsaved edits.".into());
+            }
+        }
+        id = crate::sync::preserve_word_conflict(&tx, &id, &expected_content_id)?;
+        record = document_record(data_dir, &tx, &id)?;
     }
     let asset = Uuid::new_v4().to_string();
     let path = files::assets::write(data_dir, &asset, &bytes)?;
     let result = (|| {
-        let tx = conn.unchecked_transaction().map_err(db_err)?;
         tx.execute(
             "insert into files(id,module_id,path,file_type) values (?1,?2,?3,?4)",
             params![asset, record.module_id, path.to_string_lossy(), DOCX_MIME],
@@ -613,7 +658,10 @@ pub fn save_document_content(
         remove_bytes(&path)?;
         return Err(error);
     }
-    cleanup_unpublished(data_dir, &conn)?;
+    // Maintenance must not turn a committed write into an ambiguous failure.
+    if let Err(error) = cleanup_unpublished(data_dir, &conn) {
+        eprintln!("Document cleanup: {error}");
+    }
     document_record(data_dir, &conn, &id)
 }
 
@@ -665,7 +713,10 @@ pub fn publish_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<D
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     publish(&tx, &id)?;
     tx.commit().map_err(db_err)?;
-    cleanup_unpublished(data_dir, &conn)?;
+    // Maintenance must not turn a committed write into an ambiguous failure.
+    if let Err(error) = cleanup_unpublished(data_dir, &conn) {
+        eprintln!("Document cleanup: {error}");
+    }
     document_record(data_dir, &conn, &id)
 }
 

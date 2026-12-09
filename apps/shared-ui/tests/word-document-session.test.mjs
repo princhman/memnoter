@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mockIPC } from '@tauri-apps/api/mocks';
+const events = new EventTarget();
+globalThis.window = { setTimeout, clearTimeout, addEventListener: events.addEventListener.bind(events) };
+const { openWordDocument } = await import('../src/lib/word-document-session.ts');
+const { queryClient } = await import('../src/lib/query-client.ts');
+const bytes = value => new TextEncoder().encode(value).buffer;
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+let sequence = 0;
+function setup(t, handler = () => {}) {
+  const record = { id: String(++sequence), moduleId: 'module', name: 'Essay.docx', contentId: 'base', available: true, kind: 'docx', size: 10 };
+  let current = { ...record };
+  const writes = [];
+  mockIPC(async (command, args) => {
+    assert.equal(command, 'core');
+    const result = await handler(args.command, args.args, current, writes);
+    if (result !== undefined) return result;
+    if (args.command === 'read_document_content') return { contentId: current.contentId, base64: btoa('remote') };
+    if (args.command === 'save_document_content') {
+      writes.push(args.args);
+      current = { ...current, id: args.args.id, contentId: 'saved-' + writes.length };
+      return current;
+    }
+    if (args.command === 'publish_document') return { ...current, id: args.args.id };
+    throw new Error('Unexpected command ' + args.command);
+  });
+  const session = openWordDocument(record);
+  t.after(() => { session.discard(); queryClient.clear(); });
+  return { session, record, writes };
+}
+test('serialization throws become visible failures and retry retains the edit', async t => {
+  const { session, record, writes } = setup(t);
+  await session.refresh(record);
+  let fail = true;
+  const serialize = () => { if (fail) throw new Error('serialization failed'); return Promise.resolve(bytes('essay')); };
+  session.attach(serialize); session.change();
+  assert.equal(await session.flush(), false);
+  assert.match(session.getSnapshot().error, /serialization failed/);
+  fail = false;
+  assert.equal(await session.flush(), true);
+  assert.equal(atob(writes[0].bytesBase64), 'essay');
+});
+test('one conflict copy receives typing that arrives during a stale save', async t => {
+  const saving = deferred(); let copies = 0; let entered = false;
+  const { session, record, writes } = setup(t, async (command, args, current) => {
+    if (command === 'save_document_content' && !entered) {
+      entered = true; await saving.promise; throw new Error('STALE_DOCUMENT_CONTENT');
+    }
+    if (command === 'resolve_document_conflict') {
+      copies++; writes.push(args);
+      return { ...current, id: 'copy', contentId: 'copy-base' };
+    }
+  });
+  await session.refresh(record);
+  let value = 'first';
+  session.attach(() => Promise.resolve(bytes(value))); session.change();
+  const first = session.flush();
+  await new Promise(r => setImmediate(r));
+  value = 'second'; session.change(); saving.resolve();
+  assert.equal(await first, true);
+  assert.equal(await session.flush(true), true);
+  assert.equal(copies, 1);
+  assert.equal(writes.at(-1).id, 'copy');
+  assert.equal(atob(writes.at(-1).bytesBase64), 'second');
+  assert.equal(session.getSnapshot().pending, false);
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'remote');
+});
+test('a foreign view cannot replace or detach the editing serializer', async t => {
+  const { session, record, writes } = setup(t);
+  await session.refresh(record);
+  const first = () => Promise.resolve(bytes('first'));
+  const second = () => Promise.resolve(bytes('second'));
+  assert.equal(session.attach(first), true);
+  assert.equal(session.attach(second), false);
+  await session.detach(second);
+  session.change(first);
+  await session.flush();
+  assert.equal(atob(writes[0].bytesBase64), 'first');
+});
+test('pending refresh is replayed after the local edit is durable', async t => {
+  let reads = 0;
+  const { session, record } = setup(t, command => { if (command === 'read_document_content') reads++; });
+  await session.refresh(record);
+  session.attach(() => Promise.resolve(bytes('essay'))); session.change();
+  await session.refresh({ ...record, contentId: 'new-remote' });
+  await session.flush();
+  await new Promise(r => setImmediate(r));
+  assert.equal(reads, 2);
+  assert.equal(session.getSnapshot().downloading, false);
+});
+test('read receipt differing from query clears downloading', async t => {
+  const { session, record } = setup(t);
+  await session.refresh({ ...record, contentId: 'outdated-query' });
+  assert.equal(session.getSnapshot().downloading, false);
+  assert.ok(session.getSnapshot().bytes);
+});
+test('close during a save captures the newest generation before destroying the editor', async t => {
+  const gate = deferred(); let first = true;
+  const { session, record, writes } = setup(t, async command => {
+    if (command === 'save_document_content' && first) { first = false; await gate.promise; }
+  });
+  await session.refresh(record);
+  let value = 'one';
+  const serialize = () => Promise.resolve(bytes(value));
+  session.attach(serialize); session.change();
+  const saving = session.flush();
+  await new Promise(r => setImmediate(r));
+  value = 'two'; session.change();
+  const closing = session.detach(serialize);
+  gate.resolve();
+  await saving;
+  assert.equal(await closing, true);
+  assert.equal(atob(writes.at(-1).bytesBase64), 'two');
+});
+test('disk failure retains serialized bytes for a detached retry', async t => {
+  let fail = true;
+  const { session, record, writes } = setup(t, command => {
+    if (command === 'save_document_content' && fail) throw new Error('disk full');
+  });
+  await session.refresh(record);
+  const serialize = () => Promise.resolve(bytes('survives'));
+  session.attach(serialize); session.change();
+  assert.equal(await session.detach(serialize), false);
+  fail = false;
+  assert.equal(await session.flush(true), true);
+  assert.equal(atob(writes[0].bytesBase64), 'survives');
+});
+test('failed disk writes retry automatically with retained bytes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let attempts = 0;
+  const { session, record, writes } = setup(t, command => {
+    if (command === 'save_document_content' && ++attempts === 1) throw new Error('disk full');
+  });
+  await session.refresh(record);
+  const serialize = () => Promise.resolve(bytes('retry me'));
+  session.attach(serialize); session.change();
+  assert.equal(await session.detach(serialize), false);
+  t.mock.timers.tick(500);
+  await new Promise(r => setImmediate(r));
+  assert.equal(session.getSnapshot().pending, false);
+  assert.equal(atob(writes[0].bytesBase64), 'retry me');
+});
+test('clean detached sessions release their cached document bytes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { session, record } = setup(t);
+  await session.refresh(record);
+  const serialize = () => Promise.resolve(bytes('unused'));
+  session.attach(serialize);
+  await session.detach(serialize);
+  t.mock.timers.tick(60000);
+  assert.equal(session.getSnapshot().bytes, null);
+  const reopened = openWordDocument(record);
+  assert.notEqual(reopened, session);
+  t.after(() => reopened.discard());
+});
+test('reopening during a detached save cannot edit an older snapshot', async t => {
+  const gate = deferred();
+  const { session, record } = setup(t, async command => { if (command === 'save_document_content') await gate.promise; });
+  await session.refresh(record);
+  const serialize = () => Promise.resolve(bytes('latest'));
+  session.attach(serialize); session.change();
+  const closing = session.detach(serialize);
+  assert.equal(session.attach(() => Promise.resolve(bytes('old snapshot'))), false);
+  const revision = session.getSnapshot().revision;
+  gate.resolve();
+  await closing;
+  assert.ok(session.getSnapshot().revision > revision);
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'latest');
+});
+test('a remote revision may return to previously loaded content', async t => {
+  let contentId = 'base';
+  const { session, record } = setup(t, command => {
+    if (command === 'read_document_content') return { contentId, base64: btoa(contentId) };
+  });
+  await session.refresh(record);
+  contentId = 'remote';
+  await session.refresh({ ...record, contentId });
+  contentId = 'base';
+  await session.refresh(record);
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'base');
+});

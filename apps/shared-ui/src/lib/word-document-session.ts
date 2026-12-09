@@ -1,6 +1,6 @@
 import { createStore } from "@tanstack/react-store";
 import { toast } from "sonner";
-import { addDocumentBytes, publishDocument, readDocumentContent, saveDocumentContent, STALE_DOCUMENT_CONTENT, type DocumentRecord } from "./documents";
+import { resolveDocumentConflict, publishDocument, readDocumentContent, saveDocumentContent, STALE_DOCUMENT_CONTENT, type DocumentRecord } from "./documents";
 import { assertWritable, registerWriteParticipant } from "./write-lifecycle";
 import { queryClient } from "./query-client";
 
@@ -23,7 +23,11 @@ class WordDocumentSession {
   snapshot: Snapshot = { bytes: null, revision: 0, downloading: true, pending: false, error: null };
   listeners = new Set<() => void>();
   record: DocumentRecord;
-  known = new Set<string>();
+  deferredRecord: DocumentRecord | null = null;
+  conflict: DocumentRecord | null = null;
+  attempts = 0;
+  retry: ReturnType<typeof setTimeout> | undefined;
+  eviction: ReturnType<typeof setTimeout> | undefined;
   serializer: Serializer | null = null;
   detachedCapture: { generation: number; promise: Promise<ArrayBuffer | null> } | null = null;
   generation = 0;
@@ -35,14 +39,15 @@ class WordDocumentSession {
   timer: ReturnType<typeof setTimeout> | undefined;
   idle: ReturnType<typeof setTimeout> | undefined;
   epoch = 0;
-  constructor(record: DocumentRecord) { this.record = record; }
+  readonly originalId: string;
+  constructor(record: DocumentRecord) { this.record = record; this.originalId = record.id; }
   getSnapshot = () => this.snapshot;
-  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); this.release(); }; };
   update(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(fn => fn()); status(); }
-  adopt(record: DocumentRecord) { this.record = record; this.known.add(record.contentId); void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
+  adopt(record: DocumentRecord) { this.record = record; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
-    if (this.known.has(record.contentId)) return;
-    if (this.snapshot.pending) return;
+    if (this.snapshot.pending || this.conflict) { this.deferredRecord = record; return; }
+    if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
     this.record = record;
     this.update({ downloading: true });
@@ -52,41 +57,67 @@ class WordDocumentSession {
       try {
         const content = await readDocumentContent({ id: record.id });
         if (epoch !== this.epoch || this.snapshot.pending) return;
-        if (content.contentId !== record.contentId) return;
-        this.known.add(content.contentId);
+        this.record = { ...record, contentId: content.contentId };
         this.update({ bytes: decodeWordBytes(content.base64), revision: this.snapshot.revision + 1, downloading: false, error: null });
       } catch (error) { if (epoch === this.epoch) this.update({ error: message(error) }); }
     })().finally(() => { this.loading = null; });
     await this.loading;
   }
-  attach(serializer: Serializer) { this.serializer = serializer; }
-  change() {
+  attach(serializer: Serializer) {
+    clearTimeout(this.eviction);
+    if (!this.serializer && this.snapshot.pending && (this.saving || this.detachedCapture)) return false;
+    if (this.serializer && this.serializer !== serializer) return false;
+    this.serializer = serializer;
+    return true;
+  }
+  change(serializer?: Serializer) {
+    if (serializer && this.serializer !== serializer) return;
     assertWritable();
     if (suspended || this.snapshot.downloading) return;
     this.generation++;
     this.update({ pending: true });
     clearTimeout(this.timer); clearTimeout(this.idle);
-    this.timer = setTimeout(() => { void this.flush(); }, 1500);
+    this.timer = setTimeout(() => { void this.flush(); }, this.record.size >= 10 * 1024 * 1024 ? 5000 : 1500);
     this.idle = setTimeout(() => { void this.flush(true); }, 15000);
   }
   // Start serialization before React destroys the editor; the session owns the
   // resulting bytes and write even after its view has gone away.
-  detach() {
-    if (this.serializer && this.generation > this.savedGeneration) this.detachedCapture = { generation: this.generation, promise: this.serializer() };
+  detach(serializer?: Serializer) {
+    if (serializer && this.serializer !== serializer) return Promise.resolve(true);
+    if (this.serializer && this.generation > this.savedGeneration) {
+      const capture = this.serializer;
+      // Convert synchronous throws into save failures and keep the last good bytes.
+      let promise: Promise<ArrayBuffer | null>;
+      try { promise = Promise.resolve(capture()); } catch (error) { promise = Promise.reject(error); }
+      void promise.catch(() => {});
+      this.detachedCapture = { generation: this.generation, promise };
+    }
     this.serializer = null;
     return this.flush(true);
   }
+  release() {
+    clearTimeout(this.eviction);
+    if (this.serializer || this.listeners.size || this.snapshot.pending || this.unpublished) return;
+    this.eviction = setTimeout(() => {
+      if (!this.serializer && !this.listeners.size && !this.snapshot.pending && !this.saving && !this.loading) {
+        sessions.delete(this.originalId);
+        this.serialized = null;
+        this.snapshot = { ...this.snapshot, bytes: null };
+      }
+    }, 60000);
+  }
   flush(publish = false): Promise<boolean> {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); clearTimeout(this.retry);
     if (this.saving) return this.saving.then(ok => ok ? this.flush(publish) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
     const epoch = this.epoch;
     const detached = this.detachedCapture;
     this.detachedCapture = null;
     const generation = detached?.generation ?? this.generation;
-    const captured = detached?.promise ?? (generation > this.savedGeneration && this.serializer ? this.serializer() : null);
+    const capture = this.serializer;
     this.saving = (async () => {
       try {
+        const captured = detached?.promise ?? (generation > this.savedGeneration && capture ? capture() : null);
         if (captured) {
           const bytes = await captured;
           if (epoch !== this.epoch) return true;
@@ -96,35 +127,57 @@ class WordDocumentSession {
         if (epoch !== this.epoch) return true;
         if (this.serialized && this.serialized.generation > this.savedGeneration) {
           const local = this.serialized;
-          let conflicted = false;
+          const target = this.conflict ?? this.record;
+          const bytesBase64 = encode(local.bytes);
+          let saved: DocumentRecord;
           try {
-            this.adopt(await persist(() => saveDocumentContent({ id: this.record.id, bytesBase64: encode(local.bytes), expectedContentId: this.record.contentId })));
+            saved = await persist(() => saveDocumentContent({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
           } catch (error) {
             if (!message(error).includes(STALE_DOCUMENT_CONTENT)) throw error;
-            const name = this.record.name.replace(/\.docx$/i, "");
-            await persist(() => addDocumentBytes({ moduleId: this.record.moduleId, name: `${name} (conflicted copy).docx`, bytes: Array.from(new Uint8Array(local.bytes)) }));
-            toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.record.id}` });
-            this.known.clear();
-            conflicted = true;
+            saved = await persist(() => resolveDocumentConflict({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
+            toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.originalId}` });
           }
+          if (saved.id !== this.originalId) this.conflict = saved;
+          else this.adopt(saved);
           this.savedGeneration = local.generation;
-          this.unpublished = !conflicted;
-          this.snapshot = { ...this.snapshot, bytes: new Uint8Array(local.bytes) };
-          if (conflicted && this.generation === generation) {
-            const remote = await readDocumentContent({ id: this.record.id });
+          this.unpublished = true;
+          this.update({ bytes: new Uint8Array(local.bytes), ...(!this.serializer ? { revision: this.snapshot.revision + 1 } : {}) });
+        }
+
+        if ((publish || this.conflict) && this.unpublished) {
+          const saved = await persist(() => publishDocument({ id: (this.conflict ?? this.record).id }));
+          if (this.conflict) this.conflict = saved; else this.adopt(saved);
+          this.unpublished = false;
+        }
+        if (this.conflict && this.generation === this.savedGeneration) {
+          const remote = await readDocumentContent({ id: this.originalId });
+          if (this.generation === this.savedGeneration) {
             this.adopt({ ...this.record, contentId: remote.contentId });
+            this.conflict = null;
+            this.deferredRecord = null;
             this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1 });
           }
         }
-        if (publish && this.unpublished) { this.adopt(await persist(() => publishDocument({ id: this.record.id }))); this.unpublished = false; }
         if (this.generation > this.savedGeneration && !this.serializer && !this.detachedCapture) throw new Error("Pending document edits could not be serialized. Reopen the document and retry.");
+        this.attempts = 0;
         this.update({ pending: this.generation > this.savedGeneration, error: null });
         return true;
-      } catch (error) { this.update({ error: message(error), pending: true }); return false; }
-    })().finally(() => { this.saving = null; });
+      } catch (error) {
+        this.update({ error: message(error), pending: true });
+        this.retry = setTimeout(() => { void this.flush(true); }, Math.min(500 * 2 ** Math.min(this.attempts++, 6), 30000));
+        return false;
+      }
+    })().finally(() => {
+      this.saving = null;
+      if (!this.snapshot.pending && this.deferredRecord) {
+        const record = this.deferredRecord; this.deferredRecord = null;
+        void this.refresh(record);
+      }
+      this.release();
+    });
     return this.saving;
   }
-  discard() { this.epoch++; clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.known.clear(); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
+  discard() { this.epoch++; clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
 }
 const persist = registerWriteParticipant({
   flush: async () => (await Promise.all([...sessions.values()].map(session => session.flush(true)))).every(Boolean),

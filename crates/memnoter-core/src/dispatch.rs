@@ -53,6 +53,7 @@ commands! { core;
     add_document(module_id: String, path: String) => crate::add_document(core.data_dir(), &core.db, module_id, path);
     add_document_bytes(module_id: String, name: String, bytes: Vec<u8>) => crate::add_document_bytes(core.data_dir(), &core.db, module_id, name, bytes);
     save_document_content(id: String, bytes_base64: String, expected_content_id: String) => crate::save_document_content(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
+    resolve_document_conflict(id: String, bytes_base64: String, expected_content_id: String) => crate::resolve_document_conflict(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
     read_document_content(id: String) => crate::read_document_content(core.data_dir(), &core.db, id);
     publish_document(id: String) => crate::publish_document(core.data_dir(), &core.db, id);
     publish_dirty_documents() => crate::publish_dirty_documents(&core.db);
