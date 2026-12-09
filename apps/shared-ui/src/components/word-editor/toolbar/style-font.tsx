@@ -16,9 +16,16 @@ export function StyleFontControls({
   const state = editor.current?.getEditor()?.getState();
   const resolver = state ? commands.getDocumentStyleResolver(state) : undefined;
   const styles = useMemo(() => resolver?.getParagraphStyles() ?? [], [resolver]);
-  const name = selection?.styleId
-    ? (resolver?.getStyle(selection.styleId)?.name ?? selection.styleId.replace(/Heading\s*(\d)/i, "Heading $1"))
-    : "Style";
+  const defaultStyle = resolver?.getDefaultParagraphStyle();
+  const selectedStyles = new Set<string>();
+  if (state) state.doc.nodesBetween(state.selection.from, state.selection.to, node => {
+    if (node.type.name !== "paragraph") return;
+    selectedStyles.add(typeof node.attrs.styleId === "string" ? node.attrs.styleId : defaultStyle?.styleId ?? "Normal");
+  });
+  const styleId = selection?.styleId ?? defaultStyle?.styleId;
+  const styleName = styleId ? resolver?.getStyle(styleId)?.name ?? styleId.replace(/Heading\s*(\d)/i, "Heading $1") : undefined;
+  const name = selectedStyles.size > 1 ? "Style" : !styleName || styleName === "Normal" ? "Normal text" : styleName;
+
   const fonts = useMemo(() => {
     const used = new Set<string>();
     state?.doc.descendants((node) => {
@@ -47,14 +54,14 @@ export function StyleFontControls({
   }, [resolver]);
   return (
     <>
-      <Menu ariaLabel="Paragraph style" label={name} width={112} disabled={disabled}>
+      <Menu ariaLabel="Paragraph style" label={name} width={96} disabled={disabled}>
         {styles.map((style) => {
           const formatting = resolver?.resolveParagraphStyle(style.styleId).runFormatting;
           return (
             <MenuItem
               key={style.styleId}
               label={style.name ?? style.styleId.replace(/Heading(\d)/, "Heading $1")}
-              checked={selection?.styleId === style.styleId}
+              checked={selectedStyles.size <= 1 && styleId === style.styleId}
               action={() => run(commands.applyStyle(style.styleId))}
               style={{
                 fontFamily: formatting?.fontFamily?.ascii
@@ -71,7 +78,7 @@ export function StyleFontControls({
       <Menu
         ariaLabel="Font"
         label={selection?.textFormatting.fontFamily?.ascii ?? "Arial"}
-        width={112}
+        width={104}
         disabled={disabled}
       >
         <input

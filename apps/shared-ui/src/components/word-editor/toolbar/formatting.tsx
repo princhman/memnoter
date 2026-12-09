@@ -4,7 +4,7 @@ import { HyperlinkDialog, InsertSymbolDialog, ImagePropertiesDialog } from "@stl
 import { setSpaceBefore, setSpaceAfter } from "@stll/folio-core/prosemirror/commands/paragraph";
 import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditorCommand";
 import * as commands from "@stll/folio-core/prosemirror";
-import type { Command } from "@tiptap/pm/state";
+import { TextSelection, type Command } from "@tiptap/pm/state";
 import {
   Undo2,
   Redo2,
@@ -82,6 +82,27 @@ export function WordToolbar(props: WordControlsProps) {
       view.focus();
     }
   };
+  const openLink = () => {
+    const view = editor.current?.getEditorRef()?.getActiveView();
+    if (view && view.state.selection.empty) {
+      const { $from } = view.state.selection;
+      const link = commands.getHyperlinkAttrs(view.state);
+      if (link) {
+        const ranges: { from: number; to: number }[] = [];
+        $from.parent.forEach((node, offset) => {
+          const from = $from.start() + offset;
+          const to = from + node.nodeSize;
+          if (!node.marks.some(mark => mark.type.name === "hyperlink" && mark.attrs.href === link.href)) return;
+          const previous = ranges[ranges.length - 1];
+          if (previous?.to === from) previous.to = to;
+          else ranges.push({ from, to });
+        });
+        const range = ranges.find(range => range.from <= $from.pos && range.to >= $from.pos);
+        if (range) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to)));
+      }
+    }
+    setDialog("link");
+  };
   const state = editor.current?.getEditor()?.getState();
   const image =
     state?.selection.$from.nodeAfter?.type.name === "image"
@@ -116,7 +137,7 @@ export function WordToolbar(props: WordControlsProps) {
       ["Mod-b", () => run(commands.toggleBold)],
       ["Mod-i", () => run(commands.toggleItalic)],
       ["Mod-u", () => run(commands.toggleUnderline)],
-      ["Mod-k", () => setDialog("link")],
+      ["Mod-k", openLink],
       ["Mod-Shift-7", () => run(commands.toggleNumberedList)],
       ["Mod-Shift-8", () => run(commands.toggleBulletList)],
       ["Mod-l", () => run(commands.alignLeft)],
@@ -183,7 +204,7 @@ export function WordToolbar(props: WordControlsProps) {
             className="word-formatting-toolbar flex flex-nowrap items-center bg-background px-2 py-1"
             style={{
               overflowX: "auto",
-              gap: 10,
+              gap: 6,
               scrollbarWidth: "none",
               maskImage: "linear-gradient(to right, black calc(100% - 12px), transparent)",
             }}
@@ -307,7 +328,7 @@ export function WordToolbar(props: WordControlsProps) {
                 label="Link"
                 hint={formatKeys("Mod-k")}
                 disabled={readonly}
-                onClick={() => setDialog("link")}
+                onClick={openLink}
               >
                 <Link />
               </ToolButton>
@@ -324,11 +345,6 @@ export function WordToolbar(props: WordControlsProps) {
                 icon={<Table className="size-4" />}
                 insert={(rows, columns) => {
                   run(commands.insertTable(rows, columns));
-                  const view = editor.current?.getEditorRef()?.getActiveView();
-                  const bookmark = view?.state.selection.getBookmark();
-                  run(commands.singletonManager.requireCommand("selectTable")());
-                  run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } }));
-                  if (view && bookmark) view.dispatch(view.state.tr.setSelection(bookmark.resolve(view.state.doc)));
                 }}
               />
             </div>
@@ -554,7 +570,13 @@ export function WordToolbar(props: WordControlsProps) {
               <HyperlinkDialog
                 isOpen
                 onClose={() => setDialog(null)}
+                currentData={state ? commands.getHyperlinkAttrs(state) ?? undefined : undefined}
                 selectedText={editor.current?.getSelectionText()}
+                onRemove={() => {
+                  run(commands.removeHyperlink);
+                  setDialog(null);
+                  requestAnimationFrame(() => editor.current?.focus());
+                }}
                 onSubmit={(value) => {
                   run(
                     value.displayText

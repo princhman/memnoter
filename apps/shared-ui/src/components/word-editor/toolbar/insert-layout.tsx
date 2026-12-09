@@ -16,6 +16,17 @@ export function InsertLayoutMenus({
   const item = (label: string, action: () => void) => (
     <MenuItem key={label} label={label} action={action} disabled={disabled} />
   );
+  const orient = (orientation: "portrait" | "landscape") => {
+    const engine = editor.current?.getEditor();
+    const properties = engine?.getDocument()?.package.document.finalSectionProperties;
+    const width = properties?.pageWidth ?? 11906;
+    const height = properties?.pageHeight ?? 16838;
+    engine?.applyCanonicalSectionProperties({
+      pageWidth: orientation === "landscape" ? Math.max(width, height) : Math.min(width, height),
+      pageHeight: orientation === "landscape" ? Math.min(width, height) : Math.max(width, height),
+      orientation,
+    });
+  };
   const setDialog = openDialog;
   return (
     <>
@@ -66,20 +77,8 @@ export function InsertLayoutMenus({
       </Menu>
       <Menu label="Layout" disabled={disabled}>
         {item("Page setup", () => setDialog("page"))}
-        {item("Portrait", () =>
-          editor.current?.getEditor()?.applyCanonicalSectionProperties({
-            pageWidth: 11906,
-            pageHeight: 16838,
-            orientation: "portrait",
-          }),
-        )}
-        {item("Landscape", () =>
-          editor.current?.getEditor()?.applyCanonicalSectionProperties({
-            pageWidth: 16838,
-            pageHeight: 11906,
-            orientation: "landscape",
-          }),
-        )}
+        {item("Portrait", () => orient("portrait"))}
+        {item("Landscape", () => orient("landscape"))}
         {[
           ["A4", 11906, 16838],
           ["Letter", 12240, 15840],

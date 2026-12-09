@@ -62,7 +62,7 @@ export function Menu({
         }
       >
         {icon ?? (
-          <span className={`min-w-0 flex-1 truncate ${label === "Style" ? "text-muted-foreground" : ""}`}>{label}</span>
+          <span className={`min-w-0 flex-1 truncate text-left ${label === "Style" ? "text-muted-foreground" : ""}`}>{label}</span>
         )}
         <ChevronDown className="size-3 shrink-0" />
       </DropdownMenuTrigger>

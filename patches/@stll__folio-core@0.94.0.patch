@@ -1,0 +1,18 @@
+diff --git a/dist/prosemirror/extensions/nodes/TableExtension.js b/dist/prosemirror/extensions/nodes/TableExtension.js
+index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3bdec81b1 100644
+--- a/dist/prosemirror/extensions/nodes/TableExtension.js
++++ b/dist/prosemirror/extensions/nodes/TableExtension.js
+@@ -773,12 +773,7 @@ const TablePluginExtension = createExtension({
+ 		function insertTable(rows, cols) {
+ 			return (state, dispatch) => {
+ 				const { $from } = state.selection;
+-				let borderColor = "000000";
+-				const marks = state.storedMarks ?? $from.marks();
+-				for (const mark of marks) if (mark.type.name === "textColor" && typeof mark.attrs["rgb"] === "string") {
+-					borderColor = mark.attrs["rgb"];
+-					break;
+-				}
++				const borderColor = "000000";
+ 				let insertPos = $from.pos;
+ 				for (let d = $from.depth; d > 0; d--) {
+ 					const node = $from.node(d);

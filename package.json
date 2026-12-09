@@ -34,7 +34,8 @@
       "@tiptap/y-tiptap@3.0.6": "patches/@tiptap__y-tiptap@3.0.6.patch",
       "@tiptap/extension-details@3.29.2": "patches/@tiptap__extension-details@3.29.2.patch",
       "prosemirror-view@1.41.9": "patches/prosemirror-view@1.41.9.patch",
-      "@stll/folio-react@0.45.0": "patches/@stll__folio-react@0.45.0.patch"
+      "@stll/folio-react@0.45.0": "patches/@stll__folio-react@0.45.0.patch",
+      "@stll/folio-core@0.94.0": "patches/@stll__folio-core@0.94.0.patch"
     },
     "overrides": {
       "prosemirror-changeset": "2.4.1",
