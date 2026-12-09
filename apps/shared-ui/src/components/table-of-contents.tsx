@@ -1,6 +1,6 @@
 import { useEditorHost } from "@/lib/editor-host-context";
 import { beginHostNavigation, editorHost } from "@/lib/editor-host";
-import { TOC_ID_ATTRIBUTE, outlineBlocks } from "../lib/outline.ts";
+import { TOC_ID_ATTRIBUTE, outline, outlineBlocks } from "../lib/outline.ts";
 import { headingNumbers } from "@/lib/heading-numbering";
 import { surfaceClass } from "@/components/ui/surface";
 import {
@@ -24,7 +24,7 @@ import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { renderLatex } from "@/lib/latex-render";
-import { ChevronLeft, ChevronRight, Maximize2, Scan } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Maximize2, Scan } from "lucide-react";
 import { getFocusedSectionRange, showWholeNote } from "@/lib/section-focus";
 import { getFoldedRanges } from "@/lib/heading-fold";
 import { appStore, moduleNavigationPreference } from "@/lib/store";
@@ -38,9 +38,29 @@ export function createTocStore() {
 const VIEWPORT_MARGIN = 16;
 const PANEL_GAP = 6;
 const MIN_PANEL_WIDTH = 128;
+const DASH_WIDTHS = [28, 20, 14, 9];
 const OPEN_DELAY = 120;
 const SWITCH_DELAY = 260;
 const CLOSE_DELAY = 300;
+
+type PointerPoint = { clientX: number; clientY: number };
+type PanelAim = {
+  depth: number;
+  origin: PointerPoint;
+  edge: DOMRect;
+  leftmostX: number;
+  onMove?: (inside: boolean) => void;
+};
+
+function inPanelTriangle({ origin, edge }: PanelAim, { clientX, clientY }: PointerPoint) {
+  // Panels open to the left. Interpolate the two sides from the last point
+  // on the trigger to the panel's right corners.
+  const progress = (origin.clientX - clientX) / (origin.clientX - edge.right);
+  if (progress < 0 || progress > 1) return false;
+  const top = origin.clientY + progress * (edge.top - origin.clientY);
+  const bottom = origin.clientY + progress * (edge.bottom - origin.clientY);
+  return clientY >= top && clientY <= bottom;
+}
 
 function sameHeadings(previous: TableOfContentData, next: TableOfContentData) {
   return previous.length === next.length && previous.every((item, index) => {
@@ -153,8 +173,13 @@ function DesktopTableOfContents({
   moduleId: string;
   numbered?: boolean;
 }) {
+  const [anchorId, setAnchorId] = useState<string | null>(null);
   const showBlocks = useSelector(appStore, (state) => moduleNavigationPreference(state, moduleId, "foldableBlocksInOutline"));
-  const doc = useEditorState({ editor, selector: ({ editor }) => numbered || showBlocks ? editor?.state.doc : null, equalityFn: Object.is });
+  const doc = useEditorState({
+    editor,
+    selector: ({ editor }) => numbered || showBlocks || anchorId !== null ? editor?.state.doc : null,
+    equalityFn: Object.is,
+  });
   const numberMap = useMemo(() => numbered && doc ? headingNumbers(doc) : new Map<number, string>(), [doc, numbered]);
   const numberAt = (pos: number) => numbered ? `${numberMap.get(pos) ?? ""} ` : "";
   // TipTap republishes the same headings with different scroll flags. The
@@ -179,6 +204,15 @@ function DesktopTableOfContents({
       JSON.parse(foldedRanges ?? "[]") as ReturnType<typeof getFoldedRanges>,
     [foldedRanges],
   );
+  const foldableHeadings = useMemo(() => {
+    const ids = new Set<string>();
+    if (!doc) return ids;
+    for (const { id, pos, end } of outline(doc)) {
+      const node = doc.nodeAt(pos);
+      if (id && node && end > pos + node.nodeSize) ids.add(id);
+    }
+    return ids;
+  }, [doc]);
   // Headings inside a folded section are hidden in the editor, so leave them out
   // here too; their folded heading is marked instead.
   const items = useMemo(() => {
@@ -206,7 +240,7 @@ function DesktopTableOfContents({
     }
     return blocks;
   }, [showBlocks, doc, items, folded]);
-  const { children, parents, byId } = useMemo(() => {
+  const { children, parents, byId, minLevel } = useMemo(() => {
     const children = new Map<string | null, TableOfContentData>();
     const parents = new Map<string, string>();
     const byId = new Map<string, TableOfContentDataItem>();
@@ -221,12 +255,17 @@ function DesktopTableOfContents({
       byId.set(item.id, item);
       path.push(item);
     }
-    return { children, parents, byId };
+    const minLevel = items.reduce((min, item) => Math.min(min, item.originalLevel), Infinity);
+    return { children, parents, byId, minLevel };
   }, [items]);
   const focusedPos = focusRange ? Number(focusRange.split(":")[0]) : null;
   const scope = items[0]?.pos === focusedPos ? items[0] : null;
   const rootItems = children.get(scope?.id ?? null) ?? [];
-  const railItems = rootItems.length || !scope ? rootItems : [scope];
+  const railItems = rootItems.length || !scope ? rootItems.flatMap(item => {
+    if (item.originalLevel !== 1) return [item];
+    const subheadings = children.get(item.id)?.filter(child => child.originalLevel === 2) ?? [];
+    return [item, ...subheadings];
+  }) : [scope];
   const activeId = useReadingHeading(editor, items);
   const readingPath = useMemo(() => {
     const path = new Set<string>();
@@ -234,12 +273,12 @@ function DesktopTableOfContents({
     return path;
   }, [activeId, items, parents]);
 
-  const [anchorId, setAnchorId] = useState<string | null>(null);
   const [openPath, setOpenPath] = useState<string[]>([]);
   const [pinned, setPinned] = useState(false);
   const navRef = useRef<HTMLElement>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerPoint = useRef<(PointerPoint & { trigger: HTMLElement }) | null>(null);
+  const pointerAim = useRef<PanelAim | null>(null);
   const focusRequest = useRef<number | null>(null);
   const pressType = useRef("");
   const suppressFocus = useRef(false);
@@ -248,6 +287,7 @@ function DesktopTableOfContents({
   const panelId = (depth: number) => `${popupId}-${depth}`;
   const foldedHeadings = useMemo(() => new Set(folded.map(range => range.heading)), [folded]);
   const anchor = anchorId ? byId.get(anchorId) : null;
+  const relatedIds = new Set(anchor ? [anchor.id, ...(children.get(anchor.id) ?? []).map(child => child.id)] : []);
   const panelParents: TableOfContentDataItem[] = anchor ? [anchor] : [];
   for (const id of openPath) {
     const item = byId.get(id);
@@ -264,29 +304,60 @@ function DesktopTableOfContents({
   function cancelHover() {
     if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
     hoverTimer.current = null;
+    if (pointerAim.current) pointerAim.current.onMove = undefined;
   }
-  function cancelClose() {
-    if (closeTimer.current !== null) clearTimeout(closeTimer.current);
-    closeTimer.current = null;
-  }
-  function enterNav() {
+  function clearAim() {
     cancelHover();
-    cancelClose();
+    pointerAim.current = null;
+  }
+  function rememberTrigger({ pointerType, currentTarget, clientX, clientY }: PointerEvent<HTMLElement>) {
+    if (pointerType !== "touch") triggerPoint.current = { trigger: currentTarget, clientX, clientY };
+  }
+  function leaveTrigger(event: PointerEvent<HTMLElement>, panelDepth?: number) {
+    cancelHover();
+    const origin = triggerPoint.current;
+    if (event.pointerType === "touch" || panelDepth === undefined || origin?.trigger !== event.currentTarget) return;
+    const panel = findPanel(panelDepth);
+    if (!panel || panel.style.visibility === "hidden") return;
+    const edge = panel.getBoundingClientRect();
+    if (edge.right >= origin.clientX) return;
+    pointerAim.current = { depth: panelDepth, origin, edge, leftmostX: origin.clientX };
+  }
+  function schedulePointerAction(event: PointerEvent<HTMLElement>, action: () => void, delay: number, depth?: number) {
+    cancelHover();
+    const schedule = (wait: number) => {
+      if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
+      if (wait === 0) action();
+      else hoverTimer.current = setTimeout(action, wait);
+    };
+    const aim = pointerAim.current;
+    if (aim && (depth === undefined || aim.depth === depth) && inPanelTriangle(aim, event)) {
+      const aimDelay = depth === undefined ? CLOSE_DELAY : SWITCH_DELAY;
+      aim.leftmostX = Math.min(aim.leftmostX, event.clientX);
+      aim.onMove = inside => {
+        if (inside || delay !== aimDelay) schedule(inside ? aimDelay : delay);
+      };
+      schedule(aimDelay);
+    } else {
+      pointerAim.current = null;
+      schedule(delay);
+    }
   }
   function closeOutline() {
-    enterNav();
+    clearAim();
+    triggerPoint.current = null;
     focusRequest.current = null;
     setAnchorId(null);
     setOpenPath([]);
     setPinned(false);
   }
   function openOutline(id: string) {
-    enterNav();
+    clearAim();
     if (anchorId !== id) setOpenPath([]);
     setAnchorId(id);
   }
   function selectBranch(depth: number, id: string | null) {
-    cancelHover();
+    clearAim();
     setOpenPath(path => {
       if (path[depth] === id || (id === null && depth >= path.length)) return path;
       const next = path.slice(0, depth);
@@ -294,13 +365,14 @@ function DesktopTableOfContents({
       return next;
     });
   }
-  function hoverRow(depth: number, id: string | null) {
-    cancelHover();
-    const branch = openPath[depth];
-    if ((branch ?? null) === id) return;
-    // Leave the old panel in place while the pointer crosses a sibling row
-    // diagonally. Entering any panel cancels that pending switch.
-    hoverTimer.current = setTimeout(() => selectBranch(depth, id), branch ? SWITCH_DELAY : OPEN_DELAY);
+  function hoverRow(event: PointerEvent<HTMLElement>, depth: number, id: string | null) {
+    if (event.pointerType === "touch") return;
+    const branch = panelParents[depth + 1];
+    if ((branch?.id ?? null) === id) {
+      clearAim();
+      return;
+    }
+    schedulePointerAction(event, () => selectBranch(depth, id), branch ? SWITCH_DELAY : OPEN_DELAY, depth + 1);
   }
   function findDash(id: string) {
     return navRef.current?.querySelector<HTMLButtonElement>(`.toc-dash[data-heading-id="${CSS.escape(id)}"]`);
@@ -319,8 +391,33 @@ function DesktopTableOfContents({
     suppressFocus.current = false;
   }
 
-  useEffect(() => () => { cancelHover(); cancelClose(); }, []);
-  useEffect(() => { closeOutline(); }, [editor, focusRange, foldedRanges]);
+  useEffect(() => () => { clearAim(); }, []);
+  useEffect(() => { closeOutline(); }, [editor, focusRange]);
+  useLayoutEffect(() => {
+    // Keep the popup open when folding its section, and discard branches
+    // whose rows disappeared so unfolding does not reopen stale flyouts.
+    if (anchorId && !anchor) closeOutline();
+    else if (anchor && openPath.length >= panelParents.length) selectBranch(panelParents.length - 1, null);
+  }, [anchorId, anchor, openPath.length, panelParents.length]);
+  const hasOutline = anchorId !== null;
+  useEffect(() => {
+    if (!hasOutline) return;
+    const trackAim = (event: globalThis.PointerEvent) => {
+      const aim = pointerAim.current;
+      if (!aim || event.pointerType === "touch") return;
+      if (!inPanelTriangle(aim, event)) {
+        pointerAim.current = null;
+        aim.onMove?.(false);
+      } else if (event.clientX < aim.leftmostX) {
+        // Keep the intent delay running from the last progress toward the
+        // panel, including when the pointer crosses the gap outside the nav.
+        aim.leftmostX = event.clientX;
+        aim.onMove?.(true);
+      }
+    };
+    document.addEventListener("pointermove", trackAim);
+    return () => document.removeEventListener("pointermove", trackAim);
+  }, [hasOutline]);
   useEffect(() => {
     if (!pinned) return;
     const dismiss = (event: PointerEvent) => {
@@ -329,6 +426,11 @@ function DesktopTableOfContents({
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [pinned]);
+
+  useLayoutEffect(() => {
+    const panel = navRef.current?.querySelector<HTMLElement>(".toc-popup");
+    if (panel) panel.scrollTop = 0;
+  }, [anchorId]);
 
   useLayoutEffect(() => {
     const nav = navRef.current;
@@ -375,7 +477,7 @@ function DesktopTableOfContents({
 
   useLayoutEffect(() => {
     for (const panel of navRef.current?.querySelectorAll<HTMLElement>(".toc-popup") ?? []) {
-      const activeRows = panel.querySelectorAll<HTMLElement>('.toc-row[data-active="true"]');
+      const activeRows = panel.querySelectorAll<HTMLElement>('.toc-row[data-reading="true"]');
       const active = activeRows[activeRows.length - 1];
       if (!active || revealedRows.current.get(panel) === active) continue;
       revealedRows.current.set(panel, active);
@@ -441,14 +543,19 @@ function DesktopTableOfContents({
   function renderRow(item: TableOfContentDataItem, depth: number, nested = false) {
     const focused = focusedPos === item.pos;
     const focusLabel = `${focused ? "Unfocus" : "Focus on"} ${item.textContent}`;
+    const isFolded = foldedHeadings.has(item.pos);
     const title = numberAt(item.pos) + item.textContent;
     const canOpen = nested && children.has(item.id);
     const expanded = canOpen && panelParents[depth + 1]?.id === item.id;
     const rowClass = nested ? "toc-row toc-child" : focused ? "toc-row toc-scope" : "toc-row";
     return <div className={rowClass}
-      data-heading-id={item.id} data-active={readingPath.has(item.id)} data-expanded={expanded}
-      onPointerEnter={event => { if (event.pointerType !== "touch") hoverRow(depth, canOpen ? item.id : null); }}
-      onPointerLeave={cancelHover}
+      data-heading-id={item.id} data-active={item.id === activeId} data-reading={readingPath.has(item.id)} data-expanded={expanded}
+      onPointerEnter={event => {
+        if (canOpen) rememberTrigger(event);
+        hoverRow(event, depth, canOpen ? item.id : null);
+      }}
+      onPointerMove={canOpen ? rememberTrigger : undefined}
+      onPointerLeave={event => leaveTrigger(event, expanded ? depth + 1 : undefined)}
       onKeyDown={event => {
         if (event.key === "ArrowLeft" && canOpen) {
           event.preventDefault();
@@ -459,19 +566,21 @@ function DesktopTableOfContents({
         aria-label={`Subsections of ${title}`} aria-expanded={expanded}
         aria-controls={expanded ? panelId(depth + 1) : undefined}
         onMouseDown={event => event.preventDefault()}
-        onClick={event => {
-          if (event.detail === 0) openWithKeyboard(depth, item);
-          else selectBranch(depth, pinned && expanded ? null : item.id);
-        }}>
+        onClick={() => selectBranch(depth, expanded ? null : item.id)}>
         <ChevronLeft aria-hidden="true" />
       </button>}
       <button type="button" className="toc-item" aria-label={title}
         aria-current={item.id === activeId ? "location" : undefined}
         onMouseDown={event => event.preventDefault()} onClick={() => jumpTo(item)}>
         <span className="toc-item-title" onPointerEnter={showTruncatedTitle}>{numberAt(item.pos)}<HeadingTitle node={item.node} /></span>
-        {foldedHeadings.has(item.pos) && <ChevronRight aria-label="Folded" />}
       </button>
       <div className="toc-row-actions">
+        {foldableHeadings.has(item.id) && <button type="button" className="toc-fold-action"
+          aria-label={`${isFolded ? "Unfold" : "Fold"} ${title}`} aria-expanded={!isFolded}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => { clearAim(); editor?.commands.toggleFold(item.pos); }}>
+          <ChevronDown aria-hidden="true" />
+        </button>}
         <button type="button" className="toc-focus-action" aria-label={focusLabel}
           title={focused ? "Show whole note" : "Focus on this section"} aria-pressed={focused}
           onMouseDown={event => event.preventDefault()} onClick={() => toggleFocus(item)}>
@@ -486,7 +595,7 @@ function DesktopTableOfContents({
       const title = block.title.textContent || "Untitled block";
       return <button key={block.pos} type="button" className="toc-item toc-block"
         aria-label={title} data-nested={nested}
-        onPointerEnter={event => { if (event.pointerType !== "touch") hoverRow(depth, null); }}
+        onPointerEnter={event => hoverRow(event, depth, null)}
         onPointerLeave={cancelHover}
         onMouseDown={event => event.preventDefault()}
         onClick={() => {
@@ -501,6 +610,10 @@ function DesktopTableOfContents({
     });
   }
 
+  // The rail shows only h1 and h2, so a deeper reading heading marks its
+  // nearest visible ancestor as current.
+  const railCurrentId = railItems.filter(item => readingPath.has(item.id)).at(-1)?.id ?? null;
+
   if (!editor || !railItems.length) return null;
   return <nav ref={navRef} className="toc" aria-label="Table of contents"
     onKeyDown={event => {
@@ -511,27 +624,29 @@ function DesktopTableOfContents({
       }
     }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) closeOutline(); }}
-    onPointerEnter={cancelClose}
+    onPointerEnter={cancelHover}
     onPointerLeave={event => {
-      enterNav();
+      cancelHover();
       if (event.pointerType !== "touch" && !pinned && !navRef.current?.contains(document.activeElement)) {
-        closeTimer.current = setTimeout(closeOutline, CLOSE_DELAY);
+        schedulePointerAction(event, closeOutline, CLOSE_DELAY);
       }
     }}>
     <div className="toc-rail" style={{ "--toc-rows": railItems.length } as CSSProperties}>
       {railItems.map((item, index) => <button key={item.id} type="button" className="toc-dash"
-        data-heading-id={item.id} data-active={readingPath.has(item.id)}
-        data-folded={foldedHeadings.has(item.pos)}
+        data-heading-id={item.id} data-active={item.id === railCurrentId}
+        data-ancestor={railCurrentId !== null && item.id !== railCurrentId && readingPath.has(item.id)}
+        data-folded={foldedHeadings.has(item.pos)} data-related={relatedIds.has(item.id)}
         aria-label={numberAt(item.pos) + item.textContent} aria-expanded={anchorId === item.id}
         aria-current={item.id === activeId ? "location" : undefined}
         aria-controls={anchorId === item.id ? panelId(0) : undefined}
         onPointerEnter={event => {
-          enterNav();
-          if (event.pointerType === "touch" || pinned || anchorId === item.id) return;
-          if (anchorId) openOutline(item.id);
-          else hoverTimer.current = setTimeout(() => openOutline(item.id), OPEN_DELAY);
+          if (event.pointerType === "touch" || pinned) return;
+          rememberTrigger(event);
+          if (anchorId === item.id) clearAim();
+          else schedulePointerAction(event, () => openOutline(item.id), anchorId ? 0 : OPEN_DELAY, 0);
         }}
-        onPointerLeave={cancelHover}
+        onPointerMove={rememberTrigger}
+        onPointerLeave={event => leaveTrigger(event, anchorId === item.id ? 0 : undefined)}
         onMouseDown={event => event.preventDefault()}
         onPointerDown={event => { pressType.current = event.pointerType; }}
         onFocus={event => {
@@ -559,14 +674,14 @@ function DesktopTableOfContents({
             setPinned(true);
           } else jumpTo(item);
         }}>
-        <span />
+        <span style={{ "--toc-dash-width": `${DASH_WIDTHS[Math.min(item.originalLevel - minLevel, DASH_WIDTHS.length - 1)]}px` } as CSSProperties} />
       </button>)}
     </div>
     {panelParents.map((parent, depth) =>
-      <div key={parent.id} id={panelId(depth)}
+      <div key={depth === 0 ? popupId : parent.id} id={panelId(depth)}
         className={`toc-popup ${surfaceClass}`} role="region"
         aria-label={`Contents of ${numberAt(parent.pos) + parent.textContent}`}
-        onPointerEnter={enterNav}
+        onPointerEnter={clearAim}
         onWheel={event => event.stopPropagation()}
         onKeyDown={event => onPanelKeyDown(event, depth)}>
         {(depth === 0 ? [parent] : children.get(parent.id) ?? []).map(item => <Fragment key={item.id}>
