@@ -23,7 +23,13 @@ import { useEditorState } from "@tiptap/react";
 import { getFocusedSectionPath, showWholeNote } from "@/lib/section-focus";
 import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { renameDocument, type DocumentRecord } from "@/lib/documents";
+import { documentsKey } from "@/lib/use-documents";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from "./ui/dialog";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
 import { ReviewScopeMenu } from "./review-scope-menu";
 import { ModuleSectionMenu, type ModuleSection } from "./module-section-menu";
 import {
@@ -43,6 +49,28 @@ function SectionTitle({ title, node }: { title: string; node: PMNode | null }) {
     return <span className="block truncate" title={title}><HeadingTitle node={node} /></span>;
   }
   return <MiddleTruncate text={title} />;
+}
+
+function DocumentTitle({ doc }: { doc: DocumentRecord }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState(documentName(doc.name));
+  const client = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: () => renameDocument({ id: doc.id, name: `${documentName(name.trim())}.${doc.kind}` }),
+    onSuccess: () => {
+      client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === doc.moduleId }, records => records?.map(record => record.id === doc.id ? { ...record, name: `${documentName(name.trim())}.${doc.kind}` } : record));
+      setOpen(false);
+      void client.invalidateQueries({ queryKey: documentsKey });
+    },
+  });
+  return <><button type="button" className="block max-w-full truncate text-left hover:text-foreground" aria-label="Rename document" onClick={() => { mutation.reset(); setName(documentName(doc.name)); setOpen(true); }}><MiddleTruncate text={documentName(doc.name)} /></button>
+    <Dialog open={open} onOpenChange={value => { if (!mutation.isPending) setOpen(value); }}><DialogContent><form onSubmit={event => { event.preventDefault(); if (name.trim()) mutation.mutate(); }}>
+      <DialogHeader><DialogTitle>Rename document</DialogTitle></DialogHeader>
+      <div className="grid gap-2 py-4"><Label htmlFor="document-name">Name</Label><Input id="document-name" autoFocus value={name} onChange={event => setName(event.target.value)} disabled={mutation.isPending} required /></div>
+      {mutation.error && <p role="alert" className="py-2 text-sm text-destructive">{mutation.error.message}</p>}
+      <DialogFooter><DialogClose render={<Button variant="outline" disabled={mutation.isPending}>Cancel</Button>} /><Button type="submit" disabled={mutation.isPending || !name.trim()}>Rename</Button></DialogFooter>
+    </form></DialogContent></Dialog>
+  </>;
 }
 
 export function FileBreadcrumb() {
@@ -131,7 +159,7 @@ export function FileBreadcrumb() {
                 </BreadcrumbItem>
                 {pdf && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
-                  <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate whitespace-nowrap"><MiddleTruncate text={documentName(pdf.name)} /></BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem className="min-w-0"><BreadcrumbPage aria-disabled={pdf.kind === "docx" ? undefined : true} role={pdf.kind === "docx" ? undefined : "link"} className="truncate whitespace-nowrap">{pdf.kind === "docx" ? <DocumentTitle key={pdf.id} doc={pdf} /> : <MiddleTruncate text={documentName(pdf.name)} />}</BreadcrumbPage></BreadcrumbItem>
                 </>}
               </>
             ) : (

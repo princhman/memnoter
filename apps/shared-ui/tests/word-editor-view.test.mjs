@@ -172,6 +172,10 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.mouse.up();
     await page.waitForTimeout(500);
     assert.ok(Math.abs((await pane.boundingBox()).width - 420) < 8);
+    const paneZoom = Number((await pane.getByRole('button',{name:/^\d+%$/}).innerText()).replace('%',''));
+    assert.ok(paneZoom >= 60 && paneZoom <= 67,'pane fits text rather than empty page margins');
+    await page.waitForFunction(()=>{const root=document.querySelector('.word-editor [data-folio-scroll]');return root && root.scrollWidth>root.clientWidth && root.scrollLeft>0;});
+    await pane.locator('[data-folio-scroll]').first().evaluate(root=>{root.scrollTop=0;root.dispatchEvent(new Event('scroll'));});
     for (const theme of ['light','dark']) {
       await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
       await page.waitForTimeout(400);
@@ -179,6 +183,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
       const widthBefore = (await pane.locator('.layout-page').first().boundingBox()).width;
       await pane.getByRole('button',{name:'Comments and changes',exact:true}).click();
       await page.locator('[data-testid="folio-comments"]').waitFor();
+      assert.equal(await page.locator('.folio-panel-scrim').evaluate(scrim=>getComputedStyle(scrim).backgroundColor),'rgba(0, 0, 0, 0)');
       await page.waitForTimeout(400);
       assert.ok(Math.abs((await pane.locator('.layout-page').first().boundingBox()).width-widthBefore)<2, 'drawer keeps page width');
       await page.screenshot({path:join(proof,`real-pane-comments-${theme}.png`)});
@@ -197,5 +202,63 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
 
 
 
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('Files creates a Normal 11pt document, focuses its caret and persists a breadcrumb rename and typing', async () => {
+  const proof = process.env.PROOF_DIR ?? await mkdtemp(join(tmpdir(), "word-new-"));
+  console.info(`New document screenshots: ${proof}`);
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(20000);
+    await page.addInitScript(() => {
+      let record = null; let base64 = ''; let saves = 0;
+      window.installTestBridge({tauri:{invoke:async(command,args)=>{
+        if(command.startsWith('plugin:'))return 1;
+        if(command==='modules')return [{id:'module',name:'Notes'}];
+        if(command==='list_documents')return record ? [{...record}] : [];
+        if(command==='add_document_bytes'){
+          base64=btoa(String.fromCharCode(...args.bytes));
+          record={id:'new-word',moduleId:'module',moduleName:'Notes',kind:'docx',name:args.name,size:args.bytes.length,pageCount:null,createdAt:0,available:true,contentId:'new'};
+          return {...record};
+        }
+        if(command==='read_document_content')return {contentId:record.contentId,base64};
+        if(command==='rename_document'){record.name=args.name;return;}
+        if(command==='save_document_content'){base64=args.bytesBase64;record.contentId=`saved-${++saves}`;window.savedNewDocument=base64;return {...record};}
+        if(command==='publish_document')return {...record};
+        return [];
+      }}});
+    });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
+    await page.getByRole('button',{name:'New document',exact:true}).click();
+    await page.waitForFunction(()=>!document.querySelector('.word-loading') && !!document.querySelector('.word-editor .layout-page'));
+    await page.getByRole('button',{name:'Rename document',exact:true}).getByText('Untitled document',{exact:true}).waitFor();
+    assert.match(await page.getByRole('button',{name:'Paragraph style',exact:true}).innerText(),/Normal text/);
+    assert.equal(await page.getByRole('spinbutton',{name:'Font size',exact:true}).inputValue(),'11');
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('contenteditable')),'true','typing starts in the document');
+    await page.locator('[data-testid="caret"]').first().waitFor();
+    assert.match(await page.locator('[data-testid="caret"]').first().evaluate(caret=>getComputedStyle(caret).animationName),/caret-blink/);
+    for(const theme of ['light','dark']){
+      await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);await page.waitForTimeout(400);
+      await page.screenshot({path:join(proof,`new-document-${theme}.png`)});
+    }
+    await page.getByRole('button',{name:'Rename document',exact:true}).click();
+    await page.getByRole('dialog').getByRole('textbox',{name:'Name',exact:true}).fill('Study notes');
+    await page.getByRole('dialog').getByRole('button',{name:'Rename',exact:true}).click();
+    await page.getByRole('button',{name:'Rename document',exact:true}).getByText('Study notes',{exact:true}).waitFor();
+    await page.locator('.word-editor [contenteditable=true]').first().focus();
+    await page.keyboard.type('Remember this document.',{delay:15});
+    await page.locator('.layout-page').getByText('Remember this document.',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Files',exact:true}).first().click();
+    await page.waitForFunction(()=>window.savedNewDocument);
+    const saved = await JSZip.loadAsync(await page.evaluate(()=>window.savedNewDocument),{base64:true});
+    assert.match(await saved.file('word/document.xml').async('string'),/Remember this document/);
+    await page.getByRole('link',{name:/Study notes/}).click();
+    await page.locator('.layout-page').getByText('Remember this document.',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Rename document',exact:true}).getByText('Study notes',{exact:true}).waitFor();
+    await page.screenshot({path:join(proof,'renamed-document-reopened.png')});
   } finally { await browser?.close(); await server.close(); }
 });

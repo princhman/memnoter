@@ -57,11 +57,12 @@
 .word-comment-edit textarea { width: 100%; min-height: 72px; padding: 8px; font: inherit; }
 .word-editor [role=status] { font-family: var(--font-sans); border-radius: 12px !important; }
 
-.word-editor { --word-workspace: color-mix(in srgb, var(--background) 72%, var(--muted)); background: var(--word-workspace); }
-.word-editor .folio-root { --doc-canvas-surface: var(--word-workspace); --doc-bg: var(--word-workspace); --doc-primary-light: color-mix(in srgb, var(--primary) 12%, transparent); }
+.word-editor { --word-workspace: #f1f1f2; --word-primary: var(--primary); --word-primary-foreground: var(--primary-foreground); background: var(--word-workspace); }
+.dark .word-editor { --word-workspace: color-mix(in srgb, var(--background) 72%, var(--muted)); }
+.word-editor .folio-root { --primary: var(--word-primary); --primary-foreground: var(--word-primary-foreground); --doc-canvas-surface: var(--word-workspace); --doc-bg: var(--word-workspace); --doc-primary-light: color-mix(in srgb, var(--primary) 12%, transparent); }
 .word-loading { background: var(--word-workspace); }
-.word-editor .docx-comment-card { outline: none !important; }
-.word-editor .docx-comment-card:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent), 0 4px 16px #0002; }
+.word-editor .docx-comment-card { outline: none !important; box-shadow: 0 3px 14px #0002 !important; }
+.word-editor .docx-comment-card:focus-within { box-shadow: 0 4px 16px #0003 !important; }
 .word-editor .word-comment-menu-edit { display: block; width: 100%; padding: 7px 12px; text-align: left; font-size: 12px; }
 .word-editor .word-comment-menu-edit:hover { background: var(--accent); }
 .word-comment-reply { position: relative; padding-right: 24px; }
@@ -73,3 +74,18 @@
 
 .word-change-column { position: relative; width: 100%; pointer-events: auto; }
 .word-change-column .word-review-change { width: 100%; margin-bottom: 12px; padding: 10px; background: var(--background); color: var(--foreground); border-radius: 12px; box-shadow: 0 2px 12px #0002; font-size: 12px; }
+
+.word-editor .layout-page { box-shadow: 0 2px 12px #00000024, 0 1px 3px #00000014 !important; }
+.word-editor .folio-panel-scrim { background: transparent !important; }
+.word-editor .folio-outline-depth-control { display: none; }
+.word-editor .folio-outline-item--active::before { display: none; }
+.word-editor .folio-outline-item--active { background: var(--accent); border-radius: 6px; }
+.word-review-tools { position: absolute; top: 8px; left: 0; right: auto; width: 100%; display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 0; background: var(--doc-canvas-surface); white-space: nowrap; z-index: 48; }
+.word-review-tools > .flex { display: contents; }
+.word-editor .docx-comments-sidebar > div:not(.word-review-tools) { padding-top: 36px; }
+.word-editor [data-folio-comments-surface="drawer"]:has(> .word-review-tools) > div:not(.word-review-tools) { padding-top: 48px !important; }
+.word-review-history { position: absolute; top: 40px; right: 0; }
+
+.word-editor .layout-run-image {
+  max-width: none;
+}

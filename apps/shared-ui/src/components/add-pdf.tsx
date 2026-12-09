@@ -6,7 +6,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { registerCommand, useCommand } from "@/lib/commands";
 import { isNativeHost, isTauri, postNativeEvent } from "@/lib/backend";
-import { addDocumentBytes, pickDocuments } from "@/lib/documents";
+import { addDocumentBytes, pickDocuments, type DocumentRecord } from "@/lib/documents";
 import { useDocuments, documentsKey } from "@/lib/use-documents";
 import { useModules } from "@/lib/modules";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -33,6 +33,7 @@ function blankBytes() {
 }
 export function AddPdf() {
   const navigate = useNavigate();
+  useEffect(() => { void blankBytes().catch(() => {}); }, []);
   const location = useRouterState({ select: state => state.location });
   const matches = useRouterState({ select: state => state.matches });
   const { data: modules = [] } = useModules();
@@ -66,7 +67,7 @@ export function AddPdf() {
       }
       if (create) {
         const doc = await store("Untitled document.docx", new Uint8Array(await blankBytes()));
-        await client.invalidateQueries({ queryKey: documentsKey });
+        client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
         await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
       } else if (files.length) {
         for (const file of files) {
@@ -91,7 +92,8 @@ export function AddPdf() {
     setPending({ files: [] });
   }
   useCommand({ id: "pdf.add", title: "Add file…", run: () => pick() });
-  function create(target = moduleId) {
+  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined)) {
+    void import("@/components/word-editor");
     if (target) void add(target, [], true);
     else setPending({ files: [], create: true });
   }

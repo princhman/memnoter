@@ -59,6 +59,15 @@ function previewMetafiles(root: HTMLElement) {
   mutations.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
   return () => { stopped = true; mutations.disconnect(); observer.disconnect(); };
 }
+function centerTextColumn(instance: DocxEditorRef) {
+  const root = instance.getScrollRoot();
+  const page = root?.querySelector<HTMLElement>(".layout-page");
+  const geometry = instance.getEditor()?.getLayout()?.pages[0];
+  if (!root || !page || !geometry) return;
+  const textCenter = (geometry.size.w + geometry.margins.left - geometry.margins.right) / 2;
+  const pageLeft = page.getBoundingClientRect().left - root.getBoundingClientRect().left + root.scrollLeft;
+  root.scrollLeft = Math.max(0, pageLeft + textCenter * instance.getZoom() - root.clientWidth / 2);
+}
 type Selection = Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0];
 function selectionStore() {
   let selection: Selection = null;
@@ -100,12 +109,16 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     if (fit.current) {
       const pageWidth = Math.max(0, ...Array.from(host.querySelectorAll<HTMLElement>(".layout-page"), page => page.offsetWidth));
       if (pageWidth) {
-        const value = Math.min(1, Math.max(.1, Math.floor((host.clientWidth - 32) / pageWidth * 100) / 100));
+        const layout = instance.getEditor()?.getLayout();
+        const textWidth = Math.max(0, ...(layout?.pages ?? []).map(page => page.size.w - page.margins.left - page.margins.right));
+        const width = !fullscreen && textWidth ? textWidth : pageWidth;
+        const value = Math.min(1, Math.max(.1, Math.floor((host.clientWidth - (fullscreen ? 32 : 24)) / width * 100) / 100));
         if (Math.abs(value - instance.getZoom()) > .005) instance.setZoom(value);
+        if (!fullscreen) requestAnimationFrame(() => requestAnimationFrame(() => centerTextColumn(instance)));
       }
     }
     setZoom(Math.round(instance.getZoom() * 100));
-  }, []);
+  }, [fullscreen]);
   const scroll = useRef(scrollPositions.get(doc.id) ?? 0);
   const buffer = useMemo(() => state.bytes, [session, state.revision]);
   const attach = useCallback((instance: DocxEditorRef | null) => {
@@ -119,6 +132,13 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     fitPages();
     return () => observer.disconnect();
   }, [fitPages, ready]);
+  useLayoutEffect(() => {
+    if (!ready) return;
+    editor.current?.getEditorRef()?.getActiveView()?.focus();
+    const root = editor.current?.getScrollRoot();
+    if (root) root.scrollTop = scroll.current;
+    if (!fullscreen && fit.current && editor.current) centerTextColumn(editor.current);
+  }, [ready, fullscreen]);
   const fontsLoaded = useCallback(() => {
     requestAnimationFrame(fitPages);
   }, [fitPages]);
@@ -132,14 +152,14 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
       fitPages();
       requestAnimationFrame(() => {
         if (view.isDestroyed) return;
-        view.focus();
         const root = editor.current?.getScrollRoot();
         if (root) root.scrollTop = scroll.current;
+        if (!fullscreen && fit.current && editor.current) centerTextColumn(editor.current);
         readyRef.current = true;
         setReady(true);
       });
     }));
-  }, [fitPages]);
+  }, [fitPages, fullscreen]);
   const [mode, setMode] = useState<EditorMode>("editing");
   const [comments, setComments] = useState(false);
   useEffect(() => {
@@ -195,7 +215,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
       {ready && comments && <ReviewTools editor={editor} source={session} onChange={changed} disabled={blocked || !owned || mode === "viewing"} />}
       {!ready && !loadError && placeholder}
       {loadError && <div className="word-load-error" role="alert"><p>{/password|encrypt/i.test(loadError) ? "This document needs a password." : "This document could not be opened. It may be damaged or unsupported."}</p>{/password|encrypt/i.test(loadError) && <form onSubmit={event => { event.preventDefault(); setLoadError(null); setPassword(passwordInput); }}><input type="password" autoFocus aria-label="Document password" value={passwordInput} onChange={event => setPasswordInput(event.target.value)} /><Button type="submit">Open</Button></form>}<Button variant="ghost" onClick={() => { void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Back to notes</Button></div>}
-      {state.bytes && <div className="word-engine" style={{ visibility: loadError || !ready ? "hidden" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} author="You" password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} showRuler={ruler} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={fitWidth ? "fit-width" : zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
+      {state.bytes && <div className="word-engine" style={{ visibility: loadError || !ready ? "hidden" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} author="You" password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={fullscreen && fitWidth ? "fit-width" : zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
   </div></IntlProvider>;
 }

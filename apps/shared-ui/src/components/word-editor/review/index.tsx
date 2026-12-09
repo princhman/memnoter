@@ -114,7 +114,7 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
       const comment = comments.find(comment => String(comment.id) === card.dataset.commentId);
       return comment && !disabled ? createPortal(<EditComment comment={comment} card={card} apply={apply} />, card, String(comment.id)) : null;
     })}
-    <div className="word-review-tools">
+    {sidebar && (changes.length > 0 || resolved.length > 0 || comments.length === 0) && createPortal(<div className="word-review-tools">
       <div className="flex justify-end gap-1">
         {comments.length === 0 && changes.length === 0 && <p className="px-3 py-2 text-muted-foreground">No comments or suggested changes</p>}
         {changes.length > 0 && <Button size="sm" variant="ghost" aria-expanded={panel === "changes"} onClick={() => setPanel(panel === "changes" ? null : "changes")}>Changes ({changes.length})</Button>}
@@ -125,6 +125,6 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
       {panel === "resolved" && <aside className="word-review-history" aria-label="Resolved comments" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPanel(null); } }}>
         {resolved.length === 0 ? <p>No resolved comments</p> : resolved.map(comment => <article className="word-review-change" key={comment.id}><p className="font-medium">{comment.author}</p><p className="whitespace-pre-wrap">{wordText(comment.content)}</p><Button size="sm" variant="ghost" disabled={disabled} onClick={() => apply({type:"resolve",id:comment.id,status:"open"})}>Reopen</Button></article>)}
       </aside>}
-    </div>
+    </div>, sidebar)}
   </>;
 }
