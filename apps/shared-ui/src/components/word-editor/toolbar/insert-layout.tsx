@@ -1,3 +1,4 @@
+import { updateTableOfContents } from "../table-of-contents";
 import { caretSectionIndex } from "./section";
 import { insertHorizontalLine } from "./horizontal-line";
 import type { Command } from "@tiptap/pm/state";
@@ -75,6 +76,7 @@ export function InsertLayoutMenus({
         })}
         {item("Symbol", () => setDialog("symbol"))}
         {item("Table of contents", () => run(commands.generateTableOfContents({ title: "Contents" })))}
+        {item("Update table of contents", () => updateTableOfContents(editor.current))}
         {item("Header", () => editor.current?.editHeaderFooter("header", editor.current?.getCurrentPage()))}
         {item("Footer", () => editor.current?.editHeaderFooter("footer", editor.current?.getCurrentPage()))}
         {item("Comment", onComment)}

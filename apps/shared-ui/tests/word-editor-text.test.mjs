@@ -78,24 +78,27 @@ test('Word text controls save OOXML', async t => {
       assert.match(await saved(() => page.keyboard.type('Outside list')), /Outside list/);
       await start(); assert.doesNotMatch(await saved(() => page.keyboard.press('Backspace')), /<w:numPr>/);
     });
-    for (const [kind, preset, markers] of [
-      ['Bullet styles', 'Bullets \u2022 ○ ■', ['\u2022', '○', '■']],
-      ['Bullet styles', 'Dash bullets', ['–']],
-      ['Bullet styles', 'Arrow bullets', ['➔']],
-      ['Number styles', '1. a. i.', ['%1.', '%2.', '%3.']],
-      ['Number styles', '1) a) i)', ['%1)', '%2)', '%3)']],
-      ['Number styles', 'A. 1. a.', ['%1.', '%2.', '%3.']],
-      ['Number styles', 'I. A. 1.', ['%1.', '%2.', '%3.']],
-      ['Number styles', '1. 1.1 1.1.1', ['%1', '%1.%2', '%1.%2.%3']],
+    for (const [kind, preset, markers, formats, rendered] of [
+      ['Bullet styles', 'Bullets \u2022 ○ ■', ['\u2022', '○', '■'], ['bullet'], '■'],
+      ['Bullet styles', 'Dash bullets', ['–'], ['bullet'], '–'],
+      ['Bullet styles', 'Arrow bullets', ['➔'], ['bullet'], '➔'],
+      ['Number styles', '1. a. i.', ['%1.', '%2.', '%3.'], ['decimal', 'lowerLetter', 'lowerRoman'], 'i.'],
+      ['Number styles', '1) a) i)', ['%1)', '%2)', '%3)'], ['decimal', 'lowerLetter', 'lowerRoman'], 'i)'],
+      ['Number styles', 'A. 1. a.', ['%1.', '%2.', '%3.'], ['upperLetter', 'decimal', 'lowerLetter'], 'a.'],
+      ['Number styles', 'I. A. 1.', ['%1.', '%2.', '%3.'], ['upperRoman', 'upperLetter', 'decimal'], '1.'],
+      ['Number styles', '1. 1.1 1.1.1', ['%1', '%1.%2', '%1.%2.%3'], ['decimal'], '1.1.1'],
     ]) await scenario('list preset ' + preset, async () => {
       const before = await xml();
-      const applied = await saved(() => menu(kind, preset)); assert.match(applied, /<w:numPr>/);
+      const applied = await saved(async () => { await tool(kind); await page.getByRole('menuitem', { name: preset, exact: true }).waitFor(); if (preset === 'Bullets \u2022 ○ ■' || preset === '1. a. i.') { await page.getByRole('menu').evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished))); await page.screenshot({ path: join(proof, kind.replaceAll(' ', '-') + '.png') }); } await page.getByRole('menuitem', { name: preset, exact: true }).click(); }); assert.match(applied, /<w:numPr>/);
       const numbering = await (await parts()).file('word/numbering.xml').async('string');
       assert.equal((numbering.match(/<w:lvl w:ilvl=/g) ?? []).length, 9);
       for (const marker of markers) assert.ok(numbering.includes(`w:val="${marker}"`), numbering);
+      const levels = numbering.match(/<w:lvl\b[^>]*>[\s\S]*?<\/w:lvl>/g); assert.equal(levels.length, 9);
+      for (let level = 0; level < 9; level++) assert.ok(levels[level].includes(`<w:numFmt w:val="${formats[level % formats.length]}"`), levels[level]);
       assert.equal(await saved(() => tool('Undo')), before);
       await saved(() => tool('Redo'));
       for (let level = 1; level <= 2; level++) assert.match(await saved(() => page.keyboard.press('Tab')), new RegExp('w:ilvl w:val="' + level + '"'));
+      assert.equal((await page.locator('.layout-list-marker').first().innerText()).trim(), rendered);
       await page.reload(); await toolbar.waitFor();
       assert.equal(await (await parts()).file('word/numbering.xml').async('string'), numbering);
     });
@@ -143,6 +146,7 @@ test('Word text controls save OOXML', async t => {
     for (const [name, html, pattern] of [
       ['heading', '<h2>First heading</h2><p>Following body</p>', /<w:outlineLvl w:val="1"/],
       ['Google Docs heading', '<b id="docs-internal-guid-example" style="font-weight:normal"><h2>First heading</h2><p>Following body</p></b>', /<w:outlineLvl w:val="1"/],
+      ['Word heading paragraph', '<p class="MsoHeading2">First heading</p><p class="MsoNormal">Following body</p>', /<w:outlineLvl w:val="1"/],
       ['Word heading', '<h2 class="MsoHeading2">First heading</h2><p class="MsoNormal">Following body</p>', /<w:outlineLvl w:val="1"/],
       ['list', '<ul><li>First item</li><li>Second item</li></ul>', /<w:numPr>/],
       ['table', '<table><tr><td>First cell</td><td>Second cell</td></tr></table><p>Following body</p>', /<w:tbl>/],
@@ -153,6 +157,7 @@ test('Word text controls save OOXML', async t => {
       const pasted = await saved(() => page.keyboard.press('Control+v'));
       assert.match(pasted, pattern);
       if (name !== 'table') assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), pattern);
+      if (name.includes('heading')) assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), /w:val="Heading2"/);
       assert.equal(await saved(() => tool('Undo')), before);
       await saved(() => tool('Redo'));
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), pasted);
@@ -244,6 +249,47 @@ test('Word text controls save OOXML', async t => {
       await start(true); await menu('Paragraph style', 'Heading 2'); await page.keyboard.press('Control+End'); assert.match(await saved(() => menu('Insert', 'Table of contents')), /PAGEREF _Toc/);
       await page.locator('.layout-page a[href^="#_Toc"]').first().click();
       assert.match(await saved(() => page.keyboard.type('Jumped ')), /w:val="Heading2"[\s\S]*?Jumped Original paragraph/);
+    });
+    for (const representation of ['fields', 'block content control']) await scenario('update table of contents ' + representation + ' current headings pages undo reopen', async () => {
+      const fixture = await parts();
+      fixture.file('word/document.xml', (await xml()).replace('w:val="Normal"', 'w:val="Heading2"').replace('<w:sectPr>', '<w:p><w:pPr><w:pStyle w:val="Heading2"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Later heading</w:t></w:r></w:p><w:p><w:r><w:t>Contents here</w:t></w:r></w:p><w:sectPr>'));
+      const base64 = await fixture.generateAsync({ type: 'base64' });
+      await page.evaluate(base64 => { const state = window.wordFixture; state.base64 = base64; localStorage.setItem('word-fixture', JSON.stringify(state)); }, base64);
+      await page.reload(); await toolbar.waitFor();
+      await page.locator('.word-editor').getByText('Contents here', { exact: true }).last().click();
+      await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => page.keyboard.press('Backspace'));
+      await saved(() => menu('Insert', 'Table of contents'));
+      if (representation === 'block content control') {
+        const zip = await parts(); const value = await xml();
+        const tocParagraphs = (value.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g) ?? []).filter(paragraph => /<w:t>Contents<\/w:t>|PAGEREF _Toc/.test(paragraph)).join('');
+        zip.file('word/document.xml', value.replace(tocParagraphs, '<w:sdt><w:sdtPr><w:id w:val="99"/><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>' + tocParagraphs + '</w:sdtContent></w:sdt>'));
+        const base64 = await zip.generateAsync({ type: 'base64' });
+        await page.evaluate(base64 => { const state = window.wordFixture; state.base64 = base64; localStorage.setItem('word-fixture', JSON.stringify(state)); }, base64);
+        await page.reload(); await toolbar.waitFor();
+      }
+      await page.locator('.word-editor').getByText('Separate words', { exact: true }).last().click(); await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => menu('Paragraph style', 'Heading 2'));
+      await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).first().click(); await page.keyboard.press('Home'); await saved(() => page.keyboard.type('Revised '));
+      const before = await xml();
+      const updated = await saved(() => menu('Insert', 'Update table of contents'));
+      assert.equal((updated.match(/PAGEREF _Toc/g) ?? []).length, 3);
+      assert.equal((updated.match(/<w:t>Contents<\/w:t>/g) ?? []).length, 1);
+      assert.match(updated, /<w:t>Revised Original paragraph<\/w:t>/);
+      assert.match(updated, /<w:t>Separate words<\/w:t>/);
+      assert.match(updated, /<w:t>2<\/w:t>/);
+      if (representation === 'block content control') assert.match(updated, /<w:docPartGallery w:val="Table of Contents"/);
+      assert.equal(await saved(() => tool('Undo')), before);
+      await saved(() => tool('Redo'));
+      await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), updated);
+      const entry = page.locator('.layout-page a[href^="#_Toc"]').first(); await entry.click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Update table of contents', exact: true }).waitFor();
+      await saved(() => page.getByRole('menuitem', { name: 'Update table of contents', exact: true }).click());
+      assert.equal(((await xml()).match(/<w:t>Contents<\/w:t>/g) ?? []).length, 1);
+      await page.locator('.layout-page').getByText('Revised Original paragraph', { exact: true }).first().click();
+      await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => menu('Paragraph style', 'Normal'));
+      const beforeRemoval = await xml();
+      const removed = await saved(() => menu('Insert', 'Update table of contents'));
+      assert.equal((removed.match(/PAGEREF _Toc/g) ?? []).length, 2);
+      assert.equal(await saved(() => tool('Undo')), beforeRemoval);
     });
     await scenario('suggesting text and formatting', async () => {
       await page.getByRole('button', { name: 'Editing', exact: true }).click(); await page.getByRole('menuitem', { name: 'Suggesting', exact: true }).click(); await page.waitForTimeout(300);

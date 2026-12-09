@@ -293,6 +293,46 @@ index cd5070c57ecf0b31d41480ad1a277eb36184c103..dc57ae140baeb1ab6e0762e9fbb807d3
  } | {
    type: "toggleList";
    kind: "bullet" | "decimal";
+diff --git a/dist/prosemirror/extensions/core/ParagraphExtension.js b/dist/prosemirror/extensions/core/ParagraphExtension.js
+index 7f0f1eb3506973abf0add0c0ce8797d4aed9f708..47eda265fce86137515334c2b719a43ade3952ec 100644
+--- a/dist/prosemirror/extensions/core/ParagraphExtension.js
++++ b/dist/prosemirror/extensions/core/ParagraphExtension.js
+@@ -299,7 +299,9 @@ const paragraphNodeSpec = {
+ 			const alignment = parseParagraphAlignment(element.dataset["alignment"]);
+ 			const authoredAlignment = parseParagraphAlignment(element.dataset["directAlignment"]);
+ 			const alignmentFromStyle = parseParagraphAlignment(element.dataset["alignmentFromStyle"]);
+-			const styleId = element.dataset["styleId"];
++			const officeHeading = /(?:^|\s)MsoHeading([1-6])(?:$|\s)/i.exec(element.className);
++			const headingLevel = officeHeading ? Number(officeHeading[1]) : void 0;
++			const styleId = element.dataset["styleId"] ?? (headingLevel ? `Heading${headingLevel}` : void 0);
+ 			const tableOfContentsLevel = Number(element.dataset["tableOfContentsLevel"]);
+ 			const sectionBreakType = parseSectionBreakType(element.dataset["sectionBreak"]);
+ 			const pastedListGroup = Number(element.dataset["folioListGroup"]);
+@@ -317,6 +319,7 @@ const paragraphNodeSpec = {
+ 				...alignment ? { alignment } : {},
+ 				...alignmentFromStyle ? { alignmentFromStyle } : {},
+ 				...styleId ? { styleId } : {},
++				...headingLevel ? { outlineLevel: headingOutlineLevel(headingLevel - 1) } : {},
+ 				...pastedHtmlList ? { _pastedHtmlList: pastedHtmlList } : {},
+ 				...Number.isSafeInteger(tableOfContentsLevel) && tableOfContentsLevel > 0 ? { _tableOfContentsLevel: tableOfContentsLevel } : {},
+ 				...sectionBreakType ? { _sectionProperties: mintSectionProperties(sectionBreakType) } : {}
+@@ -326,6 +329,7 @@ const paragraphNodeSpec = {
+ 			const mergedDirectAlignment = authoredAlignment ?? (attrs.alignmentFromStyle === void 0 ? mergedAlignment : void 0);
+ 			const originalFormatting = {
+ 				...styleId ? { styleId } : {},
++				...headingLevel ? { outlineLevel: headingOutlineLevel(headingLevel - 1) } : {},
+ 				...mergedDirectAlignment ? { alignment: mergedDirectAlignment } : {}
+ 			};
+ 			return {
+@@ -350,7 +354,7 @@ const paragraphNodeSpec = {
+ 			const outlineLevel = headingOutlineLevel(level - 1);
+ 			return {
+ 				...styleAttrs,
+-				...styleAttrs.alignment ? { _originalFormatting: { alignment: styleAttrs.alignment } } : {},
++				...styleAttrs.alignment ? { _originalFormatting: { alignment: styleAttrs.alignment, styleId: `Heading${level}`, ...outlineLevel === void 0 ? {} : { outlineLevel } } } : {},
+ 				styleId: `Heading${level}`,
+ 				...outlineLevel === void 0 ? {} : { outlineLevel }
+ 			};
 diff --git a/dist/prosemirror/extensions/nodes/TableExtension.js b/dist/prosemirror/extensions/nodes/TableExtension.js
 index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3bdec81b1 100644
 --- a/dist/prosemirror/extensions/nodes/TableExtension.js
