@@ -242,9 +242,47 @@ pub fn record_file_deleted(conn: &Connection, file_id: &str) -> CommandResult<()
     queue_file_delete(conn, file_id)
 }
 
+fn word_asset_live(conn: &Connection, file_id: &str) -> CommandResult<bool> {
+    let live = conn
+        .prepare("select id from documents where content_id=?1 or published_id=?1")
+        .map_err(db_err)?
+        .query_map([file_id], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    for id in live {
+        if !document_deleted(conn, &id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn retire_word_asset(
+    conn: &Connection,
+    old: &str,
+    replacement: &str,
+) -> CommandResult<()> {
+    conn.execute("insert or ignore into word_asset_retirements(file_id,replacement_id) select file_id,?2 from word_asset_retirements where replacement_id=?1 and file_id<>?2",params![old,replacement]).map_err(db_err)?;
+    conn.execute(
+        "delete from word_asset_retirements where replacement_id=?1",
+        [old],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "insert or ignore into word_asset_retirements(file_id,replacement_id) values (?1,?2)",
+        params![old, replacement],
+    )
+    .map_err(db_err)?;
+    queue_file_delete(conn, old)
+}
+
 // The caller records the image or document tombstone before queuing deletion.
 pub(crate) fn queue_file_delete(conn: &Connection, file_id: &str) -> CommandResult<()> {
     if !is_enabled(conn)? {
+        return Ok(());
+    }
+    if word_asset_live(conn, file_id)? {
         return Ok(());
     }
     conn.execute(
@@ -364,10 +402,12 @@ struct DocumentMetadata {
     created_at: i64,
     #[serde(default, rename = "contentId", skip_serializing_if = "Option::is_none")]
     content_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<String>,
 }
 
 fn document_entries(conn: &Connection) -> CommandResult<Vec<(String, String)>> {
-    conn.prepare("select id,module_id,name,coalesce(published_size,size),created_at,published_id,kind from documents")
+    conn.prepare("select id,module_id,name,coalesce(published_size,size),created_at,published_id,kind,history from documents")
         .map_err(db_err)?
         .query_map([], |r| {
             Ok((
@@ -378,6 +418,7 @@ fn document_entries(conn: &Connection) -> CommandResult<Vec<(String, String)>> {
                     size: r.get(3)?,
                     created_at: r.get(4)?,
                     content_id: if r.get::<_,String>(6)? == "docx" { r.get(5)? } else { None },
+                    history: serde_json::from_str(&r.get::<_,String>(7)?).unwrap_or_default(),
                 },
             ))
         })
@@ -501,9 +542,13 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         .map_err(db_err)?;
     }
     for (id, json) in string_entries(doc, WORD_DOCUMENTS_MAP) {
-        let Ok(record) = serde_json::from_str::<DocumentMetadata>(&json) else {
+        let Ok(mut record) = serde_json::from_str::<DocumentMetadata>(&json) else {
             continue;
         };
+        record
+            .history
+            .retain(|id| uuid::Uuid::parse_str(id).is_ok());
+        record.history.truncate(20);
         let Some(asset) = record.content_id.as_deref() else {
             continue;
         };
@@ -515,16 +560,17 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         {
             continue;
         }
-        let local: Option<(String, String, bool)> = conn
+        let local: Option<(String, Option<String>, bool, bool, String)> = conn
             .query_row(
-                "select content_id,published_id,dirty from documents where id=?1",
+                "select content_id,published_id,dirty,published_local,history from documents where id=?1",
                 [&id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(db_err)?;
-        if let Some((content, base, dirty)) = &local {
-            if base == asset {
+        let mut preserved = None;
+        if let Some((content, base, dirty, minted, history)) = &local {
+            if base.as_deref() == Some(asset) {
                 conn.execute(
                     "update documents set name=?2,module_id=?3 where id=?1",
                     params![id, record.name, record.module],
@@ -532,13 +578,39 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
                 .map_err(db_err)?;
                 continue;
             }
-            if *dirty {
-                preserve_word_conflict(conn, &id, content)?;
+            let history: Vec<String> = serde_json::from_str(history).map_err(db_err)?;
+            if history.iter().any(|ancestor| ancestor == asset) {
+                // A causally older vault value must not roll this device back.
+                record_document(conn, &id, false)?;
+                continue;
+            }
+            let fast_forward = base
+                .as_ref()
+                .is_some_and(|base| record.history.contains(base));
+            if *dirty || (*minted && !fast_forward) {
+                let copy = preserve_word_conflict(conn, &id, content)?;
+                crate::documents::publish(conn, &copy)?;
+                let replacement: String = conn
+                    .query_row(
+                        "select published_id from documents where id=?1",
+                        [&copy],
+                        |r| r.get(0),
+                    )
+                    .map_err(db_err)?;
+                preserved = base.as_ref().map(|base| (base.clone(), replacement));
             }
         }
         conn.execute("insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size) values (?1,?2,?3,?4,?5,'docx',?6,?6,?4)
-            on conflict(id) do update set module_id=excluded.module_id,name=excluded.name,size=excluded.size,fallback_id=case when documents.dirty=0 and exists(select 1 from files where files.id=documents.content_id) then documents.content_id else documents.fallback_id end,content_id=excluded.content_id,published_id=excluded.published_id,published_size=excluded.size,dirty=0",
-            params![id,record.module,record.name,record.size,record.created_at,asset]).map_err(db_err)?;
+            on conflict(id) do update set module_id=excluded.module_id,name=excluded.name,size=excluded.size,fallback_id=case when documents.dirty=0 and exists(select 1 from files where files.id=documents.content_id) then documents.content_id else documents.fallback_id end,content_id=excluded.content_id,published_id=excluded.published_id,published_size=excluded.size,dirty=0,published_local=0,history=?7",
+            params![id,record.module,record.name,record.size,record.created_at,asset,serde_json::to_string(&record.history).map_err(db_err)?]).map_err(db_err)?;
+        conn.execute(
+            "update documents set history=?2 where id=?1",
+            params![id, serde_json::to_string(&record.history).map_err(db_err)?],
+        )
+        .map_err(db_err)?;
+        if let Some((losing, replacement)) = preserved {
+            retire_word_asset(conn, &losing, &replacement)?;
+        }
         crate::documents::track_asset(conn, &id, asset)?;
         conn.execute(
             "update document_assets set published=1 where content_id=?1",
@@ -567,7 +639,7 @@ pub(crate) fn preserve_word_conflict(
     }
     let copy = uuid::Uuid::new_v4().to_string();
     conn.execute("insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size,dirty)
-                    select ?2,module_id,case when lower(substr(name,-5))='.docx' then substr(name,1,length(name)-5) else name end || ' (conflicted copy).docx',size,created_at+1,'docx',content_id,content_id,size,1 from documents where id=?1",params![id,copy]).map_err(db_err)?;
+                    select ?2,module_id,case when lower(substr(name,-5))='.docx' then substr(name,1,length(name)-5) else name end || ' (conflicted copy).docx',size,created_at+1,'docx',content_id,NULL,NULL,1 from documents where id=?1",params![id,copy]).map_err(db_err)?;
     crate::documents::track_asset(conn, &copy, content)?;
     for item in crate::file_folders::read(conn)? {
         if let crate::file_folders::FileFolderItem::Placement {
@@ -588,7 +660,7 @@ pub(crate) fn preserve_word_conflict(
         }
     }
     conn.execute(
-        "insert into word_document_conflicts(original_id,base_id,copy_id) values (?1,?2,?3)",
+        "insert into word_document_conflicts(original_id,base_id,copy_id,recovery_id) select ?1,?2,?3,content_id from documents where id=?1",
         params![id, content, copy],
     )
     .map_err(db_err)?;
@@ -1243,6 +1315,56 @@ fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResul
 
 fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> CommandResult<()> {
     let data_dir = files_dir.parent().ok_or("Invalid files directory")?;
+    // Recover local drafts before either document tombstones or the module's
+    // foreign-key cascade can remove their only bytes.
+    for deleted in ids {
+        let drafts=conn.prepare("select id,content_id from documents where module_id=?1 and kind='docx' and dirty=1").map_err(db_err)?
+            .query_map([deleted],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+        if drafts.is_empty() {
+            continue;
+        }
+        let tx = conn.unchecked_transaction().map_err(db_err)?;
+        let surviving = tx
+            .prepare("select id from modules order by id")
+            .map_err(db_err)?
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?
+            .into_iter()
+            .find(|id| !ids.contains(id));
+        let target = if let Some(id) = surviving {
+            id
+        } else {
+            let name: String = tx
+                .query_row("select name from modules where id=?1", [deleted], |r| {
+                    r.get(0)
+                })
+                .map_err(db_err)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            crate::content::module_rows::insert(&tx, &id, &name, &[])?;
+            record_module(&tx, &id, VaultChange::Name(&name))?;
+            id
+        };
+        for (id, content) in drafts {
+            let copy = preserve_word_conflict(&tx, &id, &content)?;
+            tx.execute(
+                "update documents set module_id=?2 where id=?1",
+                params![copy, target],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "update files set module_id=?2 where id=?1",
+                params![content, target],
+            )
+            .map_err(db_err)?;
+            crate::documents::publish(&tx, &copy)?;
+            tx.execute("update documents set dirty=0 where id=?1", [id])
+                .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+    }
     for id in deleted_documents(&load_vault(conn)?) {
         let content: Option<String> = conn
             .query_row(
@@ -1254,7 +1376,8 @@ fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> Co
             .map_err(db_err)?;
         if let Some(content) = content {
             let tx = conn.unchecked_transaction().map_err(db_err)?;
-            preserve_word_conflict(&tx, &id, &content)?;
+            let copy = preserve_word_conflict(&tx, &id, &content)?;
+            crate::documents::publish(&tx, &copy)?;
             tx.execute("update documents set dirty=0 where id=?1", [&id])
                 .map_err(db_err)?;
             tx.commit().map_err(db_err)?;
@@ -1390,7 +1513,7 @@ pub(crate) fn reconcile_restored_account(
 
 pub(crate) fn disable(conn: &Connection) -> CommandResult<()> {
     conn.execute_batch(
-        "delete from sync_outbox; delete from sync_state; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes;",
+        "delete from sync_outbox; delete from sync_state; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes; delete from word_upload_receipts; delete from word_asset_retirements;",
     )
     .map_err(db_err)?;
     rotate_generation(conn)
@@ -1880,13 +2003,24 @@ fn pending_deletes(conn: &Connection) -> CommandResult<Vec<String>> {
     let mut stmt = conn
         .prepare(
             "select file_id from sync_file_deletes where not exists
-         (select 1 from sync_outbox where doc = ?1)",
+         (select 1 from sync_outbox where doc = ?1)
+         and not exists (select 1 from word_asset_retirements r where r.file_id=sync_file_deletes.file_id
+           and not exists(select 1 from word_upload_receipts u where u.file_id=r.replacement_id))",
         )
         .map_err(db_err)?;
     let rows = stmt
         .query_map([VAULT_DOC], |row| row.get(0))
         .map_err(db_err)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    let candidates = rows
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(db_err)?;
+    let mut ready = Vec::new();
+    for file in candidates {
+        if !word_asset_live(conn, &file)? {
+            ready.push(file);
+        }
+    }
+    Ok(ready)
 }
 
 pub fn sync_pending_deletes(db: &Db, generation: String) -> CommandResult<Vec<String>> {
@@ -1898,23 +2032,41 @@ pub fn sync_pending_deletes(db: &Db, generation: String) -> CommandResult<Vec<St
 pub fn sync_delete_done(db: &Db, file_id: String, generation: String) -> CommandResult<()> {
     let conn = db.lock()?;
     check_generation(&conn, &generation)?;
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    tx.execute(
+        "delete from word_asset_retirements where file_id=?1",
+        [&file_id],
+    )
+    .map_err(db_err)?;
+    tx.execute(
+        "delete from word_upload_receipts where file_id=?1",
+        [&file_id],
+    )
+    .map_err(db_err)?;
+    tx.execute(
         "delete from sync_file_deletes where file_id = ?1",
         [file_id],
     )
     .map_err(db_err)?;
+    tx.commit().map_err(db_err)?;
     crate::documents::cleanup_revisions(&db.data_dir, &conn)
 }
 
 pub fn sync_upload_done(db: &Db, file_id: String, generation: String) -> CommandResult<()> {
     let conn = db.lock()?;
     check_generation(&conn, &generation)?;
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    tx.execute(
+        "insert or ignore into word_upload_receipts(file_id) values (?1)",
+        [&file_id],
+    )
+    .map_err(db_err)?;
+    tx.execute(
         "delete from sync_file_uploads where file_id = ?1",
         [file_id],
     )
-    .map(|_| ())
-    .map_err(db_err)
+    .map_err(db_err)?;
+    tx.commit().map_err(db_err)
 }
 
 pub fn sync_store_file(
@@ -2464,6 +2616,483 @@ mod tests {
         std::fs::remove_dir_all(b_dir).unwrap();
     }
 
+    struct WordSafety {
+        dirs: Vec<std::path::PathBuf>,
+        cores: Vec<crate::Core>,
+        module: String,
+        id: String,
+        seq: i64,
+    }
+    impl WordSafety {
+        fn new() -> Self {
+            let dirs: Vec<_> = (0..3)
+                .map(|_| std::env::temp_dir().join(format!("word-safety-{}", uuid::Uuid::new_v4())))
+                .collect();
+            let cores: Vec<_> = dirs
+                .iter()
+                .map(|dir| crate::Core::open(dir).unwrap())
+                .collect();
+            let module = crate::create_module(&cores[0].db, "Essay module".into()).unwrap();
+            let bytes = word_bytes("base");
+            let doc = crate::add_document_bytes(
+                &dirs[0],
+                &cores[0].db,
+                module.clone(),
+                "Essay.docx".into(),
+                bytes.clone(),
+            )
+            .unwrap();
+            for core in &cores {
+                enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+            }
+            let mut world = Self {
+                dirs,
+                cores,
+                module,
+                id: doc.id,
+                seq: 0,
+            };
+            for target in [1, 2] {
+                world.send(0, target);
+                store_file(
+                    &world.cores[target].db.lock().unwrap(),
+                    &world.dirs[target].join("files"),
+                    &doc.content_id,
+                    &world.module,
+                    crate::documents::DOCX_MIME,
+                    &bytes,
+                )
+                .unwrap();
+            }
+            world
+        }
+        fn send(&mut self, from: usize, to: usize) {
+            let bytes = snapshot(&self.cores[from].db.lock().unwrap(), VAULT_DOC)
+                .unwrap()
+                .unwrap();
+            self.seq += 1;
+            let epoch = generation(&self.cores[to].db.lock().unwrap()).unwrap();
+            sync_apply(
+                &self.dirs[to],
+                &self.cores[to].db,
+                vec![RemoteEntry {
+                    seq: self.seq,
+                    doc: VAULT_DOC.into(),
+                    bytes,
+                }],
+                self.seq,
+                epoch,
+            )
+            .unwrap();
+        }
+        fn edit(&self, device: usize, text: &str, publish: bool) -> crate::DocumentRecord {
+            let core = &self.cores[device];
+            let record = crate::list_documents(&self.dirs[device], &core.db, None)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == self.id)
+                .unwrap();
+            let saved = crate::save_document_content(
+                &self.dirs[device],
+                &core.db,
+                self.id.clone(),
+                crate::encode_document_content(&word_bytes(text)),
+                record.content_id,
+            )
+            .unwrap();
+            if publish {
+                crate::publish_document(&self.dirs[device], &core.db, self.id.clone()).unwrap()
+            } else {
+                saved
+            }
+        }
+    }
+    impl Drop for WordSafety {
+        fn drop(&mut self) {
+            for dir in &self.dirs {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn s1_concurrent_published_words_preserve_exactly_one_loser_in_both_orders_and_three_devices() {
+        for reverse in [false, true] {
+            let mut w = WordSafety::new();
+            let a = w.edit(0, "device A essay", true);
+            let b = w.edit(1, "device B essay", true);
+            // A third device only downloads A's revision; it must never mint a copy of it.
+            w.send(0, 2);
+            store_file(
+                &w.cores[2].db.lock().unwrap(),
+                &w.dirs[2].join("files"),
+                &a.content_id,
+                &w.module,
+                crate::documents::DOCX_MIME,
+                &word_bytes("device A essay"),
+            )
+            .unwrap();
+            let (first, second) = if reverse { (1, 0) } else { (0, 1) };
+            w.send(first, second);
+            w.send(second, first);
+            w.send(first, 2);
+            w.send(2, second);
+            w.send(second, 0);
+            w.send(0, 1);
+            w.send(1, 2);
+            for device in 0..3 {
+                let rows =
+                    crate::list_documents(&w.dirs[device], &w.cores[device].db, None).unwrap();
+                assert_eq!(
+                    rows.len(),
+                    2,
+                    "a published losing essay must survive, with one copy"
+                );
+                let current = rows.iter().find(|row| row.id == w.id).unwrap();
+                assert!([&a.content_id, &b.content_id].contains(&&current.content_id));
+                let copies: Vec<_> = rows.iter().filter(|row| row.id != w.id).collect();
+                assert_eq!(copies.len(), 1);
+                if copies[0].available {
+                    let expected = if current.content_id == a.content_id {
+                        "device B essay"
+                    } else {
+                        "device A essay"
+                    };
+                    assert_eq!(
+                        crate::read_document_content(
+                            &w.dirs[device],
+                            &w.cores[device].db,
+                            copies[0].id.clone()
+                        )
+                        .unwrap()
+                        .base64,
+                        crate::encode_document_content(&word_bytes(expected))
+                    );
+                }
+            }
+            let before = crate::list_documents(&w.dirs[0], &w.cores[0].db, None)
+                .unwrap()
+                .len();
+            w.send(1, 0);
+            w.send(2, 0);
+            assert_eq!(
+                crate::list_documents(&w.dirs[0], &w.cores[0].db, None)
+                    .unwrap()
+                    .len(),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn s1_three_publishing_devices_converge_without_duplicate_copies() {
+        for reverse in [false, true] {
+            let mut w = WordSafety::new();
+            for device in 0..3 {
+                w.edit(device, &format!("author {device}"), true);
+            }
+            let order = if reverse { [2, 1, 0] } else { [0, 1, 2] };
+            for _ in 0..3 {
+                for from in order {
+                    for to in order {
+                        if from != to {
+                            w.send(from, to);
+                        }
+                    }
+                }
+            }
+            let mut expected = None;
+            let mut recovered = HashSet::new();
+            for device in 0..3 {
+                let rows =
+                    crate::list_documents(&w.dirs[device], &w.cores[device].db, None).unwrap();
+                assert_eq!(rows.len(), 3);
+                let ids: HashSet<_> = rows.iter().map(|row| row.id.clone()).collect();
+                if let Some(expected) = &expected {
+                    assert_eq!(&ids, expected);
+                } else {
+                    expected = Some(ids);
+                }
+                for row in rows {
+                    if row.available {
+                        recovered.insert(
+                            crate::read_document_content(
+                                &w.dirs[device],
+                                &w.cores[device].db,
+                                row.id,
+                            )
+                            .unwrap()
+                            .base64,
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                recovered,
+                (0..3)
+                    .map(
+                        |device| crate::encode_document_content(&word_bytes(&format!(
+                            "author {device}"
+                        )))
+                    )
+                    .collect()
+            );
+        }
+    }
+
+    #[test]
+    fn s1_ancestry_fast_forwards_and_reannounces_descendants_with_bounded_history() {
+        let mut w = WordSafety::new();
+        let base = string_entries(
+            &load_vault(&w.cores[0].db.lock().unwrap()).unwrap(),
+            WORD_DOCUMENTS_MAP,
+        )[0]
+        .1
+        .clone();
+        let latest = w.edit(0, "descendant", true);
+        {
+            let conn = w.cores[0].db.lock().unwrap();
+            let doc = load_vault(&conn).unwrap();
+            doc.get_or_insert_map(WORD_DOCUMENTS_MAP).insert(
+                &mut doc.transact_mut(),
+                w.id.as_str(),
+                base,
+            );
+            save_vault(&conn, &doc).unwrap();
+            reconcile_documents(&conn, &doc).unwrap();
+            let announced: DocumentMetadata = serde_json::from_str(
+                &string_entries(&load_vault(&conn).unwrap(), WORD_DOCUMENTS_MAP)[0].1,
+            )
+            .unwrap();
+            assert_eq!(
+                announced.content_id.as_deref(),
+                Some(latest.content_id.as_str())
+            );
+        }
+        w.send(0, 1);
+        assert_eq!(
+            crate::list_documents(&w.dirs[1], &w.cores[1].db, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        for version in 0..24 {
+            w.edit(0, &format!("revision {version}"), true);
+        }
+        let conn = w.cores[0].db.lock().unwrap();
+        let metadata: DocumentMetadata = serde_json::from_str(
+            &string_entries(&load_vault(&conn).unwrap(), WORD_DOCUMENTS_MAP)[0].1,
+        )
+        .unwrap();
+        assert_eq!(metadata.history.len(), 20);
+    }
+
+    #[test]
+    fn released_vault_roundtrip_leaves_unknown_word_documents_and_history_intact() {
+        // v0.1.15 reads the documents/files/modules maps, never wordDocuments.
+        let w = WordSafety::new();
+        w.edit(0, "with history", true);
+        let bytes = snapshot(&w.cores[0].db.lock().unwrap(), VAULT_DOC)
+            .unwrap()
+            .unwrap();
+        let legacy = Doc::new();
+        legacy
+            .transact_mut()
+            .apply_update(Update::decode_v1(&bytes).unwrap())
+            .unwrap();
+        assert!(string_entries(&legacy, DOCUMENTS_MAP).is_empty());
+        assert!(string_entries(&legacy, FILES_MAP).is_empty());
+        // Editing a known map and checkpointing preserves roots the reader never opens.
+        legacy.get_or_insert_map(MODULES_MAP).insert(
+            &mut legacy.transact_mut(),
+            "legacy-note.name",
+            "Legacy edit",
+        );
+        let checkpoint = legacy
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let restored = Doc::new();
+        restored
+            .transact_mut()
+            .apply_update(Update::decode_v1(&checkpoint).unwrap())
+            .unwrap();
+        assert_eq!(
+            string_entries(&restored, WORD_DOCUMENTS_MAP),
+            string_entries(
+                &load_vault(&w.cores[0].db.lock().unwrap()).unwrap(),
+                WORD_DOCUMENTS_MAP
+            )
+        );
+    }
+
+    #[test]
+    fn s2_copy_publication_never_retires_the_original_live_asset() {
+        let w = WordSafety::new();
+        let original = crate::list_documents(&w.dirs[0], &w.cores[0].db, None)
+            .unwrap()
+            .remove(0);
+        let conn = w.cores[0].db.lock().unwrap();
+        let copy = preserve_word_conflict(&conn, &w.id, &original.content_id).unwrap();
+        crate::documents::publish(&conn, &copy).unwrap();
+        queue_file_delete(&conn, &original.content_id).unwrap();
+        assert!(!conn
+            .query_row(
+                "select exists(select 1 from sync_file_deletes where file_id=?1)",
+                [original.content_id],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn s3_remote_module_deletion_recovers_only_unpublished_words_in_a_surviving_module() {
+        for survivor in [false, true] {
+            let mut w = WordSafety::new();
+            let surviving =
+                survivor.then(|| crate::create_module(&w.cores[1].db, "Survivor".into()).unwrap());
+            let local = w.edit(1, "unpublished essay", false);
+            crate::delete_module(&w.dirs[0], &w.cores[0].db, w.module.clone()).unwrap();
+            w.send(0, 1);
+            let rows = crate::list_documents(&w.dirs[1], &w.cores[1].db, None).unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "recover dirty words before their module cascades away"
+            );
+            assert_ne!(rows[0].id, w.id);
+            assert_ne!(rows[0].module_id, w.module);
+            if let Some(surviving) = surviving {
+                assert_eq!(rows[0].module_id, surviving);
+            } else {
+                assert_eq!(rows[0].module_name, "Essay module");
+            }
+            assert_eq!(
+                crate::read_document_content(&w.dirs[1], &w.cores[1].db, rows[0].id.clone())
+                    .unwrap()
+                    .base64,
+                crate::encode_document_content(&word_bytes("unpublished essay"))
+            );
+            assert!(pending_uploads(&w.cores[1].db.lock().unwrap())
+                .unwrap()
+                .contains(&rows[0].content_id));
+            assert_ne!(rows[0].content_id, local.content_id);
+            w.send(0, 2);
+            assert!(crate::list_documents(&w.dirs[2], &w.cores[2].db, None)
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn s5_reconciled_dirty_conflict_is_published_and_uploadable_immediately() {
+        let mut w = WordSafety::new();
+        w.edit(1, "local unpublished", false);
+        w.edit(0, "new remote", true);
+        w.send(0, 1);
+        let rows = crate::list_documents(&w.dirs[1], &w.cores[1].db, None).unwrap();
+        let copy = rows.iter().find(|row| row.id != w.id).unwrap();
+        let conn = w.cores[1].db.lock().unwrap();
+        assert!(pending_uploads(&conn).unwrap().contains(&copy.content_id));
+        assert!(
+            string_entries(&load_vault(&conn).unwrap(), WORD_DOCUMENTS_MAP)
+                .iter()
+                .any(|(id, _)| id == &copy.id)
+        );
+        drop(conn);
+        // The still-open editor must be able to carry newer typing into that
+        // published copy, even if the old unpublished asset has been reclaimed.
+        crate::documents::cleanup_revisions(&w.dirs[1], &w.cores[1].db.lock().unwrap()).unwrap();
+        let latest = crate::encode_document_content(&word_bytes("typed while reconciling"));
+        let base = w.cores[1]
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "select base_id from word_document_conflicts where copy_id=?1",
+                [&copy.id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap();
+        let saved = crate::resolve_document_conflict(
+            &w.dirs[1],
+            &w.cores[1].db,
+            w.id.clone(),
+            latest.clone(),
+            base.clone(),
+        )
+        .unwrap();
+        assert_eq!(saved.id, copy.id);
+        assert_eq!(
+            crate::read_document_content(&w.dirs[1], &w.cores[1].db, saved.id)
+                .unwrap()
+                .base64,
+            latest
+        );
+        assert!(crate::resolve_document_conflict(
+            &w.dirs[1],
+            &w.cores[1].db,
+            w.id.clone(),
+            crate::encode_document_content(&word_bytes("other window")),
+            base
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn s6_word_retirement_requires_metadata_ack_and_replacement_upload_in_either_order() {
+        for upload_first in [false, true] {
+            let w = WordSafety::new();
+            let old = crate::list_documents(&w.dirs[0], &w.cores[0].db, None)
+                .unwrap()
+                .remove(0)
+                .content_id;
+            let new = w.edit(0, "replacement", true);
+            let db = &w.cores[0].db;
+            let epoch = generation(&db.lock().unwrap()).unwrap();
+            if upload_first {
+                sync_upload_done(db, new.content_id.clone(), epoch.clone()).unwrap();
+            } else {
+                db.lock()
+                    .unwrap()
+                    .execute("delete from sync_outbox", [])
+                    .unwrap();
+            }
+            assert!(!pending_deletes(&db.lock().unwrap()).unwrap().contains(&old));
+            if upload_first {
+                db.lock()
+                    .unwrap()
+                    .execute("delete from sync_outbox", [])
+                    .unwrap();
+            } else {
+                sync_upload_done(db, new.content_id, epoch).unwrap();
+            }
+            assert!(pending_deletes(&db.lock().unwrap()).unwrap().contains(&old));
+        }
+    }
+
+    #[test]
+    fn s6_unuploaded_intermediate_revision_cannot_release_older_bytes() {
+        let w = WordSafety::new();
+        let old = crate::list_documents(&w.dirs[0], &w.cores[0].db, None)
+            .unwrap()
+            .remove(0)
+            .content_id;
+        let intermediate = w.edit(0, "intermediate", true);
+        let latest = w.edit(0, "latest", true);
+        let db = &w.cores[0].db;
+        db.lock()
+            .unwrap()
+            .execute("delete from sync_outbox", [])
+            .unwrap();
+        let epoch = generation(&db.lock().unwrap()).unwrap();
+        sync_upload_done(db, intermediate.content_id.clone(), epoch.clone()).unwrap();
+        assert!(!pending_deletes(&db.lock().unwrap()).unwrap().contains(&old));
+        sync_upload_done(db, latest.content_id, epoch).unwrap();
+        let ready = pending_deletes(&db.lock().unwrap()).unwrap();
+        assert!(ready.contains(&old));
+        assert!(ready.contains(&intermediate.content_id));
+    }
+
     #[test]
     fn live_editor_reuses_the_conflict_already_preserved_by_sync() {
         let dir = std::env::temp_dir().join(format!("word-receipt-{}", uuid::Uuid::new_v4()));
@@ -2638,6 +3267,11 @@ mod tests {
         let edited = publish_document(&a_dir, &a.db, doc.id.clone()).unwrap();
         assert!(pending_deletes(&a.db.lock().unwrap()).unwrap().is_empty());
         transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        assert!(!pending_deletes(&a.db.lock().unwrap())
+            .unwrap()
+            .contains(&two.content_id));
+        let epoch = generation(&a.db.lock().unwrap()).unwrap();
+        sync_upload_done(&a.db, edited.content_id.clone(), epoch).unwrap();
         assert!(pending_deletes(&a.db.lock().unwrap())
             .unwrap()
             .contains(&two.content_id));
@@ -2711,7 +3345,7 @@ mod tests {
             read_document_content(&b_dir, &b.db, copy_id)
                 .unwrap()
                 .content_id,
-            local.content_id
+            copy.content_id
         );
         let backup = crate::backups::backup_now(&b_dir, &b.db).unwrap();
         crate::rename_document(&b.db, doc.id.clone(), "Changed.docx".into()).unwrap();

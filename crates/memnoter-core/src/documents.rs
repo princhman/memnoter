@@ -127,6 +127,10 @@ pub fn add_document_bytes(
             [&id],
         )
         .map_err(db_err)?;
+        if kind == "docx" {
+            tx.execute("update documents set published_local=1 where id=?1", [&id])
+                .map_err(db_err)?;
+        }
         sync::record_document(&tx, &id, false)?;
         tx.commit().map_err(db_err)
     })();
@@ -476,6 +480,8 @@ pub(crate) fn migrate_word(conn: &Connection) -> CommandResult<()> {
         ("published_size", "INTEGER"),
         ("dirty", "INTEGER NOT NULL DEFAULT 0"),
         ("fallback_id", "TEXT"),
+        ("history", "TEXT NOT NULL DEFAULT '[]'"),
+        ("published_local", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         let exists: bool = conn
             .query_row(
@@ -493,8 +499,16 @@ pub(crate) fn migrate_word(conn: &Connection) -> CommandResult<()> {
     }
     conn.execute_batch("update documents set content_id=id,published_id=id,published_size=size where content_id is null;
         create table if not exists document_assets(document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, content_id TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(document_id,content_id));
+        create table if not exists word_asset_retirements(file_id TEXT NOT NULL,replacement_id TEXT NOT NULL,PRIMARY KEY(file_id,replacement_id));
+        create table if not exists word_upload_receipts(file_id TEXT PRIMARY KEY);
         create table if not exists word_document_conflicts(original_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, base_id TEXT NOT NULL, copy_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, PRIMARY KEY(original_id,base_id));
-        insert or ignore into document_assets(document_id,content_id,published) select id,content_id,1 from documents;").map_err(db_err)
+        insert or ignore into document_assets(document_id,content_id,published) select id,content_id,1 from documents;").map_err(db_err)?;
+    let has_recovery: bool=conn.query_row("select exists(select 1 from pragma_table_info('word_document_conflicts') where name='recovery_id')",[],|r|r.get(0)).map_err(db_err)?;
+    if !has_recovery {
+        conn.execute_batch("alter table word_document_conflicts add column recovery_id TEXT")
+            .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 fn detect_kind(bytes: &[u8]) -> CommandResult<&'static str> {
@@ -626,7 +640,16 @@ fn save_content(
             .map_err(db_err)?;
         if let Some(copy) = existing {
             let copy = document_record(data_dir, &tx, &copy)?;
-            if copy.content_id != expected_content_id {
+            let recovery: Option<String> = tx
+                .query_row(
+                    "select recovery_id from word_document_conflicts where copy_id=?1",
+                    [&copy.id],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            if copy.content_id != expected_content_id
+                && recovery.as_deref() != Some(copy.content_id.as_str())
+            {
                 let previous = std::fs::read(files::assets::path(data_dir, &copy.content_id)?)
                     .map_err(db_err)?;
                 if previous == bytes {
@@ -669,15 +692,15 @@ pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
     if !sync::is_enabled(conn)? {
         return Ok(());
     }
-    let row: Option<(String, String, bool)> = conn
+    let row: Option<(String, Option<String>, bool, String)> = conn
         .query_row(
-            "select content_id,published_id,dirty from documents where id=?1 and kind='docx'",
+            "select content_id,published_id,dirty,history from documents where id=?1 and kind='docx'",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(db_err)?;
-    let Some((local, previous, true)) = row else {
+    let Some((local, previous, true, history)) = row else {
         return Ok(());
     };
     let data_dir = Path::new(conn.path().ok_or("Document database has no path")?)
@@ -688,10 +711,23 @@ pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
     let path = files::assets::write(data_dir, &asset, &bytes)?;
     conn.execute("insert into files(id,module_id,path,file_type) select ?2,module_id,?3,?4 from documents where id=?1",params![id,asset,path.to_string_lossy(),DOCX_MIME]).map_err(db_err)?;
     track_asset(conn, id, &asset)?;
-    conn.execute("update documents set content_id=?2,published_id=?2,published_size=size,dirty=0 where id=?1",params![id,asset]).map_err(db_err)?;
+    let mut history: Vec<String> = serde_json::from_str(&history).map_err(db_err)?;
+    if let Some(previous) = &previous {
+        history.insert(0, previous.clone());
+    }
+    history.dedup();
+    history.truncate(20);
+    conn.execute("update documents set content_id=?2,published_id=?2,published_size=size,dirty=0,published_local=1,history=?3 where id=?1",params![id,asset,serde_json::to_string(&history).map_err(db_err)?]).map_err(db_err)?;
     conn.execute(
         "update document_assets set published=1 where content_id=?1",
         [&asset],
+    )
+    .map_err(db_err)?;
+    // Publication may rotate an untouched preserved draft before its live
+    // editor catches up. Only that initial rotation advances the recovery base.
+    conn.execute(
+        "update word_document_conflicts set recovery_id=?2 where copy_id=?1 and recovery_id=?3",
+        params![id, asset, local],
     )
     .map_err(db_err)?;
     sync::record_document(conn, id, false)?;
@@ -701,8 +737,10 @@ pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
             [&asset],
         )
         .map_err(db_err)?;
-        if asset != previous {
-            sync::queue_file_delete(conn, &previous)?;
+        if let Some(previous) = previous {
+            if asset != previous {
+                sync::retire_word_asset(conn, &previous, &asset)?;
+            }
         }
     }
     Ok(())
