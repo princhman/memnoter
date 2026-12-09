@@ -20,7 +20,7 @@ index 9fc5572cd34f106d294598a43e1d36d0844cb9a1..5df1d8ec91c81c0628a9873ad698c2f9
  	}
  	/** Join the paragraph at the caret of the editor showing `story` with its neighbour. */
 diff --git a/dist/controller/canonicalClipboard.js b/dist/controller/canonicalClipboard.js
-index c85566cf572b44156ca224c31cad85dd1711a232..b326126c8381e300b46fbdce1ad05213af451b9e 100644
+index c85566cf572b44156ca224c31cad85dd1711a232..8fc550641b0640890677fd513637369b143a8081 100644
 --- a/dist/controller/canonicalClipboard.js
 +++ b/dist/controller/canonicalClipboard.js
 @@ -23,6 +23,7 @@ import { CANONICAL_CONDITION } from "../types/canonicalCapabilities.js";
@@ -48,22 +48,21 @@ index c85566cf572b44156ca224c31cad85dd1711a232..b326126c8381e300b46fbdce1ad05213
  		for (const table of tables) delete table.formatting?.styleId;
  	}
  	const overCells = state.selection instanceof CellSelection && pasteTarget === void 0 && moveSource === void 0 && moveTarget === void 0;
-@@ -1372,8 +1383,14 @@ const prepareCanonicalPaste = ({ session, state, slice: copied, plain = false, m
- 		from: from.value,
- 		to: to.value
- 	};
-+	// An open clipboard edge merges into existing text. An empty destination
-+	// instead adopts the first paragraph's properties in the same journal entry.
-+	const firstBlock = blocks[0];
-+	const destinationParagraph = projection.paragraph(range.from.blockId)?.source;
-+	const adoptFirstBlock = !plain && moveSource === void 0 && pasteTarget === void 0 && firstBlock?.type === "paragraph" && range.from.blockId === range.to.blockId && destinationParagraph?.content.length === 0;
-+	const paragraphStyle = adoptFirstBlock ? [{ type: "formatParagraph", at: range.from, patch: { ...firstBlock.formatting, styleId: firstBlock.formatting?.styleId ?? null } }] : [];
- 	if (moveTarget === void 0) return withWarnings(session.prepareIntents(state, {
--		intents: [pasted(range)],
-+		intents: [...paragraphStyle, pasted(range)],
- 		resourceOps,
- 		semantic: "paste"
- 	}));
+@@ -1332,8 +1343,12 @@ const prepareCanonicalPaste = ({ session, state, slice: copied, plain = false, m
+ 			after: imported
+ 		}));
+ 	}
+-	const openStart = importedSlice.openStart === 0 ? 0 : 1;
+-	const openEnd = importedSlice.openEnd === 0 ? 0 : 1;
++	// Empty destinations have no text to merge at either edge. Closing both
++	// edges preserves each pasted paragraph's own properties, including the tail.
++	const emptyDestination = from.value !== void 0 && to.value !== void 0 && from.value.blockId === to.value.blockId && projection.paragraph(from.value.blockId)?.source.content.length === 0;
++	const keepParagraphs = !plain && moveSource === void 0 && pasteTarget === void 0 && emptyDestination;
++	const openStart = keepParagraphs || importedSlice.openStart === 0 ? 0 : 1;
++	const openEnd = keepParagraphs || importedSlice.openEnd === 0 ? 0 : 1;
+ 	const topParagraphs = blocks.filter((block) => block.type === "paragraph");
+ 	const pasted = (range) => {
+ 		if (annotations !== void 0) return {
 diff --git a/dist/controller/canonicalInput.js b/dist/controller/canonicalInput.js
 index 1c6a82abbf53c9645bef40799e862ac2a6a315e4..75bf51eda231b6678c9a8035fb36de436188adae 100644
 --- a/dist/controller/canonicalInput.js

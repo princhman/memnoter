@@ -149,6 +149,7 @@ test('Word text controls save OOXML', async t => {
       ['Word heading paragraph', '<p class="MsoHeading2">First heading</p><p class="MsoNormal">Following body</p>', /<w:outlineLvl w:val="1"/],
       ['Word heading', '<h2 class="MsoHeading2">First heading</h2><p class="MsoNormal">Following body</p>', /<w:outlineLvl w:val="1"/],
       ['list', '<ul><li>First item</li><li>Second item</li></ul>', /<w:numPr>/],
+      ['table with styled tail', '<table><tr><td>First cell</td></tr></table><h2>Following heading</h2>', /<w:tbl>/],
       ['table', '<table><tr><td>First cell</td><td>Second cell</td></tr></table><p>Following body</p>', /<w:tbl>/],
     ]) await scenario('paste first block ' + name, async () => {
       await start(true); await saved(() => page.keyboard.press('Backspace'));
@@ -156,8 +157,16 @@ test('Word text controls save OOXML', async t => {
       await page.evaluate(html => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob(['Fallback'], { type: 'text/plain' }) })]), html);
       const pasted = await saved(() => page.keyboard.press('Control+v'));
       assert.match(pasted, pattern);
-      if (name !== 'table') assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), pattern);
+      if (!name.startsWith('table')) assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), pattern);
       if (name.includes('heading')) assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), /w:val="Heading2"/);
+      if (html.includes('Following heading')) {
+        const following = (pasted.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g) ?? []).find(paragraph => paragraph.includes('Following heading'));
+        assert.ok(following); assert.match(following, /w:val="Heading2"/);
+      }
+      if (html.includes('Following body')) {
+        const following = (pasted.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g) ?? []).find(paragraph => paragraph.includes('Following body'));
+        assert.ok(following); assert.doesNotMatch(following, /w:val="Heading2"|<w:outlineLvl|<w:numPr>/);
+      }
       assert.equal(await saved(() => tool('Undo')), before);
       await saved(() => tool('Redo'));
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), pasted);
@@ -277,6 +286,8 @@ test('Word text controls save OOXML', async t => {
       assert.match(updated, /<w:t>Separate words<\/w:t>/);
       assert.match(updated, /<w:t>2<\/w:t>/);
       if (representation === 'block content control') assert.match(updated, /<w:docPartGallery w:val="Table of Contents"/);
+      await page.locator('.layout-page').getByText('Contents', { exact: true }).last().scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(proof, 'updated-toc-' + representation.replaceAll(' ', '-') + '.png') });
       assert.equal(await saved(() => tool('Undo')), before);
       await saved(() => tool('Redo'));
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), updated);
