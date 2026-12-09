@@ -290,7 +290,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await deletion.waitFor();
     await capture("delete-folder-menu");
     await deletion.click();
-    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await confirmation.getByText(/3 files and 2 subfolders/).waitFor();
     await capture("delete-folder-confirmation");
     await confirmation.getByRole("button", { name: "Cancel" }).click();
     await confirmation.waitFor({ state: "hidden" });
@@ -299,7 +299,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await link(lectures, "Lecture notes").waitFor();
 
     await action("Lecture PDFs", deleteLabel);
-    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await confirmation.getByText(/3 files and 2 subfolders/).waitFor();
     await confirmation.getByRole("button", { name: "Delete folder and contents" }).click();
     await confirmation.waitFor({ state: "hidden" });
     await page.goto(url);
@@ -348,7 +348,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       });
       const before = await deletionState();
       const dialog = await confirmDeletion("Worksheet PDFs");
-      await dialog.getByText(/2 PDFs and 1 subfolder/).waitFor();
+      await dialog.getByText(/2 files and 1 subfolder/).waitFor();
       await submitDeletion(dialog);
       const alert = dialog.getByRole("alert");
       await alert.filter({ hasText: /retained by module content/ }).waitFor();
@@ -363,7 +363,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       const incoming = await addPdf("Incoming source");
       await placePdf(outgoing, "changing");
       const dialog = await confirmDeletion("Changing folder");
-      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+      await dialog.getByText(/1 file and 0 subfolders/).waitFor();
       await placePdf(outgoing, null);
       await placePdf(incoming, "changing");
       const before = await deletionState();
@@ -374,12 +374,12 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       });
       assert.deepEqual(await deletionState(), before, "the stale confirmation deletes nothing");
       await dialog.getByText(/Review the updated counts/).waitFor();
-      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+      await dialog.getByText(/1 file and 0 subfolders/).waitFor();
 
       await addFolder("incoming-subfolder", "Incoming subfolder", "changing");
       const beforeSubfolderChange = await deletionState();
       await submitDeletion(dialog);
-      await dialog.getByText(/1 PDF and 1 subfolder/).waitFor();
+      await dialog.getByText(/1 file and 1 subfolder/).waitFor();
       assert.deepEqual(await deletionState(), beforeSubfolderChange, "a subfolder change also deletes nothing");
 
       await submitDeletion(dialog);
@@ -395,4 +395,75 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     core.stdin.end();
     await exited;
   }
+});
+
+test("Word imports convert and preserve their extension through rename and deletion", async () => {
+  const { readFile, mkdir } = await import("node:fs/promises");
+  const legacy = (await readFile(new URL("./fixtures/doc-import/word97-sample.doc", import.meta.url))).toString("base64");
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error", plugins: [{ name: "word-boundary", enforce: "pre", resolveId(source) { if (source === "@/components/word-editor" || source.endsWith("/src/components/word-editor")) return "\0word-boundary"; }, load(id) { if (id === "\0word-boundary") return 'import React from "react"; export function WordEditor({doc}) { return React.createElement("div", {"data-word-editor":doc.id}, doc.name); }'; } }] });
+  try {
+    await server.listen();
+    const browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+    let docs = [], picked = 0;
+    const added = [];
+    const record = name => ({ id: crypto.randomUUID(), name, kind: "docx", contentId: "content", moduleId: "notes", moduleName: "Notes", size: 100, available: true, pageCount: null, createdAt: 0 });
+    await page.route("**/word-files-core", async route => {
+      const { command, args } = route.request().postDataJSON();
+      let result = null;
+      if (command === "modules") result = [{ id: "notes", name: "Notes" }];
+      else if (command === "list_documents") result = docs;
+      else if (command === "pick_documents") {
+        if (picked++ === 0) { const doc = record("Picked.docx"); docs.push(doc); result = [{ Ok: { kind: "document", document: doc } }]; }
+        else result = [{ Ok: { kind: "legacy_doc", name: "Legacy.doc", base64: legacy } }];
+      } else if (command === "add_document_bytes") { added.push(args); result = record(args.name); docs.push(result); }
+      else if (command === "rename_document") docs.find(doc => doc.id === args.id).name = args.name;
+      else if (command === "delete_document") docs = docs.filter(doc => doc.id !== args.id);
+      else if (["file_folder_items", "sidebar_items", "due_counts", "unindexed_card_modules", "unindexed_modules"].includes(command)) result = [];
+      else if (command.startsWith("plugin:")) result = 0;
+      await route.fulfill({ json: result });
+    });
+    await page.addInitScript(() => window.installTestBridge({ tauri: { invoke: async (command, args) => (await fetch("/word-files-core", { method: "POST", body: JSON.stringify({ command, args }) })).json() } }));
+    const url = `http://localhost:${server.httpServer.address().port}/files?module=notes`;
+    await page.goto(url);
+    const list = page.getByRole("list", { name: "Files", exact: true });
+    await page.getByRole("button", { name: "Add file", exact: true }).click();
+    await list.getByRole("link", { name: /Picked/ }).waitFor();
+    assert.match(await list.textContent(), /PickedWord/);
+    await page.getByRole("button", { name: "Add file", exact: true }).click();
+    await list.getByRole("link", { name: /Legacy/ }).waitFor();
+    assert.equal(added[0].name, "Legacy.docx");
+    assert.deepEqual(added[0].bytes.slice(0, 2), [80, 75]);
+    const transfer = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(["docx"], "Dropped.docx")); return transfer; });
+    await list.dispatchEvent("drop", { dataTransfer: transfer });
+    await list.getByRole("link", { name: /Dropped/ }).waitFor();
+    await list.getByRole("link", { name: /Picked/ }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+    await page.getByLabel("Name", { exact: true }).fill("Renamed");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await list.getByRole("link", { name: /Renamed/ }).waitFor();
+    assert.equal(docs[0].name, "Renamed.docx");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    if (process.env.PROOF_DIR) {
+      await mkdir(process.env.PROOF_DIR, { recursive: true });
+      await page.screenshot({ path: `${process.env.PROOF_DIR}/word-files-light.png` });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("html.dark").waitFor();
+      await page.screenshot({ path: `${process.env.PROOF_DIR}/word-files-dark.png` });
+    }
+    await list.getByRole("link", { name: /Renamed/ }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    await page.getByRole("button", { name: "Delete document", exact: true }).click();
+    await list.getByRole("link", { name: /Renamed/ }).waitFor({ state: "detached" });
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "New document", exact: true }).click();
+    await page.locator("[data-word-editor]").waitFor();
+    assert.equal(added.at(-1).name, "Untitled document.docx");
+    assert.deepEqual(added.at(-1).bytes.slice(0, 2), [80, 75]);
+    await page.goto(url);
+    await list.getByRole("link", { name: /Legacy/ }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open beside note", exact: true }).click();
+    await page.locator("[data-pdf-note] [data-word-editor]").waitFor();
+    await browser.close();
+  } finally { await server.close(); }
 });

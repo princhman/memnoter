@@ -11,11 +11,11 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     let available: Bool
 
     var displayName: String {
-        name.lowercased().hasSuffix(".pdf") ? String(name.dropLast(4)) : name
+        name.lowercased().hasSuffix(".docx") ? String(name.dropLast(5)) : name.lowercased().hasSuffix(".pdf") ? String(name.dropLast(4)) : name
     }
     var metadata: String {
         guard available else { return "Downloading" }
-        return pageCount.map { "\($0) pages" } ?? "PDF"
+        return pageCount.map { "\($0) pages" } ?? (name.lowercased().hasSuffix(".docx") ? "Word" : "PDF")
     }
 }
 
@@ -115,8 +115,9 @@ struct FilesView: View {
             Button("Rename") {
                 guard let document = renaming else { return }
                 let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let base = trimmed.lowercased().hasSuffix(".pdf") ? String(trimmed.dropLast(4)) : trimmed
-                mutate("rename_document", RenameDocumentArgs(id: document.id, name: base + ".pdf"))
+                let suffix = document.name.lowercased().hasSuffix(".docx") ? ".docx" : ".pdf"
+                let base = trimmed.lowercased().hasSuffix(suffix) ? String(trimmed.dropLast(suffix.count)) : trimmed
+                mutate("rename_document", RenameDocumentArgs(id: document.id, name: base + suffix))
                 renaming = nil
             }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }

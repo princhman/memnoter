@@ -73,7 +73,7 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
       {sidebarSections && <Item onClick={() => {
         openSidebarSection(moduleId, { kind: "add" }, router);
       }}><Plus className="size-3" />Add section</Item>}
-      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><FilePlus className="size-3" />Add PDF…</Item>}
+      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><FilePlus className="size-3" />Add file…</Item>}
       <Item onClick={() => setRenameOpen(true)}>
         <Pencil className="size-3" />
         Rename

@@ -1,3 +1,4 @@
+import { dropPdfs } from "./add-pdf";
 import { useBankGate } from "@/lib/question-bank";
 import { setOpenedModule, useModulePage } from "@/lib/store";
 import { QuestionBank } from "./question-bank";
@@ -10,7 +11,7 @@ import { updatePdfPane, usePdfPane } from "@/lib/pdf-pane";
 import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { registerCommand } from "@/lib/commands";
 import { PdfFileList } from "./pdf-file-list";
-import { PdfViewer } from "./pdf-viewer";
+import { DocumentViewer } from "./document-viewer";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { PdfQuoteControls } from "./pdf-quote-controls";
 import { ToolButton } from "./ui/tool-button";
@@ -67,7 +68,11 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
   }, [moduleId, pane.open]);
-  return <div ref={root} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
+  return <div ref={root} onDragOverCapture={event => { if (Array.from(event.dataTransfer.items).some(item => item.kind === "file" && /pdf|word|officedocument|msword/.test(item.type))) event.preventDefault(); }} onDropCapture={event => {
+    const files = Array.from(event.dataTransfer.files).filter(file => /\.(pdf|docx?)$/i.test(file.name));
+    if (!files.length) return;
+    event.preventDefault(); event.stopPropagation(); dropPdfs(files, moduleId);
+  }} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
     <div className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
     {open && <>
       <div role="separator" aria-label="Resize files panel" aria-orientation="vertical" aria-valuenow={pane.width} aria-valuemin={320} aria-valuemax={4000} tabIndex={0} className="relative w-1 shrink-0 touch-none cursor-col-resize bg-border hover:bg-primary focus-visible:bg-primary focus-visible:outline-none" onKeyDown={event => {
@@ -117,7 +122,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
         <div ref={guide} hidden aria-hidden="true" className="pointer-events-none absolute inset-0 z-50 bg-primary shadow-sm" style={{ transition: "none", willChange: "transform" }} />
       </div>
       <aside ref={aside} aria-label="Files" className="flex min-h-0 shrink-0 flex-col bg-background" style={{ width: paneWidth(pane.width) }}>
-        {active ? <div className="min-h-0 flex-1"><PdfViewer key={active.id} doc={active}
+        {active ? <div className="min-h-0 flex-1"><DocumentViewer key={active.id} doc={active}
           leading={<>
             <ToolButton label="All files" onClick={() => updatePdfPane(moduleId, { active: null })}><ChevronLeft /></ToolButton>
             <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>

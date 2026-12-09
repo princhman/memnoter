@@ -1,11 +1,11 @@
 import { MentionedIn } from "./mentions";
 import { useMatchRoute, useRouterState } from "@tanstack/react-router";
-import { FilePlus, PanelRight } from "lucide-react";
+import { FilePlus, FilePen, PanelRight } from "lucide-react";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { isTauri } from "@/lib/backend";
-import { pickPdfs } from "./add-pdf";
+import { newDocument, pickPdfs } from "./add-pdf";
 import { ToolButton } from "./ui/tool-button";
 
 // The reader portals its page and zoom controls here, at the right end of the
@@ -23,7 +23,8 @@ export function PdfHeaderActions() {
     <div id={PDF_TOOLBAR_ID} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} className={reader ? "flex items-center gap-1" : "hidden"} />
     {files && !reader && <div className="flex items-center gap-1">
       <div id={FILES_ACTIONS_ID} className="contents" />
-      {isTauri() && <ToolButton label="Add PDF" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>}
+      <ToolButton label="New document" onClick={() => newDocument(typeof scope === "string" ? scope : undefined)}><FilePen /></ToolButton>
+      {isTauri() && <ToolButton label="Add file" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>}
     </div>}
   </>;
 }

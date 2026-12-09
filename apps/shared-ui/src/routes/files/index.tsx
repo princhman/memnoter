@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type Modifier } from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Ellipsis, FileText, Folder, FolderPlus } from "lucide-react";
+import { ChevronRight, Ellipsis, FileType, FileText, Folder, FolderPlus } from "lucide-react";
 import { documentsKey, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
@@ -61,10 +61,10 @@ function FolderLabel({ folder, open }: { folder: FileFolder; open: boolean }) {
 
 function FileLabel({ doc, showModule }: { doc: DocumentRecord; showModule: boolean }) {
   return <>
-    <FileText className="size-4 shrink-0 text-muted-foreground" />
+    {doc.kind === "docx" ? <FileType className="size-4 shrink-0 text-muted-foreground" /> : <FileText className="size-4 shrink-0 text-muted-foreground" />}
     <span className="min-w-0 flex-1 truncate">{documentName(doc.name)}</span>
     {showModule && doc.moduleName && <span className="max-w-[30%] truncate text-xs text-muted-foreground">{doc.moduleName}</span>}
-    <span className="shrink-0 text-xs text-muted-foreground">{!doc.available ? "Downloading" : doc.pageCount === null ? "PDF" : `${doc.pageCount} pages`}</span>
+    <span className="shrink-0 text-xs text-muted-foreground">{!doc.available ? "Downloading" : doc.kind === "docx" ? "Word" : doc.pageCount === null ? "PDF" : `${doc.pageCount} pages`}</span>
   </>;
 }
 
@@ -357,7 +357,7 @@ function Files() {
   }} onDrop={(event: DragEvent) => receivePdfs(event, moduleId)}>
     <div className="mx-auto grid w-full max-w-md grid-cols-1 gap-6 px-4 py-8">
       {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
-      {!docs.length && !folders.length && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
+      {!docs.length && !folders.length && <p className="text-center text-sm text-muted-foreground">Drop files here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
       <DndContext sensors={sensors} collisionDetection={args => pointerWithin({
         ...args, droppableContainers: args.droppableContainers.filter(container => {
           const target = container.data.current;
@@ -437,7 +437,7 @@ function Files() {
       {deletion && <DialogHeader>
         <DialogTitle>Delete “{deletion.folder.name}” and its contents?</DialogTitle>
         <DialogDescription>
-          This removes {pdfCount} {pdfCount === 1 ? "PDF" : "PDFs"} and {subfolderCount} {subfolderCount === 1 ? "subfolder" : "subfolders"} from every device. This cannot be undone.
+          This removes {pdfCount} {pdfCount === 1 ? "file" : "files"} and {subfolderCount} {subfolderCount === 1 ? "subfolder" : "subfolders"} from every device. This cannot be undone.
         </DialogDescription>
       </DialogHeader>}
       {deleteMutation.data && <p role="status" className="text-sm text-muted-foreground">Folder contents changed. Review the updated counts and confirm again.</p>}

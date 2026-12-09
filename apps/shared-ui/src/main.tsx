@@ -1,4 +1,5 @@
 import { Toaster } from "@/components/ui/sonner";
+import { publishDirtyDocuments } from "./lib/documents";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { RouterProvider, createRouter } from "@tanstack/react-router";
@@ -28,6 +29,7 @@ declare module "@tanstack/react-router" {
 void startWindowEvents()
   .catch(error => console.error("Could not start desktop window events:", error))
   .then(() => {
+    void publishDirtyDocuments().catch(error => console.error("Could not publish pending documents:", error));
     const router = createAppRouter();
     ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <React.StrictMode>

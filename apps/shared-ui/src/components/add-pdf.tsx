@@ -1,10 +1,12 @@
+import blankDocumentUrl from "@/assets/blank.docx?url";
+import { documentName } from "@/lib/pdf-state";
 import { MiddleTruncate } from "./middle-truncate";
 import { useEffect, useRef, useState } from "react";
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCommand } from "@/lib/commands";
-import { call, isNativeHost, isTauri, postNativeEvent } from "@/lib/backend";
-import { addDocumentBytes } from "@/lib/documents";
+import { registerCommand, useCommand } from "@/lib/commands";
+import { isNativeHost, isTauri, postNativeEvent } from "@/lib/backend";
+import { addDocumentBytes, pickDocuments } from "@/lib/documents";
 import { useDocuments, documentsKey } from "@/lib/use-documents";
 import { useModules } from "@/lib/modules";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -21,13 +23,26 @@ export function pickPdfs(moduleId?: string) {
   if (isNativeHost() && moduleId) { postNativeEvent("pickPdfs", { moduleId }); return; }
   window.dispatchEvent(new CustomEvent(PICK_PDFS_EVENT, { detail: { moduleId } }));
 }
+const NEW_DOCUMENT_EVENT = "memnoter:new-document";
+export function newDocument(moduleId?: string) {
+  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId } }));
+}
+let blankDocument: Promise<ArrayBuffer> | undefined;
+function blankBytes() {
+  return blankDocument ??= fetch(blankDocumentUrl).then(response => { if (!response.ok) throw new Error("Could not create document"); return response.arrayBuffer(); });
+}
 export function AddPdf() {
+  const navigate = useNavigate();
   const location = useRouterState({ select: state => state.location });
   const matches = useRouterState({ select: state => state.matches });
   const { data: modules = [] } = useModules();
   const client = useQueryClient();
   const { data: documents = [] } = useDocuments();
-  const [pending, setPending] = useState<{ files: File[] } | null>(null);
+  useEffect(() => {
+    const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), keywords: [doc.moduleName, doc.kind === "docx" ? "Word" : "PDF", "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
+    return () => unregister.forEach(remove => remove());
+  }, [documents, navigate]);
+  const [pending, setPending] = useState<{ files: File[]; create?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const match = matches.find(match => "moduleId" in match.params);
   const reader = matches.find(match => "documentId" in match.params);
@@ -35,18 +50,37 @@ export function AddPdf() {
   const readerModule = documents.find(doc => doc.id === readerId)?.moduleId;
   const moduleId = "module" in location.search && typeof location.search.module === "string" ? location.search.module
     : match && "moduleId" in match.params ? String(match.params.moduleId) : readerModule;
-  async function add(target: string, files: File[]) {
+  async function add(target: string, files: File[], create = false) {
     setBusy(true);
     try {
-      if (files.length) {
+      async function store(name: string, bytes: Uint8Array) {
+        if (/\.doc$/i.test(name)) {
+          const conversion = toast("Converting", { duration: Infinity });
+          try {
+            const { convertDocToDocx } = await import("@/lib/doc-import");
+            bytes = await convertDocToDocx(bytes);
+            name = name.replace(/\.doc$/i, ".docx");
+          } finally { toast.dismiss(conversion); }
+        }
+        return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
+      }
+      if (create) {
+        const doc = await store("Untitled document.docx", new Uint8Array(await blankBytes()));
+        await client.invalidateQueries({ queryKey: documentsKey });
+        await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
+      } else if (files.length) {
         for (const file of files) {
-          try { await addDocumentBytes({ moduleId: target, name: file.name, bytes: Array.from(new Uint8Array(await file.arrayBuffer())) }); }
+          try { await store(file.name, new Uint8Array(await file.arrayBuffer())); }
           catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
         }
       } else {
-        const results = await call<({ Ok: unknown } | { Err: string })[]>("pick_pdfs", { moduleId: target });
-        const failures = results.flatMap(result => "Err" in result ? [result.Err] : []);
-        if (failures.length) toast.error(failures.join("\n"));
+        for (const result of await pickDocuments({ moduleId: target })) {
+          if ("Err" in result) { toast.error(result.Err); continue; }
+          if (result.Ok.kind === "legacy_doc") {
+            try { await store(result.Ok.name, Uint8Array.from(atob(result.Ok.base64), char => char.charCodeAt(0))); }
+            catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
+          }
+        }
       }
     } catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
     finally { setBusy(false); setPending(null); void client.invalidateQueries({ queryKey: documentsKey }); }
@@ -56,7 +90,19 @@ export function AddPdf() {
     if (target) return void add(target, []);
     setPending({ files: [] });
   }
-  useCommand({ id: "pdf.add", title: "Add PDF…", run: () => pick() });
+  useCommand({ id: "pdf.add", title: "Add file…", run: () => pick() });
+  function create(target = moduleId) {
+    if (target) void add(target, [], true);
+    else setPending({ files: [], create: true });
+  }
+  useCommand({ id: "document.new", title: "New document", run: () => create() });
+  const latestCreate = useRef(create);
+  latestCreate.current = create;
+  useEffect(() => {
+    const receive = (event: Event) => latestCreate.current((event as CustomEvent<{ moduleId?: string }>).detail.moduleId);
+    window.addEventListener(NEW_DOCUMENT_EVENT, receive);
+    return () => window.removeEventListener(NEW_DOCUMENT_EVENT, receive);
+  }, []);
   // Listeners outlive renders, so they call through the latest picker.
   const latestPick = useRef(pick);
   latestPick.current = pick;
@@ -77,8 +123,8 @@ export function AddPdf() {
   }, [client]);
   return <>
     <Dialog open={pending !== null} onOpenChange={open => { if (!open && !busy) setPending(null); }}>
-      <DialogContent><DialogHeader><DialogTitle>Add PDFs to a module</DialogTitle></DialogHeader>
-        <div className="grid gap-1">{modules.map(module => <Button key={module.id} variant="ghost" disabled={busy} onClick={() => void add(module.id, pending?.files ?? [])}><MiddleTruncate text={module.name} /></Button>)}</div>
+      <DialogContent><DialogHeader><DialogTitle>{pending?.create ? "New document in a module" : "Add files to a module"}</DialogTitle></DialogHeader>
+        <div className="grid gap-1">{modules.map(module => <Button key={module.id} variant="ghost" disabled={busy} onClick={() => void add(module.id, pending?.files ?? [], pending?.create)}><MiddleTruncate text={module.name} /></Button>)}</div>
         {!modules.length && <p className="text-sm text-muted-foreground">Create a module first.</p>}
       </DialogContent>
     </Dialog>
