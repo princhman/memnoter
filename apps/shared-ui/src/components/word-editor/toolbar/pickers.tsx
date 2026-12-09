@@ -3,30 +3,234 @@ import { Popover } from "@base-ui/react/popover";
 import { Button } from "@/components/ui/button";
 import { WordFocus } from "./shared";
 
-export function Picker({ label, icon, disabled, children }: { label: string; icon: ReactNode; disabled: boolean; children: (close: () => void) => ReactNode }) {
+export function Picker({
+  label,
+  icon,
+  disabled,
+  children,
+}: {
+  label: string;
+  icon: ReactNode;
+  disabled: boolean;
+  children: (close: () => void) => ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const focus = useContext(WordFocus);
-  return <Popover.Root open={open} onOpenChange={setOpen}><Popover.Trigger disabled={disabled} render={<Button variant="ghost" size="icon-sm" className="size-7 shrink-0" aria-label={label} />}>{icon}</Popover.Trigger><Popover.Portal><Popover.Positioner sideOffset={4} className="z-50"><Popover.Popup finalFocus={focus} className="floating-surface rounded-lg p-2 shadow-md outline-none">{children(() => setOpen(false))}</Popover.Popup></Popover.Positioner></Popover.Portal></Popover.Root>;
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        disabled={disabled}
+        render={<Button variant="ghost" size="icon-sm" className="size-7 shrink-0" aria-label={label} />}
+      >
+        {icon}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={4} className="z-50">
+          <Popover.Popup finalFocus={focus} className="floating-surface rounded-lg p-2 shadow-md outline-none">
+            {children(() => setOpen(false))}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
 }
 const palette = [
-  "000000","434343","666666","999999","B7B7B7","CCCCCC","D9D9D9","EFEFEF","F3F3F3","FFFFFF",
-  "980000","FF0000","FF9900","FFFF00","00FF00","00FFFF","4A86E8","0000FF","9900FF","FF00FF",
-  "E6B8AF","F4CCCC","FCE5CD","FFF2CC","D9EAD3","D0E0E3","C9DAF8","CFE2F3","D9D2E9","EAD1DC",
-  "DD7E6B","EA9999","F9CB9C","FFE599","B6D7A8","A2C4C9","A4C2F4","9FC5E8","B4A7D6","D5A6BD",
-  "CC4125","E06666","F6B26B","FFD966","93C47D","76A5AF","6D9EEB","6FA8DC","8E7CC3","C27BA0",
-  "A61C00","CC0000","E69138","F1C232","6AA84F","45818E","3C78D8","3D85C6","674EA7","A64D79",
+  "000000",
+  "434343",
+  "666666",
+  "999999",
+  "B7B7B7",
+  "CCCCCC",
+  "D9D9D9",
+  "EFEFEF",
+  "F3F3F3",
+  "FFFFFF",
+  "980000",
+  "FF0000",
+  "FF9900",
+  "FFFF00",
+  "00FF00",
+  "00FFFF",
+  "4A86E8",
+  "0000FF",
+  "9900FF",
+  "FF00FF",
+  "E6B8AF",
+  "F4CCCC",
+  "FCE5CD",
+  "FFF2CC",
+  "D9EAD3",
+  "D0E0E3",
+  "C9DAF8",
+  "CFE2F3",
+  "D9D2E9",
+  "EAD1DC",
+  "DD7E6B",
+  "EA9999",
+  "F9CB9C",
+  "FFE599",
+  "B6D7A8",
+  "A2C4C9",
+  "A4C2F4",
+  "9FC5E8",
+  "B4A7D6",
+  "D5A6BD",
+  "CC4125",
+  "E06666",
+  "F6B26B",
+  "FFD966",
+  "93C47D",
+  "76A5AF",
+  "6D9EEB",
+  "6FA8DC",
+  "8E7CC3",
+  "C27BA0",
+  "A61C00",
+  "CC0000",
+  "E69138",
+  "F1C232",
+  "6AA84F",
+  "45818E",
+  "3C78D8",
+  "3D85C6",
+  "674EA7",
+  "A64D79",
 ];
-export function ColourPicker({ label, icon, colour, disabled, onChange, none }: { label: string; icon: ReactNode; colour?: string; disabled: boolean; onChange: (value: string | null) => void; none: string }) {
-  return <Picker label={label} disabled={disabled} icon={<span className="relative flex size-5 items-center justify-center">{icon}<span className="absolute inset-x-0 bottom-0 h-0.5 rounded" style={{ background: colour ? `#${colour}` : "currentColor" }} /></span>}>{close => <div className="w-60">
-    <Button variant="ghost" size="sm" className="mb-2 w-full justify-start" onClick={() => { onChange(null); close(); }}>{none}</Button>
-    <div className="grid grid-cols-10 gap-1">{palette.map(value => <button key={value} type="button" aria-label={`#${value}`} aria-pressed={colour?.toUpperCase() === value} className="size-5 rounded-sm shadow-sm hover:ring-2 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: `#${value}` }} onClick={() => { onChange(value); close(); }} />)}</div>
-    <label className="mt-3 flex items-center justify-between text-sm">Custom colour<input type="color" aria-label={`Custom ${label.toLowerCase()}`} value={`#${colour && /^[\da-f]{6}$/i.test(colour) ? colour : "000000"}`} onChange={event => { onChange(event.target.value.slice(1)); }} /></label>
-  </div>}</Picker>;
+const highlights = [
+  "000000",
+  "00008B",
+  "0000FF",
+  "006400",
+  "008080",
+  "00FF00",
+  "00FFFF",
+  "800080",
+  "808000",
+  "808080",
+  "8B0000",
+  "C0C0C0",
+  "FF0000",
+  "FF00FF",
+  "FFFF00",
+  "FFFFFF",
+];
+export function ColourPicker({
+  label,
+  icon,
+  colour,
+  disabled,
+  onChange,
+  none,
+  highlight = false,
+}: {
+  label: string;
+  icon: ReactNode;
+  colour?: string;
+  disabled: boolean;
+  onChange: (value: string | null) => void;
+  none: string;
+  highlight?: boolean;
+}) {
+  return (
+    <Picker
+      label={label}
+      disabled={disabled}
+      icon={
+        <span className="relative flex size-5 items-center justify-center">
+          {icon}
+          <span
+            className="absolute inset-x-0 bottom-0 h-0.5 rounded"
+            style={{ background: colour ? `#${colour}` : "currentColor" }}
+          />
+        </span>
+      }
+    >
+      {(close) => (
+        <div className="w-60">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mb-2 w-full justify-start"
+            onClick={() => {
+              onChange(null);
+              close();
+            }}
+          >
+            {none}
+          </Button>
+          <div className="grid grid-cols-10 gap-1">
+            {(highlight ? highlights : palette).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-label={`#${value}`}
+                aria-pressed={colour?.toUpperCase() === value}
+                className="size-5 rounded-sm shadow-sm hover:ring-2 hover:ring-primary outline-none focus-visible:bg-accent focus-visible:opacity-60"
+                style={{ backgroundColor: `#${value}` }}
+                onClick={() => {
+                  onChange(value);
+                  close();
+                }}
+              />
+            ))}
+          </div>
+          {!highlight && (
+            <label className="mt-3 flex items-center justify-between text-sm">
+              Custom colour
+              <input
+                type="color"
+                aria-label={`Custom ${label.toLowerCase()}`}
+                value={`#${colour && /^[\da-f]{6}$/i.test(colour) ? colour : "000000"}`}
+                onChange={(event) => {
+                  onChange(event.target.value.slice(1));
+                }}
+              />
+            </label>
+          )}
+        </div>
+      )}
+    </Picker>
+  );
 }
-export function TablePicker({ disabled, insert, icon }: { disabled: boolean; insert: (rows: number, columns: number) => void; icon: ReactNode }) {
+export function TablePicker({
+  disabled,
+  insert,
+  icon,
+}: {
+  disabled: boolean;
+  insert: (rows: number, columns: number) => void;
+  icon: ReactNode;
+}) {
   const [size, setSize] = useState({ rows: 1, columns: 1 });
-  return <Picker label="Table" icon={icon} disabled={disabled}>{close => <div><p className="mb-2 text-xs text-muted-foreground">{size.columns} × {size.rows} table</p><div className="grid grid-cols-10 gap-1">{Array.from({ length: 80 }, (_, index) => {
-    const rows = Math.floor(index / 10) + 1; const columns = index % 10 + 1;
-    return <button type="button" key={index} aria-label={`Insert ${columns} by ${rows} table`} className={`size-5 rounded-sm ${rows <= size.rows && columns <= size.columns ? "bg-primary/40" : "bg-muted"}`} onMouseEnter={() => setSize({ rows, columns })} onFocus={() => setSize({ rows, columns })} onClick={() => { insert(rows, columns); close(); }} />;
-  })}</div></div>}</Picker>;
+  return (
+    <Picker label="Table" icon={icon} disabled={disabled}>
+      {(close) => (
+        <div>
+          <p className="mb-2 text-xs text-muted-foreground">
+            {size.columns} × {size.rows} table
+          </p>
+          <div className="grid grid-cols-10 gap-1">
+            {Array.from({ length: 80 }, (_, index) => {
+              const rows = Math.floor(index / 10) + 1;
+              const columns = (index % 10) + 1;
+              return (
+                <button
+                  type="button"
+                  key={index}
+                  aria-label={`Insert ${columns} by ${rows} table`}
+                  className={`size-5 rounded-sm ${rows <= size.rows && columns <= size.columns ? "bg-primary/40" : "bg-muted"}`}
+                  onMouseEnter={() => setSize({ rows, columns })}
+                  onFocus={() => setSize({ rows, columns })}
+                  onClick={() => {
+                    insert(rows, columns);
+                    close();
+                  }}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Picker>
+  );
 }

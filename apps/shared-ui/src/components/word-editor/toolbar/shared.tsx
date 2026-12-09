@@ -2,7 +2,12 @@ import { createContext, useContext, type ReactNode, type RefObject } from "react
 import type { DocxEditorRef, EditorMode, DocxEditorProps } from "@stll/folio-react";
 import { ChevronDown, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@/components/ui/dropdown-menu";
 
 export type WordControlsProps = {
   filename: string;
@@ -26,12 +31,62 @@ export type WordControlsProps = {
   onPrint: () => void;
 };
 export const WordFocus = createContext<() => HTMLElement | false>(() => false);
-export function Menu({ label, children, icon, disabled, width }: { label: string; children: ReactNode; icon?: ReactNode; disabled?: boolean; width?: number }) {
+export function Menu({
+  label,
+  children,
+  icon,
+  disabled,
+  width,
+  ariaLabel,
+}: {
+  label: string;
+  children: ReactNode;
+  icon?: ReactNode;
+  disabled?: boolean;
+  width?: number;
+  ariaLabel?: string;
+}) {
   const finalFocus = useContext(WordFocus);
-  return <DropdownMenu><DropdownMenuTrigger disabled={disabled} render={<Button variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-1" style={width ? { width } : undefined} aria-label={label} />}>
-    {icon ?? <span className="min-w-0 flex-1 truncate">{label}</span>}<ChevronDown className="size-3 shrink-0" />
-  </DropdownMenuTrigger><DropdownMenuContent finalFocus={finalFocus}>{children}</DropdownMenuContent></DropdownMenu>;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={disabled}
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 shrink-0 gap-1 px-1"
+            style={width ? { width } : undefined}
+            aria-label={ariaLabel ?? label}
+          />
+        }
+      >
+        {icon ?? (
+          <span className={`min-w-0 flex-1 truncate ${label === "Style" ? "text-muted-foreground" : ""}`}>{label}</span>
+        )}
+        <ChevronDown className="size-3 shrink-0" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent finalFocus={finalFocus}>{children}</DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
-export function MenuItem({ label, action, checked, disabled, style }: { label: string; action: () => void; checked?: boolean; disabled?: boolean; style?: React.CSSProperties }) {
-  return <DropdownMenuItem disabled={disabled} onClick={action} style={style}>{label}{checked && <Check className="ml-auto size-3.5" />}</DropdownMenuItem>;
+export function MenuItem({
+  label,
+  action,
+  checked,
+  disabled,
+  style,
+}: {
+  label: string;
+  action: () => void;
+  checked?: boolean;
+  disabled?: boolean;
+  style?: React.CSSProperties;
+}) {
+  return (
+    <DropdownMenuItem disabled={disabled} onClick={action} style={style}>
+      {label}
+      {checked && <Check className="ml-auto size-3.5" />}
+    </DropdownMenuItem>
+  );
 }
