@@ -21,8 +21,10 @@ class WordDocumentSession {
   record: DocumentRecord;
   known = new Set<string>();
   serializer: Serializer | null = null;
+  detachedCapture: { generation: number; promise: Promise<ArrayBuffer | null> } | null = null;
   generation = 0;
   savedGeneration = 0;
+  unpublished = false;
   serialized: { generation: number; bytes: ArrayBuffer } | null = null;
   saving: Promise<boolean> | null = null;
   loading: Promise<void> | null = null;
@@ -65,14 +67,20 @@ class WordDocumentSession {
   }
   // Start serialization before React destroys the editor; the session owns the
   // resulting bytes and write even after its view has gone away.
-  detach() { const pending = this.flush(true); this.serializer = null; return pending; }
+  detach() {
+    if (this.serializer && this.generation > this.savedGeneration) this.detachedCapture = { generation: this.generation, promise: this.serializer() };
+    this.serializer = null;
+    return this.flush(true);
+  }
   flush(publish = false): Promise<boolean> {
     clearTimeout(this.timer);
     if (this.saving) return this.saving.then(ok => ok ? this.flush(publish) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
     const epoch = this.epoch;
-    const generation = this.generation;
-    const captured = generation > this.savedGeneration && this.serializer ? this.serializer() : null;
+    const detached = this.detachedCapture;
+    this.detachedCapture = null;
+    const generation = detached?.generation ?? this.generation;
+    const captured = detached?.promise ?? (generation > this.savedGeneration && this.serializer ? this.serializer() : null);
     this.saving = (async () => {
       try {
         if (captured) {
@@ -83,6 +91,7 @@ class WordDocumentSession {
         if (epoch !== this.epoch) return true;
         if (this.serialized && this.serialized.generation > this.savedGeneration) {
           const local = this.serialized;
+          let conflicted = false;
           try {
             this.adopt(await persist(() => saveDocumentContent({ id: this.record.id, bytesBase64: encode(local.bytes), expectedContentId: this.record.contentId })));
           } catch (error) {
@@ -91,11 +100,19 @@ class WordDocumentSession {
             await persist(() => addDocumentBytes({ moduleId: this.record.moduleId, name: `${name} (conflicted copy).docx`, bytes: Array.from(new Uint8Array(local.bytes)) }));
             toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.record.id}` });
             this.known.clear();
+            conflicted = true;
           }
           this.savedGeneration = local.generation;
+          this.unpublished = !conflicted;
           this.snapshot = { ...this.snapshot, bytes: new Uint8Array(local.bytes) };
+          if (conflicted && this.generation === generation) {
+            const remote = await readDocumentContent({ id: this.record.id });
+            this.adopt({ ...this.record, contentId: remote.contentId });
+            this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1 });
+          }
         }
-        if (publish) this.adopt(await persist(() => publishDocument({ id: this.record.id })));
+        if (publish && this.unpublished) { this.adopt(await persist(() => publishDocument({ id: this.record.id }))); this.unpublished = false; }
+        if (this.generation > this.savedGeneration && !this.serializer && !this.detachedCapture) throw new Error("Pending document edits could not be serialized. Reopen the document and retry.");
         this.update({ pending: this.generation > this.savedGeneration, error: null });
         return true;
       } catch (error) { this.update({ error: message(error), pending: true }); return false; }
