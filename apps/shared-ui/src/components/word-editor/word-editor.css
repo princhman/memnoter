@@ -95,3 +95,5 @@
 .word-list-presets [role=menuitem] > span { width: 100%; }
 .word-list-presets [role=menuitem] span span { display: flex; align-items: center; gap: 5px; height: 18px; font-size: 12px; }
 .word-list-presets i { flex: 1; height: 3px; border-radius: 2px; background: currentColor; opacity: .25; }
+
+.word-editor .folio-editor { background: var(--word-workspace) !important; }
