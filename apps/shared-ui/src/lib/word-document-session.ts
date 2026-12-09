@@ -204,11 +204,13 @@ class WordDocumentSession {
             }
           } catch (error) {
             if (message(error) !== "Document not found") throw error;
+            const recovery = this.conflict;
+            if (!recovery) throw error;
             const records = await listDocuments();
-            if (records.some(record => record.id === this.record.id) || !records.some(record => record.id === this.conflict?.id)) throw error;
+            if (records.some(record => record.id === this.record.id) || !records.some(record => record.id === recovery.id)) throw error;
             // The original module was deleted. Continue against the saved copy's
             // receipt, keeping the current editor and any newer typing intact.
-            this.adopt(this.conflict);
+            this.adopt(recovery);
             this.conflict = null;
             this.deferredRecord = null;
           }
