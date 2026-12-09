@@ -22,6 +22,7 @@ import {
   AlignJustify,
   List,
   ListOrdered,
+  ListChecks,
   IndentDecrease,
   IndentIncrease,
   RemoveFormatting,
@@ -47,6 +48,7 @@ import { ImageSizeDialog } from "./image-size";
 import { caretSectionIndex } from "./section";
 import { PageSetupDialog } from "./page-setup";
 import { InsertLayoutMenus } from "./insert-layout";
+import { ListPresets, checklist } from "./list-presets";
 import { StyleFontControls } from "./style-font";
 
 export function WordToolbar(props: WordControlsProps) {
@@ -421,6 +423,7 @@ export function WordToolbar(props: WordControlsProps) {
                 selection?.listState.type === "bullet",
                 "Ctrl+Shift+8",
               )}
+              <ListPresets kind="bullet" disabled={readonly} run={run} />
               {tool(
                 "Numbering",
                 <ListOrdered />,
@@ -428,6 +431,7 @@ export function WordToolbar(props: WordControlsProps) {
                 selection?.listState.type === "numbered",
                 "Ctrl+Shift+7",
               )}
+              <ListPresets kind="numbered" disabled={readonly} run={run} />
               <Menu
                 label="Numbering options"
                 disabled={readonly || selection?.listState.type !== "numbered"}
@@ -446,6 +450,7 @@ export function WordToolbar(props: WordControlsProps) {
                 <MenuItem label="Increase list level" action={() => run(commands.increaseListLevel)} />
                 <MenuItem label="Decrease list level" action={() => run(commands.decreaseListLevel)} />
               </Menu>
+              {tool("Checklist", <ListChecks />, checklist())}
               {tool("Outdent", <IndentDecrease />, commands.decreaseIndent(), undefined, "Ctrl+[")}
               {tool("Indent", <IndentIncrease />, commands.increaseIndent(), undefined, "Ctrl+]")}
             </div>

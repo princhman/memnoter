@@ -15,6 +15,7 @@ import { PanelRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { openPdfPane } from "@/lib/pdf-pane";
+import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
@@ -174,6 +175,11 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const [ruler, setRuler] = useState(false);
   const [blocked, setBlocked] = useState(false);
   useEffect(() => watchWriteAdmission(setBlocked), []);
+  useEffect(() => {
+    const root = viewport.current;
+    if (root) return connectChecklist(root, () => editor.current, () => !blocked && owned && mode !== "viewing");
+  }, [blocked, owned, mode]);
+
   useEffect(() => { void session.refresh(doc); }, [session, doc]);
   useEffect(() => { if (state.downloading) requestSyncedFile(doc.contentId); }, [state.downloading, doc.contentId]);
   useEffect(() => {

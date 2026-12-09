@@ -1,3 +1,24 @@
+diff --git a/dist/canonical/canonicalSession.js b/dist/canonical/canonicalSession.js
+index 9fc5572cd34f106d294598a43e1d36d0844cb9a1..5df1d8ec91c81c0628a9873ad698c2f9d3b6d0b8 100644
+--- a/dist/canonical/canonicalSession.js
++++ b/dist/canonical/canonicalSession.js
+@@ -2218,6 +2218,16 @@ var CanonicalSession = class {
+ 			},
+ 			patch: { styleId: nextStyle }
+ 		});
++		const numbering = source?.source.formatting?.numPr;
++		const definitions = this.currentDocument.package.numbering;
++		if (numbering?.kind === "reference" && definitions) {
++			const instance = definitions.nums.find(num => num.numId === numbering.numId);
++			const definition = definitions.abstractNums.find(abstract => abstract.abstractNumId === instance?.abstractNumId);
++			if (definition?.levels.find(level => level.ilvl === (numbering.ilvl ?? 0))?.lvlText === "☑") {
++				const unchecked = definitions.nums.find(num => definitions.abstractNums.find(abstract => abstract.abstractNumId === num.abstractNumId)?.levels.every(level => level.numFmt === "bullet" && level.lvlText === "☐"));
++				if (unchecked) intents.push({ type: "formatParagraph", at: { ...from.value, offset: 0 }, patch: { numPr: { kind: "reference", numId: unchecked.numId, ilvl: numbering.ilvl ?? 0 } } });
++			}
++		}
+ 		return this.prepareIntents(state, { intents });
+ 	}
+ 	/** Join the paragraph at the caret of the editor showing `story` with its neighbour. */
 diff --git a/dist/controller/canonicalClipboard.js b/dist/controller/canonicalClipboard.js
 index c85566cf572b44156ca224c31cad85dd1711a232..b326126c8381e300b46fbdce1ad05213af451b9e 100644
 --- a/dist/controller/canonicalClipboard.js
@@ -75,6 +96,93 @@ index 1c6a82abbf53c9645bef40799e862ac2a6a315e4..75bf51eda231b6678c9a8035fb36de43
  				const action = tabKeyAction(view.state, event.shiftKey ? "decrease" : "increase");
  				if (action.kind === "list") options.structure(event.shiftKey ? "outdent" : "indent");
  				else if (action.kind === "indent") options.structure(event.shiftKey ? "outdentParagraphs" : "indentParagraphs");
+diff --git a/dist/controller/canonicalStructure.js b/dist/controller/canonicalStructure.js
+index 269cbf4fb1d8e6f03f76dc3faf02abde2ff62c67..1679df4db1fd3e9722f8cafad10ded703d2096aa 100644
+--- a/dist/controller/canonicalStructure.js
++++ b/dist/controller/canonicalStructure.js
+@@ -127,7 +127,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 	const container = positions.at(0)?.container ?? [];
+ 	const first = positions.at(0)?.index ?? 0;
+ 	const last = positions.at(-1)?.index ?? first;
+-	const neighbor = [itemBefore(container, first), container.at(last + 1)].find((item) => {
++	const neighbor = request.levels ? void 0 : [itemBefore(container, first), container.at(last + 1)].find((item) => {
+ 		if (item?.type !== "paragraph" || goesOnAccept(item) || item.formatting?.numPr?.kind !== "reference" || item.formatting.numPrFromStyle !== void 0) return false;
+ 		const level = map?.getLevel(item.formatting.numPr.numId, item.formatting.numPr.ilvl ?? 0);
+ 		if (level == null || numberingLevelUsesBulletMarker(level) !== (request.kind === "bullet")) return false;
+@@ -136,7 +136,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 	let numId;
+ 	let ilvl = 0;
+ 	let target;
+-	const unused = map === void 0 ? void 0 : unusedListInstanceFor(map, referencedNumIds(readModel(session.document)), request);
++	const unused = request.levels || map === void 0 ? void 0 : unusedListInstanceFor(map, referencedNumIds(readModel(session.document)), request);
+ 	if (neighbor?.type === "paragraph" && neighbor.formatting?.numPr?.kind === "reference") {
+ 		numId = neighbor.formatting.numPr.numId;
+ 		ilvl = neighbor.formatting.numPr.ilvl ?? 0;
+@@ -153,7 +153,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 	} else {
+ 		numId = maxOf(definitions?.nums.map((num) => num.numId) ?? [], 0) + 1;
+ 		const abstractNumId = maxOf(definitions?.abstractNums.map((num) => num.abstractNumId) ?? [], -1) + 1;
+-		const levels = Array.from({ length: 9 }, (_, level) => ({
++		const levels = request.levels ? structuredClone(request.levels) : Array.from({ length: 9 }, (_, level) => ({
+ 			ilvl: level,
+ 			start: level === 0 ? request.start ?? 1 : 1,
+ 			numFmt: request.kind === "bullet" ? "bullet" : request.format?.numFmt ?? "decimal",
+@@ -187,7 +187,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 				blockId: paragraph.paraId ?? "",
+ 				offset: 0
+ 			},
+-			ilvl
++			ilvl: request.levels ? effectiveNumbering(paragraph).ilvl ?? 0 : ilvl
+ 		}))
+ 	};
+ };
+@@ -518,6 +518,46 @@ const prepareCanonicalCommands = (session, state, requested, story = OP_STORIES.
+ 			});
+ 			break;
+ 		}
++		case "toggleChecklistItem": {
++			const at = projection.addressAt(command.at);
++			if (at.isErr()) return at;
++			const paragraph = projection.paragraph(at.value.blockId)?.source;
++			const numbering = effectiveNumbering(paragraph);
++			const definitions = readModel(session.document).package.numbering;
++			const map = definitions && getCachedNumberingMap(definitions);
++			const level = numbering.kind === "reference" ? map?.getLevel(numbering.numId, numbering.ilvl ?? 0) : void 0;
++			if (!paragraph || level?.numFmt !== "bullet" || !["☐", "☑"].includes(level.lvlText)) return noChange("The paragraph is not a checklist item.");
++			const marker = level.lvlText === "☐" ? "☑" : "☐";
++			const existing = definitions.nums.find(num => definitions.abstractNums.find(abstract => abstract.abstractNumId === num.abstractNumId)?.levels.every(level => level.numFmt === "bullet" && level.lvlText === marker));
++			if (existing) intents.push({ type: "formatParagraph", at: at.value, patch: { numPr: paragraphNumberingReference({ numId: existing.numId, ilvl: numbering.ilvl ?? 0 }) } });
++			else {
++				const positions = paragraphPositions(projection, [paragraph]);
++				if (positions.isErr()) return positions;
++				const levels = Array.from({ length: 9 }, (_, ilvl) => ({ ilvl, start: 1, numFmt: "bullet", lvlText: marker, suffix: "tab", pPr: { indentLeft: (ilvl + 1) * 720, indentFirstLine: 360, hangingIndent: true } }));
++				intents.push(numberingIntent(session, positions.value, { kind: "bullet", levels }, story));
++			}
++			break;
++		}
++		case "setListPreset": {
++			if (command.levels.length !== 9 || command.levels.some((level, index) => level.ilvl !== index)) return refuse("List presets require nine ordered levels.", CANONICAL_CONDITION.invalidRequest);
++			const listIds = new Set(paragraphs.flatMap(paragraph => {
++				const numbering = effectiveNumbering(paragraph);
++				return numbering.kind === "reference" ? [numbering.numId] : [];
++			}));
++			const selected = new Set(paragraphs.map(paragraph => paragraph.paraId));
++			const items = [];
++			projection.doc.descendants(node => {
++				if (node.type.name !== "paragraph") return;
++				const paragraph = projection.paragraph(node.attrs.paraId)?.source;
++				if (!paragraph) return;
++				const numbering = effectiveNumbering(paragraph);
++				if (selected.has(paragraph.paraId) || numbering.kind === "reference" && listIds.has(numbering.numId)) items.push(paragraph);
++			});
++			const positions = paragraphPositions(projection, items);
++			if (positions.isErr()) return positions;
++			intents.push(numberingIntent(session, positions.value, { kind: command.levels[0].numFmt === "bullet" ? "bullet" : "numbered", levels: command.levels }, story));
++			break;
++		}
+ 		case "toggleList": {
+ 			const positions = paragraphPositions(projection, paragraphs);
+ 			if (positions.isErr()) return positions;
 diff --git a/dist/controller/folioEditor.js b/dist/controller/folioEditor.js
 index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..d8e92ac529d84c7b48830a6e3ec59eed7e3602c1 100644
 --- a/dist/controller/folioEditor.js
@@ -149,6 +257,42 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..6020b2bb838fa61af4f31cece22df5c3
  					if (prepared.isErr()) return fail(prepared.error.message, prepared.error.ground);
  					let failure = {
  						message: "The section projection could not publish.",
+diff --git a/dist/layout-painter/renderParagraph.js b/dist/layout-painter/renderParagraph.js
+index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6afc5240f86 100644
+--- a/dist/layout-painter/renderParagraph.js
++++ b/dist/layout-painter/renderParagraph.js
+@@ -1869,6 +1869,14 @@ function renderParagraphFragment(fragment, block, measure, context, options = {}
+ 				if (markerPhysicalStart === "right") marker.style.marginRight = `${markerMarginLeft}px`;
+ 				else marker.style.marginLeft = `${markerMarginLeft}px`;
+ 			}
++			if (["☐", "☑"].includes(block.attrs.listMarker?.trim())) {
++				marker.dataset["checklistParagraph"] = block.paraId ?? "";
++				marker.setAttribute("role", "checkbox");
++				marker.setAttribute("aria-label", "Checklist item");
++				marker.setAttribute("aria-checked", String(block.attrs.listMarker.trim() === "☑"));
++				marker.tabIndex = 0;
++				marker.style.cursor = "pointer";
++			}
+ 			lineEl.prepend(marker);
+ 		}
+ 		fragmentEl.append(lineEl);
+diff --git a/dist/prosemirror/canonicalCommands.d.ts b/dist/prosemirror/canonicalCommands.d.ts
+index cd5070c57ecf0b31d41480ad1a277eb36184c103..dc57ae140baeb1ab6e0762e9fbb807d31f8bde1b 100644
+--- a/dist/prosemirror/canonicalCommands.d.ts
++++ b/dist/prosemirror/canonicalCommands.d.ts
+@@ -78,6 +78,12 @@ export type CanonicalCommandIntent =
+   type: "formatParagraph";
+   at: number;
+   patch: ParagraphPropsPatch;
++} | {
++  type: "toggleChecklistItem";
++  at: number;
++} | {
++  type: "setListPreset";
++  levels: readonly document_d_exports.ListLevel[];
+ } | {
+   type: "toggleList";
+   kind: "bullet" | "decimal";
 diff --git a/dist/prosemirror/extensions/nodes/TableExtension.js b/dist/prosemirror/extensions/nodes/TableExtension.js
 index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3bdec81b1 100644
 --- a/dist/prosemirror/extensions/nodes/TableExtension.js

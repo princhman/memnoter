@@ -78,6 +78,54 @@ test('Word text controls save OOXML', async t => {
       assert.match(await saved(() => page.keyboard.type('Outside list')), /Outside list/);
       await start(); assert.doesNotMatch(await saved(() => page.keyboard.press('Backspace')), /<w:numPr>/);
     });
+    for (const [kind, preset, markers] of [
+      ['Bullet styles', 'Bullets \u2022 ○ ■', ['\u2022', '○', '■']],
+      ['Bullet styles', 'Dash bullets', ['–']],
+      ['Bullet styles', 'Arrow bullets', ['➔']],
+      ['Number styles', '1. a. i.', ['%1.', '%2.', '%3.']],
+      ['Number styles', '1) a) i)', ['%1)', '%2)', '%3)']],
+      ['Number styles', 'A. 1. a.', ['%1.', '%2.', '%3.']],
+      ['Number styles', 'I. A. 1.', ['%1.', '%2.', '%3.']],
+      ['Number styles', '1. 1.1 1.1.1', ['%1', '%1.%2', '%1.%2.%3']],
+    ]) await scenario('list preset ' + preset, async () => {
+      const before = await xml();
+      const applied = await saved(() => menu(kind, preset)); assert.match(applied, /<w:numPr>/);
+      const numbering = await (await parts()).file('word/numbering.xml').async('string');
+      assert.equal((numbering.match(/<w:lvl w:ilvl=/g) ?? []).length, 9);
+      for (const marker of markers) assert.ok(numbering.includes(`w:val="${marker}"`), numbering);
+      assert.equal(await saved(() => tool('Undo')), before);
+      await saved(() => tool('Redo'));
+      for (let level = 1; level <= 2; level++) assert.match(await saved(() => page.keyboard.press('Tab')), new RegExp('w:ilvl w:val="' + level + '"'));
+      await page.reload(); await toolbar.waitFor();
+      assert.equal(await (await parts()).file('word/numbering.xml').async('string'), numbering);
+    });
+    await scenario('list preset changes existing list together preserving levels', async () => {
+      await tool('Bullets'); await page.keyboard.press('End'); await page.keyboard.press('Enter'); await page.keyboard.type('Nested item'); await saved(() => page.keyboard.press('Tab'));
+      const before = await xml();
+      const value = await saved(() => menu('Number styles', '1) a) i)'));
+      assert.equal((value.match(/<w:numPr>/g) ?? []).length, 2);
+      assert.match(value, /w:ilvl w:val="1"/);
+      const ids = [...value.matchAll(/<w:numId w:val="(\d+)"/g)].map(match => match[1]); assert.equal(new Set(ids).size, 1);
+      assert.equal(await saved(() => tool('Undo')), before);
+    });
+    await scenario('checklist click enter undo and reopen', async () => {
+      await saved(() => tool('Checklist'));
+      const unchecked = await xml();
+      const first = page.locator('.layout-page [role=checkbox]').first(); await first.waitFor();
+      await saved(() => first.click());
+      await page.locator('.layout-page [role=checkbox][aria-checked=true]').waitFor();
+      assert.equal(await saved(() => tool('Undo')), unchecked);
+      await saved(() => tool('Redo'));
+      await start(); await page.keyboard.press('End'); await page.keyboard.press('Enter'); await saved(() => page.keyboard.type('Next task'));
+      assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 1);
+      assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=false]').count(), 1);
+      const persisted = await xml();
+      const numbering = await (await parts()).file('word/numbering.xml').async('string'); assert.match(numbering, /w:val="☐"/); assert.match(numbering, /w:val="☑"/);
+      await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), persisted);
+      assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 1);
+      await saved(() => page.locator('.layout-page [role=checkbox][aria-checked=false]').click());
+      assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 2);
+    });
     await scenario('numbering selected paragraphs restart continue', async () => {
       await page.keyboard.press('Control+Shift+End'); assert.equal(((await saved(() => tool('Numbering'))).match(/<w:numPr>/g) ?? []).length, 2);
       await page.keyboard.press('ArrowRight'); await page.keyboard.press('Control+End'); await saved(() => menu('Numbering options', 'Restart numbering'));
