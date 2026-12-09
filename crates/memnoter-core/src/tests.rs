@@ -1150,13 +1150,13 @@ fn pdf_commands_validate_scope_rename_and_delete() {
     };
     assert_eq!(
         add("note", "bad.pdf", b"not pdf".to_vec()).unwrap_err(),
-        "This file is not a PDF"
+        "This file is not a PDF or Word document (.docx)"
     );
     let mut oversized = vec![0; 50 * 1024 * 1024 + 1];
     oversized[..5].copy_from_slice(b"%PDF-");
     assert_eq!(
         add("note", "large.pdf", oversized).unwrap_err(),
-        "This PDF is 50 MB. The limit is 50 MB. Try a PDF compression tool to reduce its size."
+        "This document is 50 MB. The limit is 50 MB."
     );
     let doc = add("note", "lecture.pdf", b"%PDF-1.7\nhello".to_vec()).unwrap();
     assert!(doc.available);

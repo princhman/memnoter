@@ -31,7 +31,7 @@ fn live(conn: &Connection, id: &str) -> CommandResult<()> {
     Uuid::parse_str(id).map_err(db_err)?;
     let exists: bool = conn
         .query_row(
-            "select exists(select 1 from documents where id=?1)
+            "select exists(select 1 from documents where kind='pdf' and id=?1)
         and not exists(select 1 from pdf_annotation_tombstones where document_id=?1)
         and not exists(select 1 from sync_files_gone where file_id=?1)",
             [id],

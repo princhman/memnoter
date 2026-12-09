@@ -15,6 +15,8 @@ pub struct DocumentRecord {
     pub page_count: Option<i64>,
     pub created_at: i64,
     pub available: bool,
+    pub kind: String,
+    pub content_id: String,
 }
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
@@ -43,7 +45,7 @@ fn max_file_bytes() -> u64 {
 fn validate_size(size: u64) -> CommandResult<()> {
     if size > max_file_bytes() {
         let mb = (size as f64 / (1024.0 * 1024.0)).round() as u64;
-        return Err(format!("This PDF is {mb} MB. The limit is 50 MB. Try a PDF compression tool to reduce its size."));
+        return Err(format!("This document is {mb} MB. The limit is 50 MB."));
     }
     Ok(())
 }
@@ -60,7 +62,7 @@ pub fn add_document(
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or("Invalid PDF name")?
+        .ok_or("Invalid document name")?
         .to_owned();
     // Bound the read too, in case the source grows after the metadata check.
     let mut bytes = Vec::new();
@@ -78,9 +80,12 @@ pub fn add_document_bytes(
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
     validate_size(bytes.len() as u64)?;
-    if !bytes.starts_with(b"%PDF-") {
-        return Err("This file is not a PDF".into());
-    }
+    let kind = detect_kind(&bytes)?;
+    let file_type = if kind == "pdf" {
+        "application/pdf"
+    } else {
+        DOCX_MIME
+    };
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;
     conn.query_row("select id from modules where id = ?1", [&module_id], |r| {
@@ -91,18 +96,18 @@ pub fn add_document_bytes(
     let inserted = (|| -> CommandResult<()> {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
         tx.execute(
-            "insert into files(id,module_id,path,file_type) values (?1,?2,?3,'application/pdf')",
-            params![id, module_id, path.to_string_lossy()],
+            "insert into files(id,module_id,path,file_type) values (?1,?2,?3,?4)",
+            params![id, module_id, path.to_string_lossy(), file_type],
         )
         .map_err(db_err)?;
         tx.execute(
-            "insert into documents(id,module_id,name,size,created_at) values (?1,?2,?3,?4,max(?5, (select coalesce(max(created_at), 0) + 1 from documents)))",
+            "insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size) values (?1,?2,?3,?4,max(?5, (select coalesce(max(created_at), 0) + 1 from documents)),?6,?1,?1,?4)",
             params![
                 id,
                 module_id,
                 name,
                 bytes.len() as i64,
-                Utc::now().timestamp_millis()
+                Utc::now().timestamp_millis(), kind
             ],
         )
         .map_err(db_err)?;
@@ -115,7 +120,13 @@ pub fn add_document_bytes(
             )
             .map_err(db_err)?;
         }
+        track_asset(&tx, &id, &id)?;
         remember_arrivals(&tx)?;
+        tx.execute(
+            "update document_assets set published=1 where content_id=?1",
+            [&id],
+        )
+        .map_err(db_err)?;
         sync::record_document(&tx, &id, false)?;
         tx.commit().map_err(db_err)
     })();
@@ -128,7 +139,7 @@ pub fn add_document_bytes(
 }
 
 const SELECT_DOCUMENT: &str =
-    "select d.id,d.module_id,m.name,d.name,d.size,d.page_count,d.created_at
+    "select d.id,d.module_id,m.name,d.name,d.size,d.page_count,d.created_at,d.kind,coalesce(d.content_id,d.id)
     from documents d join modules m on m.id=d.module_id";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
@@ -141,11 +152,13 @@ fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
         page_count: row.get(5)?,
         created_at: row.get(6)?,
         available: false,
+        kind: row.get(7)?,
+        content_id: row.get(8)?,
     })
 }
 
 fn with_availability(data_dir: &Path, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
-    record.available = files::assets::path(data_dir, &record.id)?.is_file();
+    record.available = files::assets::path(data_dir, &record.content_id)?.is_file();
     Ok(record)
 }
 
@@ -351,16 +364,37 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
     if crate::asset_refs::is_leased(conn, id)? {
         return Ok(());
     }
+    let assets = conn
+        .prepare("select content_id from document_assets where document_id=?1")
+        .map_err(db_err)?
+        .query_map([id], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     if remove_rows(&tx, id)? {
         remember_arrivals(&tx)?;
     }
     tx.commit().map_err(db_err)?;
+    for asset in assets {
+        let retained: bool = conn
+            .query_row(
+                "select exists(select 1 from document_assets where content_id=?1)",
+                [&asset],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !retained {
+            remove_bytes(&files::assets::path(data_dir, &asset)?)?;
+        }
+    }
     remove_bytes(&path)
 }
 
 pub(crate) fn remove_rows(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<bool> {
     crate::pdf_annotations::retire(conn, id)?;
+    conn.execute("delete from files where id in (select content_id from document_assets where document_id=?1) and not exists(select 1 from document_assets a where a.content_id=files.id and a.document_id<>?1)",[id]).map_err(db_err)?;
+    conn.execute("delete from sync_file_uploads where file_id in (select content_id from document_assets where document_id=?1)",[id]).map_err(db_err)?;
     let removed = conn
         .execute("delete from documents where id=?1", [id])
         .map_err(db_err)?
@@ -395,6 +429,15 @@ pub(crate) fn validate_deletion(
 
 pub(crate) fn queue_deletion(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<()> {
     sync::record_document(conn, id, true)?;
+    let mut stmt = conn
+        .prepare("select content_id from document_assets where document_id=?1")
+        .map_err(db_err)?;
+    for asset in stmt
+        .query_map([id], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+    {
+        sync::queue_file_delete(conn, &asset.map_err(db_err)?)?;
+    }
     sync::queue_file_delete(conn, id)
 }
 
@@ -412,11 +455,263 @@ pub fn document_path(data_dir: &Path, db: &Db, id: String) -> CommandResult<Stri
     let conn = db.lock()?;
     let record = document_record(data_dir, &conn, &id)?;
     if !record.available {
-        return Err("PDF is unavailable".into());
+        return Err("Document is unavailable".into());
     }
-    std::fs::canonicalize(files::assets::path(data_dir, &id)?)
+    std::fs::canonicalize(files::assets::path(data_dir, &record.content_id)?)
         .map_err(db_err)?
         .to_str()
         .map(str::to_owned)
         .ok_or_else(|| "File path is not valid UTF-8".into())
+}
+
+pub const DOCX_MIME: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+pub const STALE_DOCUMENT_CONTENT: &str = "STALE_DOCUMENT_CONTENT";
+
+pub(crate) fn migrate_word(conn: &Connection) -> CommandResult<()> {
+    for (name, definition) in [
+        ("kind", "TEXT NOT NULL DEFAULT 'pdf'"),
+        ("content_id", "TEXT"),
+        ("published_id", "TEXT"),
+        ("published_size", "INTEGER"),
+        ("dirty", "INTEGER NOT NULL DEFAULT 0"),
+        ("fallback_id", "TEXT"),
+    ] {
+        let exists: bool = conn
+            .query_row(
+                "select exists(select 1 from pragma_table_info('documents') where name=?1)",
+                [name],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !exists {
+            conn.execute_batch(&format!(
+                "alter table documents add column {name} {definition}"
+            ))
+            .map_err(db_err)?;
+        }
+    }
+    conn.execute_batch("update documents set content_id=id,published_id=id,published_size=size where content_id is null;
+        create table if not exists document_assets(document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, content_id TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(document_id,content_id));
+        insert or ignore into document_assets(document_id,content_id,published) select id,content_id,1 from documents;").map_err(db_err)
+}
+
+fn detect_kind(bytes: &[u8]) -> CommandResult<&'static str> {
+    if bytes.starts_with(b"%PDF-") {
+        return Ok("pdf");
+    }
+    if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
+        return Err("Legacy Word .doc files must be converted to .docx first".into());
+    }
+    if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+        if zip
+            .by_name("word/document.xml")
+            .is_ok_and(|entry| !entry.is_dir())
+        {
+            return Ok("docx");
+        }
+    }
+    Err("This file is not a PDF or Word document (.docx)".into())
+}
+
+pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {
+    conn.execute(
+        "insert or ignore into document_assets(document_id,content_id) values (?1,?2)",
+        params![id, asset],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentContent {
+    pub content_id: String,
+    pub base64: String,
+}
+
+pub fn read_document_content(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+) -> CommandResult<DocumentContent> {
+    use base64::Engine;
+    let conn = db.lock()?;
+    let record = document_record(data_dir, &conn, &id)?;
+    let asset = if record.available {
+        record.content_id
+    } else {
+        conn.query_row(
+            "select fallback_id from documents where id=?1",
+            [&id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .map_err(db_err)?
+        .ok_or("Document is unavailable")?
+    };
+    let bytes = std::fs::read(files::assets::path(data_dir, &asset)?).map_err(db_err)?;
+    Ok(DocumentContent {
+        content_id: asset,
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+pub fn save_document_content(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    bytes_base64: String,
+    expected_content_id: String,
+) -> CommandResult<DocumentRecord> {
+    use base64::Engine;
+    if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
+        return Err("Document exceeds the 50 MB limit".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(bytes_base64)
+        .map_err(db_err)?;
+    validate_size(bytes.len() as u64)?;
+    if detect_kind(&bytes)? != "docx" {
+        return Err("Editable content must be a Word document (.docx)".into());
+    }
+    let conn = db.lock()?;
+    let record = document_record(data_dir, &conn, &id)?;
+    let retired: bool = conn
+        .query_row(
+            "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
+            [&id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if retired || sync::document_deleted(&conn, &id)? {
+        return Err("Document not found or permanently deleted".into());
+    }
+    if record.kind != "docx" {
+        return Err("PDF documents cannot be edited".into());
+    }
+    if record.content_id != expected_content_id {
+        return Err(STALE_DOCUMENT_CONTENT.into());
+    }
+    let asset = Uuid::new_v4().to_string();
+    let path = files::assets::write(data_dir, &asset, &bytes)?;
+    let result = (|| {
+        let tx = conn.unchecked_transaction().map_err(db_err)?;
+        tx.execute(
+            "insert into files(id,module_id,path,file_type) values (?1,?2,?3,?4)",
+            params![asset, record.module_id, path.to_string_lossy(), DOCX_MIME],
+        )
+        .map_err(db_err)?;
+        track_asset(&tx, &id, &asset)?;
+        tx.execute(
+            "update documents set content_id=?2,size=?3,dirty=1 where id=?1",
+            params![id, asset, bytes.len() as i64],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    })();
+    if let Err(error) = result {
+        remove_bytes(&path)?;
+        return Err(error);
+    }
+    cleanup_unpublished(data_dir, &conn)?;
+    document_record(data_dir, &conn, &id)
+}
+
+pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
+    if !sync::is_enabled(conn)? {
+        return Ok(());
+    }
+    let row: Option<(String, String, bool)> = conn
+        .query_row(
+            "select content_id,published_id,dirty from documents where id=?1 and kind='docx'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    let Some((local, previous, true)) = row else {
+        return Ok(());
+    };
+    let data_dir = Path::new(conn.path().ok_or("Document database has no path")?)
+        .parent()
+        .ok_or("Invalid document path")?;
+    let asset = Uuid::new_v4().to_string();
+    let bytes = std::fs::read(files::assets::path(data_dir, &local)?).map_err(db_err)?;
+    let path = files::assets::write(data_dir, &asset, &bytes)?;
+    conn.execute("insert into files(id,module_id,path,file_type) select ?2,module_id,?3,?4 from documents where id=?1",params![id,asset,path.to_string_lossy(),DOCX_MIME]).map_err(db_err)?;
+    track_asset(conn, id, &asset)?;
+    conn.execute("update documents set content_id=?2,published_id=?2,published_size=size,dirty=0 where id=?1",params![id,asset]).map_err(db_err)?;
+    conn.execute(
+        "update document_assets set published=1 where content_id=?1",
+        [&asset],
+    )
+    .map_err(db_err)?;
+    sync::record_document(conn, id, false)?;
+    if sync::is_enabled(conn)? {
+        conn.execute(
+            "insert or ignore into sync_file_uploads(file_id) values (?1)",
+            [&asset],
+        )
+        .map_err(db_err)?;
+        if asset != previous {
+            sync::queue_file_delete(conn, &previous)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn publish_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<DocumentRecord> {
+    let conn = db.lock()?;
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    publish(&tx, &id)?;
+    tx.commit().map_err(db_err)?;
+    cleanup_unpublished(data_dir, &conn)?;
+    document_record(data_dir, &conn, &id)
+}
+
+pub fn publish_dirty_documents(db: &Db) -> CommandResult<()> {
+    let conn = db.lock()?;
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    for id in document_ids(&tx)? {
+        publish(&tx, &id)?;
+    }
+    tx.commit().map_err(db_err)?;
+    cleanup_unpublished(&db.data_dir, &conn)
+}
+
+pub fn encode_document_content(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn cleanup_unpublished(data_dir: &Path, conn: &Connection) -> CommandResult<()> {
+    let assets=conn.prepare("select distinct a.content_id from document_assets a where a.published=0
+        and not exists(select 1 from documents where content_id=a.content_id or published_id=a.content_id or fallback_id=a.content_id)
+        and not exists(select 1 from document_assets p where p.content_id=a.content_id and p.published=1)").map_err(db_err)?.query_map([],|r|r.get::<_,String>(0)).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+    for asset in assets {
+        remove_bytes(&files::assets::path(data_dir, &asset)?)?;
+        conn.execute("delete from document_assets where content_id=?1", [&asset])
+            .map_err(db_err)?;
+        conn.execute("delete from files where id=?1", [&asset])
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cleanup_revisions(data_dir: &Path, conn: &Connection) -> CommandResult<()> {
+    let assets=conn.prepare("select distinct a.content_id from document_assets a
+        where not exists(select 1 from documents where content_id=a.content_id or published_id=a.content_id or fallback_id=a.content_id)
+        and not exists(select 1 from sync_file_uploads where file_id=a.content_id)
+        and not exists(select 1 from sync_file_deletes where file_id=a.content_id)").map_err(db_err)?.query_map([],|r|r.get::<_,String>(0)).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+    for asset in assets {
+        if crate::asset_refs::is_leased(conn, &asset)? {
+            continue;
+        }
+        remove_bytes(&files::assets::path(data_dir, &asset)?)?;
+        conn.execute("delete from document_assets where content_id=?1", [&asset])
+            .map_err(db_err)?;
+        conn.execute("delete from files where id=?1", [&asset])
+            .map_err(db_err)?;
+    }
+    Ok(())
 }

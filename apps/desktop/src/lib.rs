@@ -194,6 +194,7 @@ pub fn run() {
             import_anki::import_anki_module,
             import_anki::close_anki_package,
             pdf_picker::pick_pdfs,
+            pdf_picker::pick_documents,
             spelling::check_spelling,
             spelling::add_to_dictionary,
             spelling::spelling_languages,

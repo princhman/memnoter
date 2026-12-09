@@ -229,6 +229,9 @@ pub fn announce(
         | "worksheet_canvas_save" => ("desktop-worksheet-changed", module.clone()),
         "add_document"
         | "add_document_bytes"
+        | "save_document_content"
+        | "publish_document"
+        | "publish_dirty_documents"
         | "rename_document"
         | "delete_document"
         | "delete_file_folder_contents"

@@ -27,3 +27,29 @@ pub(crate) async fn pick_pdfs(
     .await
     .map_err(|e| CoreError::Storage(e.to_string()))
 }
+
+#[tauri::command]
+pub(crate) async fn pick_documents(
+    state: tauri::State<'_, Arc<Core>>,
+    module_id: String,
+) -> Result<Vec<Result<serde_json::Value, String>>, CoreError> {
+    let core = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new().set_title("Add documents")
+            .add_filter("Documents", &["pdf", "doc", "docx"]).pick_files().unwrap_or_default()
+            .into_iter().map(|path| {
+                if path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("doc")) {
+                    let file=std::fs::File::open(&path).map_err(|e|e.to_string())?;
+                    use std::io::Read;
+                    let mut bytes=Vec::new();
+                    file.take(50*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                    if bytes.len()>50*1024*1024 { return Err("This document exceeds the 50 MB limit".into()); }
+                    return Ok(serde_json::json!({"kind":"legacy_doc","name":path.file_name().unwrap_or_default().to_string_lossy(),"base64":memnoter_core::encode_document_content(&bytes)}));
+                }
+                let args=serde_json::json!({"moduleId":module_id,"path":path.to_string_lossy()});
+                let value=memnoter_core::dispatch(&core,"add_document",&args.to_string()).map_err(|e|e.to_string())?;
+                let document:serde_json::Value=serde_json::from_str(&value).map_err(|e|e.to_string())?;
+                Ok(serde_json::json!({"kind":"document","document":document}))
+            }).collect()
+    }).await.map_err(|e|CoreError::Storage(e.to_string()))
+}
