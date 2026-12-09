@@ -20,6 +20,8 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
       return { state: Array.from(Y.encodeStateAsUpdate(disk)), revision: saves, generation: 'test' };
     });
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async (command, args) => {
+      if (command === 'modules') return [{ id: 'note', name: 'Research' }];
+      if (command === 'add_update') return { id: 1, bytes: args.bytes };
       if (command === 'list_documents') return [{ id: 'workspace', moduleId: 'note', moduleName: 'Research', name: 'Reading.pdf', size: 2000, pageCount: 3, createdAt: 0, available: true }];
       if (command === 'document_path') return '/reading.pdf';
       if (command === 'load_annotations' || command === 'save_annotation_update') return window.annotationBackend(command, args);
@@ -42,14 +44,40 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     const ink = readPdfCanvasMarks(disk)[0];
     assert.equal(ink.kind, 'ink');
     assert.ok(ink.points[0].x < 1 && ink.points.at(-1).x > 1);
-    await button('Undo ink').click();
+    await button('Eraser').click();
+    await page.mouse.click(box.x + box.width - 20, box.y + 199);
+    const count = async expected => {
+      await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+      assert.equal(readPdfCanvasMarks(disk).length, expected);
+    };
+    await count(0);
+    await page.keyboard.press('Control+z');
+    await count(1);
+    await page.keyboard.press('Control+z');
+    await count(0);
+    await page.keyboard.press('Control+Shift+z');
+    await count(1);
+    await page.keyboard.press('Control+Shift+z');
+    await count(0);
+    await button('Undo').click();
+    await count(1);
+    await button('Undo').click();
     await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
     assert.equal(readPdfCanvasMarks(disk).length, 0);
-    await button('Redo ink').click();
+    await button('Redo').click();
     await button('Text box').click();
     await page.mouse.click(box.x + box.width + 25, box.y + 270);
     const text = page.getByRole('textbox', { name: 'PDF text box' });
+    await text.pressSequentially('Outside the page');
+    await text.press('Control+z');
+    await page.waitForFunction(() => document.querySelector('textarea[aria-label="PDF text box"]').value !== 'Outside the page');
+    assert.equal(readPdfCanvasMarks(disk).filter(mark => mark.kind === 'text').length, 1, 'typing undo leaves the box in place');
     await text.fill('Outside the page');
+    await button('Undo').click();
+    await count(1);
+    await button('Redo').click();
+    await text.waitFor();
+    assert.equal(await text.inputValue(), 'Outside the page');
     const handle = await button('Move text box').boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await page.mouse.down();
     await page.mouse.move(handle.x + handle.width / 2 + 30, handle.y + handle.height / 2 + 10, { steps: 5 }); await page.mouse.up();
@@ -83,5 +111,13 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await page.mouse.click(currentPage.x + middle.x * currentPage.width, currentPage.y + middle.y * currentPage.height);
     await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
     assert.equal(readPdfCanvasMarks(disk).length, 0, 'eraser removes the whole intersected stroke');
+    await button('Open beside note').click();
+    const editor = page.locator('.tiptap[contenteditable=true]');
+    await editor.click();
+    await editor.pressSequentially('Keep note undo');
+    await editor.press('Control+z');
+    await page.waitForFunction(() => !document.querySelector('.tiptap').textContent.includes('Keep note undo'));
+    assert.equal(readPdfCanvasMarks(disk).length, 0, 'note undo does not change PDF marks');
+
   } finally { await browser?.close(); await server.close(); disk.destroy(); }
 });

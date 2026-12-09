@@ -138,15 +138,20 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       for (const entry of undo.current) if (entry.id === id && entry.input.kind === "text") entry.input = { ...entry.input, ...patch };
     },
   }), [annotations.createMark, annotations.removeMark, annotations.updateTextBox]);
-  function history(back: boolean) {
+  const history = useCallback((back: boolean) => {
     const from = back ? undo : redo;
     const to = back ? redo : undo;
     const entry = from.current.pop();
     if (!entry) return;
     if ((entry.kind === "create") === back) annotations.removeMark(entry.id);
-    else entry.id = annotations.createMark(entry.input);
+    else {
+      const previous = entry.id;
+      const id = annotations.createMark(entry.input);
+      for (const stack of [undo.current, redo.current]) for (const pending of stack) if (pending.id === previous) pending.id = id;
+      entry.id = id;
+    }
     to.current.push(entry); updateHistory(n => n + 1);
-  }
+  }, [annotations.createMark, annotations.removeMark]);
   useEffect(() => { setCanvasTool("read"); undo.current = []; redo.current = []; }, [doc.id]);
   const [writeBlocked, setWriteBlocked] = useState(false);
   useEffect(() => watchWriteAdmission(setWriteBlocked), []);
@@ -789,7 +794,10 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (!acceptsPdfShortcut(event, [root.current, root.current?.closest('[data-pdf-note]') ?? null, fullscreen ? document.getElementById("pdf-toolbar") : null])) return;
-      if (matchesShortcut(event, action("pdf.zoom-in").keys) || matchesShortcut(event, action("pdf.zoom-out").keys)) {
+      if (matchesShortcut(event, action("history.undo").keys) || matchesShortcut(event, action("history.redo").keys)) {
+        if (IS_IOS || writeBlocked || !annotations.ready || !acceptsPdfShortcut(event, [root.current, fullscreen ? document.getElementById("pdf-toolbar") : null])) return;
+        event.preventDefault(); event.stopPropagation(); history(matchesShortcut(event, action("history.undo").keys));
+      } else if (matchesShortcut(event, action("pdf.zoom-in").keys) || matchesShortcut(event, action("pdf.zoom-out").keys)) {
         // Leave note-editor zoom/movement keys to the editor beside the PDF.
         if (!acceptsPdfShortcut(event, [root.current, fullscreen ? document.getElementById("pdf-toolbar") : null])) return;
         const delta = matchesShortcut(event, action("pdf.zoom-in").keys) ? 0.1 : -0.1;
@@ -819,7 +827,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     };
     window.addEventListener("keydown", handle, true);
     return () => window.removeEventListener("keydown", handle, true);
-  }, [fullscreen, worksheetReference, pdf, pending, cropping, doc.moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, openFullscreen, openBeside, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom]);
+  }, [fullscreen, worksheetReference, pdf, pending, cropping, doc.moduleId, toggleSelection, toggleQuestionCrop, toggleAnnotate, openFullscreen, openBeside, showCursorAction, annotateText, annotationEditor, selecting, pinching, writeBlocked, annotations.ready, bankEnabled, questionDraft, pages.length, changeZoom, history]);
   useEffect(() => {
     if (!fullscreen || pending?.moduleId !== doc.moduleId || pending.status !== "draft") return;
     return registerCommand({ ...action("pdf.quote.insert"), keywords: ["pdf", "quote", "cursor"], run: showCursorAction });
@@ -932,12 +940,12 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     </ReaderTools>}
     {nativeTools && <div className="native-pdf-find-launcher flex justify-end">{find.button}</div>}
     {find.bar}
-    {!IS_IOS && (canvasTool === "pen" || canvasTool === "eraser") && <div role="group" aria-label="PDF drawing tools" className="absolute right-4 top-12 z-30 flex items-center gap-1 rounded-lg floating-surface p-1 shadow-md">
-      <ToolButton label="Pen" pressed={canvasTool === "pen"} onClick={() => setCanvasTool("pen")}><Pen /></ToolButton>
+    {!IS_IOS && (canvasTool === "pen" || canvasTool === "eraser" || canvasTool === "text") && <div role="group" aria-label="PDF drawing tools" className="absolute right-4 z-30 flex items-center gap-1 rounded-lg floating-surface p-1 shadow-md" style={{ top: fullscreen ? 8 : 44 }}>
+      {canvasTool !== "text" && <><ToolButton label="Pen" pressed={canvasTool === "pen"} onClick={() => setCanvasTool("pen")}><Pen /></ToolButton>
       <ToolButton label="Eraser" pressed={canvasTool === "eraser"} onClick={() => setCanvasTool("eraser")}><Eraser /></ToolButton>
-      {INK_COLORS.map((color, index) => <ToolButton key={color} label={["Primary ink", "Red ink", "Green ink", "Blue ink"][index]} pressed={inkColor === color} onClick={() => { setInkColor(color); setCanvasTool("pen"); }}><span className="size-3 rounded-full" style={{ background: pdfInkColor(color) }} /></ToolButton>)}
-      <ToolButton label="Undo ink" disabled={!undo.current.length || writeBlocked} onClick={() => history(true)}><Undo2 /></ToolButton>
-      <ToolButton label="Redo ink" disabled={!redo.current.length || writeBlocked} onClick={() => history(false)}><Redo2 /></ToolButton>
+      {INK_COLORS.map((color, index) => <ToolButton key={color} label={["Primary ink", "Red ink", "Green ink", "Blue ink"][index]} pressed={inkColor === color} onClick={() => { setInkColor(color); setCanvasTool("pen"); }}><span className="size-3 rounded-full" style={{ background: pdfInkColor(color) }} /></ToolButton>)}</>}
+      <ToolButton label="Undo" hint={formatKeys(action("history.undo").keys)} disabled={!undo.current.length || writeBlocked} onClick={() => history(true)}><Undo2 /></ToolButton>
+      <ToolButton label="Redo" hint={formatKeys(action("history.redo").keys)} disabled={!redo.current.length || writeBlocked} onClick={() => history(false)}><Redo2 /></ToolButton>
     </div>}
     {(selecting || cropping || quoteError || (fullscreen && pending?.moduleId === doc.moduleId)) && <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex max-h-[calc(100%-1.5rem)] justify-center">
       <div className="pdf-hint pointer-events-auto flex min-w-0 max-w-sm flex-wrap items-center gap-2 overflow-y-auto rounded-lg floating-surface p-2 text-xs shadow-md [overflow-wrap:anywhere]" role="status">

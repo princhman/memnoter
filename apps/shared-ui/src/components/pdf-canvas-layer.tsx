@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from "react";
+import { useId, useRef, useState, type PointerEvent } from "react";
 import { Move, Trash2 } from "lucide-react";
 import { ToolButton } from "./ui/tool-button";
 import { pdfInkColor, simplifyInk, type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
@@ -11,6 +11,7 @@ export type CanvasActions = {
   update: (id: string, patch: { x?: number; y?: number; body?: string }) => void;
 };
 export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
+  const clipId = useId();
   const gutter = PDF_CANVAS_MARGIN * zoom;
   const host = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ pointer: number; points: InkPoint[]; erased: Set<string> } | null>(null);
@@ -39,6 +40,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     onPointerDown={event => {
       if (!enabled || event.button !== 0) return;
       event.preventDefault(); event.stopPropagation();
+      host.current?.closest<HTMLElement>(".pdf-viewport")?.focus({ preventScroll: true });
       const p = position(event);
       if (tool === "text") {
         setEditing(actions.create({ kind: "text", page, color, ...p, body: "" })); return;
@@ -60,10 +62,14 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
       setDraft([]);
     }} onPointerCancel={() => { gesture.current = null; setDraft([]); }}>
     <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
-      {marks.filter(mark => mark.kind === "ink").map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round"><path d={path(mark.points)} stroke="white" strokeWidth={mark.width * width + 2} /><path d={path(mark.points)} stroke={pdfInkColor(mark.color)} strokeWidth={mark.width * width} /></g>)}
-      {!!draft.length && <g fill="none" strokeLinecap="round" strokeLinejoin="round"><path d={path(draft)} stroke="white" strokeWidth={4.5} /><path d={path(draft)} stroke={pdfInkColor(color)} strokeWidth={2.5} /></g>}
+      <defs><clipPath id={clipId}><rect x={gutter} y={0} width={width} height={height} /></clipPath></defs>
+      {[...marks.filter(mark => mark.kind === "ink").map(mark => ({ id: mark.id, points: mark.points, color: mark.color, width: mark.width * width })), ...(draft.length ? [{ id: "draft", points: draft, color, width: 2.5 }] : [])].map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={mark.width}>
+        <path d={path(mark.points)} className="pdf-off-page-ink" style={{ color: pdfInkColor(mark.color) }} />
+        <path d={path(mark.points)} clipPath={`url(#${clipId})`} stroke={pdfInkColor(mark.color)} />
+      </g>)}
     </svg>
-    {marks.map(mark => mark.kind === "text" && <div key={mark.id} className="absolute rounded bg-background text-foreground shadow-sm" style={{ left: gutter + mark.x * width, top: mark.y * height, width: 220 * zoom, pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}>
+    {/* Text inputs need an edge against the off-page workspace in both themes. */}
+    {marks.map(mark => mark.kind === "text" && <div key={mark.id} className="absolute rounded border border-border bg-background text-foreground shadow-sm" style={{ left: gutter + mark.x * width, top: mark.y * height, width: 220 * zoom, pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}> {/* lint-allow: surface-outline, PDF text input contrast */}
       {tool === "text" && <div className="flex justify-end" style={{ height: 24 }}>
         <ToolButton size="icon-xs" label="Move text box" onPointerDown={event => {
           event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
