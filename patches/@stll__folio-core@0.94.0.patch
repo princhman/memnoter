@@ -1,3 +1,77 @@
+diff --git a/dist/controller/folioEditor.js b/dist/controller/folioEditor.js
+index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..d8e92ac529d84c7b48830a6e3ec59eed7e3602c1 100644
+--- a/dist/controller/folioEditor.js
++++ b/dist/controller/folioEditor.js
+@@ -20,14 +20,14 @@ const createFolioEditor = (deps) => {
+ 		updateCanonicalInputLifecycle: (action) => deps.getEditorApi()?.updateCanonicalInputLifecycle(action) ?? false,
+ 		applyCanonicalStoryHistory: (options) => deps.getEditorApi()?.applyCanonicalStoryHistory(options) ?? false,
+ 		applyCanonicalComment: (request) => deps.getEditorApi()?.applyCanonicalComment(request) ?? null,
+-		applyCanonicalSectionProperties: (patch) => {
++		applyCanonicalSectionProperties: (patch, scope = "all") => {
+ 			const api = deps.getEditorApi();
+ 			if (!api) return {
+ 				status: "refused",
+ 				ground: { condition: CANONICAL_CONDITION.notReady },
+ 				message: "The editor is not ready for section changes."
+ 			};
+-			return api.applyCanonicalSectionProperties(patch);
++			return api.applyCanonicalSectionProperties(patch, scope);
+ 		},
+ 		applyCanonicalOperations: (ops) => deps.getEditorApi()?.applyCanonicalOperations(ops) ?? false,
+ 		getCanonicalStorySelection: (story) => deps.getEditorApi()?.getCanonicalStorySelection(story) ?? null,
+diff --git a/dist/controller/hiddenEditorApi.d.ts b/dist/controller/hiddenEditorApi.d.ts
+index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..e310f43ff66131359db21936d1ee5d20a93899d2 100644
+--- a/dist/controller/hiddenEditorApi.d.ts
++++ b/dist/controller/hiddenEditorApi.d.ts
+@@ -114,7 +114,7 @@ export type HiddenEditorApi = {
+   applyCanonicalOperations: (ops: readonly DocumentOp[]) => boolean;
+   applyCanonicalComment: (request: CanonicalCommentRequest) => CanonicalCommentResult | null;
+   /** Apply a final-section patch to the canonical session. */
+-  applyCanonicalSectionProperties: (patch: FormattingPatch<document_d_exports.SectionProperties>) => CanonicalSectionPropertiesResult | null;
++  applyCanonicalSectionProperties: (patch: FormattingPatch<document_d_exports.SectionProperties>, scope?: number | "all") => CanonicalSectionPropertiesResult | null;
+   /**
+    * Where the editor of a header, footer or note shows its text selection in
+    * the story's current projection: the selection it last reported or
+diff --git a/dist/controller/hiddenEditorApi.js b/dist/controller/hiddenEditorApi.js
+index 2a941e7b708471c9a73752a3fa6678418b16e041..8df24c1ead442bbf934053eb63252c644971ed62 100644
+--- a/dist/controller/hiddenEditorApi.js
++++ b/dist/controller/hiddenEditorApi.js
+@@ -77,7 +77,7 @@ const createHiddenEditorApi = (deps) => {
+ 		updateCanonicalInputLifecycle: (action) => deps.canonicalOperations?.updateCanonicalInputLifecycle(action) ?? false,
+ 		applyCanonicalStoryHistory: (options) => deps.canonicalOperations?.applyCanonicalStoryHistory(options) ?? false,
+ 		applyCanonicalComment: (request) => deps.canonicalOperations?.applyCanonicalComment(request) ?? null,
+-		applyCanonicalSectionProperties: (patch) => deps.canonicalOperations?.applyCanonicalSectionProperties(patch) ?? null,
++		applyCanonicalSectionProperties: (patch, scope = "all") => deps.canonicalOperations?.applyCanonicalSectionProperties(patch, scope) ?? null,
+ 		applyCanonicalOperations: (ops) => deps.canonicalOperations?.applyCanonicalOperations(ops) ?? false,
+ 		getCanonicalStorySelection: (story) => deps.canonicalOperations?.getCanonicalStorySelection(story) ?? null,
+ 		getCanonicalStoryProjection: (story) => deps.canonicalOperations?.getCanonicalStoryProjection(story) ?? null,
+diff --git a/dist/controller/hiddenEditorManager.js b/dist/controller/hiddenEditorManager.js
+index 73a870cfefe846ffe80794c54c068d3279e2334f..6020b2bb838fa61af4f31cece22df5c3f672c970 100644
+--- a/dist/controller/hiddenEditorManager.js
++++ b/dist/controller/hiddenEditorManager.js
+@@ -1242,7 +1242,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 				canRedo: () => editorSession.type === "canonical" && editorSession.session.canRedo
+ 			} : null,
+ 			canonicalOperations: {
+-				applyCanonicalSectionProperties: (patch) => {
++				applyCanonicalSectionProperties: (patch, scope = "all") => {
+ 					ensureView();
+ 					const fail = (message, ground) => {
+ 						refuse(message, ground);
+@@ -1256,7 +1256,12 @@ const createHiddenEditorManager = (hostDeps) => {
+ 					if (!view || deps.getReadOnly() || isDestroying) return fail("The document is not editable.", { condition: CANONICAL_CONDITION.notEditable });
+ 					const session = editorSession.session;
+ 					if (session.isComposing) return fail("Section properties cannot change during composition.", { condition: CANONICAL_CONDITION.composing });
+-					const prepared = session.prepareOperations(view.state, [createCanonicalSectionPropertiesOperation(readModel(session.document), patch)]);
++					const model = readModel(session.document);
++					const count = model.package.document.content.filter(block => block.type === "paragraph" && block.sectionProperties !== void 0).length + 1;
++					if (scope !== "all" && (!Number.isInteger(scope) || scope < 0 || scope >= count)) return fail("The section no longer exists.", { condition: CANONICAL_CONDITION.notReady });
++					const indices = scope === "all" ? Array.from({ length: count }, (_, index) => index) : [scope];
++					const operations = indices.map(sectionIndex => ({ ...createCanonicalSectionPropertiesOperation(model, patch), sectionIndex }));
++					const prepared = session.prepareOperations(view.state, operations);
+ 					if (prepared.isErr()) return fail(prepared.error.message, prepared.error.ground);
+ 					let failure = {
+ 						message: "The section projection could not publish.",
 diff --git a/dist/prosemirror/extensions/nodes/TableExtension.js b/dist/prosemirror/extensions/nodes/TableExtension.js
 index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3bdec81b1 100644
 --- a/dist/prosemirror/extensions/nodes/TableExtension.js
