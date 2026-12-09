@@ -316,6 +316,7 @@ test('Word text controls save OOXML', async t => {
       await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
       await page.getByRole('button', { name: '100%', exact: true }).click(); await page.getByRole('menuitem', { name: '150%', exact: true }).click();
       await page.getByRole('button', { name: '150%', exact: true }).waitFor();
+      await page.getByRole('menu').waitFor({ state: 'detached' });
       await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: 'Show ruler', exact: true }).click();
       await page.getByRole('button', { name: 'Editing', exact: true }).click(); await page.getByRole('menuitem', { name: 'Viewing', exact: true }).click();
       assert.equal(await toolbar.getByRole('button', { name: 'Bold', exact: true }).isDisabled(), true);
