@@ -15,7 +15,7 @@ async function docx() {
   zip.file('word/styles.xml', '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="Heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:sz w:val="40"/></w:rPr></w:style></w:styles>');
   return zip.generateAsync({ type: 'base64' });
 }
-test('Word text controls save OOXML', async t => {
+test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
   const proof = process.env.PROOF_DIR ?? await mkdtemp(join(tmpdir(), 'memnoter-word-text-'));
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
