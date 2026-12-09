@@ -22,7 +22,7 @@ function EditComment({ comment, apply }: { comment: Comment; apply: (request: Ca
     if (apply({ type: "update", id: comment.id, content: [{ type: "paragraph", content: [{ type: "run", content: [{ type: "text", text }] }] }] })) setEditing(false);
   }}><textarea aria-label="Edit comment" autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="flex justify-end gap-1"><Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" size="sm" disabled={!text.trim()}>Save</Button></div></form> : <Button size="sm" variant="ghost" onClick={event => { event.stopPropagation(); setEditing(true); setText(wordText(comment.content)); }}>Edit</Button>;
 }
-export function ReviewTools({ editor, source, disabled }: { editor: RefObject<DocxEditorRef | null>; source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => unknown }; disabled: boolean }) {
+export function ReviewTools({ editor, source, disabled, onChange }: { editor: RefObject<DocxEditorRef | null>; source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => unknown }; disabled: boolean; onChange: () => void }) {
   useSyncExternalStore(source.subscribe, source.getSnapshot);
   const [panel, setPanel] = useState<"changes" | "resolved" | null>(null);
   const [cards, setCards] = useState<HTMLElement[]>([]);
@@ -43,12 +43,14 @@ export function ReviewTools({ editor, source, disabled }: { editor: RefObject<Do
     if (disabled) return false;
     const result = editor.current?.getEditor()?.applyCanonicalComment(request);
     if (result?.status === "refused") { toast.error(result.message); return false; }
+    if (result?.status === "applied") onChange();
     setVersion(value => value + 1);
     return result?.status === "applied";
   };
   const resolveChange = (id: number, accept: boolean) => {
     if (disabled) return;
     if (accept) editor.current?.acceptAIEditOperation(id); else editor.current?.rejectAIEditOperation(id);
+    onChange();
     setVersion(value => value + 1);
   };
   return <>
