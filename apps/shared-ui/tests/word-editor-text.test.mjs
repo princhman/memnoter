@@ -92,6 +92,30 @@ test('Word text controls save OOXML', async t => {
       await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press('Control+Shift+v')), /Rich plain/);
       await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End'); await page.keyboard.press('Control+c'); await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press('Control+v')), /Original paragraph/);
     });
+    for (const [name, html, pattern] of [
+      ['heading', '<h2>First heading</h2><p>Following body</p>', /<w:outlineLvl w:val="1"/],
+      ['Google Docs heading', '<b id="docs-internal-guid-example" style="font-weight:normal"><h2>First heading</h2><p>Following body</p></b>', /<w:outlineLvl w:val="1"/],
+      ['Word heading', '<h2 class="MsoHeading2">First heading</h2><p class="MsoNormal">Following body</p>', /<w:outlineLvl w:val="1"/],
+      ['list', '<ul><li>First item</li><li>Second item</li></ul>', /<w:numPr>/],
+      ['table', '<table><tr><td>First cell</td><td>Second cell</td></tr></table><p>Following body</p>', /<w:tbl>/],
+    ]) await scenario('paste first block ' + name, async () => {
+      await start(true); await saved(() => page.keyboard.press('Backspace'));
+      const before = await xml();
+      await page.evaluate(html => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob(['Fallback'], { type: 'text/plain' }) })]), html);
+      const pasted = await saved(() => page.keyboard.press('Control+v'));
+      assert.match(pasted, pattern);
+      if (name !== 'table') assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), pattern);
+      assert.equal(await saved(() => tool('Undo')), before);
+      await saved(() => tool('Redo'));
+      await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), pasted);
+    });
+    await scenario('paste heading merges into nonempty paragraph', async () => {
+      await start();
+      await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<h2>First heading</h2><p>Following body</p>'], { type: 'text/html' }), 'text/plain': new Blob(['Fallback'], { type: 'text/plain' }) })]));
+      const pasted = await saved(() => page.keyboard.press('Control+v'));
+      assert.doesNotMatch(pasted.slice(0, pasted.indexOf('</w:p>')), /<w:outlineLvl|w:val="Heading2"/);
+      assert.match(pasted, /First heading/); assert.match(pasted, /Original paragraph/);
+    });
     await scenario('clipboard between Memnoter note and Word', async () => {
       const origin = `http://localhost:${server.httpServer.address().port}`;
       await page.goto(`${origin}/module`);
