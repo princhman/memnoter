@@ -50,6 +50,7 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
   const [passwordInput, setPasswordInput] = useState("");
   const [owned, setOwned] = useState(true);
   const serializer = useCallback(async () => editor.current?.save() ?? null, []);
+  const hasPendingChanges = useCallback(() => editor.current?.hasPendingChanges() ?? false, []);
   const fitPages = useCallback(() => {
     const instance = editor.current;
     const host = instance?.getScrollRoot();
@@ -66,9 +67,9 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
   const scroll = useRef(0);
   const buffer = useMemo(() => state.bytes, [session, state.revision]);
   const attach = useCallback((instance: DocxEditorRef | null) => {
-    if (instance) { editor.current = instance; setOwned(session.attach(serializer)); }
-  }, [session, serializer]);
-  useEffect(() => session.subscribe(() => { if (editor.current) setOwned(session.attach(serializer)); }), [session, serializer]);
+    if (instance) { editor.current = instance; setOwned(session.attach(serializer, hasPendingChanges)); }
+  }, [session, serializer, hasPendingChanges]);
+  useLayoutEffect(() => session.subscribe(() => { if (editor.current) setOwned(session.attach(serializer, hasPendingChanges)); }), [session, serializer, hasPendingChanges]);
   useEffect(() => {
     if (!ready) return;
     const host = editor.current?.getScrollRoot(); if (!host) return;
@@ -99,9 +100,23 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
   useEffect(() => { if (state.downloading) requestSyncedFile(doc.contentId); }, [state.downloading, doc.contentId]);
   useEffect(() => {
     const hide = () => { if (document.hidden) void session.flush(true); };
+    const pagehide = () => { void session.flush(true); };
+    const unload = (event: BeforeUnloadEvent) => {
+      if (!session.getSnapshot().pending && !hasPendingChanges()) return;
+      event.preventDefault(); event.returnValue = "";
+      void session.flush(true);
+    };
     document.addEventListener("visibilitychange", hide);
-    return () => { document.removeEventListener("visibilitychange", hide); void session.detach(serializer); };
-  }, [session, serializer]);
+    window.addEventListener("pagehide", pagehide);
+    window.addEventListener("beforeunload", unload);
+    return () => {
+      document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("pagehide", pagehide);
+      window.removeEventListener("beforeunload", unload);
+    };
+  }, [session, hasPendingChanges]);
+  // Capture the canonical snapshot before the engine's passive cleanup destroys it.
+  useLayoutEffect(() => () => { void session.detach(serializer); }, [session, serializer]);
   const controls: Omit<WordControlsProps, "selection"> = {
     filename: doc.name, editor, mode, setMode, disabled: blocked || !owned || state.downloading,
     outline, setOutline, ruler, setRuler, comments,

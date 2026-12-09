@@ -29,6 +29,7 @@ class WordDocumentSession {
   retry: ReturnType<typeof setTimeout> | undefined;
   eviction: ReturnType<typeof setTimeout> | undefined;
   serializer: Serializer | null = null;
+  hasPendingChanges: (() => boolean) | null = null;
   detachedCapture: { generation: number; promise: Promise<ArrayBuffer | null> } | null = null;
   generation = 0;
   savedGeneration = 0;
@@ -93,11 +94,12 @@ class WordDocumentSession {
     })().finally(() => { this.loading = null; });
     await this.loading;
   }
-  attach(serializer: Serializer) {
+  attach(serializer: Serializer, hasPendingChanges?: () => boolean) {
     clearTimeout(this.eviction);
     if (!this.serializer && this.snapshot.pending && (this.saving || this.detachedCapture)) return false;
     if (this.serializer && this.serializer !== serializer) return false;
     this.serializer = serializer;
+    this.hasPendingChanges = hasPendingChanges ?? null;
     return true;
   }
   change(serializer?: Serializer) {
@@ -119,6 +121,9 @@ class WordDocumentSession {
   // resulting bytes and write even after its view has gone away.
   detach(serializer?: Serializer) {
     if (serializer && this.serializer !== serializer) return Promise.resolve(true);
+    // Dirty canonical state may precede a host change notification, including
+    // edits made while an earlier serialization is still in flight.
+    if (this.hasPendingChanges?.()) { this.generation++; this.update({ pending: true }); }
     if (this.serializer && this.generation > this.savedGeneration) {
       const capture = this.serializer;
       // Convert synchronous throws into save failures and keep the last good bytes.
@@ -127,7 +132,7 @@ class WordDocumentSession {
       void promise.catch(() => {});
       this.detachedCapture = { generation: this.generation, promise };
     }
-    this.serializer = null;
+    this.serializer = null; this.hasPendingChanges = null;
     return this.flush(true);
   }
   release() {
@@ -145,6 +150,9 @@ class WordDocumentSession {
     clearTimeout(this.timer); clearTimeout(this.retry); clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle();
     if (this.saving) return this.saving.then(ok => ok ? this.flush(publish) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
+    if (this.generation === this.savedGeneration && this.hasPendingChanges?.()) {
+      this.generation++; this.update({ pending: true });
+    }
     const epoch = this.epoch;
     const detached = this.detachedCapture;
     this.detachedCapture = null;
@@ -212,7 +220,7 @@ class WordDocumentSession {
     });
     return this.saving;
   }
-  discard() { this.epoch++; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
+  discard() { this.epoch++; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.hasPendingChanges = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
 }
 const persist = registerWriteParticipant({
   flush: async () => (await Promise.all([...sessions.values()].map(session => session.flush(true)))).every(Boolean),

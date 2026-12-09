@@ -16,7 +16,7 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
   try {
     await server.listen(); browser = await harness.webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); page.setDefaultTimeout(15000);
-    const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error(error.message); }); 
+    const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
     await page.addInitScript(({ base64 }) => {
       const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Example.docx', kind: 'docx', size: 100, pageCount: null, createdAt: 0, available: true, contentId: 'v1' };
       const state = JSON.parse(localStorage.getItem('word-fixture') ?? 'null') ?? { record, base64, copies: [], saves: 0, publishes: 0 };
@@ -30,7 +30,9 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
           if (args.expectedContentId !== state.record.contentId) throw new Error('STALE_DOCUMENT_CONTENT');
           state.saves++; state.base64 = args.bytesBase64; state.record.contentId = `save-${state.saves}`; persist(); return { ...state.record };
         }
+        if (command === 'publish_document' && args.id === 'copy') return { ...state.copies[0] };
         if (command === 'publish_document') { state.publishes++; state.record.contentId = `publish-${state.publishes}`; persist(); return { ...state.record }; }
+        if (command === 'resolve_document_conflict') { const copy = { ...record, id: 'copy', name: 'Example (conflicted copy).docx', bytes: Array.from(Uint8Array.from(atob(args.bytesBase64), char => char.charCodeAt(0))) }; state.copies.push(copy); persist(); return copy; }
         if (command === 'add_document_bytes') { const copy = { ...record, id: 'copy', name: args.name, bytes: args.bytes }; state.copies.push(copy); persist(); return copy; }
         return [];
       } } });
@@ -41,7 +43,7 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     await page.keyboard.type('First ', { delay: 15 }); await page.getByRole('button', { name: 'Bold', exact: true }).click();
     await page.keyboard.type('Bold ', { delay: 15 }); await page.keyboard.press('Control+b'); await page.keyboard.type('Plain ', { delay: 15 });
     await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('First Bold Plain Original'));
-    await page.getByRole('button', { name: 'Table', exact: true }).click(); await page.getByRole('dialog').waitFor(); await page.getByRole('dialog').getByRole('button', { name: /Insert/ }).click();
+    await page.getByRole('button', { name: 'Table', exact: true }).click(); await page.getByRole('button', { name: 'Insert 2 by 2 table', exact: true }).click();
     await page.locator('.word-editor table').first().waitFor(); await page.waitForTimeout(250); await page.locator('.word-editor [contenteditable=true]').first().focus(); await page.keyboard.press('Control+End'); await page.waitForTimeout(150);
     await page.getByRole('button', { name: 'Insert', exact: true }).click(); await page.getByRole('menuitem', { name: 'Page break', exact: true }).click();
     await page.waitForTimeout(200); await page.keyboard.type('Next page', { delay: 20 }); await page.waitForFunction(() => window.wordFixture.saves >= 1); await page.waitForTimeout(1800);
@@ -55,10 +57,10 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     await page.waitForTimeout(2000); const imageZip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
     const imageXml = await imageZip.file('word/document.xml').async('string'); assert.match(imageXml, /<w:drawing/); const extent = imageXml.match(/<wp:extent cx="(\d+)" cy="(\d+)"/); assert.ok(extent && Number(extent[1]) > 762000 && Number(extent[2]) > 571500, 'pointer resize persists larger dimensions in DOCX');
 
-    await page.getByRole('button', { name: 'Image options', exact: true }).click(); await page.getByRole('menuitem', { name: 'Alt text and borders', exact: true }).click();
+    await page.getByRole('button', { name: 'Alt text and borders', exact: true }).click();
     await page.getByRole('dialog').locator('textarea').fill('Orange rectangle'); await page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click(); await page.waitForTimeout(1800);
     const propertiesZip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true }); assert.match(await propertiesZip.file('word/document.xml').async('string'), /Orange rectangle/);
-    await page.locator('.word-editor').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.keyboard.press('Control+Home'); await page.keyboard.type('Before close ', { delay: 20 });
+    await page.locator('.word-editor').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100); await page.keyboard.type('Before close ', { delay: 20 }); await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('Before close'));
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
     await page.waitForFunction(() => !document.querySelector('.word-editor'));
     await page.waitForTimeout(1800);
@@ -70,5 +72,65 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     const copy = await page.evaluate(() => window.wordFixture.copies[0]); assert.equal(copy.name, 'Example (conflicted copy).docx');
     const conflict = await JSZip.loadAsync(new Uint8Array(copy.bytes)); assert.match(await conflict.file('word/document.xml').async('string'), /Local conflict/);
     assert.deepEqual(errors, []);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('zero-delay typing survives navigation, document switch, and pane to fullscreen', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    for (const exit of ['navigate', 'switch', 'fullscreen']) {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+      page.setDefaultTimeout(15000);
+      await page.addInitScript(({ base64 }) => {
+        const records = ['one', 'two'].map(id => ({ id, moduleId: 'module', moduleName: 'Notes', name: id + '.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: id + '-base' }));
+        window.exitFixture = { bytes: { one: base64, two: base64 }, saves: 0 };
+        window.installTestBridge({ tauri: { invoke: async (command, args) => {
+          if (command.startsWith('plugin:')) return 1;
+          if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+          if (command === 'list_documents') return structuredClone(records);
+          if (command === 'get_content') return { state: [0, 0], updates: [] };
+          if (command === 'read_document_content') return { contentId: records.find(row => row.id === args.id).contentId, base64: window.exitFixture.bytes[args.id] };
+          if (command === 'save_document_content') {
+            const record = records.find(row => row.id === args.id);
+            if (record.contentId !== args.expectedContentId) throw new Error('STALE_DOCUMENT_CONTENT');
+            window.exitFixture.bytes[args.id] = args.bytesBase64;
+            record.contentId = 'saved-' + ++window.exitFixture.saves;
+            return { ...record };
+          }
+          if (command === 'publish_document') return { ...records.find(row => row.id === args.id) };
+          return [];
+        } } });
+      }, { base64: await docx() });
+      await page.goto(`http://localhost:${server.httpServer.address().port}/files/one`);
+      if (exit === 'fullscreen') await page.getByRole('button', { name: 'Open beside note', exact: true }).click();
+      const line = page.locator('.word-editor').getByText('Original paragraph', { exact: true }).last();
+      await line.click();
+      // Focus state, rather than a sleep, establishes the precondition for typing.
+      await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
+      const marker = 'Zero delay ' + exit + ' ';
+      await page.keyboard.type(marker, { delay: 0 });
+      // Execute the exit directly after typing, without locator polling, frames or sleeps.
+      await page.evaluate(exit => {
+        const button = name => Array.from(document.querySelectorAll('button')).find(node => node.getAttribute('aria-label') === name || node.textContent.trim() === name);
+        if (exit === 'navigate') button('Files').click();
+        else if (exit === 'fullscreen') button('Open full screen').click();
+        else {
+          history.pushState(null, '', '/files/two');
+          dispatchEvent(new PopStateEvent('popstate'));
+        }
+      }, exit);
+      await page.waitForFunction(() => window.exitFixture.saves > 0);
+      const saved = await JSZip.loadAsync(await page.evaluate(() => window.exitFixture.bytes.one), { base64: true });
+      assert.ok((await saved.file('word/document.xml').async('string')).includes(marker), exit + ' saves every character');
+      if (exit === 'switch') await page.waitForURL('**/files/two');
+      if (exit === 'fullscreen') {
+        await page.waitForURL('**/files/one');
+        await page.waitForFunction(marker => Array.from(document.querySelectorAll('.word-editor [contenteditable=true]')).some(node => node.textContent.includes(marker)), marker);
+      }
+      await page.close();
+    }
   } finally { await browser?.close(); await server.close(); }
 });
