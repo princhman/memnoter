@@ -36,6 +36,35 @@ index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..d8e92ac529d84c7b48830a6e3ec59eed
  		},
  		applyCanonicalOperations: (ops) => deps.getEditorApi()?.applyCanonicalOperations(ops) ?? false,
  		getCanonicalStorySelection: (story) => deps.getEditorApi()?.getCanonicalStorySelection(story) ?? null,
+diff --git a/dist/controller/folioEditorEvents.d.ts b/dist/controller/folioEditorEvents.d.ts
+index b699f28808b36035567247702e5a681e175689cc..774bea631dc7ec223341616bea8af9ef4deca609 100644
+--- a/dist/controller/folioEditorEvents.d.ts
++++ b/dist/controller/folioEditorEvents.d.ts
+@@ -16,6 +16,7 @@ export type FolioEditorEmitter = {
+   on: <K extends FolioEditorEventName>(event: K, listener: FolioEditorEventListener<K>) => () => void;
+   /** Emit an event to all current listeners. */
+   emit: <K extends FolioEditorEventName>(event: K, payload: FolioEditorEventMap[K]) => void;
++  emitLazy: <K extends FolioEditorEventName>(event: K, payload: () => FolioEditorEventMap[K]) => void;
+   /** Drop all listeners (call on controller teardown). */
+   clear: () => void;
+ };
+diff --git a/dist/controller/folioEditorEvents.js b/dist/controller/folioEditorEvents.js
+index 2a24d17880c450d44adb5c50e8eabcdb41611a30..b54b47ff0dbff25410c0b1c5d9c15cb5245680ec 100644
+--- a/dist/controller/folioEditorEvents.js
++++ b/dist/controller/folioEditorEvents.js
+@@ -15,6 +15,12 @@ const createFolioEditorEmitter = () => {
+ 		emit: (event, payload) => {
+ 			for (const listener of [...channels[event]]) listener(payload);
+ 		},
++		emitLazy: (event, payload) => {
++			const listeners = [...channels[event]];
++			if (listeners.length === 0) return;
++			const value = payload();
++			for (const listener of listeners) listener(value);
++		},
+ 		clear: () => {
+ 			for (const channel of Object.values(channels)) channel.clear();
+ 		}
 diff --git a/dist/controller/hiddenEditorApi.d.ts b/dist/controller/hiddenEditorApi.d.ts
 index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..e310f43ff66131359db21936d1ee5d20a93899d2 100644
 --- a/dist/controller/hiddenEditorApi.d.ts
@@ -89,24 +118,6 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..6020b2bb838fa61af4f31cece22df5c3
  					if (prepared.isErr()) return fail(prepared.error.message, prepared.error.ground);
  					let failure = {
  						message: "The section projection could not publish.",
-diff --git a/dist/prosemirror/extensions/nodes/TableExtension.js b/dist/prosemirror/extensions/nodes/TableExtension.js
-index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3bdec81b1 100644
---- a/dist/prosemirror/extensions/nodes/TableExtension.js
-+++ b/dist/prosemirror/extensions/nodes/TableExtension.js
-@@ -773,12 +773,7 @@ const TablePluginExtension = createExtension({
- 		function insertTable(rows, cols) {
- 			return (state, dispatch) => {
- 				const { $from } = state.selection;
--				let borderColor = "000000";
--				const marks = state.storedMarks ?? $from.marks();
--				for (const mark of marks) if (mark.type.name === "textColor" && typeof mark.attrs["rgb"] === "string") {
--					borderColor = mark.attrs["rgb"];
--					break;
--				}
-+				const borderColor = "000000";
- 				let insertPos = $from.pos;
- 				for (let d = $from.depth; d > 0; d--) {
- 					const node = $from.node(d);
 diff --git a/dist/fields/bookmarkPages.js b/dist/fields/bookmarkPages.js
 index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db66d28a48 100644
 --- a/dist/fields/bookmarkPages.js
@@ -126,3 +137,21 @@ index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db
  		if (!fragmentContainsAnchor(fragment, anchor)) continue;
  		assignBookmarkPage(pageByBookmark, anchor.names, page.logicalNumber);
  	}
+diff --git a/dist/prosemirror/extensions/nodes/TableExtension.js b/dist/prosemirror/extensions/nodes/TableExtension.js
+index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3bdec81b1 100644
+--- a/dist/prosemirror/extensions/nodes/TableExtension.js
++++ b/dist/prosemirror/extensions/nodes/TableExtension.js
+@@ -773,12 +773,7 @@ const TablePluginExtension = createExtension({
+ 		function insertTable(rows, cols) {
+ 			return (state, dispatch) => {
+ 				const { $from } = state.selection;
+-				let borderColor = "000000";
+-				const marks = state.storedMarks ?? $from.marks();
+-				for (const mark of marks) if (mark.type.name === "textColor" && typeof mark.attrs["rgb"] === "string") {
+-					borderColor = mark.attrs["rgb"];
+-					break;
+-				}
++				const borderColor = "000000";
+ 				let insertPos = $from.pos;
+ 				for (let d = $from.depth; d > 0; d--) {
+ 					const node = $from.node(d);
