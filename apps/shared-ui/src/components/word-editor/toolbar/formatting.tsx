@@ -214,7 +214,7 @@ export function WordToolbar(props: WordControlsProps) {
             className="word-formatting-toolbar flex flex-nowrap items-center bg-background px-2 py-1"
             style={{
               overflowX: "auto",
-              gap: 6,
+              gap: 8,
               scrollbarWidth: "none",
               maskImage: "linear-gradient(to right, black calc(100% - 12px), transparent)",
             }}
@@ -248,10 +248,12 @@ export function WordToolbar(props: WordControlsProps) {
                 <Redo2 />
               </ToolButton>
             </div>
-            <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} />
+            <div className="flex shrink-0 items-center gap-0.5">
+              <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} />
+            </div>
             <div className="flex shrink-0 items-center gap-0.5">
               <ToolButton
-                className="size-7"
+                className="size-6"
                 label="Decrease font size"
                 disabled={readonly}
                 onClick={() => run(commands.setFontSize(Math.max(1, size - 1) * 2))}
@@ -261,7 +263,7 @@ export function WordToolbar(props: WordControlsProps) {
               <input
                 key={size}
                 aria-label="Font size"
-                className="h-7 w-9 rounded bg-muted/50 text-center text-xs outline-none focus:bg-muted"
+                className="h-7 w-7 rounded bg-muted/50 text-center text-xs outline-none focus:bg-muted"
                 type="number"
                 min={1}
                 max={400}
@@ -279,7 +281,7 @@ export function WordToolbar(props: WordControlsProps) {
                 }}
               />
               <ToolButton
-                className="size-7"
+                className="size-6"
                 label="Increase font size"
                 disabled={readonly}
                 onClick={() => run(commands.setFontSize(Math.min(400, size + 1) * 2))}

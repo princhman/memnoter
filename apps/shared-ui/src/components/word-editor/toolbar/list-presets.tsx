@@ -31,7 +31,7 @@ export function applyListPreset(preset: ListPreset): Command {
   return withCanonicalCommand(() => false, () => [{ type: "setListPreset", levels }]);
 }
 export function ListPresets({ kind, disabled, run }: { kind: "bullet" | "numbered"; disabled: boolean; run: (command: Command) => void }) {
-  return <Menu label={kind === "bullet" ? "Bullet styles" : "Number styles"} icon={<></>} disabled={disabled}>
+  return <Menu label={kind === "bullet" ? "Bullet styles" : "Number styles"} chevronOnly disabled={disabled}>
     <div className="word-list-presets">
       {(kind === "bullet" ? bullets : numbers).map(preset => <DropdownMenuItem key={preset.label} aria-label={preset.label} onClick={() => run(applyListPreset(preset))}>
         <span aria-hidden="true">{preset.formats[0] === "bullet" ? preset.markers.map((marker, index) => <span key={index}>{marker} <i /></span>) : preset.label.split(" ").map((marker, index) => <span key={index}>{marker} <i /></span>)}</span>

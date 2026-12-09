@@ -38,6 +38,7 @@ export function Menu({
   disabled,
   width,
   ariaLabel,
+  chevronOnly = false,
 }: {
   label: string;
   children: ReactNode;
@@ -45,6 +46,7 @@ export function Menu({
   disabled?: boolean;
   width?: number;
   ariaLabel?: string;
+  chevronOnly?: boolean;
 }) {
   const finalFocus = useContext(WordFocus);
   return (
@@ -55,15 +57,15 @@ export function Menu({
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 shrink-0 gap-1 px-1"
+            className={chevronOnly ? "h-7 w-4 min-w-4 shrink-0 gap-0 px-0" : "h-7 shrink-0 gap-1 px-1"}
             style={width ? { width } : undefined}
             aria-label={ariaLabel ?? label}
           />
         }
       >
-        {icon ?? (
+        {!chevronOnly && (icon ?? (
           <span className={`min-w-0 flex-1 truncate text-left ${label === "Style" ? "text-muted-foreground" : ""}`}>{label}</span>
-        )}
+        ))}
         <ChevronDown className="size-3 shrink-0" />
       </DropdownMenuTrigger>
       <DropdownMenuContent finalFocus={finalFocus}>{children}</DropdownMenuContent>

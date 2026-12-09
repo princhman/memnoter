@@ -78,7 +78,7 @@ export function StyleFontControls({
       <Menu
         ariaLabel="Font"
         label={selection?.textFormatting.fontFamily?.ascii ?? "Arial"}
-        width={104}
+        width={80}
         disabled={disabled}
       >
         <input
