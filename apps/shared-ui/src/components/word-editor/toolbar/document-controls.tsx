@@ -30,6 +30,10 @@ export function WordDocumentControls(props: WordControlsProps) {
     characters: number;
     compact: number;
   } | null>(null);
+  const changeMode = (nextMode: WordControlsProps["mode"]) => {
+    setMode(nextMode);
+    requestAnimationFrame(() => editor.current?.focus());
+  };
   const ModeIcon = mode === "viewing" ? Eye : mode === "suggesting" ? PenLine : Pencil;
   const item = (label: string, action: () => void, checked?: boolean) => (
     <MenuItem key={label} label={label} action={action} checked={checked} />
@@ -49,9 +53,9 @@ export function WordDocumentControls(props: WordControlsProps) {
             </>
           }
         >
-          {item("Editing", () => setMode("editing"), mode === "editing")}
-          {item("Suggesting", () => setMode("suggesting"), mode === "suggesting")}
-          {item("Viewing", () => setMode("viewing"), mode === "viewing")}
+          {item("Editing", () => changeMode("editing"), mode === "editing")}
+          {item("Suggesting", () => changeMode("suggesting"), mode === "suggesting")}
+          {item("Viewing", () => changeMode("viewing"), mode === "viewing")}
         </Menu>
         <ToolButton
           label="Comments and changes"

@@ -58,9 +58,11 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
       return savedXml();
     };
     const selectFirst = async () => {
-      await line.click();
+      await line.scrollIntoViewIfNeeded();
+      const box = await line.boundingBox(); assert.ok(box);
+      await page.mouse.click(box.x + 1, box.y + box.height / 2);
       await page.waitForFunction(() => document.activeElement?.classList.contains('ProseMirror'));
-      await page.keyboard.press('Control+Home');
+      await page.keyboard.press('Home');
       await page.waitForFunction(() => window.getSelection()?.isCollapsed && window.getSelection()?.anchorOffset === 0);
       await page.keyboard.press('Shift+End');
       await page.waitForFunction(() => window.getSelection()?.toString() === 'Original paragraph');
@@ -120,6 +122,10 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     await toolbar.getByRole('button', { name: 'Font', exact: true }).click();
     await page.getByRole('textbox', { name: 'Search fonts', exact: true }).fill('Times');
     await page.getByRole('menuitem', { name: 'Times New Roman', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Search fonts', exact: true }).waitFor({ state: 'hidden' });
+    await toolbar.getByRole('button', { name: 'Font', exact: true }).click();
+    assert.equal(await page.getByRole('textbox', { name: 'Search fonts', exact: true }).inputValue(), '', 'font search resets on reopen');
+    await page.keyboard.press('Escape');
     await toolbar.getByRole('spinbutton', { name: 'Font size', exact: true }).fill('18');
     await page.keyboard.press('Enter');
     await toolbar.getByRole('button', { name: 'Text colour', exact: true }).click();

@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { Suspense, useRef, useState, useEffect, type ReactNode } from "react";
 import { FolioUIProvider } from "@stll/folio-react";
 import { HyperlinkDialog, InsertSymbolDialog, ImagePropertiesDialog } from "@stll/folio-react/dialogs";
@@ -42,6 +43,7 @@ import { Menu, MenuItem, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
 import { ContextTools } from "./context-tools";
 import { ImageSizeDialog } from "./image-size";
+import { caretSectionIndex } from "./section";
 import { PageSetupDialog } from "./page-setup";
 import { InsertLayoutMenus } from "./insert-layout";
 import { StyleFontControls } from "./style-font";
@@ -49,6 +51,7 @@ import { StyleFontControls } from "./style-font";
 export function WordToolbar(props: WordControlsProps) {
   const { editor, selection, mode, disabled, ruler, setRuler, onComment } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
+  const [sectionScope, setSectionScope] = useState<"all" | "section">("all");
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -114,8 +117,7 @@ export function WordToolbar(props: WordControlsProps) {
   const imageAttrs = dialogImage ? expectImageAttrs(dialogImage.node) : null;
   const size = (selection?.textFormatting.fontSize ?? 24) / 2;
   const model = editor.current?.getEditor()?.getDocument();
-  const sectionIndex =
-    editor.current?.getEditor()?.getLayout()?.pages[(editor.current?.getCurrentPage() ?? 1) - 1]?.sectionIndex ?? 0;
+  const sectionIndex = caretSectionIndex(editor);
   const section =
     model?.package.document.sections?.[sectionIndex]?.properties ?? model?.package.document.finalSectionProperties;
   const tool = (label: string, icon: ReactNode, command: Command, active?: boolean, hint?: string) => (
@@ -134,13 +136,18 @@ export function WordToolbar(props: WordControlsProps) {
 
   useEffect(() => {
     const shortcuts: [string, () => void][] = [
+      ["Mod-Shift-v", () => {
+        void navigator.clipboard.readText().then((text) => {
+          const view = editor.current?.getEditorRef()?.getActiveView();
+          if (view && !view.isDestroyed && text) { view.pasteText(text); view.focus(); }
+        }).catch(() => toast.error("Could not read clipboard"));
+      }],
       ["Mod-b", () => run(commands.toggleBold)],
       ["Mod-i", () => run(commands.toggleItalic)],
       ["Mod-u", () => run(commands.toggleUnderline)],
-      ["Mod-k", openLink],
+      ["Mod-l", openLink],
       ["Mod-Shift-7", () => run(commands.toggleNumberedList)],
       ["Mod-Shift-8", () => run(commands.toggleBulletList)],
-      ["Mod-l", () => run(commands.alignLeft)],
       ["Mod-e", () => run(commands.alignCenter)],
       ["Mod-r", () => run(commands.alignRight)],
       ["Mod-j", () => run(commands.alignJustify)],
@@ -181,8 +188,8 @@ export function WordToolbar(props: WordControlsProps) {
       event.stopPropagation();
       if (!readonly || match[0] === "Mod-f" || match[0] === "Mod-h") match[1]();
     };
-    document.addEventListener("keydown", keydown, true);
-    return () => document.removeEventListener("keydown", keydown, true);
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
   });
   const alignment = selection?.paragraphFormatting.alignment;
   const AlignmentIcon =
@@ -326,7 +333,7 @@ export function WordToolbar(props: WordControlsProps) {
               <ToolButton
                 className="size-7"
                 label="Link"
-                hint={formatKeys("Mod-k")}
+                hint={formatKeys("Mod-l")}
                 disabled={readonly}
                 onClick={openLink}
               >
@@ -450,6 +457,8 @@ export function WordToolbar(props: WordControlsProps) {
               onComment={onComment}
               run={run}
               openDialog={setDialog}
+              scope={sectionScope}
+              setScope={setSectionScope}
             />
           </div>
           <ContextTools
@@ -563,6 +572,7 @@ export function WordToolbar(props: WordControlsProps) {
                       },
                     });
                   setDialog(null);
+                  requestAnimationFrame(() => editor.current?.focus());
                 }}
               />
             )}
@@ -591,10 +601,12 @@ export function WordToolbar(props: WordControlsProps) {
             {dialog === "page" && (
               <PageSetupDialog
                 currentProps={section}
+                scope={sectionScope}
+                onScopeChange={setSectionScope}
                 isOpen
                 onClose={() => setDialog(null)}
                 onApply={(value) => {
-                  editor.current?.getEditor()?.applyCanonicalSectionProperties(value);
+                  editor.current?.getEditor()?.applyCanonicalSectionProperties(value, sectionScope === "all" ? "all" : sectionIndex);
                   setDialog(null);
                   requestAnimationFrame(() => editor.current?.focus());
                 }}

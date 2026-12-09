@@ -87,7 +87,7 @@ export function StyleFontControls({
           placeholder="Search fonts"
           className="m-1 h-7 w-44 rounded bg-muted px-2 text-sm outline-none"
           value={query}
-          onKeyDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }}
           onChange={(event) => setQuery(event.target.value)}
         />
         {fonts
@@ -96,7 +96,7 @@ export function StyleFontControls({
             <MenuItem
               key={font}
               label={font}
-              action={() => run(commands.setFontFamily(font))}
+              action={() => { setQuery(""); run(commands.setFontFamily(font)); }}
               checked={selection?.textFormatting.fontFamily?.ascii === font}
               style={{ fontFamily: resolveFontFamily(font).cssFallback }}
             />

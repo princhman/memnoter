@@ -2,9 +2,10 @@ import { useState } from "react";
 import type { ComponentProps } from "react";
 import type { PageSetupDialog as FolioPageSetup } from "@stll/folio-react/dialogs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Menu, MenuItem } from "./shared";
 import { Button } from "@/components/ui/button";
 
-export function PageSetupDialog({ currentProps, onClose, onApply }: ComponentProps<typeof FolioPageSetup>) {
+export function PageSetupDialog({ currentProps, onClose, onApply, scope, onScopeChange }: ComponentProps<typeof FolioPageSetup> & { scope: "all" | "section"; onScopeChange: (scope: "all" | "section") => void }) {
   const inches = new Intl.Locale(navigator.language).region === "US";
   const unit = inches ? "in" : "cm";
   const factor = inches ? 1440 : 1440 / 2.54;
@@ -60,6 +61,13 @@ export function PageSetupDialog({ currentProps, onClose, onApply }: ComponentPro
                 />
               </label>
             ))}
+          </div>
+          <div className="mt-3 flex items-center justify-between text-sm">
+            Apply to
+            <Menu ariaLabel="Apply to" label={scope === "all" ? "Whole document" : "This section"}>
+              <MenuItem label="Whole document" checked={scope === "all"} action={() => onScopeChange("all")} />
+              <MenuItem label="This section" checked={scope === "section"} action={() => onScopeChange("section")} />
+            </Menu>
           </div>
           <DialogFooter className="mt-4">
             <Button variant="ghost" type="button" onClick={onClose}>

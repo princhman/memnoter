@@ -1,3 +1,5 @@
+import { caretSectionIndex } from "./section";
+import { insertHorizontalLine } from "./horizontal-line";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
 import { Menu, MenuItem, type WordControlsProps } from "./shared";
@@ -9,19 +11,29 @@ export function InsertLayoutMenus({
   onComment,
   run,
   openDialog,
+  scope,
+  setScope,
 }: Pick<WordControlsProps, "editor" | "disabled" | "ruler" | "setRuler" | "onComment"> & {
   run: (command: Command) => void;
+  scope: "all" | "section";
+  setScope: (scope: "all" | "section") => void;
   openDialog: (dialog: "symbol" | "page") => void;
 }) {
   const item = (label: string, action: () => void) => (
     <MenuItem key={label} label={label} action={action} disabled={disabled} />
   );
+  const engine = editor.current?.getEditor();
+  const sectionIndex = caretSectionIndex(editor);
+  const apply = (patch: Parameters<NonNullable<typeof engine>["applyCanonicalSectionProperties"]>[0]) => {
+    engine?.applyCanonicalSectionProperties(patch, scope === "all" ? "all" : sectionIndex);
+    editor.current?.focus();
+  };
   const orient = (orientation: "portrait" | "landscape") => {
     const engine = editor.current?.getEditor();
-    const properties = engine?.getDocument()?.package.document.finalSectionProperties;
+    const properties = engine?.getDocument()?.package.document.sections?.[sectionIndex]?.properties ?? engine?.getDocument()?.package.document.finalSectionProperties;
     const width = properties?.pageWidth ?? 11906;
     const height = properties?.pageHeight ?? 16838;
-    engine?.applyCanonicalSectionProperties({
+    apply({
       pageWidth: orientation === "landscape" ? Math.max(width, height) : Math.min(width, height),
       pageHeight: orientation === "landscape" ? Math.min(width, height) : Math.max(width, height),
       orientation,
@@ -32,6 +44,7 @@ export function InsertLayoutMenus({
     <>
       {" "}
       <Menu label="Insert" disabled={disabled}>
+        {item("Horizontal line", () => run(insertHorizontalLine))}
         {item("Page break", () => run(commands.insertPageBreak))}
         {item("Section break (next page)", () =>
           run(commands.singletonManager.requireCommand("insertSectionBreak")("nextPage")),
@@ -76,6 +89,8 @@ export function InsertLayoutMenus({
         })}
       </Menu>
       <Menu label="Layout" disabled={disabled}>
+        <MenuItem label="Whole document" checked={scope === "all"} action={() => setScope("all")} />
+        <MenuItem label="This section" checked={scope === "section"} action={() => setScope("section")} />
         {item("Page setup", () => setDialog("page"))}
         {item("Portrait", () => orient("portrait"))}
         {item("Landscape", () => orient("landscape"))}
@@ -86,7 +101,7 @@ export function InsertLayoutMenus({
         ].map(([name, width, height]) =>
           typeof name === "string" && typeof width === "number" && typeof height === "number"
             ? item(name, () =>
-                editor.current?.getEditor()?.applyCanonicalSectionProperties({
+                apply({
                   pageWidth: width,
                   pageHeight: height,
                 }),
@@ -100,7 +115,7 @@ export function InsertLayoutMenus({
         ].map(([name, margin]) =>
           typeof name === "string" && typeof margin === "number"
             ? item(`${name} margins`, () =>
-                editor.current?.getEditor()?.applyCanonicalSectionProperties({
+                apply({
                   marginTop: margin,
                   marginBottom: margin,
                   marginLeft: margin,
@@ -111,7 +126,7 @@ export function InsertLayoutMenus({
         )}
         {[1, 2, 3].map((count) =>
           item(`${count} column${count === 1 ? "" : "s"}`, () =>
-            editor.current?.getEditor()?.applyCanonicalSectionProperties({
+            apply({
               columns: Array.from({ length: count }, () => ({
                 space: 720,
               })),
