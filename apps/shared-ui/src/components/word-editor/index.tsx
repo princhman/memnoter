@@ -19,7 +19,46 @@ import { connectImageTransactions } from "./image-transactions";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
-const messages = await loadFolioMessages("en");
+const engineMessages = await loadFolioMessages("en");
+const messages = { ...engineMessages, folio: { ...engineMessages.folio, comments: { ...(typeof engineMessages.folio.comments === "object" ? engineMessages.folio.comments : {}), replyPlaceholder: "Reply" } } };
+const scrollPositions = new Map<string, number>();
+function previewMetafiles(root: HTMLElement) {
+  const picturePreviews = new Map<string, Promise<string | null>>();
+  const seen = new WeakSet<HTMLImageElement>();
+  let stopped = false;
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const image = entry.target;
+      if (!entry.isIntersecting || !(image instanceof HTMLImageElement)) continue;
+      observer.unobserve(image);
+      const source = image.src;
+      let preview = picturePreviews.get(source);
+      if (!preview) {
+        preview = (async () => {
+          const bytes = await (await fetch(source)).arrayBuffer();
+          const { convertMetafileToDataUrl, getMetafileInfo } = await import("emf-converter");
+          const info = await getMetafileInfo(bytes, { maxRecords: 50_000 });
+          if (info?.format === "emf" && info.recordCount <= 2) return null;
+          return convertMetafileToDataUrl(bytes, { maxWidth: 2048, maxHeight: 2048, maxCanvasDimension: 2048, maxRecords: 50_000 });
+        })().catch(() => null);
+        picturePreviews.set(source, preview);
+      }
+      void preview.then(value => {
+        if (stopped || !image.isConnected || image.src !== source) return;
+        image.src = value ?? `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${image.width || 320}" height="${image.height || 180}"><rect width="100%" height="100%" fill="#f4f4f4"/><text x="50%" y="50%" text-anchor="middle" fill="#737373" font-family="sans-serif" font-size="14">Picture can’t be shown</text></svg>`)}`;
+        if (!value) image.alt = "Picture can’t be shown";
+      });
+    }
+  }, { root, rootMargin: "200px" });
+  const scan = () => root.querySelectorAll("img").forEach(image => {
+    if (seen.has(image) || !/^data:image\/(?:x-)?(?:emf|wmf)[;,]/i.test(image.src)) return;
+    seen.add(image); observer.observe(image);
+  });
+  scan();
+  const mutations = new MutationObserver(scan);
+  mutations.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+  return () => { stopped = true; mutations.disconnect(); observer.disconnect(); };
+}
 type Selection = Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0];
 function selectionStore() {
   let selection: Selection = null;
@@ -32,7 +71,9 @@ function Chrome({ store, controls, header, tools, fullscreen, title }: { store: 
   const documentControls = <WordDocumentControls {...props} />;
   return <>{fullscreen && header ? createPortal(<>{tools}{documentControls}</>, header) : <div className="word-reader-tools">{tools}<span className="word-reader-title">{title}</span>{documentControls}</div>}<WordToolbar {...props} /></>;
 }
-export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode }) {
+type WordEditorProps = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
+export function WordEditor(props: WordEditorProps) { return <WordEditorSession key={props.doc.id} {...props} />; }
+function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorProps) {
   const navigate = useNavigate();
   const [header, setHeader] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeader(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
@@ -45,6 +86,7 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
   const [fitWidth, setFitWidth] = useState(true);
   const fit = useRef(true);
   const [ready, setReady] = useState(false);
+  const readyRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [password, setPassword] = useState<string>();
   const [passwordInput, setPasswordInput] = useState("");
@@ -64,7 +106,7 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
     }
     setZoom(Math.round(instance.getZoom() * 100));
   }, []);
-  const scroll = useRef(0);
+  const scroll = useRef(scrollPositions.get(doc.id) ?? 0);
   const buffer = useMemo(() => state.bytes, [session, state.revision]);
   const attach = useCallback((instance: DocxEditorRef | null) => {
     if (instance) { editor.current = instance; setOwned(session.attach(serializer, hasPendingChanges)); }
@@ -78,11 +120,26 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
     return () => observer.disconnect();
   }, [fitPages, ready]);
   const fontsLoaded = useCallback(() => {
-    requestAnimationFrame(() => { fitPages(); setReady(true); });
+    requestAnimationFrame(fitPages);
   }, [fitPages]);
   const changed = useCallback(() => { session.change(serializer); }, [session, serializer]);
   const commentsChanged = useCallback(() => { if (editor.current?.hasPendingChanges()) changed(); }, [changed]);
-  const viewReady = useCallback<NonNullable<DocxEditorProps["onEditorViewReady"]>>(view => { if (view) connectImageTransactions(view, () => editor.current); }, []);
+  const viewReady = useCallback<NonNullable<DocxEditorProps["onEditorViewReady"]>>(view => {
+    if (!view) return;
+    connectImageTransactions(view, () => editor.current);
+    void document.fonts.ready.then(() => requestAnimationFrame(() => {
+      if (view.isDestroyed) return;
+      fitPages();
+      requestAnimationFrame(() => {
+        if (view.isDestroyed) return;
+        view.focus();
+        const root = editor.current?.getScrollRoot();
+        if (root) root.scrollTop = scroll.current;
+        readyRef.current = true;
+        setReady(true);
+      });
+    }));
+  }, [fitPages]);
   const [mode, setMode] = useState<EditorMode>("editing");
   const [comments, setComments] = useState(false);
   useEffect(() => {
@@ -92,7 +149,8 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
     const observer = new MutationObserver(scan); observer.observe(host, {childList:true, subtree:true});
     return () => observer.disconnect();
   }, []);
-  const [outline, setOutline] = useState(true);
+  useEffect(() => { const root = viewport.current; if (root) return previewMetafiles(root); }, []);
+  const [outline, setOutline] = useState(false);
   const [ruler, setRuler] = useState(false);
   const [blocked, setBlocked] = useState(false);
   useEffect(() => watchWriteAdmission(setBlocked), []);
@@ -130,14 +188,14 @@ export function WordEditor({ doc, fullscreen, leading, trailing }: { doc: Docume
   const tools = <>{leading}{fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><PanelRight /></ToolButton>}{trailing}</>;
   const placeholder = <div className="word-loading" aria-label="Opening document"><div className="word-loading-page" /></div>;
   return <IntlProvider locale="en" messages={messages}><div className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
-    <Chrome store={store} controls={controls} tools={tools} header={header} fullscreen={fullscreen} title={doc.name} />
+    <Chrome store={store} controls={controls} tools={tools} header={header} fullscreen={fullscreen} title={leading ? "" : doc.name} />
     {!owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     {state.error && !state.bytes && <div className="word-load-error"><p>{state.error}</p><Button variant="ghost" onClick={() => { void session.refresh(doc); }}>Try again</Button></div>}
     <div ref={viewport} className="word-viewport relative flex min-h-0 min-w-0 flex-1">
       {ready && comments && <ReviewTools editor={editor} source={session} onChange={changed} disabled={blocked || !owned || mode === "viewing"} />}
       {!ready && !loadError && placeholder}
       {loadError && <div className="word-load-error" role="alert"><p>{/password|encrypt/i.test(loadError) ? "This document needs a password." : "This document could not be opened. It may be damaged or unsupported."}</p>{/password|encrypt/i.test(loadError) && <form onSubmit={event => { event.preventDefault(); setLoadError(null); setPassword(passwordInput); }}><input type="password" autoFocus aria-label="Document password" value={passwordInput} onChange={event => setPasswordInput(event.target.value)} /><Button type="submit">Open</Button></form>}<Button variant="ghost" onClick={() => { void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Back to notes</Button></div>}
-      {state.bytes && <div className="word-engine" style={{ visibility: loadError ? "hidden" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} author="You" password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { scroll.current = value; }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} showRuler={ruler} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={fitWidth ? "fit-width" : zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
+      {state.bytes && <div className="word-engine" style={{ visibility: loadError || !ready ? "hidden" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} author="You" password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} showRuler={ruler} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={fitWidth ? "fit-width" : zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
   </div></IntlProvider>;
 }

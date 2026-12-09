@@ -1,16 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { browserHarness } from './support/browser.mjs';
 
 async function documentBytes() {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-  zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:color w:val="17365D"/></w:rPr><w:t>Authored navy title</w:t></w:r></w:p><w:p><w:r><w:rPr><w:color w:val="C00000"/></w:rPr><w:t>Authored red text</w:t></w:r></w:p><w:p><w:ins w:id="51" w:author="You"><w:r><w:t>Suggested phrase</w:t></w:r></w:ins><w:del w:id="52" w:author="You"><w:r><w:delText>Old phrase</w:delText></w:r></w:del></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'.replace('<w:sectPr>', Array.from({length:11},(_,i)=>`<w:p><w:r><w:br w:type="page"/><w:t>Printed page ${i+2}</w:t></w:r></w:p>`).join('') + '<w:sectPr>'));
+  zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:rPr><w:color w:val="17365D"/></w:rPr><w:t>Authored navy title</w:t></w:r></w:p><w:p><w:r><w:rPr><w:color w:val="C00000"/></w:rPr><w:t>Authored red text</w:t></w:r></w:p><w:p><w:ins w:id="51" w:author="You"><w:r><w:t>Suggested phrase</w:t></w:r></w:ins><w:del w:id="52" w:author="You"><w:r><w:delText>Old phrase</w:delText></w:r></w:del></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'.replace('<w:sectPr>', Array.from({length:11},(_,i)=>`<w:p><w:r><w:br w:type="page"/><w:t>Printed page ${i+2}</w:t></w:r></w:p>`).join('') + '<w:sectPr>'));
   return zip.generateAsync({ type: 'base64' });
 }
 test('Word pages preserve colours, fit and print all pages; review changes persist across immediate close', async () => {
+  const proof = process.env.PROOF_DIR ?? await mkdtemp(join(tmpdir(), "word-view-"));
+  console.info(`Screenshots: ${proof}`);
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' }); let browser;
   try {
@@ -26,6 +31,8 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
         if (command === 'list_documents') return [record];
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
         if (command === 'save_document_content') { saves++; base64 = args.bytesBase64; record.contentId = `saved-${saves}`; localStorage.setItem('word-view-state', JSON.stringify({base64, contentId:record.contentId})); return record; }
         if (command === 'publish_document') return record;
         if (command === 'read_document_content') return { contentId: record.contentId, base64 };
@@ -33,13 +40,28 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
       } } });
     }, { base64: await documentBytes() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word-view`);
-    await page.locator('.layout-page').first().waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({path:'/tmp/word-view-failed.png'}); throw error; });
+    await page.locator('.layout-page').first().waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({path:join(proof,"failed.png")}); throw error; });
     await page.waitForFunction(() => !document.querySelector('.word-loading'));
     const colours = () => page.locator('.layout-page').first().evaluate(element => [...element.querySelectorAll('[style*="--doc-run-color"]')].map(node => getComputedStyle(node).color));
     assert.deepEqual(await colours(), ['rgb(23, 54, 93)', 'rgb(192, 0, 0)']);
+    assert.equal(await page.locator('.folio-outline').count(),0,'outline starts off');
+    await page.getByRole('button',{name:'More',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Show outline',exact:true}).click();
+    await page.locator('.folio-outline').getByText('Authored navy title',{exact:true}).waitFor();
+    assert.equal(await page.locator('.folio-outline--rail').count(),0,'one heading gets a readable panel');
+    for (const theme of ['light','dark']) {
+      await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({path:join(proof,`outline-${theme}.png`)});
+    }
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'));
+    await page.getByRole('button',{name:'More',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Hide outline',exact:true}).click();
+    await page.waitForTimeout(400);
+    await page.screenshot({path:join(proof,'light.png')});
     await page.evaluate(() => document.documentElement.classList.add('dark')); await page.waitForTimeout(400);
     assert.deepEqual(await colours(), ['rgb(23, 54, 93)', 'rgb(192, 0, 0)']);
-    await page.screenshot({ path: '/tmp/word-view-dark.png' });
+    await page.screenshot({ path: join(proof, "dark.png") });
     await page.locator('.word-editor').evaluate(element => { element.style.width = '420px'; element.style.flex = 'none'; }); await page.waitForTimeout(400);
     const fits = () => page.locator('.layout-page').first().evaluate(element => { const p = element.getBoundingClientRect(); const host = element.closest('.word-editor').getBoundingClientRect(); return p.left >= host.left && p.right <= host.right; });
     assert.equal(await fits(), true, 'whole page fits in a 420px pane');
@@ -47,11 +69,11 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.locator('.word-editor').evaluate(element => { element.style.width = '500px'; }); await page.waitForTimeout(300);
     assert.equal(await fits(), false, 'manual zoom sticks after resizing');
     await page.getByRole('button', { name: '100%', exact: true }).click(); await page.getByRole('menuitem', { name: 'Fit width', exact: true }).click(); await page.waitForTimeout(300);
-    assert.equal(await fits(), true); await page.screenshot({ path: '/tmp/word-view-pane.png' });
+    assert.equal(await fits(), true); await page.screenshot({ path: join(proof, "pane.png") });
     await page.getByRole('button', {name:'More',exact:true}).click();
     await page.getByRole('menuitem', {name:/Print/}).click();
     await page.locator('#word-print .layout-page').first().waitFor({state:'attached'});
-    const pdf = await page.pdf({path:"/tmp/word-view-print.pdf",preferCSSPageSize:true,printBackground:true});
+    const pdf = await page.pdf({path:join(proof,"print.pdf"),preferCSSPageSize:true,printBackground:true});
     const {getDocument} = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const printed = await getDocument({data:new Uint8Array(pdf),useSystemFonts:true}).promise;
     assert.equal(printed.numPages, 12);
@@ -77,14 +99,22 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.locator('.docx-comment-card').getByText('Keep the navy title',{exact:true}).waitFor();
     await page.locator('.word-editor').getByText('Authored navy title',{exact:true}).last().click();
     await page.getByRole('button',{name:'Changes (2)',exact:true}).click();
+    for (const theme of ['light','dark']) {
+      await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({path:join(proof,`suggested-changes-${theme}.png`)});
+    }
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'));
     await page.getByRole('complementary',{name:'Suggested changes'}).getByRole('button',{name:'Accept',exact:true}).first().click();
     await page.getByRole('button',{name:'Undo',exact:true}).click();
     await page.getByRole('button',{name:'Changes (2)',exact:true}).waitFor();
-    await page.getByRole('complementary',{name:'Suggested changes'}).getByRole('button',{name:'Reject all',exact:true}).click();
+    await page.getByRole('button',{name:'Reject all',exact:true}).click();
     await page.getByRole('button',{name:/Changes \(/}).waitFor({state:'detached'});
     const card = page.locator('.docx-comment-card').first();
     const beforeEdit = await page.evaluate(()=>localStorage.getItem('word-view-state'));
-    await card.getByRole('button', {name:'Edit',exact:true}).click();
+    if (!await card.getByRole('button', {name:'More options',exact:true}).isVisible()) await card.click();
+    await card.getByRole('button', {name:'More options',exact:true}).click();
+    await card.getByRole('menuitem', {name:'Edit',exact:true}).click();
     await card.getByRole('textbox',{name:'Edit comment'}).fill('Use the original navy');
     await card.getByRole('button',{name:'Save',exact:true}).click();
     await card.getByRole('textbox',{name:'Edit comment'}).waitFor({state:'detached'});
@@ -104,16 +134,62 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.getByRole('button',{name:/Resolved \(1\)/}).click();
     await page.getByRole('button',{name:'Reopen',exact:true}).click();
     await card.getByText('Use the original navy',{exact:true}).waitFor();
+    if (!await card.getByPlaceholder('Reply',{exact:true}).isVisible()) await card.click();
+    await card.getByPlaceholder('Reply',{exact:true}).click();
+    await card.getByPlaceholder('Reply',{exact:true}).fill('A reply to edit');
+    await card.getByRole('button',{name:'Reply',exact:true}).click();
+    const reply = card.locator('.word-comment-reply');
+    await reply.getByText('A reply to edit',{exact:true}).waitFor();
+    await reply.getByRole('button',{name:'Reply options'}).click();
+    await page.getByRole('menuitem',{name:'Edit',exact:true}).click();
+    await reply.getByRole('textbox',{name:'Edit comment'}).fill('');
+    await reply.getByRole('textbox',{name:'Edit comment'}).pressSequentially('Edited reply',{delay:5});
+    await reply.getByRole('button',{name:'Save',exact:true}).click();
+    await reply.getByText('Edited reply',{exact:true}).waitFor();
+    await reply.getByRole('button',{name:'Reply options'}).click();
+    await page.getByRole('menuitem',{name:'Delete',exact:true}).click();
+    await reply.waitFor({state:'detached'});
+    assert.equal(await page.getByText('Saving document…',{exact:true}).count(),0,'normal autosave stays quiet');
     await page.getByRole('button',{name:'More',exact:true}).click();
     await page.getByRole('menuitem',{name:'Find and replace',exact:true}).click();
     await page.locator('[data-testid="find-replace-dialog"] input').first().fill('Authored');
     await page.keyboard.press('Escape');
     await page.locator('[data-testid="find-replace-dialog"]').waitFor({state:'detached'});
-    await page.screenshot({path:'/tmp/word-view-comments.png'});
+    await page.screenshot({path:join(proof, "comments.png")});
     await page.locator('.word-editor').getByText('Authored red text',{exact:true}).last().click({button:'right'});
     await page.locator('.docx-text-context-menu').waitFor();
     assert.match(await page.locator('.docx-text-context-menu').innerText(), /Copy/);
     await page.keyboard.press('Escape');
+    await page.getByRole('button',{name:'Open beside note',exact:true}).click();
+    const pane = page.getByRole('complementary',{name:'Files',exact:true});
+    await pane.locator('.layout-page').first().waitFor();
+    const separator = page.getByRole('separator',{name:'Resize files panel'});
+    const bounds = await separator.boundingBox();
+    const paneBounds = await pane.boundingBox();
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(paneBounds.x + paneBounds.width - 420, bounds.y + 100, {steps:12});
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    assert.ok(Math.abs((await pane.boundingBox()).width - 420) < 8);
+    for (const theme of ['light','dark']) {
+      await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({path:join(proof,`real-pane-${theme}.png`)});
+      const widthBefore = (await pane.locator('.layout-page').first().boundingBox()).width;
+      await pane.getByRole('button',{name:'Comments and changes',exact:true}).click();
+      await page.locator('[data-testid="folio-comments"]').waitFor();
+      await page.waitForTimeout(400);
+      assert.ok(Math.abs((await pane.locator('.layout-page').first().boundingBox()).width-widthBefore)<2, 'drawer keeps page width');
+      await page.screenshot({path:join(proof,`real-pane-comments-${theme}.png`)});
+      await pane.getByRole('button',{name:'Comments and changes',exact:true}).click();
+      await page.locator('[data-testid="folio-comments"]').waitFor({state:'detached'});
+    }
+    await pane.locator('[data-folio-scroll]').first().evaluate(root => {root.scrollTop=650;root.dispatchEvent(new Event('scroll'));});
+    await pane.getByRole('button',{name:'Open full screen',exact:true}).click();
+    await page.locator('.layout-page').first().waitFor();
+    await page.waitForTimeout(500);
+    assert.ok(await page.locator('.word-editor [data-folio-scroll]').first().evaluate(root=>root.scrollTop)>500,'reopen restores scroll position');
     await page.evaluate(()=>localStorage.setItem('word-view-state',JSON.stringify({contentId:'broken',base64:btoa('not a word document')})));
     await page.reload();
     await page.getByRole('alert').getByText(/could not be opened/).waitFor();

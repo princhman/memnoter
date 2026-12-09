@@ -86,10 +86,22 @@ const SaveStatus = () => {
       action: annotations.failing ? { label: "Retry annotations", onClick: event => { event.preventDefault(); if (!blocked) retryPdfAnnotationSaves(); } } : undefined });
   }, [annotations, blocked]);
 
+  const wordSaveStarted = useRef<number | null>(null);
   useEffect(() => {
     const id = "word-document-saves";
-    if (!wordDocuments.pending) { toast.dismiss(id); return; }
-    toast(wordDocuments.failing ? "Document not saved" : "Saving document…", { id, duration: Infinity, description: wordDocuments.lastError ?? undefined, action: wordDocuments.failing ? { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } } : undefined });
+    if (!wordDocuments.pending) {
+      wordSaveStarted.current = null;
+      toast.dismiss(id);
+      return;
+    }
+    wordSaveStarted.current ??= Date.now();
+    const show = () => toast(wordDocuments.failing ? "Document not saved" : "Saving document…", {
+      id, duration: Infinity, description: wordDocuments.lastError ?? undefined,
+      action: wordDocuments.failing ? { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } } : undefined,
+    });
+    if (wordDocuments.failing) { show(); return; }
+    const timer = setTimeout(show, Math.max(0, 15_000 - (Date.now() - wordSaveStarted.current)));
+    return () => clearTimeout(timer);
   }, [wordDocuments, blocked]);
 
   // Both messages stay for as long as the problem does. Their actions keep

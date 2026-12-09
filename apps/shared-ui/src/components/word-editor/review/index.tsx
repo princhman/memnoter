@@ -1,8 +1,10 @@
-import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { DocxEditorRef } from "@stll/folio-react";
 import type { CanonicalCommentRequest } from "@stll/folio-core/types/canonicalComments";
 import { Button } from "@/components/ui/button";
+import { MoreHorizontal } from "lucide-react";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
 
 type Engine = NonNullable<ReturnType<DocxEditorRef["getEditor"]>>;
@@ -14,20 +16,71 @@ export function wordText(value: unknown): string {
   if ("content" in value) return wordText(value.content);
   return "";
 }
-function EditComment({ comment, apply }: { comment: Comment; apply: (request: CanonicalCommentRequest) => boolean }) {
+function EditComment({ comment, card, apply }: { comment: Comment; card: HTMLElement; apply: (request: CanonicalCommentRequest) => boolean }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(wordText(comment.content));
-  return editing ? <form className="word-comment-edit" onClick={event => event.stopPropagation()} onSubmit={event => {
+  useEffect(() => {
+    const edit = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail === comment.id) { setText(wordText(comment.content)); setEditing(true); }
+    };
+    card.addEventListener("word-edit-comment", edit);
+    return () => card.removeEventListener("word-edit-comment", edit);
+  }, [card, comment]);
+  return <>{editing && <form className="word-comment-edit" onKeyDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onSubmit={event => {
     event.preventDefault();
     const paragraph = comment.content.find(block => block.type === "paragraph");
     if (!paragraph) return;
     if (apply({ type: "update", id: comment.id, content: [{ ...paragraph, content: [{ type: "run", content: [{ type: "text", text }] }] }] })) setEditing(false);
-  }}><textarea aria-label="Edit comment" autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="flex justify-end gap-1"><Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" size="sm" disabled={!text.trim()}>Save</Button></div></form> : <Button size="sm" variant="ghost" onClick={event => { event.stopPropagation(); setEditing(true); setText(wordText(comment.content)); }}>Edit</Button>;
+  }}><textarea aria-label="Edit comment" autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="flex justify-end gap-1"><Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" size="sm" disabled={!text.trim()}>Save</Button></div></form>}{comment.parentId !== undefined && <div className="word-reply-menu" onClick={event => event.stopPropagation()}><DropdownMenu><DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Reply options"><MoreHorizontal /></Button>} /><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => { setText(wordText(comment.content)); setEditing(true); }}>Edit</DropdownMenuItem><DropdownMenuItem variant="destructive" onClick={() => apply({ type: "delete", id: comment.id })}>Delete</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>}</>;
+}
+function ChangeCards({ editor, sidebar, changes, disabled, resolve }: { editor: RefObject<DocxEditorRef | null>; sidebar: HTMLElement; changes: ReturnType<DocxEditorRef["getTrackedChanges"]>; disabled: boolean; resolve: (id: number, accept: boolean) => void }) {
+  const container = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = editor.current?.getScrollRoot();
+    const column = container.current;
+    if (!root || !column) return;
+    const opacity = sidebar.style.opacity;
+    const pointerEvents = sidebar.style.pointerEvents;
+    sidebar.style.opacity = "1";
+    sidebar.style.pointerEvents = "auto";
+    const position = () => {
+      if (sidebar.dataset.folioCommentsSurface === "drawer") {
+        for (const card of column.children) if (card instanceof HTMLElement) { card.style.position = "relative"; card.style.top = ""; }
+        return;
+      }
+      const top = column.getBoundingClientRect().top;
+      const occupied = Array.from(sidebar.querySelectorAll<HTMLElement>(".docx-comment-card"), card => {
+        const box = card.getBoundingClientRect(); return { start: box.top - top, end: box.bottom - top };
+      });
+      for (const change of changes) {
+        const card = column.querySelector<HTMLElement>(`[data-review-id="${change.id}"]`);
+        if (!card) continue;
+        const anchor = root.querySelector<HTMLElement>(`[data-revision-id="${change.id}"]`);
+        let y = Math.max(0, anchor ? anchor.getBoundingClientRect().top - top : 0);
+        occupied.sort((a, b) => a.start - b.start);
+        for (const interval of occupied) if (y < interval.end + 12 && y + card.offsetHeight + 12 > interval.start) y = interval.end + 12;
+        card.style.position = "absolute"; card.style.top = `${y}px`;
+        occupied.push({ start: y, end: y + card.offsetHeight });
+      }
+    };
+    let frame = 0;
+    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(position); };
+    position();
+    const resize = new ResizeObserver(schedule); resize.observe(root); resize.observe(column);
+    const mutations = new MutationObserver(schedule); mutations.observe(root, { childList: true, subtree: true });
+    root.addEventListener("scroll", schedule, { passive: true });
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); mutations.disconnect(); root.removeEventListener("scroll", schedule); sidebar.style.opacity = opacity; sidebar.style.pointerEvents = pointerEvents; };
+  }, [editor, sidebar, changes]);
+  return <div ref={container} className="word-change-column" role="complementary" aria-label="Suggested changes">{changes.map(change => <article data-review-id={change.id} className="word-review-change" key={change.id}>
+    <button className="text-left" onClick={() => editor.current?.scrollToAIEditOperation(change.id)}><span className="block font-medium">{change.author || "You"}</span><span className="block text-xs text-muted-foreground">{change.type === "insertion" ? "Insert" : change.type === "deletion" ? "Delete" : change.type}</span><span className="whitespace-pre-wrap">{change.text}</span></button>
+    <div className="mt-2 flex gap-1"><Button size="sm" disabled={disabled} onClick={() => resolve(change.id, true)}>Accept</Button><Button size="sm" variant="ghost" disabled={disabled} onClick={() => resolve(change.id, false)}>Reject</Button></div>
+  </article>)}</div>;
 }
 export function ReviewTools({ editor, source, disabled, onChange }: { editor: RefObject<DocxEditorRef | null>; source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => unknown }; disabled: boolean; onChange: () => void }) {
   useSyncExternalStore(source.subscribe, source.getSnapshot);
   const [panel, setPanel] = useState<"changes" | "resolved" | null>(null);
   const [cards, setCards] = useState<HTMLElement[]>([]);
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const [version, setVersion] = useState(0);
   const comments = editor.current?.getEditor()?.getCanonicalComments() ?? [];
   const changes = editor.current?.getTrackedChanges() ?? [];
@@ -35,7 +88,8 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
   useEffect(() => {
     const root = editor.current?.getScrollRoot(); if (!root) return;
     const scan = () => {
-      const next = Array.from(root.querySelectorAll<HTMLElement>(".docx-comment-card[data-comment-id]"));
+      setSidebar(root.querySelector<HTMLElement>(".docx-comments-sidebar"));
+      const next = Array.from(root.querySelectorAll<HTMLElement>("[data-comment-id]"));
       setCards(previous => previous.length === next.length && previous.every((card, index) => card === next[index]) ? previous : next);
     };
     scan(); const observer = new MutationObserver(scan); observer.observe(root, { childList: true, subtree: true });
@@ -58,7 +112,7 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
   return <>
     {cards.map(card => {
       const comment = comments.find(comment => String(comment.id) === card.dataset.commentId);
-      return comment && !disabled ? createPortal(<EditComment comment={comment} apply={apply} />, card, String(comment.id)) : null;
+      return comment && !disabled ? createPortal(<EditComment comment={comment} card={card} apply={apply} />, card, String(comment.id)) : null;
     })}
     <div className="word-review-tools">
       <div className="flex justify-end gap-1">
@@ -66,15 +120,10 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
         {changes.length > 0 && <Button size="sm" variant="ghost" aria-expanded={panel === "changes"} onClick={() => setPanel(panel === "changes" ? null : "changes")}>Changes ({changes.length})</Button>}
         {resolved.length > 0 && <Button size="sm" variant="ghost" aria-expanded={panel === "resolved"} onClick={() => setPanel(panel === "resolved" ? null : "resolved")}>Resolved ({resolved.length})</Button>}
       </div>
-      {panel && <aside className="word-review-history" aria-label={panel === "changes" ? "Suggested changes" : "Resolved comments"} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPanel(null); } }}>
-        {panel === "changes" ? <>
-          <div className="flex gap-1"><Button size="sm" disabled={disabled} onClick={() => { changes.forEach(change => resolveChange(change.id, true)); setPanel(null); }}>Accept all</Button><Button variant="ghost" size="sm" disabled={disabled} onClick={() => { changes.forEach(change => resolveChange(change.id, false)); setPanel(null); }}>Reject all</Button></div>
-          {changes.length === 0 && <p>No suggested changes</p>}
-          {changes.map(change => <article className="word-review-change" key={change.id}>
-            <button className="text-left" onClick={() => editor.current?.scrollToAIEditOperation(change.id)}><span className="block font-medium">{change.author || "You"}</span><span className="block text-xs text-muted-foreground">{change.type === "insertion" ? "Insert" : change.type === "deletion" ? "Delete" : change.type}</span><span className="whitespace-pre-wrap">{change.text}</span></button>
-            <div className="mt-2 flex gap-1"><Button size="sm" disabled={disabled} onClick={() => resolveChange(change.id, true)}>Accept</Button><Button size="sm" variant="ghost" disabled={disabled} onClick={() => resolveChange(change.id, false)}>Reject</Button></div>
-          </article>)}
-        </> : resolved.length === 0 ? <p>No resolved comments</p> : resolved.map(comment => <article className="word-review-change" key={comment.id}><p className="font-medium">{comment.author}</p><p className="whitespace-pre-wrap">{wordText(comment.content)}</p><Button size="sm" variant="ghost" disabled={disabled} onClick={() => apply({type:"resolve",id:comment.id,status:"open"})}>Reopen</Button></article>)}
+      {panel === "changes" && sidebar?.firstElementChild instanceof HTMLElement && createPortal(<ChangeCards editor={editor} sidebar={sidebar} changes={changes} disabled={disabled} resolve={resolveChange} />, sidebar.firstElementChild)}
+      {panel === "changes" && <div className="flex justify-end gap-1"><Button size="sm" disabled={disabled} onClick={() => { changes.forEach(change => resolveChange(change.id, true)); setPanel(null); }}>Accept all</Button><Button variant="ghost" size="sm" disabled={disabled} onClick={() => { changes.forEach(change => resolveChange(change.id, false)); setPanel(null); }}>Reject all</Button></div>}
+      {panel === "resolved" && <aside className="word-review-history" aria-label="Resolved comments" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPanel(null); } }}>
+        {resolved.length === 0 ? <p>No resolved comments</p> : resolved.map(comment => <article className="word-review-change" key={comment.id}><p className="font-medium">{comment.author}</p><p className="whitespace-pre-wrap">{wordText(comment.content)}</p><Button size="sm" variant="ghost" disabled={disabled} onClick={() => apply({type:"resolve",id:comment.id,status:"open"})}>Reopen</Button></article>)}
       </aside>}
     </div>
   </>;
