@@ -21,3 +21,38 @@
 .word-folio-dialog .grid-cols-10 { display: grid; grid-template-columns: repeat(10, 20px); gap: 4px; }
 .word-folio-dialog > .flex-col { display: flex; flex-direction: column; gap: 14px; padding: 12px 0; }
 .word-folio-dialog .flex { gap: 12px; }
+.word-editor { position: relative; font-family: var(--font-sans); }
+.word-reader-tools { display: flex; flex: none; align-items: center; gap: 4px; height: 36px; padding: 0 8px; background: var(--background); white-space: nowrap; overflow: auto; }
+.word-reader-tools > * { flex-shrink: 0; }
+.word-reader-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.word-engine { display: flex; flex: 1 1 0%; min-width: 0; min-height: 0; }
+.word-editor .folio-root { min-width: 0; --doc-primary: var(--primary); --doc-primary-foreground: var(--primary-foreground); --doc-text-subtle: var(--muted-foreground); --doc-comment-bg: #fff2b3; --doc-comment-active-bg: #ffe38a; }
+.word-editor .layout-page { background: #fff !important; color: #000; box-shadow: 0 2px 12px #00000024, 0 1px 3px #00000014; color-scheme: light; }
+.word-editor .layout-page [contenteditable=true], .word-editor .layout-page .ProseMirror { caret-color: #111 !important; }
+.word-editor .layout-page ::selection { background: #b4d5ff !important; }
+.word-editor .docx-comment-highlight { background: #fff2b3 !important; }
+.word-editor .docx-comment-highlight-active { background: #ffe38a !important; }
+.word-editor .docx-comments-sidebar { font-family: var(--font-sans); }
+.word-editor .docx-comment-card { border: 0 !important; border-radius: 12px !important; box-shadow: 0 2px 12px #0002; }
+.word-editor .docx-comments-sidebar textarea { min-height: 76px; border: 0 !important; border-radius: 8px; background: var(--muted) !important; color: var(--foreground) !important; }
+.word-editor .docx-comments-sidebar button { border: 0 !important; border-radius: 8px; }
+.word-editor :is(button, input, textarea):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.word-editor .docx-find-replace-dialog { font-family: var(--font-sans); border: 0; border-radius: 12px; background: var(--popover); color: var(--popover-foreground); }
+.word-editor .docx-find-replace-dialog .border-b { border: 0; }
+.word-editor .docx-find-replace-dialog input { border: 0; border-radius: 8px; background: var(--muted); }
+.word-editor :is(.docx-text-context-menu, [role=menu]) { font-family: var(--font-sans); background: var(--popover); color: var(--popover-foreground); border: 0; border-radius: 8px; box-shadow: 0 4px 20px #0002; }
+.word-editor ::-webkit-scrollbar { width: 6px; height: 6px; }
+.word-editor ::-webkit-scrollbar-thumb { border-radius: 999px; background: color-mix(in srgb, var(--foreground) 20%, transparent); }
+.word-editor ::-webkit-scrollbar-track { background: transparent; }
+.word-loading { position: absolute; inset: 0; z-index: 1; padding: 16px; overflow: hidden; background: var(--muted); pointer-events: none; }
+.word-loading-page { width: min(100%, 816px); aspect-ratio: 8.5 / 11; margin: 0 auto; background: #fff; box-shadow: 0 2px 12px #0002; }
+.word-load-error { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; background: var(--muted); color: var(--muted-foreground); font-size: 14px; }
+.word-load-error form { display: flex; align-items: center; gap: 8px; }
+.word-load-error input { padding: 6px 10px; border-radius: 8px; background: var(--background); }
+.word-review-tools { position: absolute; top: 8px; right: 16px; z-index: 48; font-size: 13px; }
+.word-review-tools > .flex { background: var(--background); border-radius: 10px; }
+.word-review-history { width: 280px; max-height: min(600px, 70vh); overflow: auto; padding: 12px; background: var(--popover); color: var(--popover-foreground); border-radius: 12px; box-shadow: 0 8px 28px #0003; }
+.word-review-change { padding: 12px 0; }
+.word-comment-edit { margin-top: 8px; }
+.word-comment-edit textarea { width: 100%; min-height: 72px; padding: 8px; font: inherit; }
+.word-editor [role=status] { font-family: var(--font-sans); border-radius: 12px !important; }
