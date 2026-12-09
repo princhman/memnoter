@@ -224,3 +224,36 @@ test('continuous typing still saves within thirty seconds and explicit flush ski
   await session.flush(true);
   assert.equal(calls, 2, 'hide/close/quit serialize immediately instead of waiting for idle');
 });
+test('a live session continues in its recovered copy after the original module is deleted', async t => {
+  let removed = false;
+  let copy;
+  const { session, record, writes } = setup(t, (command, args, current) => {
+    if (command === 'save_document_content' && removed) {
+      if (args.id === record.id) throw new Error('STALE_DOCUMENT_CONTENT');
+      assert.equal(args.id, 'recovered');
+      writes.push(args);
+      copy = { ...copy, contentId: 'latest' };
+      return copy;
+    }
+    if (command === 'resolve_document_conflict') {
+      writes.push(args);
+      copy = { ...current, id: 'recovered', moduleId: 'surviving-module', contentId: 'recovered-base' };
+      return copy;
+    }
+    if (command === 'publish_document' && removed) return copy;
+    if (command === 'read_document_content' && removed) throw new Error('Document not found');
+    if (command === 'list_documents') return removed ? [copy] : [current];
+  });
+  await session.refresh(record);
+  let value = 'autosaved';
+  session.attach(() => Promise.resolve(bytes(value)));
+  session.change(); await session.flush();
+  value = 'newer typing'; session.change(); removed = true;
+  assert.equal(await session.flush(true), true);
+  assert.equal(session.getSnapshot().pending, false);
+  assert.equal(atob(writes.at(-1).bytesBase64), 'newer typing');
+  value = 'typing after recovery'; session.change();
+  assert.equal(await session.flush(true), true);
+  assert.equal(writes.at(-1).id, 'recovered');
+  assert.equal(atob(writes.at(-1).bytesBase64), 'typing after recovery');
+});

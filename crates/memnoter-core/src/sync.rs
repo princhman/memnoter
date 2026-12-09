@@ -2033,6 +2033,13 @@ pub fn sync_delete_done(db: &Db, file_id: String, generation: String) -> Command
     let conn = db.lock()?;
     check_generation(&conn, &generation)?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
+    // A confirmed server deletion also proves an unused replacement will
+    // never be uploaded. Its ancestors no longer need that upload receipt.
+    tx.execute(
+        "delete from word_asset_retirements where replacement_id=?1",
+        [&file_id],
+    )
+    .map_err(db_err)?;
     tx.execute(
         "delete from word_asset_retirements where file_id=?1",
         [&file_id],
@@ -2981,6 +2988,112 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
+    }
+
+    #[test]
+    fn s3_live_session_dispatch_recovers_newer_typing_after_module_deletion() {
+        let mut w = WordSafety::new();
+        let draft = w.edit(1, "autosaved draft", false);
+        crate::delete_module(&w.dirs[0], &w.cores[0].db, w.module.clone()).unwrap();
+        w.send(0, 1);
+        let core = crate::Core::open(&w.dirs[1]).unwrap();
+        let latest = crate::encode_document_content(&word_bytes("typed after autosave"));
+        let args=serde_json::json!({"id":w.id,"bytesBase64":latest,"expectedContentId":draft.content_id}).to_string();
+        let error = crate::dispatch(&core, "save_document_content", &args)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(crate::documents::STALE_DOCUMENT_CONTENT),
+            "{error}"
+        );
+        let saved: serde_json::Value = serde_json::from_str(
+            &crate::dispatch(&core, "resolve_document_conflict", &args).unwrap(),
+        )
+        .unwrap();
+        let copy = saved["id"].as_str().unwrap();
+        let content: serde_json::Value = serde_json::from_str(
+            &crate::dispatch(
+                &core,
+                "read_document_content",
+                &serde_json::json!({"id":copy}).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(content["base64"], latest);
+        let rows: serde_json::Value =
+            serde_json::from_str(&crate::dispatch(&core, "list_documents", "{}").unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_ne!(saved["moduleId"], w.module);
+    }
+
+    #[test]
+    fn s3_recovery_migration_preserves_existing_receipts_without_the_original_fk() {
+        let w = WordSafety::new();
+        let draft = w.edit(1, "draft", false);
+        let copy = {
+            let conn = w.cores[1].db.lock().unwrap();
+            let copy = preserve_word_conflict(&conn, &w.id, &draft.content_id).unwrap();
+            conn.execute_batch("create table old_word_conflicts(
+                original_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                base_id TEXT NOT NULL,
+                copy_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                recovery_id TEXT, PRIMARY KEY(original_id,base_id));
+                insert into old_word_conflicts select original_id,base_id,copy_id,recovery_id from word_document_conflicts;
+                drop table word_document_conflicts;
+                alter table old_word_conflicts rename to word_document_conflicts;
+                pragma user_version=13;").unwrap();
+            copy
+        };
+        let core = crate::Core::open(&w.dirs[1]).unwrap();
+        let conn = core.db.lock().unwrap();
+        conn.execute("delete from documents where id=?1", [&w.id])
+            .unwrap();
+        let recovered: String = conn
+            .query_row(
+                "select copy_id from word_document_conflicts where original_id=?1",
+                [&w.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recovered, copy);
+        // The copy still owns the mapping's lifetime.
+        conn.execute("delete from documents where id=?1", [&copy])
+            .unwrap();
+        assert_eq!(
+            conn.query_row("select count(*) from word_document_conflicts", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn s7_deleting_an_unuploaded_replacement_releases_its_ancestors_after_delete_ack() {
+        let w = WordSafety::new();
+        let old = crate::list_documents(&w.dirs[0], &w.cores[0].db, None)
+            .unwrap()
+            .remove(0)
+            .content_id;
+        let replacement = w.edit(0, "never uploaded", true);
+        let db = &w.cores[0].db;
+        crate::delete_document(&w.dirs[0], db, w.id.clone()).unwrap();
+        assert!(pending_deletes(&db.lock().unwrap()).unwrap().is_empty());
+        let epoch = generation(&db.lock().unwrap()).unwrap();
+        let max = db
+            .lock()
+            .unwrap()
+            .query_row("select max(id) from sync_outbox", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        sync_ack(db, max, epoch.clone()).unwrap();
+        assert!(pending_deletes(&db.lock().unwrap())
+            .unwrap()
+            .contains(&replacement.content_id));
+        assert!(!pending_deletes(&db.lock().unwrap()).unwrap().contains(&old));
+        sync_delete_done(db, replacement.content_id, epoch).unwrap();
+        assert!(pending_deletes(&db.lock().unwrap()).unwrap().contains(&old));
     }
 
     #[test]

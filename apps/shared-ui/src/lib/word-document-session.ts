@@ -1,6 +1,6 @@
 import { createStore } from "@tanstack/react-store";
 import { toast } from "sonner";
-import { resolveDocumentConflict, publishDocument, readDocumentContent, saveDocumentContent, STALE_DOCUMENT_CONTENT, type DocumentRecord } from "./documents";
+import { listDocuments, resolveDocumentConflict, publishDocument, readDocumentContent, saveDocumentContent, STALE_DOCUMENT_CONTENT, type DocumentRecord } from "./documents";
 import { assertWritable, registerWriteParticipant } from "./write-lifecycle";
 import { queryClient } from "./query-client";
 
@@ -77,6 +77,7 @@ class WordDocumentSession {
   update(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(fn => fn()); status(); }
   adopt(record: DocumentRecord) { this.record = record; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
+    if (record.id !== this.record.id) return;
     if (this.snapshot.pending || this.conflict) { this.deferredRecord = record; return; }
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
@@ -180,7 +181,7 @@ class WordDocumentSession {
             saved = await persist(() => resolveDocumentConflict({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
             toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.originalId}` });
           }
-          if (saved.id !== this.originalId) this.conflict = saved;
+          if (saved.id !== this.record.id) this.conflict = saved;
           else this.adopt(saved);
           this.savedGeneration = local.generation;
           this.unpublished = true;
@@ -193,12 +194,23 @@ class WordDocumentSession {
           this.unpublished = false;
         }
         if (this.conflict && this.generation === this.savedGeneration) {
-          const remote = await readDocumentContent({ id: this.originalId });
-          if (this.generation === this.savedGeneration) {
-            this.adopt({ ...this.record, contentId: remote.contentId });
+          try {
+            const remote = await readDocumentContent({ id: this.record.id });
+            if (this.generation === this.savedGeneration) {
+              this.adopt({ ...this.record, contentId: remote.contentId });
+              this.conflict = null;
+              this.deferredRecord = null;
+              this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1 });
+            }
+          } catch (error) {
+            if (message(error) !== "Document not found") throw error;
+            const records = await listDocuments();
+            if (records.some(record => record.id === this.record.id) || !records.some(record => record.id === this.conflict?.id)) throw error;
+            // The original module was deleted. Continue against the saved copy's
+            // receipt, keeping the current editor and any newer typing intact.
+            this.adopt(this.conflict);
             this.conflict = null;
             this.deferredRecord = null;
-            this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1 });
           }
         }
         if (this.generation > this.savedGeneration && !this.serializer && !this.detachedCapture) throw new Error("Pending document edits could not be serialized. Reopen the document and retry.");

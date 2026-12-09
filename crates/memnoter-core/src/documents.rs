@@ -511,6 +511,20 @@ pub(crate) fn migrate_word(conn: &Connection) -> CommandResult<()> {
     Ok(())
 }
 
+pub(crate) fn migrate_word_recovery(conn: &Connection) -> CommandResult<()> {
+    // Also upgrades preview databases that already ran the original Word migration.
+    migrate_word(conn)?;
+    conn.execute_batch("create table word_document_recoveries(
+        original_id TEXT NOT NULL,
+        base_id TEXT NOT NULL,
+        copy_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        recovery_id TEXT,
+        PRIMARY KEY(original_id,base_id));
+        insert into word_document_recoveries select original_id,base_id,copy_id,recovery_id from word_document_conflicts;
+        drop table word_document_conflicts;
+        alter table word_document_recoveries rename to word_document_conflicts;").map_err(db_err)
+}
+
 fn detect_kind(bytes: &[u8]) -> CommandResult<&'static str> {
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
@@ -611,56 +625,58 @@ fn save_content(
         return Err("Editable content must be a Word document (.docx)".into());
     }
     let conn = db.lock()?;
-    let mut record = document_record(data_dir, &conn, &id)?;
-    let retired: bool = conn
-        .query_row(
-            "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
-            [&id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
-    if retired || sync::document_deleted(&conn, &id)? {
-        return Err("Document not found or permanently deleted".into());
-    }
-    if record.kind != "docx" {
-        return Err("PDF documents cannot be edited".into());
-    }
     let tx = conn.unchecked_transaction().map_err(db_err)?;
-    if record.content_id != expected_content_id {
+    let mapped: Option<(String,Option<String>)> = tx.query_row(
+        "select copy_id,recovery_id from word_document_conflicts where original_id=?1 and base_id=?2",
+        params![id,expected_content_id], |r|Ok((r.get(0)?,r.get(1)?)),
+    ).optional().map_err(db_err)?;
+    let ensure_active = |id: &str| -> CommandResult<()> {
+        let retired: bool = tx
+            .query_row(
+                "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if retired || sync::document_deleted(&tx, id)? {
+            return Err("Document not found or permanently deleted".into());
+        }
+        Ok(())
+    };
+    let record = if let Some((copy_id, recovery)) = mapped {
         if !resolve_conflict {
             return Err(STALE_DOCUMENT_CONTENT.into());
         }
-        let existing: Option<String> = tx
-            .query_row(
-                "select copy_id from word_document_conflicts where original_id=?1 and base_id=?2",
-                params![id, expected_content_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err)?;
-        if let Some(copy) = existing {
-            let copy = document_record(data_dir, &tx, &copy)?;
-            let recovery: Option<String> = tx
-                .query_row(
-                    "select recovery_id from word_document_conflicts where copy_id=?1",
-                    [&copy.id],
-                    |r| r.get(0),
-                )
-                .map_err(db_err)?;
-            if copy.content_id != expected_content_id
-                && recovery.as_deref() != Some(copy.content_id.as_str())
-            {
-                let previous = std::fs::read(files::assets::path(data_dir, &copy.content_id)?)
-                    .map_err(db_err)?;
-                if previous == bytes {
-                    return Ok(copy);
-                }
-                return Err("The conflicted copy has newer edits from another window. Keep this document open to preserve your unsaved edits.".into());
+        ensure_active(&copy_id)?;
+        let copy = document_record(data_dir, &tx, &copy_id)?;
+        if copy.content_id != expected_content_id
+            && recovery.as_deref() != Some(copy.content_id.as_str())
+        {
+            let previous =
+                std::fs::read(files::assets::path(data_dir, &copy.content_id)?).map_err(db_err)?;
+            if previous == bytes {
+                return Ok(copy);
             }
+            return Err("The conflicted copy has newer edits from another window. Keep this document open to preserve your unsaved edits.".into());
         }
-        id = crate::sync::preserve_word_conflict(&tx, &id, &expected_content_id)?;
-        record = document_record(data_dir, &tx, &id)?;
-    }
+        id = copy_id;
+        copy
+    } else {
+        ensure_active(&id)?;
+        let original = document_record(data_dir, &tx, &id)?;
+        if original.kind != "docx" {
+            return Err("PDF documents cannot be edited".into());
+        }
+        if original.content_id != expected_content_id {
+            if !resolve_conflict {
+                return Err(STALE_DOCUMENT_CONTENT.into());
+            }
+            id = crate::sync::preserve_word_conflict(&tx, &id, &expected_content_id)?;
+            document_record(data_dir, &tx, &id)?
+        } else {
+            original
+        }
+    };
     let asset = Uuid::new_v4().to_string();
     let path = files::assets::write(data_dir, &asset, &bytes)?;
     let result = (|| {
