@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url';
 export async function realLatexHost() {
   const root = fileURLToPath(new URL('../../../../',import.meta.url));
   const data = process.env.LATEX_HOST_DATA ?? await mkdtemp(join(tmpdir(),'memnoter-latex-proof-'));
-  const child = spawn(join(root,'target/debug/examples/browser_host'),[data],{env:{...process.env,MEMNOTER_LATEX_ENGINE:process.env.MEMNOTER_LATEX_ENGINE ?? process.env.HOME+'/latex-spike/tectonic',MEMNOTER_LATEX_BUNDLE:process.env.MEMNOTER_LATEX_BUNDLE ?? process.env.HOME+'/latex-spike/union-subset.zip'},stdio:['pipe','pipe','pipe']});
+  const env = {...process.env};
+  if (process.env.LATEX_HOST_INSTALL) {delete env.MEMNOTER_LATEX_ENGINE;delete env.MEMNOTER_LATEX_BUNDLE;}
+  else {env.MEMNOTER_LATEX_ENGINE ??= process.env.HOME+'/latex-spike/tectonic';env.MEMNOTER_LATEX_BUNDLE ??= process.env.HOME+'/latex-spike/union-subset.zip';}
+  const child = spawn(join(root,'target/debug/examples/browser_host'),[data],{env,stdio:['pipe','pipe','pipe']});
   let sequence=0, buffered=''; const requests=new Map();
   child.stderr.on('data',chunk=>process.stderr.write(chunk));
-  child.stdout.on('data',chunk=>{buffered+=chunk;let line;while((line=buffered.indexOf('\n'))>=0){const item=JSON.parse(buffered.slice(0,line));buffered=buffered.slice(line+1);const response=requests.get(item.id);if(!response)continue;response.write(JSON.stringify(item)+'\n');if(item.type!=='preview'){response.end();requests.delete(item.id);}}});
+  child.stdout.on('data',chunk=>{buffered+=chunk;let line;while((line=buffered.indexOf('\n'))>=0){const item=JSON.parse(buffered.slice(0,line));buffered=buffered.slice(line+1);const response=requests.get(item.id);if(!response)continue;response.write(JSON.stringify(item)+'\n');if(item.type!=='preview'&&item.type!=='progress'){response.end();requests.delete(item.id);}}});
   const server=createServer(async(request,response)=>{
     response.setHeader('Access-Control-Allow-Origin','*');response.setHeader('Access-Control-Allow-Headers','Content-Type');
     if(request.method==='OPTIONS'){response.end();return;}

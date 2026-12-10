@@ -1,46 +1,97 @@
 import { queryClient } from "@/lib/query-client";
 import { isNewLatexDocument, openedNewLatexDocument } from "@/lib/latex/new-document";
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { EditorView } from "@codemirror/view";
 import { openDocument } from "@/lib/word-document-session";
 import { renameDocument } from "@/lib/documents";
-import { unpackProject } from "@/lib/latex/archive";
-import { pendingLatexDraft, openLatexDraft, type LatexDraft } from "@/lib/latex/document-draft";
+import { packProject, unpackProject } from "@/lib/latex/archive";
+import { projectSaver } from "@/lib/latex/save";
+import type { LatexProject } from "@/lib/latex/project";
 import type { PdfViewer } from "@/components/pdf-viewer";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import LatexEditor from ".";
+type Loaded = { project: LatexProject; bytes: Uint8Array; revision: number };
+type Session = ReturnType<typeof openDocument>;
+// Format adapter only: the shared session owns the lease, failed bytes and retries.
+function viewModel(loaded: Loaded, session: Session) {
+  const { project, bytes } = loaded, initial = { files: new Map(project.files), main: project.mainFile };
+  const imports = new Set<Promise<void>>();
+  let source: EditorView | null = null, changes = 0, captured = 0;
+  let worker: ReturnType<typeof projectSaver> | undefined;
+  const save = async () => {
+    if (source?.composing) source.contentDOM.blur();
+    await Promise.all(imports);
+    try {
+      const promise = (worker ??= projectSaver(bytes, project, initial)).save(); captured = changes;
+      return await promise;
+    } catch {
+      // Keep a lossless canonical capture when the worker is unavailable.
+      worker?.dispose(); worker = undefined;
+      const promise = packProject(project); captured = changes; return promise;
+    }
+  };
+  const change = () => { changes++; session.change(save); };
+  return {
+    loaded, save, change,
+    isComposing: () => !!source?.composing,
+    hasPendingChanges: () => !!source?.composing || changes !== captured,
+    onSourceView: (view: EditorView | null) => { source = view; },
+    trackImport: (work: Promise<void>) => { imports.add(work); change(); void work.finally(() => imports.delete(work)).catch(() => {}); },
+    freeze: () => {
+      if (source?.composing) source.contentDOM.blur();
+      for (const path of project.files.keys()) if (project.isText(path)) {
+        const text = project.read(path); if (typeof text === "string") project.write(path, text);
+      }
+    },
+    dispose: () => { worker?.dispose(); worker = undefined; },
+  };
+}
 export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentProps<typeof PdfViewer>) {
   const navigate = useNavigate();
   const [newDocument, setNewDocument] = useState(() => isNewLatexDocument(doc.id));
   const [session] = useState(() => openDocument(doc));
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
-  const [loaded, setLoaded] = useState(() => pendingLatexDraft(session));
+  const [loaded, setLoaded] = useState<Loaded>();
   const [error, setError] = useState<string>();
+  const active = loaded?.revision === snapshot.revision && !snapshot.downloading && snapshot.bytes ? loaded : undefined;
+  const model = useMemo(() => active ? viewModel(active, session) : undefined, [active, session]);
+  const [owner, setOwner] = useState<typeof model>();
   useEffect(() => { void session.refresh(doc); }, [session, doc]);
   useEffect(() => {
-    const pending = pendingLatexDraft(session);
-    if (pending) { setLoaded(pending); return; }
-    if (!snapshot.bytes) return;
+    if (!snapshot.bytes || snapshot.downloading) return;
+    setError(undefined);
     let disposed = false;
     const { bytes, revision } = snapshot;
     void unpackProject(bytes).then(project => {
-      if (!disposed && session.getSnapshot().revision === revision) setLoaded(openLatexDraft(session, project, bytes, revision));
+      if (!disposed && session.getSnapshot().revision === revision) setLoaded({ project, bytes, revision });
     }).catch(reason => { if (!disposed) setError(String(reason)); });
     return () => { disposed = true; };
-  }, [session, snapshot.revision]);
-  if (error) return <div role="alert">{error}</div>;
-  // The old project must stop accepting input before asynchronous decoding starts.
-  if (!loaded || loaded.revision !== snapshot.revision || snapshot.downloading || !snapshot.bytes) return <div role="status">{snapshot.error ?? "Opening project…"}</div>;
-  return <SavedProject key={loaded.revision} draft={loaded} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} leading={leading} trailing={trailing} name={doc.name} onRename={async name => { await renameDocument({ id: doc.id, name }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onClose={() => { void navigate({ to: "/files" }); }} />;
-}
-function SavedProject({ draft, name, onRename, onClose, leading, trailing, fullscreen, selectPlaceholder, onOpened }: { fullscreen?: boolean; selectPlaceholder: boolean; onOpened: () => void; leading?: ReactNode; trailing?: ReactNode; draft: LatexDraft; name: string; onRename: (name: string) => Promise<void>; onClose: () => void }) {
-  const [owner] = useState(() => Symbol("latex-view"));
-  const [owned, setOwned] = useState(false);
+  }, [session, snapshot.revision, snapshot.downloading]);
+  // This controller remains mounted while revisions decode. In particular, a
+  // StrictMode view remount must not release and reacquire a new session revision.
   useLayoutEffect(() => {
-    const claim = () => setOwned(draft.claim(owner));
-    claim(); const remove = draft.subscribe(claim);
-    return () => { remove(); draft.release(owner); };
-  }, [draft, owner]);
-  if (!owned) return <div role="status">This project is open in another editor.</div>;
-  return <LatexEditor project={draft.project} fullscreen={fullscreen} selectPlaceholder={selectPlaceholder} onOpened={onOpened} initialName={name} leading={leading} trailing={trailing} trackImport={draft.trackImport} onRename={onRename} onChange={draft.change} onClose={onClose} />;
+    if (!model) return;
+    let live = true, waiting: Promise<boolean> | null = null;
+    const claim = () => {
+      if (!live) return;
+      setOwner(session.attach(model.save, model.hasPendingChanges, model.loaded.bytes, model.isComposing) ? model : undefined);
+      if (session.saving && waiting !== session.saving) { waiting = session.saving; void waiting.finally(claim); }
+    };
+    claim(); const remove = session.subscribe(claim);
+    return () => { live = false; remove(); model.freeze(); void session.detach(model.save).finally(model.dispose); };
+  }, [session, model]);
+  useEffect(() => {
+    const hide = () => { if (document.hidden) void session.flush(true); };
+    const pagehide = () => { void session.flush(true); };
+    const unload = (event: BeforeUnloadEvent) => {
+      if (!session.getSnapshot().pending && !model?.hasPendingChanges()) return;
+      event.preventDefault(); event.returnValue = ""; void session.flush(true);
+    };
+    document.addEventListener("visibilitychange", hide); window.addEventListener("pagehide", pagehide); window.addEventListener("beforeunload", unload);
+    return () => { document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide); window.removeEventListener("beforeunload", unload); };
+  }, [session, model]);
+  if (error) return <div role="alert">{error}</div>;
+  if (!model) return <div role="status">{snapshot.error ?? "Opening project…"}</div>;
+  return <LatexEditor key={model.loaded.revision} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onRename={async name => { await renameDocument({ id: doc.id, name }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} />;
 }

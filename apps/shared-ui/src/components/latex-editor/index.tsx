@@ -33,7 +33,7 @@ type Layout = "source" | "both" | "pdf";
 function download(name: string, content: BlobPart) {
   const url = URL.createObjectURL(new Blob([content])); const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export default function LatexEditor({ project, initialName = "Untitled article", onRename, onChange, trackImport, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside }: { project: LatexProject; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
+export default function LatexEditor({ project, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside }: { project: LatexProject; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
@@ -47,8 +47,9 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   const [pdfHighlight, setPdfHighlight] = useState<{page: number; x: number; y: number; width: number; height: number}>();
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sourceJump = useRef<{ file: string; line: number } | null>(null);
-  const [blocked, setBlocked] = useState(!isWriteAdmitted());
+  const [writeBlocked, setBlocked] = useState(!isWriteAdmitted());
   useEffect(() => watchWriteAdmission(setBlocked), []);
+  const blocked = writeBlocked || readOnly;
   const [filesVersion, refreshFiles] = useState(0);
   const [fileAction, setFileAction] = useState<{ kind: "new" | "rename" | "delete"; path: string } | null>(null);
   const [fileName, setFileName] = useState("");
@@ -64,14 +65,14 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   const changed = useCallback(() => { onChange?.(); session.current?.schedule(); clearTimeout(outlineTimer.current); outlineTimer.current = setTimeout(() => { setEntries(outline(String(project.read(pathRef.current) ?? ""))); }, 600); }, [project, onChange]);
   const openFind = useCallback(() => setFinding(true), []);
   const onView = useCallback((next: EditorView | null) => {
-    view.current = next;
+    view.current = next; onSourceView?.(next);
     const target = sourceJump.current;
     if (next && target && target.file === pathRef.current) {
       sourceJump.current = null;
       const line = next.state.doc.line(Math.min(Math.max(target.line, 1), next.state.doc.lines));
       next.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
     }
-  }, []);
+  }, [onSourceView]);
   useLayoutEffect(() => {
     const element = previewPane.current; if (!element) return;
     const fit = () => { if (element.clientWidth > 0) setZoom(Math.max(0.25, (element.clientWidth - 32) / 595.28)); };
@@ -114,10 +115,10 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   function insert(value: string) { const editor = view.current; if (!editor) return; const { from, to } = editor.state.selection.main; editor.dispatch({ changes: { from, to, insert: value }, selection: { anchor: from + (value.includes("{}") ? value.indexOf("{}") + 1 : value.includes("\\item ") ? value.indexOf("\\item ") + 6 : value.startsWith("\\[") ? value.indexOf("  ") + 2 : value.length) }, userEvent: "input" }); editor.focus(); }
   function selectFile(file: string) { setPath(file); if (narrow) setNavigation(false); }
   async function zip() { download(name.replace(/\.tex$/i, "") + ".zip", await packProject(project)); }
-  function action(kind: "new" | "rename" | "delete", path = "") { if (!isWriteAdmitted()) return; setFileAction({ kind, path }); setFileName(path); }
+  function action(kind: "new" | "rename" | "delete", path = "") { if (!isWriteAdmitted() || readOnly) return; setFileAction({ kind, path }); setFileName(path); }
   function available(path: string) { return validPath(path) && path.toLowerCase() !== markerName && ![...project.files.keys()].some(other => other !== fileAction?.path && other.toLowerCase() === path.toLowerCase()); }
   function applyFileAction() {
-    if (!fileAction || !isWriteAdmitted()) return;
+    if (!fileAction || !isWriteAdmitted() || readOnly) return;
     if (fileAction.kind === "delete") {
       if (fileAction.path === project.mainFile) { toast.error("Set another main file before deleting this file"); return; }
       editorStates.current.delete(fileAction.path); project.remove(fileAction.path); if (path === fileAction.path) setPath(project.mainFile);
@@ -139,7 +140,7 @@ export default function LatexEditor({ project, initialName = "Untitled article",
     refreshFiles(value => value + 1); changed(); setFileAction(null);
   }
   async function addFiles(files: File[], insertImages = false) {
-    if (!isWriteAdmitted()) return;
+    if (!isWriteAdmitted() || readOnly) return;
     const work = (async () => {
       for (const file of files) {
         let target = file.name, index = 1;
@@ -176,19 +177,19 @@ export default function LatexEditor({ project, initialName = "Untitled article",
     <Dialog open={fileAction !== null} onOpenChange={open => { if (!open) setFileAction(null); }}><DialogContent><DialogHeader><DialogTitle>{fileAction?.kind === "delete" ? "Delete " + fileAction.path + "?" : fileAction?.kind === "rename" ? "Rename file" : "New file"}</DialogTitle></DialogHeader>{fileAction?.kind !== "delete" && <Input autoFocus value={fileName} onChange={event => setFileName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") applyFileAction(); }} />}{fileAction?.kind === "rename" && <p className="text-sm text-muted-foreground">References such as \input and \includegraphics are not updated. Update references to this file after renaming.</p>}<Button onClick={applyFileAction}>{fileAction?.kind === "delete" ? "Delete" : "Apply"}</Button></DialogContent></Dialog>
     <LatexContextMenu showInPdf={native && state.result.pdf ? () => { void showInPdf(); } : undefined} view={view} host={root} insert={insert} inserts={inserts} />
     <div className="latex-toolbar flex h-10 shrink-0 items-center gap-4 px-3" role="toolbar" aria-label="LaTeX formatting">
-      <div className="flex gap-1"><ToolButton label="Undo" onClick={() => { if (view.current) undo(view.current); }}><Undo2 /></ToolButton><ToolButton label="Redo" onClick={() => { if (view.current) redo(view.current); }}><Redo2 /></ToolButton></div>
-      <div className="flex gap-1"><Menu label="Heading">{["section", "subsection", "subsubsection"].map((command, i) => <DropdownMenuItem key={command} onClick={() => { if (view.current) wrap(view.current, command); }}>Heading {i + 1}</DropdownMenuItem>)}</Menu><ToolButton label="Bold" hint="⌘B" onClick={() => { if (view.current) wrap(view.current, "textbf"); }}><Bold /></ToolButton><ToolButton label="Italic" hint="⌘I" onClick={() => { if (view.current) wrap(view.current, "textit"); }}><Italic /></ToolButton></div>
-      <div className="flex gap-1">{width < 520 ? <Menu label="More formatting" icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => insert("\\[\n  \n\\]")}>Math</DropdownMenuItem><DropdownMenuItem onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}>List</DropdownMenuItem>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu> : <><ToolButton label="Math" onClick={() => insert("\\[\n  \n\\]")}><Sigma /></ToolButton><ToolButton label="List" onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}><List /></ToolButton><Menu label="Insert" icon={<Plus />}>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu></>}</div>
+      <div className="flex gap-1"><ToolButton disabled={blocked} label="Undo" onClick={() => { if (view.current) undo(view.current); }}><Undo2 /></ToolButton><ToolButton disabled={blocked} label="Redo" onClick={() => { if (view.current) redo(view.current); }}><Redo2 /></ToolButton></div>
+      <div className="flex gap-1"><Menu disabled={blocked} label="Heading">{["section", "subsection", "subsubsection"].map((command, i) => <DropdownMenuItem key={command} onClick={() => { if (view.current) wrap(view.current, command); }}>Heading {i + 1}</DropdownMenuItem>)}</Menu><ToolButton disabled={blocked} label="Bold" hint="⌘B" onClick={() => { if (view.current) wrap(view.current, "textbf"); }}><Bold /></ToolButton><ToolButton disabled={blocked} label="Italic" hint="⌘I" onClick={() => { if (view.current) wrap(view.current, "textit"); }}><Italic /></ToolButton></div>
+      <div className="flex gap-1">{width < 520 ? <Menu disabled={blocked} label="More formatting" icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => insert("\\[\n  \n\\]")}>Math</DropdownMenuItem><DropdownMenuItem onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}>List</DropdownMenuItem>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu> : <><ToolButton disabled={blocked} label="Math" onClick={() => insert("\\[\n  \n\\]")}><Sigma /></ToolButton><ToolButton disabled={blocked} label="List" onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}><List /></ToolButton><Menu disabled={blocked} label="Insert" icon={<Plus />}>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu></>}</div>
       <div className="ml-auto flex gap-1"><ToolButton label="Find and replace" onClick={openFind}><Search /></ToolButton><ToolButton label="Project files and Contents" pressed={navigation} onClick={() => setNavigation(value => !value)}><ListTree /></ToolButton></div>
     </div>
     <div className="relative flex min-h-0 flex-1">
       {navigation && <aside className="latex-navigation w-52 shrink-0 overflow-y-auto px-3 py-4">
-        {project.files.size > 1 && <><div className="mb-7 flex flex-col gap-1"><div className="flex items-center justify-between px-2 text-xs text-muted-foreground">Files<Menu label="Project file actions" icon={<Plus />}><DropdownMenuItem disabled={blocked} onClick={() => action("new")}>New file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem></Menu></div>{[...project.files.keys()].sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).map(file => <div key={file} className="flex items-center"><SidebarMenuButton className="h-7 min-w-0 text-xs" isActive={file === path} onClick={() => selectFile(file)}>{/\.(png|jpe?g|gif|webp|svg)$/i.test(file) ? <ImageIcon /> : /\.pdf$/i.test(file) ? <FileText /> : <FileCode2 />}<span>{file}</span></SidebarMenuButton><Menu label={`Actions for ${file}`} chevron={false} icon={<MoreHorizontal />}><DropdownMenuItem disabled={blocked} onClick={() => action("rename", file)}>Rename</DropdownMenuItem><DropdownMenuItem disabled={blocked || !/\.tex$/i.test(file) || file === project.mainFile} onClick={() => { if (!isWriteAdmitted()) return; project.mainFile = file; refreshFiles(value => value + 1); changed(); }}>Set as main file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => action("delete", file)}>Delete</DropdownMenuItem></Menu></div>)}</div></>}
+        {project.files.size > 1 && <><div className="mb-7 flex flex-col gap-1"><div className="flex items-center justify-between px-2 text-xs text-muted-foreground">Files<Menu label="Project file actions" icon={<Plus />}><DropdownMenuItem disabled={blocked} onClick={() => action("new")}>New file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem></Menu></div>{[...project.files.keys()].sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).map(file => <div key={file} className="flex items-center"><SidebarMenuButton className="h-7 min-w-0 text-xs" isActive={file === path} onClick={() => selectFile(file)}>{/\.(png|jpe?g|gif|webp|svg)$/i.test(file) ? <ImageIcon /> : /\.pdf$/i.test(file) ? <FileText /> : <FileCode2 />}<span>{file}</span></SidebarMenuButton><Menu label={`Actions for ${file}`} chevron={false} icon={<MoreHorizontal />}><DropdownMenuItem disabled={blocked} onClick={() => action("rename", file)}>Rename</DropdownMenuItem><DropdownMenuItem disabled={blocked || !/\.tex$/i.test(file) || file === project.mainFile} onClick={() => { if (!isWriteAdmitted() || readOnly) return; project.mainFile = file; refreshFiles(value => value + 1); changed(); }}>Set as main file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => action("delete", file)}>Delete</DropdownMenuItem></Menu></div>)}</div></>}
         <div className="mb-3 px-2 text-xs text-muted-foreground">Contents</div>{entries.map(entry => <div key={entry.from} className="toc-row" data-active={activeEntry === entry}><Tooltip><TooltipTrigger render={<button className="toc-item" aria-current={activeEntry === entry ? "location" : undefined} style={{ paddingLeft: `${0.625 + Math.max(0, entry.level - 2) * 0.625}rem` }} onClick={() => { jump(entry.line); if (narrow) setNavigation(false); }} />}><span className="toc-item-title truncate">{entry.title}</span></TooltipTrigger><TooltipContent>{entry.title}</TooltipContent></Tooltip></div>)}
       </aside>}
       <div className="flex min-w-0 flex-1">
         <section className="relative min-h-0 min-w-0" style={{ display: visible === "pdf" ? "none" : "block", width: visible === "both" ? `${split}%` : "100%" }} aria-label="LaTeX source">
-          {text ? <SourceEditor selectPlaceholder={selectPlaceholder} onOpened={onOpened} states={editorStates.current} onSelection={selectedLine} project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
+          {text ? <SourceEditor readOnly={readOnly} selectPlaceholder={selectPlaceholder} onOpened={onOpened} states={editorStates.current} onSelection={selectedLine} project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
           {finding && <LatexFind view={view} close={() => { setFinding(false); view.current?.focus(); }} />}
           {project.textIssue(path) && <p role="status" className="absolute inset-x-4 bottom-3 rounded-lg bg-background/95 p-3 text-xs text-muted-foreground">{project.textIssue(path)}</p>}
         </section>

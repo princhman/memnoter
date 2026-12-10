@@ -18,7 +18,7 @@ export function wrap(view: EditorView, command: string) {
   view.dispatch({ changes: { from, to, insert: prefix + selected + "}" }, selection: { anchor: from + prefix.length, head: from + prefix.length + selected.length }, userEvent: "input" });
   view.focus(); return true;
 }
-export const SourceEditor = memo(function SourceEditor({ project, path, onChange, onView, openFind, states, onSelection, selectPlaceholder, onOpened }: { selectPlaceholder?: boolean; onOpened?: () => void; project: LatexProject; path: string; onChange: () => void; onView: (view: EditorView | null) => void; openFind: () => void; states: Map<string, EditorState>; onSelection: (line: number) => void }) {
+export const SourceEditor = memo(function SourceEditor({ project, path, onChange, onView, openFind, states, onSelection, selectPlaceholder, onOpened, readOnly = false }: { readOnly?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; project: LatexProject; path: string; onChange: () => void; onView: (view: EditorView | null) => void; openFind: () => void; states: Map<string, EditorState>; onSelection: (line: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -26,8 +26,8 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
     if (typeof content !== "string") return;
     let edited = false;
     const admission = new Compartment();
-    const permission = (blocked: boolean) => [EditorState.readOnly.of(blocked || !!project.textIssue(path)), EditorView.editable.of(!blocked && !project.textIssue(path))];
-    const extensions: Extension[] = [EditorState.lineSeparator.of(content.includes("\r\n") ? "\r\n" : "\n"), admission.of(permission(!isWriteAdmitted())), EditorState.transactionFilter.of(transaction => transaction.docChanged && (!isWriteAdmitted() || !!project.textIssue(path)) ? [] : transaction), lineNumbers(), highlightActiveLine(), drawSelection(), history(), indentOnInput(), bracketMatching(), closeBrackets(), foldGutter(), lintGutter(), EditorView.lineWrapping, latexLanguage, environmentMatching, wrappedIndent,
+    const permission = (blocked: boolean) => [EditorState.readOnly.of(blocked || readOnly || !!project.textIssue(path)), EditorView.editable.of(!blocked && !readOnly && !project.textIssue(path))];
+    const extensions: Extension[] = [EditorState.lineSeparator.of(content.includes("\r\n") ? "\r\n" : "\n"), admission.of(permission(!isWriteAdmitted())), EditorState.transactionFilter.of(transaction => transaction.docChanged && (!isWriteAdmitted() || readOnly || !!project.textIssue(path)) ? [] : transaction), lineNumbers(), highlightActiveLine(), drawSelection(), history(), indentOnInput(), bracketMatching(), closeBrackets(), foldGutter(), lintGutter(), EditorView.lineWrapping, latexLanguage, environmentMatching, wrappedIndent,
       autocompletion({ override: [latexCompletions(project)], icons: false, maxRenderedOptions: 100, compareCompletions: (a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }) }), search({ top: true }),
       EditorView.theme({ "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--background)", color: "var(--foreground)" }, ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "20px", overflow: "auto" }, ".cm-content": { padding: "18px 0 100px" }, ".cm-line": { padding: "0 20px 0 8px" }, ".cm-gutters": { backgroundColor: "var(--background)", color: "var(--muted-foreground)", border: "none" }, ".cm-gutterElement": { opacity: "0.65" }, ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--accent) 45%, transparent)" }, ".cm-activeLineGutter": { backgroundColor: "transparent" }, ".cm-cursor": { borderLeftColor: "var(--foreground)" }, "&.cm-focused": { outline: "none" }, ".cm-tooltip": { backgroundColor: "var(--popover)", color: "var(--popover-foreground)", border: "none", borderRadius: "8px", boxShadow: "0 4px 20px #0002" }, ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }, ".cm-matchingBracket": { backgroundColor: "color-mix(in srgb, var(--primary) 18%, transparent)", color: "inherit" }, ".cm-searchMatch": { backgroundColor: "color-mix(in srgb, var(--primary) 18%, transparent)" }, ".cm-searchMatch-selected": { backgroundColor: "color-mix(in srgb, var(--primary) 30%, transparent)" }, ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--accent)" } }),
       keymap.of([{ key: "Mod-b", run: view => wrap(view, "textbf") }, { key: "Mod-i", run: view => wrap(view, "textit") }, { key: "Mod-/", run: toggleComment }, { key: "Mod-f", run: () => { openFind(); return true; } }, { key: "Mod-h", run: () => { openFind(); return true; } }, { key: "Enter", run: view => {
@@ -52,6 +52,6 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
     }
     onView(view); view.focus();
     return () => { unwatch(); if (project.files.has(path)) project.write(path, capture()); states.set(path, view.state); onView(null); view.destroy(); };
-  }, [project, path, onChange, onView, openFind, states, onSelection]);
+  }, [project, path, onChange, onView, openFind, states, onSelection, readOnly]);
   return <div ref={host} className="latex-source h-full min-h-0 min-w-0" />;
 });

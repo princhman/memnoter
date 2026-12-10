@@ -16,13 +16,17 @@ fn main() -> Result<()> {
             .nth(1)
             .ok_or_else(|| anyhow!("host data path required"))?,
     );
-    let engine = PathBuf::from(std::env::var("MEMNOTER_LATEX_ENGINE")?);
-    let bundle = BundleStore::new(root.join("bundle"), BUNDLE_URL.into());
-    std::fs::create_dir_all(bundle.path().parent().unwrap())?;
-    if !bundle.path().exists() {
-        std::fs::copy(std::env::var("MEMNOTER_LATEX_BUNDLE")?, bundle.path())?;
-    }
-    let service = Arc::new(Compiler::with_resources(root, engine, bundle));
+    let service = if let Ok(engine) = std::env::var("MEMNOTER_LATEX_ENGINE") {
+        let bundle = BundleStore::new(root.join("bundle"), BUNDLE_URL.into());
+        std::fs::create_dir_all(bundle.path().parent().unwrap())?;
+        if !bundle.path().exists() {
+            std::fs::copy(std::env::var("MEMNOTER_LATEX_BUNDLE")?, bundle.path())?;
+        }
+        Compiler::with_resources(root, PathBuf::from(engine), bundle)
+    } else {
+        Compiler::new(root)
+    };
+    let service = Arc::new(service);
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
     let mut jobs = Vec::new();
     for line in std::io::stdin().lock().lines() {
@@ -41,6 +45,7 @@ fn main() -> Result<()> {
                     let args = &request["args"];
                     Ok(match request["command"].as_str().unwrap_or("") {
                         "latex_status" => serde_json::to_value(service.status())?,
+                    "latex_install" => { let request_id=args["requestId"].as_str().unwrap_or("proof");service.install_request(request_id,&|progress|send("progress",json!({"requestId":request_id,"phase":progress.phase,"bytes":progress.bytes,"total":progress.total})))?;Value::Null },
                         "latex_missing_blobs" => serde_json::to_value(service.missing_blobs(
                             &serde_json::from_value::<Vec<String>>(args["hashes"].clone())?,
                         )?)?,
@@ -53,7 +58,7 @@ fn main() -> Result<()> {
                             )?;
                             Value::Null
                         }
-                        "latex_compile" => output(&service.compile(
+                        "latex_compile" => output(&service.compile_request(args["requestId"].as_str().unwrap_or("proof"),
                             &serde_json::from_value::<Project>(args["project"].clone())?,
                             &|preview| send("preview", output(preview)),
                         )?),
@@ -69,7 +74,7 @@ fn main() -> Result<()> {
                             args["y"].as_f64().unwrap_or(0.0),
                         ))?,
                         "latex_cancel" => {
-                            service.cancel();
+                            service.cancel_request(args["requestId"].as_str().unwrap_or("proof"));
                             Value::Null
                         }
                         _ => return Err(anyhow!("unsupported test-host command")),
