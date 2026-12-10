@@ -38,19 +38,25 @@ export function TableBubbleActions({ editor }: { editor: Editor }) {
   const enabled = useEditorState({ editor, selector: ({ editor }) =>
     actions.map(([, command]) => editor.can()[command]()),
   });
-  return <>
-    <div role="group" aria-label="Table alignment" className="flex gap-0.5 mr-2">
+  // Clip the first divider on each wrapped row; each group keeps its divider attached.
+  return <div className="overflow-hidden"><div className="flex flex-wrap items-center gap-0.5 -ml-[11px]">
+    <div role="group" aria-label="Table alignment" className="flex items-center gap-0.5">
+      <span aria-hidden="true" className="h-4 w-px bg-border mx-1" />
       {([["left", "Align left", AlignLeft], ["center", "Align center", AlignCenter], ["right", "Align right", AlignRight]] as const).map(([value, label, Icon]) => <IconTooltip key={value} label={label}>
         <Button size="icon-sm" variant="ghost" aria-label={label} aria-pressed={alignment === value} disabled={fullWidth} className={alignment === value ? "bg-accent text-accent-foreground" : ""} onClick={() => align(value)}><Icon /></Button>
       </IconTooltip>)}
     </div>
-    {actions.map(([label, command, icon], index) => (
-    (command === "mergeCells" || command === "splitCell") && !enabled[index] ? null :
-    <IconTooltip key={command} label={label}>
-      <Button size="icon-sm" variant="ghost" aria-label={label}
-        disabled={!enabled[index]} onClick={() => editor.chain().focus()[command]().run()}>
-        {icon}
-      </Button>
-    </IconTooltip>
-  ))}</>;
+    {[actions.slice(0, 2), actions.slice(2, 6), actions.slice(6)].map((group, groupIndex) => {
+      const visible = group.filter(([, command]) => (command !== "mergeCells" && command !== "splitCell") || enabled[actions.findIndex(action => action[1] === command)]);
+      if (!visible.length) return null;
+      return <div key={groupIndex} className="flex items-center gap-0.5">
+        <span aria-hidden="true" className="h-4 w-px bg-border mx-1" />
+        {visible.map(([label, command, icon]) => <IconTooltip key={command} label={label}>
+          <Button size="icon-sm" variant="ghost" aria-label={label}
+            disabled={!enabled[actions.findIndex(action => action[1] === command)]} onClick={() => editor.chain().focus()[command]().run()}>
+            {icon}
+          </Button>
+        </IconTooltip>)}
+      </div>;
+    })}</div></div>;
 }

@@ -96,7 +96,7 @@ export function TableControls({ editor }: { editor: Editor }) {
     <IconTooltip label="Add row" hint="Tab in the last cell also adds a row">
       <button type="button" className="table-edge table-edge-row bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add row" style={{ left, top: bottom, width: right - left }} onClick={() => append(false)}><Plus size={14} /></button>
     </IconTooltip>
-    {caret && <div role="toolbar" aria-label="Table actions" className="table-caret-toolbar floating-surface bg-popover text-popover-foreground shadow-md" style={{ left: Math.max(8, Math.min(left, window.innerWidth - 440)), top: top >= 80 ? top - 6 : bottom + 20, transform: top >= 80 ? "translateY(-100%)" : undefined }}>
+    {caret && <div role="toolbar" aria-label="Table actions" className="table-caret-toolbar floating-surface bg-popover text-popover-foreground shadow-md" style={{ left: Math.max(8, Math.min(left, window.innerWidth - 464)), top: top >= 80 ? top - 6 : bottom + 20, transform: top >= 80 ? "translateY(-100%)" : undefined }}>
       <TableBubbleActions editor={editor} />
     </div>}
   </div>, document.body);
