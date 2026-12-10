@@ -23,6 +23,7 @@ async function fresh() {
     editor.commands.setContent("<p></p>");
     editor.commands.focus();
   });
+  await page.waitForFunction(() => editor.view.hasFocus());
 }
 async function insert() {
   await fresh();
@@ -133,6 +134,10 @@ test("edges appear on hover and caret, append at the end, and stay out of saved 
   await page.locator("td").first().hover();
   await column.waitFor({ state: "visible" });
   await row.waitFor({ state: "visible" });
+  const edge = await column.boundingBox();
+  await page.mouse.move(edge.x - 3, edge.y + edge.height / 2);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await column.isVisible(), true, 'the Add column control remains reachable across the resize gutter');
   await column.click();
   assert.deepEqual(await page.locator("tr").first().locator("td").allTextContents(), ["A", "B", ""]);
   await cell(0);
@@ -146,7 +151,7 @@ test("edges appear on hover and caret, append at the end, and stay out of saved 
   await page.locator(".tableWrapper").evaluate(el => { el.scrollLeft = el.scrollWidth; });
   await page.waitForFunction(() => {
     const edge = document.querySelector('[aria-label="Add column"]');
-    return edge && Math.abs(edge.getBoundingClientRect().left - document.querySelector('.tableWrapper').getBoundingClientRect().right) < 2;
+    return edge && Math.abs(edge.getBoundingClientRect().left - 6 - document.querySelector('.tableWrapper').getBoundingClientRect().right) < 2;
   });
   await column.click();
   assert.equal(await page.locator("tr").first().locator("td").count(), 10);
@@ -350,6 +355,7 @@ test("block math conversion cannot lift selected cell content out of the table",
 test("/image keeps its file input attached until a pick, then hands over the images", async () => {
   await fresh();
   await page.keyboard.type("/image");
+  await page.getByRole("option", { name: /^Image/ }).waitFor();
   const chooser = page.waitForEvent("filechooser");
   await page.keyboard.press("Enter");
   const picker = await chooser;
@@ -360,4 +366,128 @@ test("/image keeps its file input attached until a pick, then hands over the ima
   await page.waitForFunction(() => window.pickedImages.length === 1);
   assert.deepEqual(await page.evaluate(() => window.pickedImages), ["pixel.png"]);
   assert.equal(await page.evaluate(() => document.querySelectorAll("input[data-image-picker]").length), 0);
+});
+
+async function columnWidths() {
+  return page.locator('tr').first().locator('td, th').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width));
+}
+async function dragBorder(index, delta, shift = false, finish = true) {
+  const box = await page.locator('tr').first().locator('td, th').nth(index).boundingBox();
+  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+  if (shift) await page.keyboard.down('Shift');
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 2 + delta, box.y + box.height / 2, { steps: 8 });
+  if (finish) await page.mouse.up();
+  if (shift) await page.keyboard.up('Shift');
+}
+
+test('column borders resize independently, Shift scales, and collaborative history persists once per drag', async () => {
+  await insert();
+  const original = await page.evaluate(() => editor.getJSON());
+  const before = await columnWidths();
+  await page.evaluate(() => {
+    stopCapture(); window.resizeUpdates = 0;
+    documentY.on('update', window.countResize = () => window.resizeUpdates++);
+  });
+  await dragBorder(0, -50, false, false);
+  assert.equal(await page.evaluate(() => window.resizeUpdates), 0, 'preview must not write to Yjs');
+  await page.mouse.up();
+  const narrowed = await columnWidths();
+  assert.ok(Math.abs(narrowed[0] - (before[0] - 50)) < 3, JSON.stringify({ before, narrowed }));
+  assert.ok(Math.abs(narrowed[1] - before[1]) < 2);
+  assert.ok(Math.abs(narrowed[2] - before[2]) < 2);
+  assert.equal(await page.evaluate(() => window.resizeUpdates), 1);
+  await page.evaluate(() => documentY.off('update', window.countResize));
+  const resized = await page.evaluate(() => editor.getJSON());
+  await page.evaluate(() => editor.commands.undo());
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), original);
+  await page.evaluate(() => editor.commands.redo());
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), resized);
+  await dragBorder(2, -30);
+  const right = await columnWidths();
+  assert.ok(Math.abs(right[0] - narrowed[0]) < 2);
+  assert.ok(Math.abs(right[2] - (narrowed[2] - 30)) < 3);
+  await dragBorder(2, 80, true);
+  const scaled = await columnWidths();
+  const ratio = scaled[0] / right[0];
+  assert.ok(ratio > 1.1);
+  for (let i = 1; i < scaled.length; i++) assert.ok(Math.abs(scaled[i] / right[i] - ratio) < 0.03);
+  const saved = await page.evaluate(() => editor.getJSON());
+  await dragBorder(0, 40, false, false);
+  const result = await page.evaluate(async () => {
+    const clone = cloneEditor();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const restored = clone.editor.getJSON();
+    const table = clone.editor.state.doc.firstChild;
+    const tr = clone.editor.state.tr;
+    table.forEach((row, rowOffset) => row.forEach((cell, offset) => {
+      tr.setNodeMarkup(2 + rowOffset + offset, null, { ...cell.attrs, colwidth: cell.attrs.colwidth.map(width => width + 10) });
+    }));
+    clone.editor.view.dispatch(tr);
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(clone.document));
+    clone.editor.destroy(); clone.document.destroy();
+    return restored;
+  });
+  await page.mouse.up();
+  assert.deepEqual(result, saved);
+  const remote = await columnWidths();
+  remote.forEach((width, i) => assert.ok(Math.abs(width - scaled[i] - 10) < 2));
+  assert.equal(await page.locator('.tableWrapper').evaluate(wrapper => wrapper.scrollWidth > wrapper.clientWidth), true);
+  const remoteSaved = await page.evaluate(() => editor.getJSON());
+  await dragBorder(0, 40, false, false);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), remoteSaved);
+  assert.deepEqual(await columnWidths(), remote);
+  await dragBorder(0, 40, false, false);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), remoteSaved);
+  assert.deepEqual(await columnWidths(), remote);
+  await page.evaluate(() => editor.view.dom.addEventListener('pointerdown', event => { window.tablePointer = event.pointerId; }, { once: true }));
+  await dragBorder(0, 40, false, false);
+  await page.evaluate(() => editor.view.dom.releasePointerCapture(window.tablePointer));
+  await page.mouse.move(700, 500);
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), remoteSaved);
+  assert.deepEqual(await columnWidths(), remote);
+});
+
+test('resized merged cells, appended columns, selection and read-only borders retain their behavior', async () => {
+  await insert();
+  await dragBorder(0, -200);
+  const initial = await columnWidths();
+  assert.ok(Math.abs(initial[0] - 48) < 2, 'columns can reach the 48px minimum');
+  await page.evaluate(() => {
+    const positions = [];
+    editor.state.doc.descendants((node, pos) => { if (node.type.name === 'tableHeader') positions.push(pos); });
+    editor.commands.setCellSelection({ anchorCell: positions[0], headCell: positions[1] });
+    editor.commands.mergeCells();
+  });
+  await dragBorder(0, 35);
+  const merged = await page.locator('tr').nth(1).locator('td').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width));
+  assert.ok(Math.abs(merged[0] - initial[0]) < 2);
+  assert.ok(Math.abs(merged[1] - initial[1] - 35) < 3, 'the merged right border targets its final column');
+  assert.ok(Math.abs(merged[2] - initial[2]) < 2);
+  await cell(0);
+  await page.getByRole('button', { name: 'Split cell', exact: true }).click();
+  await page.getByRole('button', { name: 'Add column', exact: true }).click();
+  const added = await columnWidths();
+  assert.equal(added.length, 4);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(added[i] - merged[i]) < 2);
+  assert.ok(Math.abs(added[3] - 112) < 2);
+  await page.getByRole('button', { name: 'Delete column', exact: true }).click();
+  assert.equal((await columnWidths()).length, 3);
+  const rows = await page.locator('tr').count();
+  await page.getByRole('button', { name: 'Add row', exact: true }).click();
+  assert.equal(await page.locator('tr').count(), rows + 1);
+  await cell(0);
+  await page.keyboard.type('selected words');
+  await page.evaluate(() => { const to = editor.state.selection.to; editor.commands.setTextSelection({ from: to - 5, to }); });
+  await page.getByRole('button', { name: 'Bold', exact: true }).waitFor();
+  const before = await page.evaluate(() => { editor.setEditable(false); return editor.getJSON(); });
+  await dragBorder(0, 40);
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), before);
+  assert.equal(await page.locator('.table-column-resize-handle:not([hidden])').count(), 0);
+  await page.evaluate(() => editor.setEditable(true));
 });

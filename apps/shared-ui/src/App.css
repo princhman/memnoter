@@ -1931,7 +1931,7 @@ body {
 }
 .tiptap :is(td, th) {
   position: relative;
-  min-width: 7rem;
+  min-width: 48px;
   border: 1px solid var(--border);
   padding: 0.5rem 0.75rem;
   vertical-align: top;
@@ -2418,4 +2418,13 @@ body {
   #worksheet-actions-slot .worksheet-beside-open {
     height: 32px;
   }
+}
+
+.tiptap.table-resize-cursor, .tiptap.table-resize-cursor * { cursor: col-resize !important; }
+.table-column-resize-handle {
+  position: fixed;
+  width: 2px;
+  background: var(--primary);
+  pointer-events: none;
+  z-index: var(--z-drag);
 }

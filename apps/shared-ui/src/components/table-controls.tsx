@@ -51,12 +51,18 @@ export function TableControls({ editor }: { editor: Editor }) {
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (overlay.current?.contains(target)) return;
-      hovered = root.contains(target) ? target.closest("table") : null;
+      const table = root.contains(target) ? target.closest("table") : null;
+      if (!table && hovered?.isConnected) {
+        const rect = hovered.getBoundingClientRect();
+        // Keep the edge reachable while crossing the resize gutter.
+        if (event.clientX >= rect.right && event.clientX <= rect.right + 24 && event.clientY >= rect.top && event.clientY <= rect.bottom) return;
+      }
+      hovered = table;
       schedule();
     };
     const leave = () => { hovered = null; schedule(); };
     editor.on("transaction", schedule).on("focus", schedule).on("blur", schedule);
-    document.addEventListener("pointerover", over);
+    document.addEventListener("pointermove", over);
     document.addEventListener("pointerleave", leave);
     document.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
@@ -69,7 +75,7 @@ export function TableControls({ editor }: { editor: Editor }) {
       cancelAnimationFrame(frame);
       observer.disconnect();
       editor.off("transaction", schedule).off("focus", schedule).off("blur", schedule);
-      document.removeEventListener("pointerover", over);
+      document.removeEventListener("pointermove", over);
       document.removeEventListener("pointerleave", leave);
       document.removeEventListener("scroll", schedule, true);
       window.removeEventListener("resize", schedule);
@@ -92,7 +98,7 @@ export function TableControls({ editor }: { editor: Editor }) {
   };
   return createPortal(<div ref={overlay} data-table-controls onMouseDown={event => event.preventDefault()}>
     <IconTooltip label="Add column">
-      <button type="button" className="table-edge table-edge-column bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add column" style={{ left: right, top, height: bottom - top }} onClick={() => append(true)}><Plus size={14} /></button>
+      <button type="button" className="table-edge table-edge-column bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add column" style={{ left: right + 6, top, height: bottom - top }} onClick={() => append(true)}><Plus size={14} /></button>
     </IconTooltip>
     <IconTooltip label="Add row" hint="Tab in the last cell also adds a row">
       <button type="button" className="table-edge table-edge-row bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add row" style={{ left, top: bottom, width: right - left }} onClick={() => append(false)}><Plus size={14} /></button>
