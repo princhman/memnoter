@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import type { PageSetupDialog as FolioPageSetup } from "@stll/folio-react/dialogs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Menu, MenuItem } from "./shared";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
 export function PageSetupDialog({ currentProps, onClose, onApply, scope, onScopeChange, multiSection }: ComponentProps<typeof FolioPageSetup> & { scope: "all" | "section"; multiSection: boolean; onScopeChange: (scope: "all" | "section") => void }) {
@@ -50,7 +51,7 @@ export function PageSetupDialog({ currentProps, onClose, onApply, scope, onScope
             {fields.map(([key, label]) => (
               <label key={key} className="flex flex-col gap-1 text-sm">
                 {label} ({unit})
-                <input
+                <Input
                   aria-label={`${label} (${unit})`}
                   className="h-8 rounded-md bg-muted px-2 outline-none focus:bg-accent"
                   type="number"

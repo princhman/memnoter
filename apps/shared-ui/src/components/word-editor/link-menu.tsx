@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Command } from "@tiptap/pm/state";
+import { TextSelection, type Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
-import { editHyperlinkAtCursor, removeHyperlinkAtCursor } from "@stll/folio-core/prosemirror/commands/hyperlink";
+import { removeHyperlinkAtCursor } from "@stll/folio-core/prosemirror/commands/hyperlink";
 import { LinkField, LinkPreview } from "@/components/link-menu";
 import { normalizeHref } from "@/lib/link-editor";
 import { surfaceClass } from "@/components/ui/surface";
 import type { WordControlsProps } from "./toolbar/shared";
 
 export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pick<WordControlsProps, "editor" | "selection"> & { editing: boolean; setEditing: (value: boolean) => void; run: (command: Command) => void }) {
-  const [link, setLink] = useState<{ href: string; text: string; anchor: HTMLElement } | null>(null);
+  const [link, setLink] = useState<{ href: string; anchor: HTMLElement } | null>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const close = () => { setEditing(false); setLink(null); editor.current?.focus(); };
@@ -20,7 +20,7 @@ export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pi
       if (!(event instanceof CustomEvent)) return;
       const data: unknown = event.detail;
       if (!data || typeof data !== "object" || !("href" in data) || typeof data.href !== "string" || !("anchorEl" in data) || !(data.anchorEl instanceof HTMLElement)) return;
-      setEditing(false); setLink({ href: data.href, text: data.anchorEl.textContent ?? "", anchor: data.anchorEl });
+      setEditing(false); setLink({ href: data.href, anchor: data.anchorEl });
     };
     host.addEventListener("word-link-menu", click);
     return () => host.removeEventListener("word-link-menu", click);
@@ -51,7 +51,21 @@ export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pi
     {editing ? <LinkField initial={href} canRemove={!!href} onRemove={remove} onCancel={close} onLeave={() => { setEditing(false); setLink(null); }} onApply={value => {
       const next = normalizeHref(value);
       if (!next) { remove(); return; }
-      if (view && link) editHyperlinkAtCursor(view, { displayText: link.text, href: next });
+      if (view && link) {
+        const { $from } = view.state.selection;
+        const ranges: { from: number; to: number }[] = [];
+        $from.parent.forEach((node, offset) => {
+          if (!node.marks.some(mark => mark.type.name === "hyperlink" && mark.attrs.href === href)) return;
+          const from = $from.start() + offset, to = from + node.nodeSize;
+          const previous = ranges[ranges.length - 1];
+          if (previous?.to === from) previous.to = to; else ranges.push({ from, to });
+        });
+        const range = ranges.find(range => range.from <= $from.pos && range.to >= $from.pos);
+        if (range) {
+          const mark = view.state.schema.marks.hyperlink.create({ href: next });
+          view.dispatch(view.state.tr.addMark(range.from, range.to, mark).setSelection(TextSelection.create(view.state.doc, range.to)));
+        }
+      }
       else if (view?.state.selection.empty) run(commands.insertHyperlink(value.trim(), next));
       else run(commands.setHyperlink(next));
       close();

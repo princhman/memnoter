@@ -58,7 +58,12 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   const filtered = rows.filter(row => row.label.toLowerCase().includes(query.toLowerCase()));
   return createPortal(<EditorContextSurface {...position} query={query} setQuery={setQuery} input={input} hasSelection={!state.selection.empty} clipboard={command => { close(); document.execCommand(command); }} onKeyDown={event => {
     if (event.key === "Escape") { event.preventDefault(); close(); }
-    if (event.key === "ArrowDown" && event.target === input.current) { event.preventDefault(); event.currentTarget.querySelector<HTMLButtonElement>('[data-context-action]:not(:disabled)')?.focus(); }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-context-action]:not(:disabled)'));
+      const index = buttons.findIndex(button => button === event.target);
+      const next = event.key === "ArrowDown" ? (index + 1) % buttons.length : (index <= 0 ? buttons.length : index) - 1;
+      if (buttons[next]) { event.preventDefault(); buttons[next].focus(); }
+    }
     if (event.key === "Enter" && event.target === input.current && filtered[0]) { event.preventDefault(); perform(filtered[0].action); }
     event.stopPropagation();
   }}>

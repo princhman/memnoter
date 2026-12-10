@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Node } from "@tiptap/pm/model";
 import { expectImageAttrs } from "@stll/folio-core/prosemirror/attrs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
 export function ImageSizeDialog({
@@ -38,7 +39,7 @@ export function ImageSizeDialog({
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1 text-sm">
               Width (px)
-              <input
+              <Input
                 aria-label="Width (px)"
                 className="h-8 rounded bg-muted px-2 outline-none focus:bg-accent"
                 type="number"
@@ -50,7 +51,7 @@ export function ImageSizeDialog({
             </label>
             <label className="flex flex-col gap-1 text-sm">
               Height (px)
-              <input
+              <Input
                 aria-label="Height (px)"
                 className="h-8 rounded bg-muted px-2 outline-none focus:bg-accent"
                 type="number"
