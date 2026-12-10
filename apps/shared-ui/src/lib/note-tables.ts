@@ -21,6 +21,9 @@ class NoteTableView extends TableView {
     this.sizeColumns();
   }
   private sizeColumns() {
+    this.table.style.marginLeft = "";
+    this.table.style.marginRight = "";
+    this.table.dataset.align = this.node.attrs.alignment ?? "left";
     if (cellMinimum(this.node) !== 48) {
       for (const col of this.colgroup.children) {
         if (col instanceof HTMLElement) { col.style.width = ""; col.style.minWidth = "112px"; }
@@ -49,6 +52,13 @@ class NoteTableView extends TableView {
 
 export const NoteTables = [
   Table.extend({
+    addAttributes() {
+      return { ...this.parent?.(), alignment: {
+        default: null,
+        parseHTML: element => ["center", "right"].includes(element.getAttribute("data-align") ?? "") ? element.getAttribute("data-align") : null,
+        renderHTML: attributes => attributes.alignment ? { "data-align": attributes.alignment } : {},
+      } };
+    },
     addProseMirrorPlugins() {
       return [tableResizing(), ...(this.parent?.() ?? [])];
     },

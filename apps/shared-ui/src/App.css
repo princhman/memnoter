@@ -1929,6 +1929,8 @@ body {
   table-layout: fixed;
   width: 100%;
 }
+.tiptap table[data-align="center"] { margin-inline: auto; }
+.tiptap table[data-align="right"] { margin-left: auto; margin-right: 0; }
 .tiptap :is(td, th) {
   position: relative;
   min-width: 48px;

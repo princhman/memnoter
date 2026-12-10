@@ -165,6 +165,9 @@ export function tableResizing() {
           const widths = measureColumns(border);
           if (!widths.length || widths.some(width => width <= 0)) return false;
           drag = { ...border, pointer: event.pointerId, x: event.clientX, clientX: event.clientX, left: border.table.getBoundingClientRect().left, widths, preview: widths.map(Math.round), scale: event.shiftKey, doc: view.state.doc, tableStyle: border.table.style.cssText, columnStyles: Array.from(border.table.querySelectorAll("col"), col => col.style.cssText) };
+          const offset = border.table.getBoundingClientRect().left - (border.table.parentElement?.getBoundingClientRect().left ?? 0) + (border.table.parentElement?.scrollLeft ?? 0);
+          border.table.style.marginLeft = `${offset}px`;
+          border.table.style.marginRight = "0";
           paint(border);
           window.addEventListener("pointermove", move);
           window.addEventListener("pointerup", finish);

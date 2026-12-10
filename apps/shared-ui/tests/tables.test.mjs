@@ -562,3 +562,78 @@ test('resize lines clip to the note viewport and track scrolling without a drag 
     await page.locator('.tiptap').evaluate(root => { root.parentElement.style.cssText = window.tableViewportStyle; root.parentElement.scrollTop = 0; });
   }
 });
+
+
+test('alignment persists, undoes once, pins resizing and protects old-schema replicas', async () => {
+  await insert();
+  await cell(0);
+  assert.equal(await page.getByRole('button', { name: 'Align center', exact: true }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => documentY.getXmlFragment('default').get(0).hasAttribute('alignment')), false);
+  await dragBorder(2, -180, true);
+  await cell(0);
+  await page.getByRole('button', { name: 'Align center', exact: true }).click();
+  const saved = await page.evaluate(() => editor.getJSON());
+  assert.equal(saved.content[0].attrs?.alignment, 'center');
+  await page.evaluate(() => editor.commands.undo());
+  assert.equal(await page.evaluate(() => editor.getAttributes('table').alignment), null);
+  await page.evaluate(() => editor.commands.redo());
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), saved);
+  const alignedBox = await page.locator('table').boundingBox();
+  await dragBorder(0, 25, false, false);
+  await page.keyboard.press('Escape'); await page.mouse.up();
+  assert.ok(Math.abs((await page.locator('table').boundingBox()).x - alignedBox.x) < 2);
+  await page.evaluate(() => {
+    const remote = cloneEditor();
+    editor.setEditable(false);
+    remote.editor.view.dispatch(remote.editor.state.tr.setNodeMarkup(0, null, { alignment: 'right' }));
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(remote.document));
+    remote.editor.destroy(); remote.document.destroy();
+  });
+  assert.ok(await page.locator('table').evaluate(table => Math.abs(table.getBoundingClientRect().right - table.parentElement.getBoundingClientRect().right) < 2));
+  await page.evaluate(() => {
+    const remote = cloneEditor();
+    remote.editor.view.dispatch(remote.editor.state.tr.setNodeMarkup(0, null, { alignment: 'center' }));
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(remote.document));
+    remote.editor.destroy(); remote.document.destroy();
+    editor.setEditable(true);
+  });
+  const replicas = await page.evaluate(() => {
+    const clone = cloneEditor();
+    const restored = clone.editor.getJSON();
+    clone.editor.destroy(); clone.document.destroy();
+    const old = cloneEditor('alignment');
+    old.editor.commands.insertContent('must not overwrite cells');
+    const result = { restored, editable: old.editor.isEditable, bytes: Array.from(Y.encodeStateAsUpdate(old.document)), initial: old.initialBytes };
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(old.document));
+    old.editor.destroy(); old.document.destroy();
+    return result;
+  });
+  assert.deepEqual(replicas.restored, saved);
+  const serialized = await page.evaluate(async () => {
+    const { jsonToMarkdown } = await import('/src/lib/markdown-export.ts');
+    const clone = cloneEditor();
+    const clipboard = new DataTransfer();
+    clipboard.setData('text/html', editor.getHTML());
+    clone.editor.commands.setContent('<p></p>');
+    clone.editor.view.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
+    const alignment = clone.editor.state.doc.firstChild.attrs.alignment;
+    const markdown = jsonToMarkdown(editor.getJSON(), id => id);
+    clone.editor.destroy(); clone.document.destroy();
+    return { alignment, markdown };
+  });
+  assert.equal(serialized.alignment, 'center');
+  assert.match(serialized.markdown, /\|/);
+  assert.equal(replicas.editable, false);
+  assert.deepEqual(replicas.bytes, replicas.initial);
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), saved);
+  const before = await page.locator('table').boundingBox();
+  await dragBorder(0, 35, false, false);
+  const during = await page.locator('table').boundingBox();
+  assert.ok(Math.abs(during.x - before.x) < 2, 'alignment stays pinned during preview');
+  await page.mouse.up();
+  const after = await page.locator('table').boundingBox();
+  assert.ok(Math.abs(after.x - before.x + 17.5) < 3, 'release centers the table');
+  await cell(0);
+  await page.getByRole('button', { name: 'Align left', exact: true }).click();
+  assert.equal(await page.evaluate(() => documentY.getXmlFragment('default').get(0).hasAttribute('alignment')), false);
+});

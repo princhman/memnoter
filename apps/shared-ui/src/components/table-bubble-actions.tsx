@@ -1,5 +1,6 @@
 import { useEditorState, type Editor } from "@tiptap/react";
-import { Columns3, Rows3, Minus, BetweenHorizontalStart, BetweenHorizontalEnd, BetweenVerticalStart, BetweenVerticalEnd, Merge, Split, Trash2 } from "lucide-react";
+import { AlignLeft, AlignCenter, AlignRight, Columns3, Rows3, Minus, BetweenHorizontalStart, BetweenHorizontalEnd, BetweenVerticalStart, BetweenVerticalEnd, Merge, Split, Trash2 } from "lucide-react";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 
@@ -18,10 +19,32 @@ const actions = [
 ] as const;
 
 export function TableBubbleActions({ editor }: { editor: Editor }) {
+  const alignment = useEditorState({ editor, selector: ({ editor }) => editor.getAttributes("table").alignment ?? "left" });
+  const { $from } = editor.state.selection;
+  let table: HTMLTableElement | null = null;
+  for (let depth = $from.depth; depth > 0; depth--) {
+    if ($from.node(depth).type.name !== "table") continue;
+    const dom = editor.view.nodeDOM($from.before(depth));
+    if (dom instanceof HTMLElement) table = dom.querySelector("table");
+    break;
+  }
+  const fullWidth = !table || table.getBoundingClientRect().width >= (table.parentElement?.clientWidth ?? 0) - 1;
+  const align = (value: string) => {
+    const history = yUndoPluginKey.getState(editor.state)?.undoManager;
+    history?.stopCapturing();
+    editor.chain().focus().updateAttributes("table", { alignment: value === "left" ? null : value }).run();
+    history?.stopCapturing();
+  };
   const enabled = useEditorState({ editor, selector: ({ editor }) =>
     actions.map(([, command]) => editor.can()[command]()),
   });
-  return actions.map(([label, command, icon], index) => (
+  return <>
+    <div role="group" aria-label="Table alignment" className="flex gap-0.5 mr-2">
+      {([["left", "Align left", AlignLeft], ["center", "Align center", AlignCenter], ["right", "Align right", AlignRight]] as const).map(([value, label, Icon]) => <IconTooltip key={value} label={label}>
+        <Button size="icon-sm" variant="ghost" aria-label={label} aria-pressed={alignment === value} disabled={fullWidth} className={alignment === value ? "bg-accent text-accent-foreground" : ""} onClick={() => align(value)}><Icon /></Button>
+      </IconTooltip>)}
+    </div>
+    {actions.map(([label, command, icon], index) => (
     (command === "mergeCells" || command === "splitCell") && !enabled[index] ? null :
     <IconTooltip key={command} label={label}>
       <Button size="icon-sm" variant="ghost" aria-label={label}
@@ -29,5 +52,5 @@ export function TableBubbleActions({ editor }: { editor: Editor }) {
         {icon}
       </Button>
     </IconTooltip>
-  ));
+  ))}</>;
 }
