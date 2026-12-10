@@ -165,10 +165,15 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   }, [fullscreen]);
   const scroll = useRef(scrollPositions.get(doc.id) ?? 0);
   const buffer = useMemo(() => state.bytes, [session, state.revision]);
-  const attach = useCallback((instance: DocxEditorRef | null) => {
-    if (instance) { editor.current = instance; setOwned(session.attach(serializer, hasPendingChanges)); }
+  const claim = useCallback(() => {
+    // A detached host can finish loading while React prepares the visible pane.
+    // It must not take the lease from the document the user can actually edit.
+    if (viewport.current?.isConnected && editor.current) setOwned(session.attach(serializer, hasPendingChanges));
   }, [session, serializer, hasPendingChanges]);
-  useLayoutEffect(() => session.subscribe(() => { if (editor.current) setOwned(session.attach(serializer, hasPendingChanges)); }), [session, serializer, hasPendingChanges]);
+  const attach = useCallback((instance: DocxEditorRef | null) => {
+    if (instance) { editor.current = instance; claim(); }
+  }, [claim]);
+  useLayoutEffect(() => { claim(); return session.subscribe(claim); }, [session, claim]);
   useEffect(() => {
     if (!ready) return;
     const host = editor.current?.getScrollRoot(); if (!host) return;
@@ -193,7 +198,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   }, [session, serializer, refreshHistory]);
   const commentsChanged = useCallback(() => { if (editor.current?.hasPendingChanges()) changed(); }, [changed]);
   const viewReady = useCallback<NonNullable<DocxEditorProps["onEditorViewReady"]>>(view => {
-    if (!view) return;
+    if (!view || !viewport.current?.isConnected) return;
     connectImageTransactions(view, () => editor.current);
     void document.fonts.ready.then(() => requestAnimationFrame(() => {
       if (view.isDestroyed) return;

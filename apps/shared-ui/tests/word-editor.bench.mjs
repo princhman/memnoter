@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { loadavg } from 'node:os';
-import { preview } from 'vite';
+import { createHash } from 'node:crypto';
+import { preview, createServer, optimizeDeps } from 'vite';
 import { chromium, webkit } from 'playwright';
 import JSZip from 'jszip';
 import { installTestBridge } from './support/browser.mjs';
@@ -12,6 +13,8 @@ const sizes = (process.env.WORD_SIZES ?? '10,50,100,200').split(',').map(Number)
 const samples = Number(process.env.WORD_SAMPLES ?? 25);
 const runs = Number(process.env.WORD_RUNS ?? 1);
 const output = process.env.WORD_OUTPUT ?? '/tmp/word-bench';
+const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+const documentEnd = process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End';
 await mkdir(output, { recursive: true });
 const summary = values => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -37,23 +40,76 @@ async function fixture(pages) {
     if (i % 10 === 0) body += `<w:p>${i === 0 ? '<w:commentRangeStart w:id="0"/>' : ''}<w:ins w:id="1" w:author="Reviewer" w:date="2026-12-01T12:00:00Z"><w:r><w:t>Tracked insertion</w:t></w:r></w:ins>${i === 0 ? '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>' : ''}</w:p>`;
     body += `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="190500" cy="190500"/><wp:docPr id="${i + 1}" name="Pixel"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="Pixel"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId4"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="190500" cy="190500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
   }
-  zip.file('word/document.xml', `<w:document xmlns:w="${w}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr></w:body></w:document>`);
+  let paragraphId = 0;
+  body = body.replace(/<w:p(?=[ >])/g, () => `<w:p w14:paraId="${(++paragraphId).toString(16).padStart(8, '0')}"`);
+  zip.file('word/document.xml', `<w:document xmlns:w="${w}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr></w:body></w:document>`);
   return zip.generateAsync({ type: 'base64' });
+}
+async function measureScrolling(page) {
+  await page.locator('[data-folio-scroll]').first().evaluate(root => { root.scrollTop = 0; });
+  await page.waitForTimeout(200);
+  await page.evaluate(() => {
+    wordBench.scrollFrames = []; wordBench.blankPages = []; wordBench.pageLines = {}; wordBench.scrolling = true;
+    wordBench.scrollRoot = document.querySelector('[data-folio-scroll]');
+    let previous;
+    const frame = now => {
+      if (!wordBench.scrolling) return;
+      if (previous !== undefined) wordBench.scrollFrames.push(now - previous);
+      previous = now;
+      const root = document.querySelector('[data-folio-scroll]') ?? wordBench.scrollRoot;
+      if (!root?.isConnected) { wordBench.blankPages.push('scroll-container-detached'); requestAnimationFrame(frame); return; }
+      wordBench.scrollRoot = root;
+      const viewport = root.getBoundingClientRect();
+      for (const page of root.querySelectorAll('.layout-page')) {
+        const rect = page.getBoundingClientRect();
+        if (rect.top < viewport.bottom && rect.bottom > viewport.top) {
+          if (!page.querySelector('.layout-line')) wordBench.blankPages.push(page.dataset.pageIndex);
+          else wordBench.pageLines[page.dataset.pageIndex] = [...page.querySelectorAll('.layout-line')].map(line => line.textContent);
+        }
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  const root = page.locator('[data-folio-scroll]').first();
+  await root.hover();
+  for (;;) {
+    const bottom = await root.evaluate(root => root.scrollTop + root.clientHeight >= root.scrollHeight - 2);
+    if (bottom) break;
+    await page.mouse.wheel(0, 600);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  }
+  const scrolling = await page.evaluate(() => { wordBench.scrolling = false; return { frames: wordBench.scrollFrames, blankPages: [...new Set(wordBench.blankPages)] }; });
+  return { ...summary(scrolling.frames), blankPages: scrolling.blankPages };
 }
 const variants = process.env.WORD_BASELINE_DIST
   ? [['before', process.env.WORD_BASELINE_DIST], ['after', process.env.WORD_DIST ?? 'dist']]
   : [['after', process.env.WORD_DIST ?? 'dist']];
 const servers = [];
-for (const [side, outDir] of variants) servers.push({ side, server: await preview({ root: new URL('..', import.meta.url).pathname, logLevel: 'error', build: { outDir }, preview: { port: 0, strictPort: false } }) });
+for (const [side, outDir] of variants) {
+  const options = { root: new URL('..', import.meta.url).pathname, logLevel: 'error' };
+  const server = process.env.WORD_DEV === '1'
+    ? await createServer({ ...options, server: { port: 0, strictPort: false, hmr: false, watch: null } })
+    : await preview({ ...options, build: { outDir }, preview: { port: 0, strictPort: false } });
+  if (process.env.WORD_DEV === '1') { await optimizeDeps(server.config); await server.listen(); }
+  servers.push({ side, server });
+}
 let browser;
 const results = [];
+const receipts = new Map();
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 try {
   browser = await (process.env.BROWSER === 'webkit' ? webkit : chromium).launch();
-  for (const size of sizes) for (let run = 0; run < runs; run++) for (const { side, server } of servers) {
+  for (const size of sizes) for (let run = 0; run < runs; run++) for (const { side, server } of (run % 2 ? [...servers].reverse() : servers)) {
     const hostLoadAtStart = loadavg();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(30000);
-    await page.route('**/files/assets/**', route => route.continue({ url: route.request().url().replace('/files/assets/', '/assets/') }));
+    // Resolve the relative production entry at one canonical URL. Rewriting asset
+    // requests instead can evaluate the shared entry twice in WebKit.
+    await page.route('**/files/word', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: (await response.text()).replaceAll('"./assets/', '"/assets/') });
+    });
     page.on('console', m => { if (m.type() === 'error') console.error(m.text()); });
     const errors = []; page.on('pageerror', e => { errors.push(e.message); console.error(e.stack); });
     const originalBytes = await fixture(size);
@@ -78,12 +134,16 @@ try {
         onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
       };
       window.__folioLayoutInstrumentation = {
-        onLayoutPhase: event => window.wordBench.phases.push(event),
-        onDocumentLoadPhase: event => window.wordBench.loadPhases.push(event),
-        onHiddenEditorPhase: event => window.wordBench.hiddenPhases.push(event),
+        onLayoutPhase: event => window.wordBench.phases.push({ ...event, at: performance.now() }),
+        onDocumentLoadPhase: event => window.wordBench.loadPhases.push({ ...event, at: performance.now() }),
+        onHiddenEditorPhase: event => window.wordBench.hiddenPhases.push({ ...event, at: performance.now() }),
         onLayoutError: event => window.wordBench.errors.push(event),
       };
-      new PerformanceObserver(list => window.wordBench.tasks.push(...list.getEntries().map(e => ({ start: e.startTime, duration: e.duration })))).observe({ type: 'longtask', buffered: true });
+      if (PerformanceObserver.supportedEntryTypes.includes('longtask')) new PerformanceObserver(list => window.wordBench.tasks.push(...list.getEntries().map(e => ({ start: e.startTime, duration: e.duration })))).observe({ type: 'longtask', buffered: true });
+      wordBench.frames = []; wordBench.phase = 'opening';
+      let previousFrame = performance.now(), previousPhase = 'opening';
+      const frame = now => { if (previousPhase === wordBench.phase) wordBench.frames.push({ phase: wordBench.phase, start: previousFrame, duration: now - previousFrame }); previousFrame = now; previousPhase = wordBench.phase; requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
@@ -101,7 +161,7 @@ try {
       await traceSession.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing', transferMode: 'ReturnAsStream' });
     }
     let openingProfile;
-    if (process.env.WORD_PROFILE_OPENING === '1') {
+    if (process.env.WORD_PROFILE_OPENING === '1' && process.env.BROWSER !== 'webkit') {
       openingProfile = await page.context().newCDPSession(page);
       await openingProfile.send('Profiler.enable'); await openingProfile.send('Profiler.start');
     }
@@ -110,6 +170,17 @@ try {
     await page.locator('.word-engine:visible .layout-page').first().waitFor();
     await page.waitForFunction(() => document.querySelector('.word-engine')?.style.visibility !== 'hidden');
     const opening = performance.now() - openingStart;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const openingFrames = await page.evaluate(() => wordBench.frames);
+    const openingFrameGap = Math.max(0, ...openingFrames.map(frame => frame.duration));
+    let readonlyOpens = 0;
+    while (!await page.locator('.word-editor .ProseMirror[contenteditable=true]').count() && (side === 'before' || process.env.WORD_ALLOW_READONLY_RELOAD === '1') && readonlyOpens < 20) {
+      readonlyOpens++;
+      await page.reload();
+      await page.locator('.word-engine:visible .layout-page').first().waitFor();
+      await page.waitForFunction(() => !document.querySelector('.word-loading'));
+    }
+    assert.equal(await page.locator('.word-editor .ProseMirror[contenteditable=true]').count(), 1, 'the only open document is editable without reloading');
     console.error('Opened', size, opening);
     if (openingProfile) { const { profile } = await openingProfile.send('Profiler.stop'); await writeFile(`${output}/${side}-${size}-${run}-opening.cpuprofile`, JSON.stringify(profile)); }
     const pages = await page.locator('.layout-page').count();
@@ -125,21 +196,25 @@ try {
         const id = ++wordBench.sequence;
         const phase = wordBench.phase;
         const structural = e.key === 'Enter' || e.key === 'Backspace';
+        const visibleBefore = container.textContent;
         performance.mark(`word-key-${id}`);
         const observer = new MutationObserver(records => {
-          if (!records.some(record => (record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest(structural ? '.layout-page, [data-testid="selection-overlay"]' : '.layout-page'))) return;
+          if (!records.some(record => (record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest('.layout-page')) || !structural && container.textContent === visibleBefore) return;
           observer.disconnect();
           performance.mark(`word-glyph-${id}`);
-          requestAnimationFrame(() => wordBench.keys.push({ id, phase, start, saving, duration: performance.now() - start }));
+          requestAnimationFrame(() => {
+            const painted = performance.now();
+            wordBench.keys.push({ id, phase, start, saving, duration: painted - start });
+          });
         });
-        observer.observe(structural ? container.parentElement : container, { childList: true, subtree: true, characterData: true });
+        observer.observe(container, { childList: true, subtree: true, characterData: true });
         setTimeout(() => observer.disconnect(), 2000);
       }, true);
     });
     const scenarios = {};
     const keys = [];
     let cdp;
-    if (process.env.WORD_PROFILE === '1') { cdp = await page.context().newCDPSession(page); await cdp.send('Profiler.enable'); await cdp.send('Profiler.start'); }
+    if (process.env.WORD_PROFILE === '1' && process.env.BROWSER !== 'webkit') { cdp = await page.context().newCDPSession(page); await cdp.send('Profiler.enable'); await cdp.send('Profiler.start'); }
     for (const [label, index] of [['start',0],['middle',Math.floor(size / 2)],['end',size - 1],['table',Math.floor(size / 2)]]) {
       console.error('Scenario', size, label);
       const text = label === 'table' ? `Table page ${index + 1} cell 1` : `Page ${index + 1} paragraph 1.`;
@@ -147,49 +222,60 @@ try {
       await page.locator('.layout-page').nth(index).scrollIntoViewIfNeeded();
       const line = page.locator('.layout-page').getByText(text, { exact: label === 'table' }).last();
       await line.click();
-      await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
-      await page.evaluate(label => { wordBench.phase = label; wordBench.keys = []; wordBench.tasks = []; wordBench.phases = []; wordBench.commits = []; }, label);
+      await page.waitForFunction(() => [...document.querySelectorAll('.word-editor [contenteditable=true]')].some(editor => editor.contains(document.activeElement)));
+      await page.waitForFunction(text => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes(text), text);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await page.evaluate(label => { wordBench.frames = []; wordBench.phase = label; wordBench.keys = []; wordBench.tasks = []; wordBench.phases = []; wordBench.commits = []; }, label);
       for (let key = 0; key < samples; key++) {
         const previous = await page.evaluate(() => wordBench.keys.length);
         await page.keyboard.press('x');
         await page.waitForFunction(n => wordBench.keys.length > n, previous);
       }
-      const data = await page.evaluate(() => ({ keys: wordBench.keys, tasks: wordBench.tasks, phases: wordBench.phases, commits: wordBench.commits }));
+      const data = await page.evaluate(() => ({ keys: wordBench.keys, tasks: wordBench.tasks, phases: wordBench.phases, commits: wordBench.commits, frames: wordBench.frames }));
+      assert.equal(data.keys.length, samples);
       keys.push(...data.keys);
-      scenarios[label] = { ...summary(data.keys.map(k => k.duration)), longestTask: Math.max(0, ...data.tasks.map(t => t.duration)), commits: data.commits.length, phases: Object.fromEntries([...new Set(data.phases.map(p => p.phase))].map(phase => [phase, summary(data.phases.filter(p => p.phase === phase).map(p => p.durationMs))])) };
-      await page.evaluate(() => { wordBench.tasks = []; });
+      scenarios[label] = { ...summary(data.keys.map(k => k.duration)), rawKeys: data.keys, longestFrameGap: Math.max(0, ...data.frames.map(frame => frame.duration)), longestTask: Math.max(0, ...data.tasks.map(t => t.duration)), commits: data.commits.length, phases: Object.fromEntries([...new Set(data.phases.map(p => p.phase))].map(phase => [phase, summary(data.phases.filter(p => p.phase === phase).map(p => p.durationMs))])) };
+      await page.evaluate(() => { wordBench.tasks = []; wordBench.frames = []; wordBench.savesBeforePause = wordBench.saves; wordBench.phase = 'pause'; });
       await page.waitForTimeout(3000);
+      await page.waitForFunction(() => wordBench.saves > wordBench.savesBeforePause);
+      scenarios[label].pauseLongestFrameGap = await page.evaluate(() => Math.max(0, ...wordBench.frames.map(frame => frame.duration)));
       scenarios[label].pauseLongestTask = await page.evaluate(() => Math.max(0, ...wordBench.tasks.map(t => t.duration)));
     }
-    const interactions = {};
+    const interactions = { scrolling: await measureScrolling(page) };
+    assert.deepEqual(interactions.scrolling.blankPages, [], 'normal scrolling keeps every visible page painted');
     if (process.env.WORD_EXTENDED === '1') {
-      const reset = label => page.evaluate(label => { wordBench.phase = label; wordBench.keys = []; wordBench.tasks = []; wordBench.commits = []; }, label);
+      const reset = label => page.evaluate(label => { wordBench.frames = []; wordBench.phase = label; wordBench.keys = []; wordBench.tasks = []; wordBench.commits = []; }, label);
       const measuredKeys = async (label, action, expectedKeys) => {
         await reset(label); await action();
         await page.waitForTimeout(100);
-        const data = await page.evaluate(label => ({ keys: wordBench.keys.filter(key => key.phase === label), tasks: wordBench.tasks }), label);
+        const data = await page.evaluate(label => ({ keys: wordBench.keys.filter(key => key.phase === label), tasks: wordBench.tasks, frames: wordBench.frames }), label);
         assert.ok(data.keys.length > 0, `${label} actually changed painted content`);
         if (expectedKeys !== undefined) assert.equal(data.keys.length, expectedKeys, `${label} showed feedback for every key`);
-        interactions[label] = { ...summary(data.keys.map(k => k.duration)), longestTask: Math.max(0, ...data.tasks.map(t => t.duration)), nDuringSave: data.keys.filter(k => k.saving).length };
+        interactions[label] = { ...summary(data.keys.map(k => k.duration)), longestFrameGap: Math.max(0, ...data.frames.map(frame => frame.duration)), longestTask: Math.max(0, ...data.tasks.map(t => t.duration)), nDuringSave: data.keys.filter(k => k.saving).length };
       };
       await page.locator('.layout-page').nth(size - 1).scrollIntoViewIfNeeded();
       await page.locator('.layout-page').getByText(`Page ${size} paragraph 7.`, { exact: false }).last().click();
-      await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
-      await page.keyboard.press('Control+End');
+      await page.waitForFunction(() => [...document.querySelectorAll('.word-editor [contenteditable=true]')].some(editor => editor.contains(document.activeElement)));
+      await page.waitForFunction(text => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes(text), `Page ${size} paragraph 7.`);
+      await page.keyboard.press(documentEnd);
+      await page.waitForFunction(() => {
+        const selection = getSelection(), focus = selection?.focusNode;
+        const element = focus?.nodeType === 1 ? focus : focus?.parentElement;
+        const root = element?.closest('.ProseMirror');
+        const last = root?.querySelector(':scope > p:last-of-type');
+        return last?.contains(focus) || focus === root && last && selection.focusOffset > [...root.childNodes].indexOf(last);
+      });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const pagesBeforeEnter = await page.locator('.layout-page').count();
-      let structuralProfile;
-      if (process.env.WORD_PROFILE_STRUCTURAL === '1') {
-        structuralProfile = await page.context().newCDPSession(page);
-        await structuralProfile.send('Profiler.enable'); await structuralProfile.send('Profiler.start');
-      }
       await measuredKeys('Enter across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Enter'); }, 96);
-      assert.ok(await page.locator('.layout-page').count() > pagesBeforeEnter, 'Enter pushed text onto additional pages');
+      const pagesAfterEnter = await page.locator('.layout-page').count();
+      interactions['Enter across pages'].pagesBefore = pagesBeforeEnter;
+      interactions['Enter across pages'].pagesAfter = pagesAfterEnter;
+      assert.ok(pagesAfterEnter > pagesBeforeEnter, 'Enter pushed text onto additional pages');
       await measuredKeys('Backspace across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Backspace'); }, 96);
-      assert.equal(await page.locator('.layout-page').count(), pagesBeforeEnter, 'Backspace pulled text back across page boundaries');
-      if (structuralProfile) {
-        const { profile } = await structuralProfile.send('Profiler.stop');
-        await writeFile(`${output}/${side}-${size}-${run}-structural.cpuprofile`, JSON.stringify(profile));
-      }
+      const pagesAfterBackspace = await page.locator('.layout-page').count();
+      interactions['Backspace across pages'].pagesAfter = pagesAfterBackspace;
+      assert.equal(pagesAfterBackspace, pagesBeforeEnter, 'Backspace pulled text back across page boundaries');
       await measuredKeys('burst', () => page.keyboard.type('Fast burst content '.repeat(4), { delay: 0 }));
       await measuredKeys('held key', async () => { for (let i = 0; i < 40; i++) await page.keyboard.down('x'); await page.keyboard.up('x'); });
       await reset('pause and resumed typing');
@@ -233,11 +319,11 @@ try {
       };
       await page.keyboard.press('Shift+ArrowLeft');
       await actionPaint('bold', () => page.getByRole('button', { name: 'Bold', exact: true }).click());
-      await actionPaint('undo', () => page.keyboard.press('Control+z'));
+      await actionPaint('undo', () => page.keyboard.press(`${modifier}+z`));
       if (process.env.BROWSER !== 'webkit') {
         await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
         await page.evaluate(() => navigator.clipboard.writeText('A pasted paragraph wraps across the page and preserves the surrounding document.'));
-        await actionPaint('paste paragraph', () => page.keyboard.press('Control+v'));
+        await actionPaint('paste paragraph', () => page.keyboard.press(`${modifier}+v`));
       }
       const target = page.locator('.layout-page').getByText(`Page ${size} paragraph 7.`, { exact: false }).last();
       await target.scrollIntoViewIfNeeded();
@@ -246,38 +332,6 @@ try {
       await page.mouse.move(bounds.x + 25, bounds.y + 10); await page.mouse.down();
       await actionPaint('drag selection', () => page.mouse.move(bounds.x + Math.min(bounds.width - 10, 230), bounds.y + 10), true);
       await page.mouse.up();
-      await page.locator('[data-folio-scroll]').first().evaluate(root => { root.scrollTop = 0; });
-      await page.waitForTimeout(200);
-      await page.evaluate(() => {
-        wordBench.scrollFrames = []; wordBench.blankPages = []; wordBench.scrolling = true;
-        wordBench.scrollRoot = document.querySelector('[data-folio-scroll]');
-        let previous;
-        const frame = now => {
-          if (!wordBench.scrolling) return;
-          if (previous !== undefined) wordBench.scrollFrames.push(now - previous);
-          previous = now;
-          const root = document.querySelector('[data-folio-scroll]') ?? wordBench.scrollRoot;
-          if (!root?.isConnected) { wordBench.blankPages.push('scroll-container-detached'); requestAnimationFrame(frame); return; }
-          wordBench.scrollRoot = root;
-          const viewport = root.getBoundingClientRect();
-          for (const page of root.querySelectorAll('.layout-page')) {
-            const rect = page.getBoundingClientRect();
-            if (rect.top < viewport.bottom && rect.bottom > viewport.top && !page.querySelector('.layout-line')) wordBench.blankPages.push(page.dataset.pageIndex);
-          }
-          requestAnimationFrame(frame);
-        };
-        requestAnimationFrame(frame);
-      });
-      const root = page.locator('[data-folio-scroll]').first();
-      await root.hover();
-      for (;;) {
-        const bottom = await root.evaluate(root => root.scrollTop + root.clientHeight >= root.scrollHeight - 2);
-        if (bottom) break;
-        await page.mouse.wheel(0, 600);
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
-      }
-      const scrolling = await page.evaluate(() => { wordBench.scrolling = false; return { frames: wordBench.scrollFrames, blankPages: [...new Set(wordBench.blankPages)] }; });
-      interactions.scrolling = { ...summary(scrolling.frames), blankPages: scrolling.blankPages };
       const anchor = await page.evaluate(() => {
         const root = document.querySelector('[data-folio-scroll]') ?? wordBench.scrollRoot, bounds = root.getBoundingClientRect();
         const lines = [...root.querySelectorAll('.layout-line')];
@@ -316,10 +370,17 @@ try {
     if (cdp) { const { profile } = await cdp.send('Profiler.stop'); await writeFile(`${output}/${side}-${size}-${run}.cpuprofile`, JSON.stringify(profile)); }
     const saved = await JSZip.loadAsync(await page.evaluate(() => wordBench.base64), { base64: true });
     assert.match(await saved.file('word/document.xml').async('string'), /xxxxxxxxxx/);
+    const savedParts = Object.fromEntries(await Promise.all(Object.values(saved.files).filter(entry => !entry.dir).map(async entry => [entry.name, hash(await entry.async('uint8array'))])));
+    const pageLines = await page.evaluate(() => wordBench.pageLines);
+    assert.equal(Object.keys(pageLines).length, pages, 'wheel scrolling saw every page');
+    const receipt = { pages, lines: hash(JSON.stringify(pageLines)), savedParts };
+    const receiptKey = `${size}:${run}`;
+    if (receipts.has(receiptKey)) assert.deepEqual(receipt, receipts.get(receiptKey), 'text, line breaks, page count and every saved package part match the baseline');
+    else receipts.set(receiptKey, receipt);
     const original = await JSZip.loadAsync(originalBytes, { base64: true });
     for (const name of ['word/comments.xml', 'word/styles.xml', 'word/numbering.xml', 'word/media/pixel.png']) assert.deepEqual(await saved.file(name).async('uint8array'), await original.file(name).async('uint8array'), `${name} survives editing unchanged`);
     assert.deepEqual(errors, []); assert.deepEqual(await page.evaluate(() => wordBench.errors), []);
-    const result = { side, size, pages, run, hostLoadAtStart, hostLoadAtEnd: loadavg(), opening, interactions, loadPhases: await page.evaluate(() => wordBench.loadPhases), hiddenPhases: await page.evaluate(() => wordBench.hiddenPhases), openingLongestTask: Math.max(0, ...openingTasks.map(t => t.duration)), openingTasks, openingLayoutPhases, scenarios, saves: await page.evaluate(() => wordBench.saves), workerMessages: await page.evaluate(() => wordBench.workerMessages), workerStarts: await page.evaluate(() => wordBench.workerStarts), workerSaves: await page.evaluate(() => wordBench.workerSaves), workerErrors: await page.evaluate(() => wordBench.workerErrors) };
+    const result = { engine: process.env.BROWSER ?? 'chromium', build: process.env.WORD_DEV === '1' ? 'development' : 'production', openingFrameGap, openingFrames, readonlyOpens, receipt, side, size, pages, run, hostLoadAtStart, hostLoadAtEnd: loadavg(), opening, interactions, loadPhases: await page.evaluate(() => wordBench.loadPhases), hiddenPhases: await page.evaluate(() => wordBench.hiddenPhases), openingLongestTask: Math.max(0, ...openingTasks.map(t => t.duration)), openingTasks, openingLayoutPhases, scenarios, saves: await page.evaluate(() => wordBench.saves), workerMessages: await page.evaluate(() => wordBench.workerMessages), workerStarts: await page.evaluate(() => wordBench.workerStarts), workerSaves: await page.evaluate(() => wordBench.workerSaves), workerErrors: await page.evaluate(() => wordBench.workerErrors) };
     if (process.env.WORD_REQUIRE_WORKER === '1' && side === 'after') {
       assert.deepEqual(result.workerErrors, []);
       assert.ok(result.workerSaves > 0, 'the measured autosave really ran in the worker');

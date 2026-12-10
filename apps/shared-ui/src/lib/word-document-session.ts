@@ -237,6 +237,10 @@ class WordDocumentSession {
       }
     })().finally(() => {
       this.saving = null;
+      // A replacement view can mount before the old layout-effect cleanup.
+      // Retry ownership after the detached capture and its write have finished,
+      // even when no snapshot field changed during a clean close.
+      if (!this.serializer && !this.snapshot.pending) this.listeners.forEach(listener => listener());
       this.attemptStartedAt = null; status();
       if (!this.snapshot.pending && this.deferredRecord) {
         const record = this.deferredRecord; this.deferredRecord = null;

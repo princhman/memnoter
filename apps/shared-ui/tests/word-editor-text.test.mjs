@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { browserHarness } from './support/browser.mjs';
 
+// Clipboard shortcuts are handled by the browser rather than Word's keymap.
+const nativeModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+
 async function docx() {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
@@ -163,12 +166,12 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     });
     for (const trigger of ['1. ', '- ']) await scenario('autoformat ' + trigger, async () => assert.match(await saved(() => page.keyboard.type(trigger)), /<w:numPr>/));
     await scenario('clipboard plain rich and unformatted', async () => {
-      await page.evaluate(() => navigator.clipboard.writeText('Plain clipboard')); assert.match(await saved(() => page.keyboard.press('Control+v')), /Plain clipboard/);
+      await page.evaluate(() => navigator.clipboard.writeText('Plain clipboard')); assert.match(await saved(() => page.keyboard.press(`${nativeModifier}+v`)), /Plain clipboard/);
       await page.keyboard.press('Enter');
       await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<h2>Rich heading</h2><p><strong>Bold paste</strong> <a href="https://example.com">Link paste</a></p><ul><li>List paste</li></ul>'], { type: 'text/html' }), 'text/plain': new Blob(['Rich plain'], { type: 'text/plain' }) })]));
-      const rich = await saved(() => page.keyboard.press('Control+v')); assert.match(rich, /<w:b[ />]/); assert.match(rich, /<w:hyperlink /); assert.match(rich, /<w:numPr>/);
-      await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press('Control+Shift+v')), /Rich plain/);
-      await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End'); await page.keyboard.press('Control+c'); await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press('Control+v')), /Original paragraph/);
+      const rich = await saved(() => page.keyboard.press(`${nativeModifier}+v`)); assert.match(rich, /<w:b[ />]/); assert.match(rich, /<w:hyperlink /); assert.match(rich, /<w:numPr>/);
+      await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press(`${nativeModifier}+Shift+v`)), /Rich plain/);
+      await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End'); await page.keyboard.press(`${nativeModifier}+c`); await page.keyboard.press('Control+End'); assert.match(await saved(() => page.keyboard.press(`${nativeModifier}+v`)), /Original paragraph/);
     });
     for (const [name, html, pattern] of [
       ['heading', '<h2>First heading</h2><p>Following body</p>', /<w:outlineLvl w:val="1"/],
@@ -182,7 +185,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await start(true); await saved(() => page.keyboard.press('Backspace'));
       const before = await xml();
       await page.evaluate(html => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob(['Fallback'], { type: 'text/plain' }) })]), html);
-      const pasted = await saved(() => page.keyboard.press('Control+v'));
+      const pasted = await saved(() => page.keyboard.press(`${nativeModifier}+v`));
       assert.match(pasted, pattern);
       if (!name.startsWith('table')) assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), pattern);
       if (name.includes('heading')) assert.match(pasted.slice(0, pasted.indexOf('</w:p>')), /w:val="Heading2"/);
@@ -201,18 +204,18 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     await scenario('paste heading merges into nonempty paragraph', async () => {
       await start();
       await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<h2>First heading</h2><p>Following body</p>'], { type: 'text/html' }), 'text/plain': new Blob(['Fallback'], { type: 'text/plain' }) })]));
-      const pasted = await saved(() => page.keyboard.press('Control+v'));
+      const pasted = await saved(() => page.keyboard.press(`${nativeModifier}+v`));
       assert.doesNotMatch(pasted.slice(0, pasted.indexOf('</w:p>')), /<w:outlineLvl|w:val="Heading2"/);
       assert.match(pasted, /First heading/); assert.match(pasted, /Original paragraph/);
     });
     await scenario('clipboard between Memnoter note and Word', async () => {
       const origin = `http://localhost:${server.httpServer.address().port}`;
       await page.goto(`${origin}/module`);
-      const note = page.locator('.tiptap[contenteditable="true"]'); await note.waitFor(); await note.click(); await page.keyboard.type('Memnoter note clipboard'); await page.keyboard.press('Control+a'); await page.keyboard.press('Control+c');
+      const note = page.locator('.tiptap[contenteditable="true"]'); await note.waitFor(); await note.click(); await page.keyboard.type('Memnoter note clipboard'); await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
       await page.goto(`${origin}/files/word`); await toolbar.waitFor(); await start();
-      assert.match(await saved(() => page.keyboard.press('Control+v')), /Memnoter note clipboard/);
-      await page.keyboard.press('Control+Home'); await page.keyboard.press('Control+Shift+End'); await page.keyboard.press('Control+c');
-      await page.goto(`${origin}/module`); await note.waitFor(); await note.click(); await page.keyboard.press('Control+End'); await page.keyboard.press('Control+v');
+      assert.match(await saved(() => page.keyboard.press(`${nativeModifier}+v`)), /Memnoter note clipboard/);
+      await page.keyboard.press('Control+Home'); await page.keyboard.press('Control+Shift+End'); await page.keyboard.press(`${nativeModifier}+c`);
+      await page.goto(`${origin}/module`); await note.waitFor(); await note.click(); await page.keyboard.press('Control+End'); await page.keyboard.press(`${nativeModifier}+v`);
       await page.waitForFunction(() => document.querySelector('.tiptap')?.textContent.includes('Original paragraph'));
     });
     if (process.env.WORD_HEADER_FIXTURE) await scenario('imported different first page header', async () => {

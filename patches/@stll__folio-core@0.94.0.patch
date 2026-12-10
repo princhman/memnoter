@@ -1,12 +1,15 @@
 diff --git a/dist/canonical/canonicalSession.d.ts b/dist/canonical/canonicalSession.d.ts
-index 00a6ca2791dea115e9906800f13f91a1844bbe54..d1280a5aaceb19f8bb71335717152600e6dc5646 100644
+index 00a6ca2791dea115e9906800f13f91a1844bbe54..24232e1d0e2f321b9b680277d8da16b439ca32d4 100644
 --- a/dist/canonical/canonicalSession.d.ts
 +++ b/dist/canonical/canonicalSession.d.ts
-@@ -599,3 +599,4 @@ export declare const measuredDeletionRange: (state: EditorState, measured: {
- export declare const createCanonicalSession: (document: ReadonlyDocument, styles?: DeepReadonly<document_d_exports.StyleDefinitions> | null, options?: CanonicalSessionOptions) => Result<CanonicalSession, CanonicalSessionError>;
- export declare const createCanonicalSessionTaking: (document: ReadonlyDocument, styles?: DeepReadonly<document_d_exports.StyleDefinitions> | null, options?: CanonicalSessionOptions) => Result<CanonicalSession, CanonicalSessionError>;
- export { type CanonicalProjection, type CanonicalSession, project as projectCanonicalStory };
+@@ -2,6 +2,7 @@ import { Err, Ok, Result, TaggedErrorClass } from "better-result";
+ import { Node } from "prosemirror-model";
+ import { EditorState, Transaction } from "prosemirror-state";
+ import { ClientDocumentChange, DocumentOp, DocumentOpRefusal, EditorIntent, IdLease, InsertBlocksOp, InsertContentOp, InsertTextOp, OP_STORIES, OpStory, TextPosition, TouchedBlocks } from "@stll/docx-core/ops";
 +export { DOCUMENT_OP_SCHEMA_VERSION } from "@stll/docx-core/ops";
+ import { CommentMarkerCache } from "../docx/commentAnchorIndex.js";
+ import { ListNormalizationCache } from "../docx/listModelNormalization.js";
+ import { RelationshipStory } from "../docx/storyRelationshipRehoming.js";
 diff --git a/dist/canonical/canonicalSession.js b/dist/canonical/canonicalSession.js
 index 9fc5572cd34f106d294598a43e1d36d0844cb9a1..8f33b86fd3ba238e19da07df096e75540c82ccfb 100644
 --- a/dist/canonical/canonicalSession.js
@@ -88,7 +91,7 @@ index c85566cf572b44156ca224c31cad85dd1711a232..8fc550641b0640890677fd513637369b
  	const pasted = (range) => {
  		if (annotations !== void 0) return {
 diff --git a/dist/controller/canonicalInput.js b/dist/controller/canonicalInput.js
-index 1c6a82abbf53c9645bef40799e862ac2a6a315e4..75bf51eda231b6678c9a8035fb36de436188adae 100644
+index 1c6a82abbf53c9645bef40799e862ac2a6a315e4..68dd97fa125fcbc1d1d69c8c23e9d526a903b0f8 100644
 --- a/dist/controller/canonicalInput.js
 +++ b/dist/controller/canonicalInput.js
 @@ -1,3 +1,6 @@
@@ -98,7 +101,21 @@ index 1c6a82abbf53c9645bef40799e862ac2a6a315e4..75bf51eda231b6678c9a8035fb36de43
  import { Selection, TextSelection } from "prosemirror-state";
  import { CellSelection } from "prosemirror-tables";
  import { ReplaceStep } from "prosemirror-transform";
-@@ -278,6 +281,20 @@ const createCanonicalInputBoundary = (options) => {
+@@ -248,6 +251,13 @@ const createCanonicalInputBoundary = (options) => {
+ 				view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Selection.atStart(view.state.doc).from, Selection.atEnd(view.state.doc).to)));
+ 				return true;
+ 			}
++			if (modifier && !event.altKey && (event.key === "Home" || event.key === "End" || event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown"))) {
++				event.preventDefault();
++				const edge = event.key === "End" || event.key === "ArrowDown" ? Selection.atEnd(view.state.doc) : Selection.atStart(view.state.doc);
++				const selection = event.shiftKey ? TextSelection.between(view.state.doc.resolve(view.state.selection.anchor), view.state.doc.resolve(edge.head)) : edge;
++				view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
++				return true;
++			}
+ 			if (modifier && (event.key.toLowerCase() === "b" || event.key.toLowerCase() === "i" || event.key.toLowerCase() === "u") && options.command !== void 0) {
+ 				event.preventDefault();
+ 				switch (event.key.toLowerCase()) {
+@@ -278,6 +288,20 @@ const createCanonicalInputBoundary = (options) => {
  			}
  			if (event.key === "Tab" && !modifier && !event.altKey && options.structure !== void 0) {
  				event.preventDefault();
@@ -264,6 +281,46 @@ index 2a24d17880c450d44adb5c50e8eabcdb41611a30..b54b47ff0dbff25410c0b1c5d9c15cb5
  		clear: () => {
  			for (const channel of Object.values(channels)) channel.clear();
  		}
+diff --git a/dist/controller/fontReadiness.js b/dist/controller/fontReadiness.js
+index ba617459263593cd5ef9ed19923073c233ae1447..a0919ad6fa5a2a03d91b0c3576e35ac5f47235ed 100644
+--- a/dist/controller/fontReadiness.js
++++ b/dist/controller/fontReadiness.js
+@@ -25,24 +25,30 @@ function getDocumentFontSet() {
+ */
+ function readFontSetSignature(fontSet = getDocumentFontSet()) {
+ 	if (!fontSet) return NO_FONT_SET_SIGNATURE;
++	// Retain wrappers while their faces belong to this set. WebKit can recreate
++	// an otherwise weakly held FontFace wrapper after GC; that is not a new font.
++	let ids = fontFaceIds.get(fontSet);
++	if (!ids) { ids = new Map(); fontFaceIds.set(fontSet, ids); }
++	const present = new Set(fontSet);
++	for (const face of ids.keys()) if (!present.has(face)) ids.delete(face);
+ 	let loadedFaces = 0;
+ 	let loadedFaceIdSum = 0;
+-	for (const face of fontSet) {
++	for (const face of present) {
+ 		if (face.status !== "loaded" || !isLayoutFontFamily(face.family)) continue;
+ 		loadedFaces += 1;
+-		loadedFaceIdSum += fontFaceId(face);
++		loadedFaceIdSum += fontFaceId(face, ids);
+ 	}
+ 	return `${loadedFaces}:${loadedFaceIdSum}`;
+ }
+ const NO_FONT_SET_SIGNATURE = "none";
+ const fontFaceIds = /* @__PURE__ */ new WeakMap();
+ let nextFontFaceId = 1;
+-const fontFaceId = (face) => {
+-	const known = fontFaceIds.get(face);
++const fontFaceId = (face, ids) => {
++	const known = ids.get(face);
+ 	if (known !== void 0) return known;
+ 	const id = nextFontFaceId;
+ 	nextFontFaceId += 1;
+-	fontFaceIds.set(face, id);
++	ids.set(face, id);
+ 	return id;
+ };
+ /**
 diff --git a/dist/controller/hiddenEditorApi.d.ts b/dist/controller/hiddenEditorApi.d.ts
 index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..aaa7bfa60fe5e346b1c79e89e5170c634be2d9c5 100644
 --- a/dist/controller/hiddenEditorApi.d.ts
@@ -696,7 +753,7 @@ index 5998b9feea9c0c09eb7f566a8c4263d386af7292..61f5aefcb8337132359b67d283d6bda0
 -export { isUndecoratedParagraphMark, measureBlock, measureBlocks, measureSingleBlockWithoutFloatingZones, measureTableBlock, measureTextBoxBlock };
 +export { isUndecoratedParagraphMark, measureBlock, measureBlocks, measureBlocksSteps, measureSingleBlockWithoutFloatingZones, measureTableBlock, measureTextBoxBlock };
 diff --git a/dist/layout-painter/renderPage.js b/dist/layout-painter/renderPage.js
-index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..b4fc1167c6468045ea3f81ee49a0af60baec1a28 100644
+index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..9c75b6d0b174219ddf28b7cd1cfa37434ea96b35 100644
 --- a/dist/layout-painter/renderPage.js
 +++ b/dist/layout-painter/renderPage.js
 @@ -813,6 +813,29 @@ function getFootnoteMeasureHeight(measure) {
@@ -746,7 +803,30 @@ index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..b4fc1167c6468045ea3f81ee49a0af60
  				prevParagraphBorders = paragraphBlock.attrs?.borders;
  			} else if (fragment.kind === "table" && blockData?.block.kind === "table" && blockData.measure.kind === "table") {
  				fragmentEl = renderTableFragment(fragment, blockData.block, blockData.measure, fragmentContext, {
-@@ -1629,10 +1654,10 @@ function renderPages(pages, container, options = {}) {
+@@ -1560,6 +1585,22 @@ function sortedMapFingerprint(prefix, map) {
+ 	entries.sort();
+ 	return [`${prefix}:${entries.join(",")}`];
+ }
++// Only field-bearing pages depend on page totals, bookmarks and sequences.
++// Keep conservative invalidation for block kinds the painter does not know.
++function blockUsesFieldContext(block) {
++	if (!block) return true;
++	if (block.kind === "paragraph") return block.runs.some((run) => run.kind === "field");
++	if (block.kind === "table") return block.rows.some((row) => row.cells.some((cell) => cell.blocks.some(blockUsesFieldContext)));
++	if (block.kind === "textBox") return block.content.some(blockUsesFieldContext);
++	return true;
++}
++function pageUsesFieldContext(page, options, footnotes) {
++	const headers = [options.headerContent, options.footerContent, options.firstPageHeaderContent, options.firstPageFooterContent,
++		...(options.headerContentByRId?.values() ?? []), ...(options.footerContentByRId?.values() ?? [])];
++	if (headers.some((content) => content?.blocks.some(blockUsesFieldContext))) return true;
++	if (footnotes?.some((note) => note.content?.blocks.some(blockUsesFieldContext))) return true;
++	return page.fragments.some((fragment) => blockUsesFieldContext(options.blockLookup?.get(String(fragment.blockId))?.block));
++}
+ function computeFieldContextHash(options) {
+ 	const parts = [];
+ 	parts.push(...sortedMapFingerprint("bm-page", options.bookmarkPages));
+@@ -1629,17 +1670,18 @@ function renderPages(pages, container, options = {}) {
  			if (!data.rendered) {
  				prev.fingerprint = null;
  				prev.renderFingerprint = null;
@@ -761,6 +841,27 @@ index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..b4fc1167c6468045ea3f81ee49a0af60
  				continue;
  			}
  			const pageFootnotes = options.footnotesByPage?.get(page.number);
+ 			const newFp = computePageFingerprint(page, options.blockLookup, pageFootnotes);
+-			if (prev.fingerprint === newFp && !totalPagesChanged && !fieldContextChanged) continue;
++			const fieldsChanged = (totalPagesChanged || fieldContextChanged) && pageUsesFieldContext(page, options, pageFootnotes);
++			if (prev.fingerprint === newFp && !fieldsChanged) continue;
+ 			const shell = prev.element;
+-			if (totalPagesChanged || fieldContextChanged) {
++			if (fieldsChanged) {
+ 				clearRenderedPage(shell);
+ 				data.rendered = false;
+ 				populatePageShell(shell, prevDataMap, totalPages, options);
+@@ -1755,7 +1797,9 @@ function renderPages(pages, container, options = {}) {
+ 		for (const entry of entries) {
+ 			if (!(entry.target instanceof HTMLElement) || !entry.isIntersecting) continue;
+ 			const data = renderState.pageDataMap.get(entry.target);
+-			if (data) populatePageRange(renderState, data.index);
++			// The observer margin already buffers scrolling. Populate one new page
++			// here; explicit navigation still paints its neighbours synchronously.
++			if (data) populatePageShell(entry.target, renderState.pageDataMap, renderState.totalPages, renderState.currentOptions);
+ 		}
+ 	}, {
+ 		root: observerRoot,
 diff --git a/dist/layout-painter/renderParagraph.js b/dist/layout-painter/renderParagraph.js
 index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6afc5240f86 100644
 --- a/dist/layout-painter/renderParagraph.js
