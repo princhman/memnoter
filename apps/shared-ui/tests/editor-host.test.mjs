@@ -1049,6 +1049,23 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
     await page.keyboard.type('Sibling section');
     assert.equal((await state()).headingLevel, 2);
     assert.equal(await page.locator('.tiptap').evaluate(node => node === document.activeElement), true);
+    // The native bridge must pass parent through and split at the caret.
+    await page.keyboard.press('Enter');
+    await exec('insertSection', { kind: 'subsection' });
+    await page.keyboard.type('Third level');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Following text');
+    await page.evaluate(() => {
+      const editor = document.querySelector('.tiptap').editor;
+      editor.commands.setTextSelection(editor.state.selection.$from.start());
+    });
+    assert.equal(await exec('insertSection', { kind: 'parent' }), true);
+    assert.equal((await state()).headingLevel, 2);
+    await page.keyboard.type('Parent section');
+    const parent = page.locator('.tiptap h2').filter({ hasText: 'Parent section' });
+    assert.equal(await parent.count(), 1);
+    assert.equal(await parent.evaluate(node => node.nextElementSibling.textContent), 'Following text');
+    assert.equal(await page.locator('.tiptap').evaluate(node => node === document.activeElement), true);
     // Image selection is an editing action, but must not request text input.
     // Use the public host command and NodeView click, then return to a caret.
     await exec('showDocument');
