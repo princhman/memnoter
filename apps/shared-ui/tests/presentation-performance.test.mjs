@@ -42,3 +42,29 @@ test('worker metafile conversion preserves engine pixels, source bytes and cance
     assert.equal(result.differences, 0); assert.equal(result.sourceIntact, true); assert.equal(result.cancelled, true);
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('edits during sliced cache warming save exactly the engine bytes', async () => {
+  const source = await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage(); await page.goto(`http://localhost:${server.httpServer.address().port}`);
+    const result = await page.evaluate(async source => {
+      const { createPptxEditor } = await import('/node_modules/@pptx-editor.dev/core/dist/editor.js');
+      const { backgroundPresentationSave } = await import('/src/lib/presentation/background-save.ts');
+      const expected = createPptxEditor({ fixedMeasurer: true }), actual = createPptxEditor({ fixedMeasurer: true });
+      for (const editor of [expected, actual]) { const result = await editor.load(Uint8Array.from(source)); if (!result.ok || !editor.finishOpening()) throw Error('Open failed'); }
+      const warming = actual.warmSaveCache(); warming.next();
+      for (const editor of [expected, actual]) if (!editor.exec({ type: 'setNotes', index: 0, text: 'Typed while old roots are warming' }).ok) throw Error('Edit failed');
+      for (const step of warming) { void step; await new Promise(resolve => setTimeout(resolve, 0)); }
+      const saving = backgroundPresentationSave(actual); saving.activate();
+      const saved = new Uint8Array(await saving.save()), reference = expected.save();
+      const equal = saved.length === reference.length && saved.every((byte, i) => byte === reference[i]);
+      saving.dispose(); actual.destroy(); expected.destroy();
+      return { equal, length: saved.length };
+    }, [...source]);
+    assert.ok(result.length > 0); assert.equal(result.equal, true);
+  } finally { await browser?.close(); await server.close(); }
+});

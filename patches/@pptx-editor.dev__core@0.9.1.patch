@@ -358,3 +358,72 @@
      /** Host raster decoder. Display-only; original media bytes remain in the package. */
      readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
      /** Glow, inner shadow, reflection, and soft edge. */
+--- a/dist/chunk-BC6577EK.js
++++ b/dist/chunk-BC6577EK.js
+@@ -3143,6 +3143,16 @@
+   if (!bytes) { bytes = new TextEncoder().encode(serializeXmlPart(xml)); savedXmlBytes.set(xml.root, bytes); }
+   return bytes;
+ }
++function saveXmlOf(pkg, part, main) {
++  return part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml;
++}
++function* warmPptxSave(pkg) {
++  const main = mainPresentationPart(pkg);
++  for (const part of pkg.parts.values()) {
++    if (part.kind === "xml" && !isDeferredPending(part) && !holdsStandIn(part)) serializedSavePart(saveXmlOf(pkg, part, main));
++    yield;
++  }
++}
+ function writePptx(pkg, entriesOnly = false) {
+   for (const part of pkg.parts.values()) {
+     if (isDeferredPending(part) && part.kind === "xml") void part.xml;
+@@ -3158,7 +3168,7 @@
+     entries.set(
+       part.partName,
+       part.kind === "xml" ? serializedSavePart(
+-          part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml
++          saveXmlOf(pkg, part, main)
+       ) : part.bytes
+     );
+   if (entriesOnly) return entries;
+@@ -7955,6 +7965,7 @@
+   PPTX_ZIP_LIMITS,
+   readPptx,
+   readPptxDeferred,
++  warmPptxSave,
+   writePptx,
+   repairedPresentationRoot,
+   contentTypeOf,
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -481,6 +481,7 @@
+   templateIndexOf,
+   templateRefs,
+   textOf,
++  warmPptxSave,
+   writePptx,
+   writeZip,
+   xmlPartOf
+@@ -30570,6 +30571,11 @@
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
+     commitComposition: () => surface?.commitComposition(),
+     hasPendingComposition: () => surface?.hasPendingComposition() ?? false,
++    warmSaveCache: function* () {
++      const owner = session;
++      if (!owner || owner.damage || (owner.opening && !owner.opening.settled)) return;
++      yield* warmPptxSave(packageForSave(owner.store.package));
++    },
+     prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
+     save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1404,6 +1404,8 @@
+     hasPendingComposition(): boolean;
+     /** Host save seam: serialized OPC bytes using the engine's own repair rules. Copy buffers before transfer. */
+     prepareSave(): ReadonlyMap<string, Uint8Array> | null;
++    /** Prime immutable XML roots one part per step; never captures an edit or mutates the package. */
++    warmSaveCache(): IterableIterator<void>;
+     /**
+      * Replace host font resources without replacing the document or its edit history, as DOCX
+      * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).

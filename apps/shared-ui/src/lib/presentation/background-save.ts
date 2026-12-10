@@ -7,6 +7,7 @@ export function backgroundPresentationSave(editor: PptxEditorInstance) {
   let worker: Worker | null = null;
   let sequence = 0;
   let disposed = false;
+  let stopWarming: (() => void) | undefined;
   const pending = new Map<number, { resolve: (bytes: ArrayBuffer) => void; reject: (error: Error) => void; timeout: ReturnType<typeof setTimeout> }>();
   const fail = (error: Error) => {
     worker?.terminate(); worker = null;
@@ -26,7 +27,7 @@ export function backgroundPresentationSave(editor: PptxEditorInstance) {
     worker = next; return next;
   };
   return {
-    activate() { disposed = false; },
+    activate() { disposed = false; stopWarming ??= warmDuringIdle(editor); },
     async save(): Promise<ArrayBuffer | null> {
       try {
         const entries = editor.prepareSave(); if (!entries) return null;
@@ -44,6 +45,50 @@ export function backgroundPresentationSave(editor: PptxEditorInstance) {
         return bytes ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : null;
       }
     },
-    dispose() { disposed = true; if (pending.size === 0) { worker?.terminate(); worker = null; } },
+    dispose() { disposed = true; stopWarming?.(); stopWarming = undefined; if (pending.size === 0) { worker?.terminate(); worker = null; } },
   };
+}
+
+function warmDuringIdle(editor: PptxEditorInstance) {
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let idle: number | undefined;
+  let revision = -1;
+  let warmed = -1;
+  let activity = performance.now();
+  let iterator: IterableIterator<void> | undefined;
+  let captured = -1;
+  const schedule = () => {
+    if (disposed || timer !== undefined || idle !== undefined) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (typeof requestIdleCallback === "function") idle = requestIdleCallback(() => { idle = undefined; step(); });
+      else step();
+    }, 50);
+  };
+  const step = () => {
+    const state = editor.snapshot();
+    if (disposed || state.status !== "ready" || (state.pendingSlides ?? 0) > 0) return;
+    if (performance.now() - activity < 250 || editor.hasPendingComposition()) { schedule(); return; }
+    iterator ??= editor.warmSaveCache();
+    if (captured < 0) captured = state.revision;
+    const until = performance.now() + 8;
+    try {
+      do {
+        if (iterator.next().done) { warmed = captured; captured = -1; iterator = undefined; break; }
+      } while (performance.now() < until);
+    } catch {
+      // Warming is optional; the normal save still validates and serializes itself.
+      iterator = undefined; captured = -1; warmed = state.revision;
+    }
+    if (iterator || warmed !== editor.snapshot().revision) schedule();
+  };
+  const changed = () => {
+    const state = editor.snapshot();
+    if (state.status !== "ready") { iterator?.return?.(); iterator = undefined; captured = -1; warmed = -1; }
+    if (state.revision !== revision) { revision = state.revision; activity = performance.now(); }
+    if (state.status === "ready" && (state.pendingSlides ?? 0) === 0 && warmed !== state.revision) schedule();
+  };
+  const unsubscribe = editor.subscribe(changed); changed();
+  return () => { disposed = true; unsubscribe(); clearTimeout(timer); if (idle !== undefined) cancelIdleCallback(idle); iterator?.return?.(); };
 }
