@@ -12,20 +12,21 @@ test('presentation edits, slide operations and immediate close preserve the deck
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen(); browser = await harness.webkit.launch();
+    await server.listen(); browser = await harness.webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : undefined);
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(30000);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(({ base64 }) => {
       const record = { id: 'deck', moduleId: 'module', moduleName: 'Notes', name: 'Lecture.pptx', kind: 'pptx', size: 39083, pageCount: null, createdAt: 0, available: true, contentId: 'v1' };
-      const state = JSON.parse(localStorage.getItem('presentation-fixture') ?? 'null') ?? { record, base64, saves: 0 };
+      const state = JSON.parse(localStorage.getItem('presentation-fixture') ?? 'null') ?? { record, base64, saves: 0, imported: false };
       const persist = () => localStorage.setItem('presentation-fixture', JSON.stringify(state));
       window.presentationFixture = state;
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
-        if (command === 'get_content') return { state: [0, 0], updates: [] };
-        if (command === 'list_documents') return [{ ...state.record }];
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'list_documents') return state.imported ? [{ ...state.record }] : [];
+        if (command === 'pick_documents') { state.imported = true; persist(); return [{ Ok: { kind: 'document', document: { ...state.record } } }]; }
         if (command === 'read_document_content') return { contentId: state.record.contentId, base64: state.base64 };
         if (command === 'save_document_content') { assertReceipt(args.expectedContentId); state.base64 = args.bytesBase64; state.record.contentId = 'save-' + ++state.saves; persist(); return { ...state.record }; }
         if (command === 'publish_document') return { ...state.record };
@@ -34,12 +35,14 @@ test('presentation edits, slide operations and immediate close preserve the deck
       function assertReceipt(expected) { if (expected !== state.record.contentId) throw new Error('STALE_DOCUMENT_CONTENT'); }
     }, { base64: source.toString('base64') });
     const url = `http://localhost:${server.httpServer.address().port}/files/deck`;
-    await page.goto(url);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
+    await page.getByRole('button', { name: 'Add file', exact: true }).click();
+    await page.getByRole('link', { name: /Lecture/ }).click();
     await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
     await page.getByRole('button', { name: 'Text box', exact: true }).waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('button[aria-label="Text box"]')?.disabled);
     const title = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
-    await title.dblclick();
+    const titleBounds = await title.boundingBox(); await page.mouse.dblclick(titleBounds.x + titleBounds.width / 2, titleBounds.y + titleBounds.height / 2);
     await page.keyboard.press('Home'); await page.keyboard.type('Edited ', { delay: 25 });
     await page.waitForFunction(() => document.querySelector('.presentation-canvas')?.textContent.includes('Edited'));
     await mkdir('/tmp/pptx-spike/proof', { recursive: true });
@@ -62,11 +65,13 @@ test('presentation edits, slide operations and immediate close preserve the deck
     await page.keyboard.press('Delete');
     await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 2);
     // Undo deletion, reorder and duplication, plus the text box and its move.
-    for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    for (let i = 0; i < 20 && await page.getByRole('button', { name: 'Undo', exact: true }).isEnabled(); i++) await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: 'Undo', exact: true }).isDisabled(), true);
+    assert.equal(await page.locator('.presentation-slide').count(), 2);
     await page.getByRole('button', { name: 'Slide 1', exact: true }).click();
     const text = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
-    await text.dblclick(); await page.keyboard.press('Home'); await page.keyboard.type('Before close ', { delay: 0 });
-    await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+    const textBounds = await text.boundingBox(); await page.mouse.dblclick(textBounds.x + textBounds.width / 2, textBounds.y + textBounds.height / 2); await page.keyboard.press('Home'); await page.keyboard.type('Before close ', { delay: 0 });
+    await page.getByRole('button', { name: 'Files', exact: true }).last().click();
     await page.waitForFunction(() => !document.querySelector('.presentation-editor'));
     await page.waitForFunction(() => window.presentationFixture.saves > 0);
     const saved = await JSZip.loadAsync(await page.evaluate(() => window.presentationFixture.base64), { base64: true });

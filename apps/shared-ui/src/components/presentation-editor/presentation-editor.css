@@ -20,7 +20,7 @@
 .presentation-header { display:flex; align-items:center; gap:8px; min-height:40px; padding:4px 12px; }
 .presentation-toolbar { display:flex; flex-shrink:0; align-items:center; gap:16px; height:42px; padding:4px 12px; overflow:hidden; white-space:nowrap; }
 .presentation-tools-group { display:flex; flex-shrink:0; align-items:center; gap:2px; }
-.presentation-context-tools { min-width:0; flex-shrink:1; overflow:hidden; }
+.presentation-context-tools { min-width:0; flex-shrink:0; }
 .presentation-body { display:flex; min-height:0; min-width:0; flex:1; }
 .presentation-rail { position:relative; flex:none; min-width:120px; max-width:280px; }
 .presentation-slide-list { position:absolute; inset:0; overflow:auto; padding:12px 12px 40px 4px; outline:none; }
@@ -49,3 +49,8 @@
 .presentation-show-controls { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); display:flex; gap:4px; background:#202020; padding:4px; border-radius:12px; }
 @container (max-width: 650px) { .presentation-rail { display:none; } .presentation-toolbar { gap:8px; padding-inline:8px; } .presentation-editor { --doc-slide-padding:16px; } }
 .presentation-editor { --doc-slide-caret:var(--primary); --doc-selection:color-mix(in srgb,var(--primary) 24%,transparent); }
+.presentation-editor .pptx-surface__handle--rot, .presentation-editor .pptx-surface__handle--adjust { fill:var(--primary); stroke:var(--primary); }
+.presentation-editor .pptx-surface__caret { stroke:var(--primary); }
+.presentation-editor { overflow:hidden; }
+
+.presentation-layout > span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

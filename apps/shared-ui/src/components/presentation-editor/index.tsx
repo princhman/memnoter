@@ -35,6 +35,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   // installPresentationEngine() belongs here once the local fidelity adapter is merged.
   const editor = useMemo(() => createPptxEditor({ zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key }), []);
   const host = useRef<HTMLDivElement>(null);
+  const [opened, setOpened] = useState(false);
   const [owned, setOwned] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +67,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (!result.ok) { setError("This presentation could not be opened."); return; }
       savedRevision.current = editor.snapshot().revision;
       const claim = () => setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current));
-      claim();
+      claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
   }, [editor, state.revision, session, serializer]);
@@ -95,12 +96,12 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     return () => { document.removeEventListener("visibilitychange", hidden); window.removeEventListener("pagehide", flush); window.removeEventListener("beforeunload", unload); };
   }, [editor, session]);
   const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={() => setPresenting(true)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
-  return <div className="presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id}>
+  return <div className="presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
     {header ? createPortal(<>{leading}{trailing}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{trailing}{controls}</div>}
     <PresentationToolbar editor={editor} />
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
-    {!owned && state.bytes && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
+    {opened && !owned && state.bytes && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="presentation-body"><SlideRail editor={editor} /><div className="presentation-main">
       <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" /></PresentationContextMenu>
       <PresentationFind editor={editor} />

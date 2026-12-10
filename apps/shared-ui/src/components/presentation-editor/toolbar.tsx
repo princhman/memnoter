@@ -1,12 +1,15 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
-import { Bold, Italic, Underline, Undo2, Redo2, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Baseline, Pencil, Crop, AlignLeft, AlignCenter, AlignRight, List, ListOrdered, Layers, Minus, RotateCw } from "lucide-react";
+import { Bold, Italic, Underline, Undo2, Redo2, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Baseline, Pencil, Crop, AlignLeft, AlignCenter, AlignRight, List, ListOrdered, Layers, Minus, RotateCw, LayoutTemplate } from "lucide-react";
 import { ToolButton } from "../ui/tool-button";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "../ui/dropdown-menu";
 import { Picker, ColourPicker, TablePicker } from "../document-pickers";
 import { downloadDocument, type DocumentRecord } from "@/lib/documents";
+import { PresentationImageTools } from "./image-tools";
+import { PresentationLink } from "./link";
+import { printPresentation } from "./print";
 import { usePresentationValue } from "./state";
 const historyValue = (s: EditorSnapshot) => ({ undo: s.canUndo, redo: s.canRedo, mode: s.mode });
 export function PresentationHistory({ editor }: { editor: PptxEditorInstance }) {
@@ -19,7 +22,7 @@ export function PresentationControls({ editor, doc, flush, present, beside }: { 
   return <div className="ml-auto flex shrink-0 items-center gap-1">
     <Menu label={state.fit ? "Fit" : `${Math.round(state.zoom * 100)}%`} ariaLabel="Zoom"><DropdownMenuItem onClick={() => editor.setZoom("fit")}>Fit</DropdownMenuItem>{[50, 75, 100, 125, 150, 200].map(value => <DropdownMenuItem key={value} onClick={() => editor.setZoom(value / 100)}>{value}%</DropdownMenuItem>)}</Menu>
     <Button variant="ghost" size="sm" disabled={!state.ready} onClick={present}><Play className="size-3.5" />Present</Button>{beside}
-    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => editor.exec({ type: "setSlideNumbers", show: !editor.snapshot().slideNumbers })}>Toggle slide numbers</DropdownMenuItem></Menu>
+    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => { void printPresentation(editor); }}>Print</DropdownMenuItem><DropdownMenuItem onClick={() => editor.exec({ type: "setSlideNumbers", show: !editor.snapshot().slideNumbers })}>Toggle slide numbers</DropdownMenuItem></Menu>
   </div>;
 }
 export function Menu({ label, ariaLabel, icon, children, disabled }: { label: string; ariaLabel?: string; icon?: ReactNode; children: ReactNode; disabled?: boolean }) {
@@ -31,7 +34,7 @@ function LayoutPreview({ editor, id }: { editor: PptxEditorInstance; id: string 
   return <div className="presentation-layout-preview" ref={ref} />;
 }
 export function LayoutMenu({ editor, insert = false }: { editor: PptxEditorInstance; insert?: boolean }) {
-  return <Picker label={insert ? "New slide layouts" : "Layout"} disabled={editor.snapshot().mode === "view"} icon={insert ? <ChevronDown /> : <span className="px-1 text-xs">Layout</span>}>{close => <div className="grid max-h-80 w-96 max-w-[80vw] grid-cols-3 gap-2 overflow-auto p-1">{editor.snapshot().layouts?.map(layout => <button type="button" key={layout.id} className="presentation-layout" onClick={() => { editor.exec({ type: insert ? "addSlide" : "applyLayout", layoutId: layout.id }); close(); editor.focus(); }}><LayoutPreview editor={editor} id={layout.id} /><span>{layout.name}</span></button>)}</div>}</Picker>;
+  return <Picker label={insert ? "New slide layouts" : "Layout"} disabled={editor.snapshot().mode === "view"} icon={insert ? <ChevronDown /> : <LayoutTemplate className="size-4" />}>{close => <div className="grid max-h-80 w-96 max-w-[80vw] grid-cols-2 gap-2 overflow-auto p-1">{editor.snapshot().layouts?.map(layout => <button type="button" key={layout.id} className="presentation-layout" onClick={() => { editor.exec({ type: insert ? "addSlide" : "applyLayout", layoutId: layout.id }); close(); editor.focus(); }}><LayoutPreview editor={editor} id={layout.id} /><span>{layout.name}</span></button>)}</div>}</Picker>;
 }
 const chromeValue = (s: EditorSnapshot) => ({ mode: s.mode, status: s.status, selection: s.selection.kind, geometry: s.geometry?.kind, fill: s.geometry?.fill, lineColor: s.geometry?.lineColor, format: s.format, image: !!s.image, table: !!s.table });
 export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) {
@@ -41,22 +44,37 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   const file = useRef<HTMLInputElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
-  useLayoutEffect(() => { const el = bar.current; if (!el) return; const observer = new ResizeObserver(() => setCompact(el.clientWidth < 900)); observer.observe(el); return () => observer.disconnect(); }, []);
+  const contextRef = useRef<HTMLDivElement>(null);
+  const requiredWidth = useRef(0);
+  useLayoutEffect(() => { setCompact(false); }, [state.geometry, state.selection, state.image, state.table, !!state.format]);
+  useLayoutEffect(() => {
+    const el = bar.current; if (!el) return;
+    const measure = () => {
+      if (!compact) {
+        const children = [...el.children];
+        requiredWidth.current = children.reduce((sum, child) => sum + child.getBoundingClientRect().width, 0) + 16 * Math.max(0, children.length - 1) + 24;
+      }
+      setCompact(requiredWidth.current > el.clientWidth + 1);
+    };
+    measure(); const observer = new ResizeObserver(measure); observer.observe(el);
+    return () => observer.disconnect();
+  }, [compact, state.geometry, state.selection, state.image, state.table, !!state.format]);
   const action = (label: string, icon: ReactNode, command: EditorCommand, pressed?: boolean) => <ToolButton label={label} pressed={pressed} className="size-7" disabled={disabled || !editor.can(command).ok} onMouseDown={e => e.preventDefault()} onClick={() => run(command)}>{icon}</ToolButton>;
   const text = state.format && !state.image;
+  const contextControls = <>
+    {state.selection === "none" && <><ColourPicker label="Background" icon={<PaintBucket className="size-4" />} disabled={disabled} none="Use layout background" onChange={color => run({ type: "setSlideBackground", background: color ? { kind: "solid", color } : null })} /><LayoutMenu editor={editor} /></>}
+    {state.geometry === "shape" && <><ColourPicker label="Fill colour" icon={<PaintBucket className="size-4" />} disabled={disabled} colour={state.fill?.replace("#", "")} none="No fill" onChange={color => run({ type: "setShapeFill", color })} /><ColourPicker label="Border colour" icon={<Pencil className="size-4" />} disabled={disabled} colour={state.lineColor?.replace("#", "")} none="No border" onChange={color => run({ type: "setLineColor", color })} /><Menu label="Border weight" disabled={disabled}>{[0.5, 1, 2, 3, 4, 6, 8].map(points => <DropdownMenuItem key={points} onClick={() => run({ type: "setLineWidth", points })}>{points} pt</DropdownMenuItem>)}</Menu></>}
+    {state.image && <>{action("Crop", <Crop />, { type: "toggleCrop" })}<PresentationImageTools editor={editor} /></>}
+    {state.table && <Menu label="Table actions" icon={<Table2 />} disabled={disabled}>{([{ type: "insertRow", where: "below" }, { type: "insertColumn", where: "right" }, { type: "deleteRow" }, { type: "deleteColumn" }, { type: "mergeCells" }, { type: "splitCell", rows: 1, cols: 2 }] satisfies EditorCommand[]).map((command, i) => <DropdownMenuItem key={command.type} disabled={!editor.can(command).ok} onClick={() => run(command)}>{["Add row below", "Add column right", "Delete row", "Delete column", "Merge cells", "Split cell"][i]}</DropdownMenuItem>)}</Menu>}
+    {text && <><Menu label={state.format?.fontFamily ?? "Font"} ariaLabel="Font" disabled={disabled}>{editor.fontFamilies().map(family => <DropdownMenuItem key={family} onClick={() => run({ type: "setFontFamily", family })}>{family}</DropdownMenuItem>)}</Menu><Menu label={String(state.format?.fontSize ?? 18)} ariaLabel="Font size" disabled={disabled}>{[8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 48, 60, 72, 96].map(points => <DropdownMenuItem key={points} onClick={() => run({ type: "setFontSize", points })}>{points}</DropdownMenuItem>)}</Menu>{action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}<ColourPicker label="Text colour" icon={<Baseline className="size-4" />} disabled={disabled} colour={state.format?.color?.replace("#", "")} none="Automatic" onChange={color => run({ type: "setTextColor", color })} />
+    <PresentationLink editor={editor} /><Menu label="Text alignment" icon={<AlignLeft />} disabled={disabled}>{([["Left", "l", AlignLeft], ["Centre", "ctr", AlignCenter], ["Right", "r", AlignRight]] as const).map(([label, align, Icon]) => <DropdownMenuItem key={align} onClick={() => run({ type: "setAlign", align })}><Icon />{label}</DropdownMenuItem>)}<DropdownMenuItem onClick={() => run({ type: "toggleBullets" })}><List />Bulleted list</DropdownMenuItem><DropdownMenuItem onClick={() => run({ type: "toggleNumbering" })}><ListOrdered />Numbered list</DropdownMenuItem>{[1, 1.15, 1.5, 2].map(multiple => <DropdownMenuItem key={multiple} onClick={() => run({ type: "setLineSpacing", multiple })}>Line spacing {multiple}</DropdownMenuItem>)}</Menu></>}
+  </>;
   return <div ref={bar} role="toolbar" aria-label="Presentation formatting" className="presentation-toolbar">
     <div className="presentation-tools-group"><Button variant="ghost" size="sm" className="h-7 gap-1 px-1.5" disabled={disabled} onClick={() => run({ type: "addSlide" })}><Plus className="size-4" />New slide</Button><LayoutMenu editor={editor} insert /></div>
     <div className="presentation-tools-group">{action("Text box", <Type />, { type: "insertTextBox" })}<ToolButton label="Image" className="size-7" disabled={disabled} onClick={() => file.current?.click()}><ImagePlus /></ToolButton><input ref={file} hidden type="file" accept="image/*" onChange={async e => { const image = e.target.files?.[0]; if (!image) return; const bytes = new Uint8Array(await image.arrayBuffer()); const bitmap = await createImageBitmap(image); run({ type: "insertImage", bytes, mime: image.type, width: bitmap.width, height: bitmap.height }); bitmap.close(); e.target.value = ""; }} />
     <Menu label="Shape" icon={<Shapes />} disabled={disabled}>{[["Rectangle", "rect"], ["Rounded rectangle", "roundRect"], ["Ellipse", "ellipse"], ["Triangle", "triangle"], ["Arrow", "rightArrow"], ["Callout", "wedgeRoundRectCallout"]].map(([label, preset]) => <DropdownMenuItem key={preset} onClick={() => run({ type: "insertShape", preset })}>{label}</DropdownMenuItem>)}</Menu><TablePicker disabled={disabled} icon={<Table2 className="size-4" />} insert={(rows, cols) => run({ type: "insertTable", rows, cols })} />
-    <Menu label="More insert actions" icon={<MoreHorizontal />} disabled={disabled}><DropdownMenuItem onClick={() => run({ type: "insertShape", preset: "line" })}><Minus />Line</DropdownMenuItem></Menu></div>
-    <div className="presentation-tools-group presentation-context-tools">
-    {state.selection === "none" && <><ColourPicker label="Background" icon={<PaintBucket className="size-4" />} disabled={disabled} none="Use layout background" onChange={color => run({ type: "setSlideBackground", background: color ? { kind: "solid", color } : null })} /><LayoutMenu editor={editor} /></>}
-    {state.geometry === "shape" && <><ColourPicker label="Fill colour" icon={<PaintBucket className="size-4" />} disabled={disabled} colour={state.fill?.replace("#", "")} none="No fill" onChange={color => run({ type: "setShapeFill", color })} /><ColourPicker label="Border colour" icon={<Pencil className="size-4" />} disabled={disabled} colour={state.lineColor?.replace("#", "")} none="No border" onChange={color => run({ type: "setLineColor", color })} /><Menu label="Border weight" disabled={disabled}>{[0.5, 1, 2, 3, 4, 6, 8].map(points => <DropdownMenuItem key={points} onClick={() => run({ type: "setLineWidth", points })}>{points} pt</DropdownMenuItem>)}</Menu></>}
-    {state.image && action("Crop", <Crop />, { type: "toggleCrop" })}
-    {state.table && <Menu label="Table actions" icon={<Table2 />} disabled={disabled}>{([{ type: "insertRow", where: "below" }, { type: "insertColumn", where: "right" }, { type: "deleteRow" }, { type: "deleteColumn" }, { type: "mergeCells" }, { type: "splitCell", rows: 1, cols: 2 }] satisfies EditorCommand[]).map((command, i) => <DropdownMenuItem key={command.type} disabled={!editor.can(command).ok} onClick={() => run(command)}>{["Add row below", "Add column right", "Delete row", "Delete column", "Merge cells", "Split cell"][i]}</DropdownMenuItem>)}</Menu>}
-    {text && <><Menu label={state.format?.fontFamily ?? "Font"} ariaLabel="Font" disabled={disabled}>{editor.fontFamilies().map(family => <DropdownMenuItem key={family} onClick={() => run({ type: "setFontFamily", family })}>{family}</DropdownMenuItem>)}</Menu><Menu label={String(state.format?.fontSize ?? 18)} ariaLabel="Font size" disabled={disabled}>{[8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 48, 60, 72, 96].map(points => <DropdownMenuItem key={points} onClick={() => run({ type: "setFontSize", points })}>{points}</DropdownMenuItem>)}</Menu>{action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}<ColourPicker label="Text colour" icon={<Baseline className="size-4" />} disabled={disabled} colour={state.format?.color?.replace("#", "")} none="Automatic" onChange={color => run({ type: "setTextColor", color })} />
-    <Menu label="Text alignment" icon={<AlignLeft />} disabled={disabled}>{([["Left", "l", AlignLeft], ["Centre", "ctr", AlignCenter], ["Right", "r", AlignRight]] as const).map(([label, align, Icon]) => <DropdownMenuItem key={align} onClick={() => run({ type: "setAlign", align })}><Icon />{label}</DropdownMenuItem>)}<DropdownMenuItem onClick={() => run({ type: "toggleBullets" })}><List />Bulleted list</DropdownMenuItem><DropdownMenuItem onClick={() => run({ type: "toggleNumbering" })}><ListOrdered />Numbered list</DropdownMenuItem>{[1, 1.15, 1.5, 2].map(multiple => <DropdownMenuItem key={multiple} onClick={() => run({ type: "setLineSpacing", multiple })}>Line spacing {multiple}</DropdownMenuItem>)}</Menu></>}
-    </div>
+    <Menu label="More insert actions" icon={<MoreHorizontal />} disabled={disabled}><DropdownMenuItem onClick={() => run({ type: "insertLine", kind: "line" })}><Minus />Line</DropdownMenuItem></Menu></div>
+    <div ref={contextRef} className="presentation-tools-group presentation-context-tools">{compact ? <Picker label="More formatting" disabled={disabled} icon={<MoreHorizontal />}>{() => <div className="flex max-w-80 flex-wrap items-center gap-1 p-1">{contextControls}</div>}</Picker> : contextControls}</div>
     {state.selection !== "none" && <ArrangeMenu editor={editor} compact={compact} />}
   </div>;
 }
