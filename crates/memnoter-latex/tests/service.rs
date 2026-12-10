@@ -9,10 +9,13 @@ use std::{
 #[path = "fixtures/documents.rs"]
 mod documents;
 fn resources() -> Option<(tempfile::TempDir, Arc<Compiler>)> {
+    resources_at(BUNDLE_URL)
+}
+fn resources_at(url: &str) -> Option<(tempfile::TempDir, Arc<Compiler>)> {
     let engine = std::env::var_os("MEMNOTER_LATEX_ENGINE")?;
     let bundle = std::env::var_os("MEMNOTER_LATEX_BUNDLE")?;
     let temp = tempfile::tempdir().unwrap();
-    let store = BundleStore::new(temp.path().join("bundle"), BUNDLE_URL.into());
+    let store = BundleStore::new(temp.path().join("bundle"), url.into());
     fs::create_dir_all(store.path().parent().unwrap()).unwrap();
     fs::copy(bundle, store.path()).unwrap();
     // Mirror an installed store, including its unpacked files, so hydration
@@ -947,4 +950,137 @@ fn macos_request_scopes_shutdown_and_upload_eviction() {
             .is_err(),
         "shutdown accepted new work"
     );
+}
+
+#[test]
+fn project_search_paths_and_local_resources_win_offline() {
+    let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+        eprintln!("SKIP project search paths: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE");
+        return;
+    };
+    let source = r"\documentclass{article}
+\usepackage{color,graphicx}
+\begin{document}
+\FromLocalClass\FromLocalPackage
+\input{chapter}
+\input{chapter.tex}
+\input{parts/a}
+\include{parts/a}
+\includegraphics[width=1cm]{figs/x}
+\cite{research}
+\bibliographystyle{plain}\bibliography{refs}
+\end{document}";
+    for main in ["main.tex", "nested/main.tex"] {
+        let mut p = project(&c, source);
+        p.id = main.into();
+        let hash = p.files.remove("main.tex").unwrap();
+        p.main_file = main.into();
+        p.files.insert(main.into(), hash);
+        for (name, bytes) in [
+            ("chapter.tex", b"Included chapter.\n".as_slice()),
+            ("parts/a.tex", b"Included part.\n".as_slice()),
+            ("figs/x.png", documents::IMAGE),
+            ("refs.bib", documents::REFERENCES),
+            ("article.cls", br"\NeedsTeXFormat{LaTeX2e}\ProvidesClass{article}\LoadClass{report}\newcommand{\FromLocalClass}{Local class.}".as_slice()),
+            ("color.sty", br"\ProvidesPackage{color}\newcommand{\FromLocalPackage}{Local package.}".as_slice()),
+            ("plain.bst", br#"ENTRY {author title year} {} {}
+FUNCTION {begin.bib} { "\begin{thebibliography}{1}" write$ newline$ }
+FUNCTION {article} { "\bibitem{research} LOCAL BST" write$ newline$ }
+FUNCTION {default.type} { article }
+FUNCTION {end.bib} { "\end{thebibliography}" write$ newline$ }
+READ
+EXECUTE {begin.bib}
+ITERATE {call.type$}
+EXECUTE {end.bib}
+"#.as_slice()),
+        ] {
+            let digest = content_hash(bytes); c.put_blob(&digest, bytes).unwrap(); p.files.insert(name.into(), digest);
+        }
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(result.pdf.is_some(), "{main}: {:?}", result.diagnostics);
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{main}: {:?}",
+            result.diagnostics
+        );
+        let bbl = fs::read_to_string(
+            temp.path()
+                .join("projects")
+                .join(content_hash(p.id.as_bytes()))
+                .join("main.bbl"),
+        )
+        .unwrap();
+        assert!(
+            bbl.contains("LOCAL BST"),
+            "support .bst won over the project file: {bbl}"
+        );
+        eprintln!("offline project lookup {main}: {}ms", result.ms);
+    }
+}
+
+#[test]
+fn fresh_bootstrap_font_and_class_matrix_offline() {
+    let Some((_temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+        eprintln!(
+            "SKIP offline font/class matrix: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    let text = r"\usepackage{amsmath,amssymb,mathrsfs,booktabs,listings}
+\begin{document}
+{\tiny Tiny $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\scriptsize Scriptsize $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\footnotesize Footnotesize $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\small Small $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\normalsize Normal $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\large Large $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\Large Larger $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\LARGE Largest $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\huge Huge $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\Huge Hugest $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+\textbf{Bold} \textit{Italic} \textsf{Sans} \texttt{Mono} \textsc{Small caps}.
+A footnote\footnote{Footnote with $\frac{a}{b}$ and \textbf{bold}.}
+\begin{tabular}{lr}\toprule Name & Value\\\midrule Row & 42\\\bottomrule\end{tabular}
+\begin{lstlisting}[language=Python]
+def answer():
+    return 42
+\end{lstlisting}
+\end{document}";
+    for class in ["article", "report", "book", "letter", "beamer"] {
+        for size in [10, 11, 12] {
+            let body = if class == "beamer" {
+                text.replace(
+                    "\\begin{document}",
+                    "\\begin{document}\\begin{frame}[allowframebreaks]",
+                )
+                .replace("\\end{document}", "\n\\end{frame}\n\\end{document}")
+            } else {
+                text.into()
+            };
+            let body = if class == "beamer" {
+                body.replace("[allowframebreaks]", "[fragile,allowframebreaks]")
+            } else {
+                body
+            };
+            let p = project(&c, &format!("\\documentclass[{size}pt]{{{class}}}\n{body}"));
+            let result = c.compile(&p, &|_| {}).unwrap();
+            assert!(
+                result.pdf.is_some(),
+                "{class}/{size}: {:?}",
+                result.diagnostics
+            );
+            assert!(
+                !result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error),
+                "{class}/{size}: {:?}",
+                result.diagnostics
+            );
+            eprintln!("offline fonts {class}/{size}pt: {}ms", result.ms);
+        }
+    }
 }

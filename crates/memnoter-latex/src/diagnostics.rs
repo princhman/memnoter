@@ -90,5 +90,71 @@ pub(crate) fn missing_files(text: &str) -> Vec<String> {
     for c in opentype.captures_iter(text) {
         missing.insert(format!("{}.otf", &c[1]));
     }
-    missing.into_iter().collect()
+    let files = Regex::new(r"(?i)([a-z0-9_+./-]+\.(?:tfm|pfb|otf|ttf|ttc|vf|enc|map|fd|clo|cfg|bst|lbx|sty|tex|def|ldf|bbx|cbx|dbx|pat|ini))").unwrap();
+    let quoted =
+        Regex::new(r#"(?i)(?:file|font|encoding|fontmap|mapping)\s+[`'\"]([^`'\"]+)[`'\"]"#)
+            .unwrap();
+    let location = Regex::new(r"^(?:error|warning): .*?:\d+:\s*").unwrap();
+    for line in text.lines() {
+        let clean = location.replace(line, "");
+        let line = clean.as_ref();
+        let lower = line.to_ascii_lowercase();
+        if [
+            "not found",
+            "not loadable",
+            "could not",
+            "couldn't",
+            "can't find",
+            "cannot find",
+            "unable to",
+            "failed to",
+            "cannot open",
+            "can't open",
+            "cannot locate",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+        {
+            // Do not mistake the source location prefix for the missing resource.
+            let message = line.split_once(": ").map_or(line, |(_, body)| body);
+            for c in files.captures_iter(message) {
+                missing.insert(c[1].to_owned());
+            }
+            for c in quoted.captures_iter(message) {
+                let name = c[1].to_owned();
+                if !name.contains('.') {
+                    missing.insert(format!("{name}.tex"));
+                }
+                missing.insert(name);
+            }
+        }
+    }
+    missing
+        .into_iter()
+        .filter(|name| crate::validate_name(name).is_ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_files;
+    #[test]
+    fn missing_resources_cover_tex_bibtex_fonts_and_pdf_driver() {
+        for (log, expected) in [
+            ("error: main.tex:3: Font OT1/cmr/m/n/9=cmr9 at 9.0pt not loadable: Metric (TFM) file not found", "cmr9.tfm"),
+            ("warning: Could not open font file 'cmr9.pfb'", "cmr9.pfb"),
+            ("warning: Could not find encoding file \"8r.enc\"", "8r.enc"),
+            ("warning: Unable to open fontmap file \"pdftex.map\"", "pdftex.map"),
+            ("error: Font TU/lmr/m/n/10=[lmroman10-regular]:mapping=tex-text; at 10pt not loadable", "lmroman10-regular.otf"),
+            ("! I can't find file `hyph-de-1996.tex'.", "hyph-de-1996.tex"),
+            ("I couldn't open style file local.bst", "local.bst"),
+            ("! LaTeX Error: File `ot1cmr.fd' not found.", "ot1cmr.fd"),
+            ("! LaTeX Error: File `size11.clo' not found.", "size11.clo"),
+            ("! LaTeX Error: File `fontspec.cfg' not found.", "fontspec.cfg"),
+            ("! Package biblatex Error: File 'english.lbx' not found.", "english.lbx"),
+            ("! I can't find file `tikzlibraryarrows.meta.code.tex'.", "tikzlibraryarrows.meta.code.tex"),
+        ] {
+            assert!(missing_files(log).iter().any(|name| name == expected), "{expected}: {log}");
+        }
+    }
 }

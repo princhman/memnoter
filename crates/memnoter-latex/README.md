@@ -5,13 +5,15 @@ is downloaded from GitHub into app data after archive SHA-256 verification. No
 engine code, executable, or support files are linked or included in Memnoter.
 `manifest.json` lists the observed bootstrap resources with their sizes and
 SHA-256 digests; the service obtains those resources directly from the public
-Tectonic bundle and builds a local ZIP. Additional packages are fetched on
-missing-file diagnostics, with at most eight retries. The upstream bundle
+Tectonic bundle and builds a local ZIP. The bootstrap covers the CM, AMS, LaTeX symbol, Latin Modern and URW font
+families, standard classes, PGF/TikZ, AMS, Beamer, KOMA, BibLaTeX/BibTeX, Babel,
+siunitx and listings resources. Optional Libertine and Source Serif faces remain
+on demand. Missing resources are fetched in batches, with at most eight retries. The upstream bundle
 index supplies offsets and sizes, but no digests for additional packages.
 
 `Compiler` accepts project-relative file names and content hashes. Upload new
 byte blobs with `put_blob`; `missing_blobs` handles cache eviction. Each compile
-uses a fresh snapshot, neutral working directory, isolated output and sanitized
+uses a fresh snapshot, read-only project working directory, isolated output and sanitized
 environment. Linux uses bubblewrap and macOS uses sandbox-exec. A missing or
 broken sandbox makes compilation unavailable, including on Windows until a
 Windows sandbox is implemented. No caller can opt into unsandboxed execution.

@@ -292,6 +292,34 @@ impl Compiler {
                 fs::set_permissions(dest, fs::Permissions::from_mode(0o600))?;
             }
         }
+        // Tectonic roots filesystem lookup at its primary input's directory,
+        // even when cwd is the project. A root entry preserves project-relative
+        // includes and local package precedence for nested main files.
+        let main = if Path::new(&project.main_file)
+            .parent()
+            .is_some_and(|p| !p.as_os_str().is_empty())
+        {
+            let leaf = Path::new(&project.main_file)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let entry = if project.files.contains_key(&leaf) {
+                format!(
+                    "memnoter-entry-{}.tex",
+                    crate::content_hash(project.main_file.as_bytes())
+                )
+            } else {
+                leaf
+            };
+            fs::write(
+                input.join(&entry),
+                format!("\\input{{{}}}\n", project.main_file),
+            )?;
+            entry
+        } else {
+            project.main_file.clone()
+        };
         let key = crate::content_hash(project.id.as_bytes());
         let cache = self.root.join("projects").join(&key);
         fs::create_dir_all(&cache)?;
@@ -313,20 +341,21 @@ impl Compiler {
         let mut result = None;
         for attempt in 0..=8 {
             cancel.check()?;
-            let (console, success) =
-                self.run(&workspace, &project.main_file, true, &cancel, start)?;
+            let (console, success) = self.run(&workspace, &main, true, &cancel, start)?;
             let missing = missing_files(&console);
             if attempt < 8 && !missing.is_empty() {
-                let mut hydrated = false;
-                for file in &missing {
-                    cancel.check()?;
-                    hydrated |= self.bundle.hydrate(file, &cancel).unwrap_or(false);
-                }
+                cancel.check()?;
+                let wanted: Vec<_> = missing
+                    .iter()
+                    .filter(|name| !project.files.contains_key(*name))
+                    .cloned()
+                    .collect();
+                let hydrated = self.bundle.hydrate_many(&wanted, &cancel).unwrap_or(false);
                 if hydrated {
                     continue;
                 }
             }
-            let mut first = self.output(&out, project, &console, success, start, false)?;
+            let mut first = self.output(&out, project, &main, &console, success, start, false)?;
             for file in missing {
                 first.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
@@ -351,9 +380,8 @@ impl Compiler {
                     || project.files.keys().any(|n| n.ends_with(".bib"))
                     || references_changed(&cache, &out)?);
             if needs_full {
-                let (console, success) =
-                    self.run(&workspace, &project.main_file, false, &cancel, start)?;
-                result = Some(self.output(&out, project, &console, success, start, true)?);
+                let (console, success) = self.run(&workspace, &main, false, &cancel, start)?;
+                result = Some(self.output(&out, project, &main, &console, success, start, true)?);
             } else {
                 first.final_pass = true;
                 result = Some(first);
@@ -418,6 +446,7 @@ impl Compiler {
         &self,
         out: &Path,
         project: &Project,
+        main: &str,
         console: &str,
         success: bool,
         start: Instant,
@@ -441,7 +470,7 @@ impl Compiler {
                             .map(|(index, _)| (name.clone(), index as u32 + 1))
                     })
             });
-        let stem = Path::new(&project.main_file)
+        let stem = Path::new(main)
             .file_stem()
             .context("Missing main stem")?
             .to_string_lossy();
@@ -692,7 +721,7 @@ impl Compiler {
                 "--dir",
                 "/neutral",
                 "--chdir",
-                "/neutral",
+                "/project",
                 "--proc",
                 "/proc",
                 "--dev",
@@ -757,7 +786,7 @@ impl Compiler {
                 .env("HOME", neutral)
                 .env("TMPDIR", &tmp)
                 .env("TECTONIC_CACHE_DIR", cache)
-                .current_dir(neutral);
+                .current_dir(input);
             Ok(cmd)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
