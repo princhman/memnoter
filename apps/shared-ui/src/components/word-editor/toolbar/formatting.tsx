@@ -448,6 +448,7 @@ export function WordToolbar(props: WordControlsProps) {
             {dialog === "page" && (
               <PageSetupDialog
                 currentProps={section}
+                multiSection={(model?.package.document.sections?.length ?? 0) > 1}
                 scope={sectionScope}
                 onScopeChange={setSectionScope}
                 isOpen
