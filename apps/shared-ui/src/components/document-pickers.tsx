@@ -10,8 +10,10 @@ export function Picker({
   icon,
   disabled,
   children,
+  anchor,
 }: {
   label: string;
+  anchor?: HTMLElement | null;
   icon: ReactNode;
   disabled: boolean;
   children: (close: () => void) => ReactNode;
@@ -27,7 +29,7 @@ export function Picker({
         {icon}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner sideOffset={4} className="z-50">
+        <Popover.Positioner sideOffset={4} align="start" anchor={anchor ?? undefined} className="z-50">
           <Popover.Popup finalFocus={focus} className="floating-surface rounded-lg p-2 shadow-md outline-none">
             {children(() => setOpen(false))}
           </Popover.Popup>

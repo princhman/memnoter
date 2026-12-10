@@ -54,3 +54,10 @@
 .presentation-editor { overflow:hidden; }
 
 .presentation-layout > span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.presentation-navigation { display:none; }
+.presentation-body { position:relative; }
+@container (max-width:650px) {
+  .presentation-navigation { display:flex; }
+  .presentation-editor[data-rail-open=true] .presentation-rail { display:block; position:absolute; z-index:20; left:8px; top:8px; bottom:44px; width:180px !important; background:var(--background); border-radius:12px; box-shadow:var(--floating-shadow,0 4px 24px #0003); }
+  .presentation-editor[data-rail-open=true] .presentation-rail-resize { display:none; }
+}

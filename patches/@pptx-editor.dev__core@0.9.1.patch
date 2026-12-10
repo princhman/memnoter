@@ -50,3 +50,24 @@
      ...levelEntries(masterStyle, level),
      ...refEntry ? [refEntry] : [],
      ...lstChain.flatMap((ls) => levelEntries(ls, level))
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -30565,6 +30565,7 @@
+       }
+     },
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
++    prepareSave: () => session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null,
+     save: () => session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null,
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1400,6 +1400,8 @@
+ }
+ /** The editor instance: the Editor contract plus engine extras. @public */
+ interface PptxEditorInstance extends Editor {
++    /** Host save seam: repaired immutable package parts for serialization in a worker. Copy binary buffers before transfer. */
++    prepareSave(): ReadonlyMap<string, import("./store.js").PackagePart> | null;
+     /**
+      * Replace host font resources without replacing the document or its edit history, as DOCX
+      * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).

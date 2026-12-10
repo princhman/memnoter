@@ -18,7 +18,7 @@ function Thumbnail({ editor, index }: { editor: PptxEditorInstance; index: numbe
   }, [editor, index]);
   return <div ref={ref} className="presentation-thumbnail" />;
 }
-export function SlideRail({ editor }: { editor: PptxEditorInstance }) {
+export function SlideRail({ editor, close }: { editor: PptxEditorInstance; close: () => void }) {
   const state = usePresentationValue(editor, railValue);
   const [context, setContext] = useState<{ x: number; y: number } | null>(null);
   const [query, setQuery] = useState("");
@@ -35,7 +35,7 @@ export function SlideRail({ editor }: { editor: PptxEditorInstance }) {
       else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") { e.preventDefault(); editor.exec({ type: "duplicateSlides", indices: s.selectedSlides }); }
       else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); editor.exec({ type: e.shiftKey ? "redo" : "undo" }); }
     }}>{state.slides.map((slide, index) => <button type="button" key={slide.id} draggable={state.mode !== "view"} className="presentation-slide" data-selected={state.selected.includes(index)} data-hidden={slide.hidden} data-drop={drop === index} aria-label={`Slide ${index + 1}`} aria-current={state.current === index ? "true" : undefined}
-      onClick={e => editor.selectSlide(index, e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "replace")}
+      onClick={e => { editor.selectSlide(index, e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "replace"); close(); }}
       onContextMenu={e => { e.preventDefault(); if (!state.selected.includes(index)) editor.selectSlide(index); setQuery(""); setContext({ x: e.clientX, y: e.clientY }); }}
       onDragStart={e => { if (!state.selected.includes(index)) editor.selectSlide(index); drag.current = editor.snapshot().selectedSlides; e.dataTransfer.setData("application/x-memnoter-slides", JSON.stringify(drag.current)); e.dataTransfer.effectAllowed = "move"; }}
       onDragOver={e => { if (!e.dataTransfer.types.includes("application/x-memnoter-slides")) return; e.preventDefault(); setDrop(index); }} onDragLeave={() => setDrop(null)} onDragEnd={() => setDrop(null)}

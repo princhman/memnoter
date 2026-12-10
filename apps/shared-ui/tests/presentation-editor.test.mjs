@@ -84,6 +84,30 @@ test('presentation edits, slide operations and immediate close preserve the deck
     assert.deepEqual(changed, ['ppt/slides/slide1.xml']);
     await page.goto(url);
     await page.locator('.presentation-canvas svg text').filter({ hasText: 'Before close' }).first().waitFor();
+    const workerProof = await page.evaluate(async base64 => {
+      const { createPptxEditor } = await import('/node_modules/@pptx-editor.dev/core/dist/editor.js');
+      const { backgroundPresentationSave } = await import('/src/lib/presentation/background-save.ts');
+      const editor = createPptxEditor();
+      const opened = await editor.load(Uint8Array.from(atob(base64), char => char.charCodeAt(0)));
+      if (!opened.ok || !editor.exec({ type: 'insertTextBox' }).ok || !editor.input('text', 'Worker capture').ok) throw new Error('Parity setup failed');
+      const expected = editor.save();
+      const NativeWorker = window.Worker;
+      let messages = 0;
+      let workerErrors = 0;
+      window.Worker = class extends NativeWorker {
+        constructor(...args) { super(...args); this.addEventListener('message', event => { if (event.data.ok) messages++; else workerErrors++; }); this.addEventListener('error', () => workerErrors++); }
+      };
+      const saving = backgroundPresentationSave(editor);
+      const actual = new Uint8Array(await saving.save()); saving.dispose();
+      window.Worker = class { constructor() { throw new Error('Worker unavailable'); } };
+      const fallback = backgroundPresentationSave(editor);
+      const fallbackBytes = new Uint8Array(await fallback.save()); fallback.dispose();
+      window.Worker = NativeWorker;
+      const equal = bytes => expected && bytes.length === expected.length && expected.every((value, index) => value === bytes[index]);
+      editor.destroy();
+      return { messages, workerErrors, workerEqual: equal(actual), fallbackEqual: equal(fallbackBytes) };
+    }, source.toString('base64'));
+    assert.deepEqual(workerProof, { messages: 1, workerErrors: 0, workerEqual: true, fallbackEqual: true });
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); }
 });

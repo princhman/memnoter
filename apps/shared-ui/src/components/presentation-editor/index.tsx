@@ -3,6 +3,9 @@ import { createPptxEditor } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight, PanelRight } from "lucide-react";
+import { installPresentationEngine } from "@/lib/presentation";
+import { backgroundPresentationSave } from "@/lib/presentation/background-save";
+import { presentationFonts } from "@/lib/presentation/fonts";
 import { openDocument } from "@/lib/word-document-session";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
@@ -11,6 +14,7 @@ import type { DocumentRecord } from "@/lib/documents";
 import { ToolButton } from "../ui/tool-button";
 import { PresentationToolbar, PresentationControls, PresentationHistory } from "./toolbar";
 import { SlideRail } from "./rail";
+import { SlideNavigation } from "./navigation";
 import { SpeakerNotes } from "./notes";
 import { PresentationContextMenu } from "./context-menu";
 import { PresentationShow } from "./slideshow";
@@ -32,23 +36,28 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     };
   }, [session]);
   const state = useSyncExternalStore(session.subscribe, read);
-  // installPresentationEngine() belongs here once the local fidelity adapter is merged.
-  const editor = useMemo(() => createPptxEditor({ zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key }), []);
+  installPresentationEngine();
+  const editor = useMemo(() => createPptxEditor({ fonts: presentationFonts, zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key }), []);
   const host = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
   const [owned, setOwned] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [railOpen, setRailOpen] = useState(false);
+  const activity = useRef(performance.now());
+  const interacting = useRef(false);
   const [presenting, setPresenting] = useState(false);
   const [header, setHeader] = useState<HTMLElement | null>(null);
   const [history, setHistory] = useState<HTMLElement | null>(null);
   const savedRevision = useRef(0);
-  const serializer = useMemo(() => async () => {
-    const bytes = editor.save();
-    if (!bytes) return null;
-    savedRevision.current = editor.snapshot().revision;
-    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  }, [editor]);
+  const saving = useMemo(() => backgroundPresentationSave(editor), [editor]);
+  const serializer = useMemo(() => async (mode: "background" | "immediate") => {
+    while (mode === "background" && host.current?.isConnected && (interacting.current || performance.now() - activity.current < 1500)) await new Promise(resolve => setTimeout(resolve, 100));
+    const revision = editor.snapshot().revision;
+    const bytes = await saving.save();
+    if (bytes) savedRevision.current = revision;
+    return bytes;
+  }, [editor, saving]);
   useLayoutEffect(() => {
     setHeader(fullscreen ? document.getElementById("pdf-toolbar") : null);
     setHistory(fullscreen ? document.getElementById("history-actions") : null);
@@ -57,9 +66,10 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   useEffect(() => { void session.refresh(doc); }, [session, doc]);
   useEffect(() => { if (state.downloading) requestSyncedFile(doc.contentId); }, [state.downloading, doc.contentId]);
   useLayoutEffect(() => {
+    saving.activate();
     if (host.current) editor.attach(host.current);
-    return () => { void session.detach(serializer); editor.detach(); };
-  }, [editor, session, serializer]);
+    return () => { void session.detach(serializer); editor.detach(); saving.dispose(); };
+  }, [editor, session, serializer, saving]);
   useEffect(() => {
     let cancelled = false;
     if (state.bytes) void editor.load(state.bytes).then(result => {
@@ -76,7 +86,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     return editor.subscribe(() => {
       const next = editor.snapshot();
       if (next.status === "ready" && next.revision !== revision) {
-        revision = next.revision;
+        revision = next.revision; activity.current = performance.now();
         if (session.serializer === serializer) session.change(serializer);
       }
     });
@@ -95,17 +105,34 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     document.addEventListener("visibilitychange", hidden); window.addEventListener("pagehide", flush); window.addEventListener("beforeunload", unload);
     return () => { document.removeEventListener("visibilitychange", hidden); window.removeEventListener("pagehide", flush); window.removeEventListener("beforeunload", unload); };
   }, [editor, session]);
+  useEffect(() => { const up = () => { interacting.current = false; activity.current = performance.now(); }; window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up); return () => { window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); }; }, []);
+  useEffect(() => {
+    const element = host.current; if (!element) return;
+    let wheel = 0; let lastPage = 0; let touch: { x: number; y: number } | null = null;
+    const page = (direction: number) => { const s = editor.snapshot(); editor.goToSlide(Math.max(0, Math.min(s.slides.length - 1, s.currentSlide + direction))); };
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey || !editor.snapshot().fitZoom || element.clientWidth > 650) return;
+      event.preventDefault(); event.stopPropagation();
+      if (performance.now() - lastPage < 350) return;
+      wheel += event.deltaY;
+      if (Math.abs(wheel) > 80) { page(wheel > 0 ? 1 : -1); wheel = 0; lastPage = performance.now(); }
+    };
+    const start = (event: TouchEvent) => { const first = event.touches[0]; touch = first && editor.snapshot().selection.kind === "none" ? { x: first.clientX, y: first.clientY } : null; };
+    const end = (event: TouchEvent) => { const first = event.changedTouches[0]; if (touch && first && editor.snapshot().selection.kind === "none" && Math.abs(first.clientX - touch.x) > 80 && Math.abs(first.clientY - touch.y) < 50) page(first.clientX < touch.x ? 1 : -1); touch = null; };
+    element.addEventListener("wheel", onWheel, { capture: true, passive: false }); element.addEventListener("touchstart", start, { passive: true }); element.addEventListener("touchend", end, { passive: true });
+    return () => { element.removeEventListener("wheel", onWheel, true); element.removeEventListener("touchstart", start); element.removeEventListener("touchend", end); };
+  }, [editor]);
   const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={() => setPresenting(true)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
-  return <div className="presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
+  return <div className="presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={() => { activity.current = performance.now(); }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
     {header ? createPortal(<>{leading}{trailing}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{trailing}{controls}</div>}
     <PresentationToolbar editor={editor} />
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
     {opened && !owned && state.bytes && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
-    <div className="presentation-body"><SlideRail editor={editor} /><div className="presentation-main">
+    <div className="presentation-body"><SlideRail editor={editor} close={() => setRailOpen(false)} /><div className="presentation-main">
       <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" /></PresentationContextMenu>
       <PresentationFind editor={editor} />
-      <SpeakerNotes editor={editor} documentId={doc.id} />
+      <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} />} />
     </div></div>
     {presenting && <PresentationShow editor={editor} close={() => setPresenting(false)} />}
   </div>;

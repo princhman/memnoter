@@ -21,7 +21,7 @@ overrides:
 
 patchedDependencies:
   '@pptx-editor.dev/core@0.9.1':
-    hash: 8edd2df6e86ef871440710e7e76dd924b049ada6c196a66b54cf03c325a323bd
+    hash: 2ffc21e3dcfc2f1f4ce8e0d57bceb4e17811f42612aec32de8bdcbc1a8fe6849
     path: patches/@pptx-editor.dev__core@0.9.1.patch
   '@stll/folio-core@0.94.0':
     hash: 46659ab6333accc2b5aad670de980f86efeb155f97f21ff264a47d9a6f2541a8
@@ -80,7 +80,7 @@ importers:
         version: 5.2.8
       '@pptx-editor.dev/core':
         specifier: 0.9.1
-        version: 0.9.1(patch_hash=8edd2df6e86ef871440710e7e76dd924b049ada6c196a66b54cf03c325a323bd)
+        version: 0.9.1(patch_hash=2ffc21e3dcfc2f1f4ce8e0d57bceb4e17811f42612aec32de8bdcbc1a8fe6849)
       '@stll/folio-core':
         specifier: 0.94.0
         version: 0.94.0(patch_hash=46659ab6333accc2b5aad670de980f86efeb155f97f21ff264a47d9a6f2541a8)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
@@ -4920,7 +4920,7 @@ snapshots:
 
   '@poppinss/exception@1.2.3': {}
 
-  '@pptx-editor.dev/core@0.9.1(patch_hash=8edd2df6e86ef871440710e7e76dd924b049ada6c196a66b54cf03c325a323bd)':
+  '@pptx-editor.dev/core@0.9.1(patch_hash=2ffc21e3dcfc2f1f4ce8e0d57bceb4e17811f42612aec32de8bdcbc1a8fe6849)':
     dependencies:
       '@docx-editor.dev/fonts': 2.44.0
       '@pptx-editor.dev/i18n': 0.9.1
