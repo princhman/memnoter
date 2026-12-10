@@ -8,8 +8,7 @@ export async function realLatexHost({ binary = false, release = false } = {}) {
   const root = fileURLToPath(new URL('../../../../',import.meta.url));
   const data = process.env.LATEX_HOST_DATA ?? await mkdtemp(join(tmpdir(),'memnoter-latex-proof-'));
   const env = {...process.env};
-  if (process.env.LATEX_HOST_INSTALL) {delete env.MEMNOTER_LATEX_ENGINE;delete env.MEMNOTER_LATEX_BUNDLE;}
-  else {env.MEMNOTER_LATEX_ENGINE ??= process.env.HOME+'/latex-spike/tectonic';env.MEMNOTER_LATEX_BUNDLE ??= process.env.HOME+'/latex-spike/union-subset.zip';}
+  if (process.env.LATEX_HOST_INSTALL) delete env.MEMNOTER_LATEX_TREE;
   const child = spawn(join(root,`target/${release?'release':'debug'}/examples/browser_host`),[data,...(binary?['--binary']:[])],{env,stdio:['pipe','pipe','pipe']});
   let sequence=0, buffered=''; const requests=new Map();
   child.stderr.on('data',chunk=>process.stderr.write(chunk));

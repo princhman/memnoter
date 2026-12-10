@@ -1,6 +1,6 @@
 //! Test-only JSON-lines bridge around the same sandboxed compiler used by Tauri.
 use anyhow::{anyhow, Result};
-use memnoter_latex::{CompileOutput, Compiler, Project};
+use memnoter_latex::{BundleStore, CompileOutput, Compiler, Project, BUNDLE_URL};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, Read, Write},
@@ -29,7 +29,33 @@ fn main() -> Result<()> {
             .nth(1)
             .ok_or_else(|| anyhow!("host data path required"))?,
     );
-    let service = Compiler::new(root);
+    let service = if let Some(tree) = std::env::var_os("MEMNOTER_LATEX_TREE") {
+        let tree = std::fs::canonicalize(tree)?;
+        let arch = match std::env::consts::OS {
+            "macos" => "universal-darwin",
+            "linux" => "x86_64-linux",
+            "windows" => "windows",
+            _ => return Err(anyhow!("Unsupported native TeX Live platform")),
+        };
+        let bundle = BundleStore::new(
+            tree.parent()
+                .ok_or_else(|| anyhow!("Invalid native tree path"))?
+                .into(),
+            BUNDLE_URL.into(),
+        );
+        anyhow::ensure!(
+            bundle.path() == tree,
+            "MEMNOTER_LATEX_TREE must point to an installed Memnoter tree"
+        );
+        let engine = tree.join("bin").join(arch).join(if cfg!(windows) {
+            "pdftex.exe"
+        } else {
+            "pdftex"
+        });
+        Compiler::with_resources(root, engine, bundle)
+    } else {
+        Compiler::new(root)
+    };
     let service = Arc::new(service);
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
     let mut jobs = Vec::new();

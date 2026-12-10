@@ -52,6 +52,10 @@ Set `MEMNOTER_LATEX_ARCHIVES` to its sibling `archives` directory for the local
 archive-server integrity and resume test. Resource-dependent cases print a skip
 reason when their inputs are absent.
 
+The `browser_host` example accepts `MEMNOTER_LATEX_TREE` for an offline native
+resource tree. Its project data stays in the path passed on the command line.
+`LATEX_HOST_INSTALL=1` makes the browser harness exercise a fresh install.
+
 For an explicit first-use check, run
 `CARGO_BUILD_JOBS=4 cargo run -p memnoter-latex --example first_use -- <data-dir>`.
 An optional second argument selects a single-file source.

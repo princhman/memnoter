@@ -21,9 +21,17 @@ pub use synctex::{SourceLocation, SyncPoint, SyncTex};
 #[derive(Clone, Default)]
 pub struct Cancellation {
     cancelled: Arc<AtomicBool>,
+    parent: Option<Arc<Cancellation>>,
     deadline: Option<std::time::Instant>,
 }
 impl Cancellation {
+    pub(crate) fn child(&self) -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            parent: Some(Arc::new(self.clone())),
+            deadline: self.deadline,
+        }
+    }
     pub fn with_timeout(mut self, duration: std::time::Duration) -> Self {
         self.deadline = Some(std::time::Instant::now() + duration);
         self
@@ -43,6 +51,10 @@ impl Cancellation {
     }
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.is_cancelled())
             || self
                 .deadline
                 .is_some_and(|deadline| std::time::Instant::now() >= deadline)

@@ -107,6 +107,21 @@ impl BundleStore {
             Err(_) => false,
         }
     }
+    fn binaries_valid(&self) -> bool {
+        let Some(entries) = fs::read(self.path().join("binaries.sha256.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
+        else {
+            return false;
+        };
+        !entries.is_empty()
+            && entries.into_iter().all(|(name, digest)| {
+                crate::validate_name(&name).is_ok()
+                    && name.starts_with("bin/")
+                    && fs::read(self.path().join(name))
+                        .is_ok_and(|bytes| crate::content_hash(&bytes) == digest)
+            })
+    }
     fn installed(&self) -> BTreeSet<String> {
         if !self.snapshot_current() {
             return BTreeSet::new();
@@ -194,6 +209,9 @@ impl BundleStore {
         progress: &(dyn Fn(u64) + Sync),
     ) -> Result<Vec<u8>> {
         let package = &MANIFEST.packages[name];
+        if package.size > 100 * 1024 * 1024 {
+            bail!("TeX Live package {name} exceeds the 100 MB download limit");
+        }
         let mirrors = if self.url == BUNDLE_URL {
             MANIFEST.mirrors.clone()
         } else {
@@ -234,12 +252,24 @@ impl BundleStore {
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<bool> {
         fs::create_dir_all(self.root.join("archives"))?;
-        let mut installed = self.installed();
-        let current = self.snapshot_current();
+        let previous = self.installed();
+        let snapshot_current = self.snapshot_current();
+        let current = snapshot_current && self.binaries_valid();
+        let mut installed = if current {
+            previous.clone()
+        } else {
+            BTreeSet::new()
+        };
         let roots = if current {
             roots.to_vec()
         } else {
-            MANIFEST.starter.iter().chain(roots).cloned().collect()
+            MANIFEST
+                .starter
+                .iter()
+                .chain(roots)
+                .chain(previous.iter().filter(|_| snapshot_current))
+                .cloned()
+                .collect()
         };
         let desired = self.closure(&roots)?;
         let needed: Vec<_> = desired.difference(&installed).cloned().collect();
@@ -441,6 +471,23 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
         }
         fs::write(language, filtered)?;
     }
+    let binaries = paths
+        .iter()
+        .filter(|path| {
+            path.strip_prefix(root)
+                .is_ok_and(|name| name.starts_with("bin"))
+        })
+        .map(|path| -> Result<_> {
+            Ok((
+                path.strip_prefix(root)?.to_string_lossy().into_owned(),
+                crate::content_hash(&fs::read(path)?),
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    atomic_write(
+        &root.join("binaries.sha256.json"),
+        &serde_json::to_vec(&binaries)?,
+    )?;
     let mut map = Vec::new();
     // TeX Live's base-35 map supplies the traditional p-prefixed PSNFSS names.
     if let Some(path) = paths

@@ -247,12 +247,19 @@ impl Compiler {
             cache: &cache,
             neutral: &input,
         };
+        let integrity_path = self.bundle.path().join("formats.sha256.json");
+        let mut integrity: BTreeMap<String, String> = fs::read(&integrity_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         for (program, format) in [("pdftex", "pdflatex"), ("xetex", "xelatex")] {
             let target = self
                 .bundle
                 .path()
                 .join(format!("texmf-var/web2c/{program}/{format}.fmt"));
-            if target.is_file() {
+            if fs::read(&target)
+                .is_ok_and(|bytes| integrity.get(format) == Some(&crate::content_hash(&bytes)))
+            {
                 continue;
             }
             let args = vec![
@@ -278,7 +285,10 @@ impl Compiler {
                 bail!("Could not initialize {format}: {log}");
             }
             fs::create_dir_all(target.parent().unwrap())?;
-            atomic_write(&target, &fs::read(out.join(format!("{format}.fmt")))?)?;
+            let bytes = fs::read(out.join(format!("{format}.fmt")))?;
+            atomic_write(&target, &bytes)?;
+            integrity.insert(format.into(), crate::content_hash(&bytes));
+            atomic_write(&integrity_path, &serde_json::to_vec(&integrity)?)?;
         }
         self.bundle.refresh_generated_database()?;
         Ok(())
@@ -874,7 +884,8 @@ impl Compiler {
         );
         compiler.low_priority = true;
         let main = main.to_string();
-        let token = cancel.clone();
+        let background_cancel = cancel.child();
+        let token = background_cancel.clone();
         let worker = std::thread::spawn(move || {
             let _snapshot = snapshot;
             let result = (|| -> Result<()> {
@@ -965,7 +976,7 @@ impl Compiler {
                 }
             }
         });
-        *self.background.lock().unwrap() = Some((cancel, worker));
+        *self.background.lock().unwrap() = Some((background_cancel, worker));
     }
     fn generate_lh_metrics(
         &self,
@@ -1181,12 +1192,34 @@ impl Compiler {
         args.push(format!("./{main}"));
         let (mut log, mut success) = self.execute(workspace, &executable, &args, cancel, start)?;
         if cached && !success {
-            if let Ok(state) = fs::read(workspace.cache.join("preamble.json")) {
-                atomic_write(&workspace.cache.join("preamble.failed"), &state)?;
-            }
-            let _ = fs::remove_file(workspace.cache.join("preamble.json"));
+            let files = fs::read_dir(workspace.input)?
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    entry
+                        .path()
+                        .strip_prefix(workspace.input)
+                        .ok()
+                        .map(|path| path.to_string_lossy().into_owned())
+                })
+                .collect::<Vec<_>>();
+            let cache_errors = parse_diagnostics(&log, main, &files)
+                .into_iter()
+                .filter(|d| d.severity == Severity::Error)
+                .collect::<Vec<_>>();
             args[1] = format!("-fmt={format}");
-            (log, success) = self.execute(workspace, &executable, &args, cancel, start)?;
+            let (normal_log, normal_success) =
+                self.execute(workspace, &executable, &args, cancel, start)?;
+            let normal_errors = parse_diagnostics(&normal_log, main, &files)
+                .into_iter()
+                .filter(|d| d.severity == Severity::Error)
+                .collect::<Vec<_>>();
+            if normal_success || cache_errors.is_empty() || cache_errors != normal_errors {
+                if let Ok(state) = fs::read(workspace.cache.join("preamble.json")) {
+                    atomic_write(&workspace.cache.join("preamble.failed"), &state)?;
+                }
+                let _ = fs::remove_file(workspace.cache.join("preamble.json"));
+            }
+            (log, success) = (normal_log, normal_success);
         }
         if success && engine == "xetex" {
             let stem = Path::new(main).file_stem().unwrap().to_string_lossy();
@@ -1807,28 +1840,26 @@ fn select_engine(source: &str) -> Result<&'static str> {
             _ => bail!("This TeX engine is not supported. Use pdfLaTeX or XeLaTeX."),
         };
     }
-    let source = source
-        .lines()
-        .map(|line| {
-            let mut escaped = false;
-            let end = line
-                .char_indices()
-                .find_map(|(index, c)| {
-                    if c == '%' && !escaped {
-                        return Some(index);
-                    };
-                    escaped = c == '\\' && !escaped;
-                    None
-                })
-                .unwrap_or(line.len());
-            &line[..end]
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut clean = String::with_capacity(source.len());
+    for line in source.lines() {
+        let mut escaped = false;
+        let end = line
+            .char_indices()
+            .find_map(|(index, c)| {
+                if c == '%' && !escaped {
+                    return Some(index);
+                }
+                escaped = c == '\\' && !escaped;
+                None
+            })
+            .unwrap_or(line.len());
+        clean.push_str(&line[..end]);
+        clean.push('\n');
+    }
     let packages =
         regex::Regex::new(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
             .unwrap();
-    let preamble = source.split("\\begin{document}").next().unwrap_or(&source);
+    let preamble = clean.split("\\begin{document}").next().unwrap_or(&clean);
     if packages.captures_iter(preamble).any(|c| {
         c[1].split(',').any(|p| {
             matches!(

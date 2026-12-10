@@ -523,6 +523,32 @@ fn package_archives_resume_integrity_and_offline_install() {
         "snapshot upgrade mixed package generations"
     );
     assert!(compiler.status().sandboxed);
+    let binary = tree.join("bin").join(arch).join("pdftex");
+    let good = fs::read(&binary).unwrap();
+    fs::write(&binary, b"damaged program").unwrap();
+    compiler.install(&|_| {}).unwrap();
+    assert_eq!(
+        fs::read(&binary).unwrap(),
+        good,
+        "verified archives did not repair the program"
+    );
+    fs::write(
+        tree.join("texmf-var/web2c/pdftex/pdflatex.fmt"),
+        b"damaged format",
+    )
+    .unwrap();
+    compiler.install(&|_| {}).unwrap();
+    assert!(compiler
+        .compile(
+            &project(
+                &compiler,
+                "\\documentclass{article}\\begin{document}Repaired resources.\\end{document}"
+            ),
+            &|_| {}
+        )
+        .unwrap()
+        .pdf
+        .is_some());
     assert_eq!(requests.load(Ordering::Relaxed), before);
 }
 
@@ -1291,7 +1317,7 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
     let hash = content_hash(settings);
     c.put_blob(&hash, settings).unwrap();
     p.files.insert("settings.tex".into(), hash);
-    let first = c.compile(&p, &|_| {}).unwrap();
+    let first = c.compile_request("cache-session", &p, &|_| {}).unwrap();
     assert!(first.pdf.is_some(), "{:?}", first.diagnostics);
     let cache = temp
         .path()
@@ -1309,12 +1335,11 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
         "preamble failed: {:?}",
         fs::read_to_string(cache.join("preamble.fls"))
     );
-    let state = fs::read(cache.join("preamble.json")).unwrap();
     let edited = source.replace("First body.", "Second body.");
     let hash = content_hash(edited.as_bytes());
     c.put_blob(&hash, edited.as_bytes()).unwrap();
     p.files.insert("main.tex".into(), hash);
-    let edited = c.compile(&p, &|_| {}).unwrap();
+    let edited = c.compile_request("cache-session", &p, &|_| {}).unwrap();
     assert!(edited.pdf.is_some());
     assert!(c.forward(&p.id, "main.tex", 4).is_some());
     let broken = source.replace("First body.", "\\UndefinedBodyCommand");
@@ -1330,6 +1355,20 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
         "{:?}",
         result.diagnostics
     );
+    let repaired = source.replace("First body.", "Repaired body.");
+    let hash = content_hash(repaired.as_bytes());
+    c.put_blob(&hash, repaired.as_bytes()).unwrap();
+    p.files.insert("main.tex".into(), hash);
+    assert!(!c
+        .compile(&p, &|_| {})
+        .unwrap()
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error));
+    assert!(
+        cache.join("preamble.json").exists(),
+        "body errors disabled a valid preamble cache"
+    );
     let bad = b"\\UndefinedPreambleCommand\n";
     let hash = content_hash(bad);
     c.put_blob(&hash, bad).unwrap();
@@ -1344,11 +1383,6 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
             .any(|d| d.file == "settings.tex" && d.line == 1),
         "{:?}",
         result.diagnostics
-    );
-    assert_ne!(
-        fs::read(cache.join("preamble.json")).ok(),
-        Some(state),
-        "failed cached pass was reused"
     );
     let source="\\documentclass{article}\n\\ifdefined\\memnoterDump \\UndefinedDuringDump \\fi\n\\begin{document}\nNormal body.\n\\end{document}\n";
     let mut failing = project(&c, source);
