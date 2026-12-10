@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import { Suspense, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { FolioUIProvider } from "@stll/folio-react";
-import { InsertSymbolDialog, ImagePropertiesDialog } from "@stll/folio-react/dialogs";
+import { InsertSymbolDialog } from "@stll/folio-react/dialogs";
 import { setSpaceBefore, setSpaceAfter } from "@stll/folio-core/prosemirror/commands/paragraph";
 import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditorCommand";
 import * as commands from "@stll/folio-core/prosemirror";
@@ -26,8 +26,6 @@ import {
   MoreHorizontal,
 } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
-import { expectImageAttrs } from "@stll/folio-core/prosemirror/attrs";
-import { applyImageProperties } from "@stll/folio-core/prosemirror/commands/image";
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
 import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
@@ -37,6 +35,7 @@ import { WordContextMenu } from "../context-menu";
 import { WordLinkMenu } from "../link-menu";
 import { ContextTools } from "./context-tools";
 import { insertImageFile } from "../insert-image";
+import { ImageDescriptionDialog } from "./image-description";
 import { ImageSizeDialog } from "./image-size";
 import { caretSectionIndex } from "./section";
 import { PageSetupDialog } from "./page-setup";
@@ -118,7 +117,6 @@ export function WordToolbar(props: WordControlsProps) {
   const replacingImage = useRef(false);
   const imageTarget = useRef<typeof image>(null);
   const dialogImage = imageTarget.current;
-  const imageAttrs = dialogImage ? expectImageAttrs(dialogImage.node) : null;
   const size = (selection?.textFormatting.fontSize ?? 24) / 2;
   const model = editor.current?.getEditor()?.getDocument();
   const sectionIndex = caretSectionIndex(editor);
@@ -404,21 +402,11 @@ export function WordToolbar(props: WordControlsProps) {
               />
             )}
             {dialog === "image" && dialogImage && (
-              <ImagePropertiesDialog
-                currentData={{
-                  alt: imageAttrs?.alt ?? undefined,
-                  borderWidth: imageAttrs?.borderWidth ?? undefined,
-                  borderColor: imageAttrs?.borderColor ?? undefined,
-                  borderStyle: imageAttrs?.borderStyle ?? undefined,
-                }}
-                isOpen
-                onClose={() => setDialog(null)}
-                onApply={(data) => {
-                  const view = editor.current?.getEditorRef()?.getActiveView();
-                  if (view) applyImageProperties(view, dialogImage.pos, data);
-                  setDialog(null);
-                }}
-              />
+              <ImageDescriptionDialog node={dialogImage.node} onClose={() => setDialog(null)} onApply={(alt, title) => {
+                const view = editor.current?.getEditorRef()?.getActiveView();
+                if (view) { view.dispatch(view.state.tr.setNodeMarkup(dialogImage.pos, undefined, { ...dialogImage.node.attrs, alt, title })); view.focus(); }
+                setDialog(null);
+              }} />
             )}
             {dialog === "symbol" && (
               <InsertSymbolDialog

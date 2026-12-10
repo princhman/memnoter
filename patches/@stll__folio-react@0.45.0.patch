@@ -117,7 +117,7 @@ index 36d0a7e629b096b9cee1d36f03e85540aa74233a..5dcb7b48454b503ef93be045e8582db6
  	return /* @__PURE__ */ jsx("ol", {
  		ref: listRef,
 diff --git a/dist/renderAsync-BcJHeF4V.js b/dist/renderAsync-BcJHeF4V.js
-index 6544891884199e05b34ef2195634708e67dabb89..88d3f7a8a8be7128a3c3162a661b1a8749dc0735 100644
+index 6544891884199e05b34ef2195634708e67dabb89..4ce05350fd977e67d6ede6d16b770285a0278190 100644
 --- a/dist/renderAsync-BcJHeF4V.js
 +++ b/dist/renderAsync-BcJHeF4V.js
 @@ -1,3 +1,5 @@
@@ -951,6 +951,15 @@ index 6544891884199e05b34ef2195634708e67dabb89..88d3f7a8a8be7128a3c3162a661b1a87
  							getPagesContainer,
  							remoteSelection,
  							zoom
+@@ -5809,7 +5983,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 							children: /* @__PURE__ */ jsx(ImageSelectionOverlay, {
+ 								imageInfo: selectedImageInfo,
+ 								zoom,
+-								isFocused,
++								isFocused: isFocused || !!selectedImageInfo,
+ 								onResize: handleImageResize,
+ 								onResizeStart: handleImageResizeStart,
+ 								onResizeEnd: handleImageResizeEnd,
 @@ -9016,7 +9190,7 @@ function useZoomAndPageInfo(t0) {
  		};
  		$[0] = t1;

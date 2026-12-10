@@ -96,7 +96,10 @@
 .word-font-size::-webkit-inner-spin-button, .word-font-size::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 /* Image selection uses the resize overlay's live bounds, not cached text rectangles. */
 .word-editor:has(.image-selection-overlay [data-handle]) [data-folio-selection-rect] { visibility: hidden; }
-.word-editor .image-selection-overlay > div:first-child { background: var(--doc-selection); }
+.word-editor .image-selection-overlay > div:first-child { background: transparent !important; }
+.word-editor .folio-root { --doc-image-selection: var(--primary); }
+.word-editor .image-selection-overlay [data-handle] { width: 8px !important; height: 8px !important; border-radius: 0 !important; background: white !important; box-shadow: none !important; }
+.word-editor .image-selection-overlay :is([data-handle="n"], [data-handle="s"], [data-handle="e"], [data-handle="w"]) { display: none; }
 .word-review-tools { pointer-events: auto; }
 
 /* Only the native input neighbourhood needs browser geometry. The complete

@@ -7,7 +7,7 @@ import { paintedStartSelector, readPaintedStart, readPaintedEnd, PAINTED_RANGE_S
 import { expectTableAttrs } from "@stll/folio-core/prosemirror/attrs";
 import { applyImageWrapType } from "@stll/folio-core/prosemirror/commands/image";
 import { TablePropertiesDialog } from "@stll/folio-react/dialogs";
-import { MoreHorizontal, PaintBucket, Palette } from "lucide-react";
+import { MoreHorizontal, PaintBucket, Palette, Scaling, WrapText, Captions, ImagePlus, Trash2, AlignLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { TableActionButtons, type TableAction } from "@/components/table-bubble-actions";
@@ -133,10 +133,9 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
         <IconTooltip label="More table options"><DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="More table options" />}><MoreHorizontal /></DropdownMenuTrigger></IconTooltip>
         <DropdownMenuContent finalFocus={finalFocus}>
           <DropdownMenuGroup>
-            <div className="flex gap-1 px-1" role="group" aria-label="Cell appearance">
-              <ColourPicker label="Cell shading" icon={<PaintBucket className="size-4" />} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => run(commands.setCellFillColor(value))} />
-              <ColourPicker label="Border colour" icon={<Palette className="size-4" />} disabled={disabled} none="Automatic" onChange={value => run(commands.setTableBorderColor(value ?? "000000"))} />
-            </div>
+
+              <ColourPicker submenu label="Cell shading" icon={<PaintBucket className="size-4" />} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => run(commands.setCellFillColor(value))} />
+              <ColourPicker submenu label="Border colour" icon={<Palette className="size-4" />} disabled={disabled} none="Automatic" onChange={value => run(commands.setTableBorderColor(value ?? "000000"))} />
             <DropdownMenuSub><DropdownMenuSubTrigger>Table borders</DropdownMenuSubTrigger><DropdownMenuSubContent>
               {item("All borders", () => run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } })))}
               {item("Outside borders", () => run(commands.setTableBorders("outside")))}
@@ -172,15 +171,19 @@ export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageP
   const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
   const item = (label: string, action: () => void) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}>{label}</DropdownMenuItem>;
   return <>
-        <DropdownMenuSub><DropdownMenuSubTrigger>Text wrapping</DropdownMenuSubTrigger><DropdownMenuSubContent>
+        <DropdownMenuItem disabled={disabled} onClick={onImageSize}><Scaling />Size</DropdownMenuItem>
+        <DropdownMenuSub><DropdownMenuSubTrigger><WrapText />Text wrapping</DropdownMenuSubTrigger><DropdownMenuSubContent>
           {[{ label: "In line", value: "inline" }, { label: "Wrap text", value: "square" }, { label: "Top and bottom", value: "topAndBottom" }, { label: "Behind text", value: "behind" }, { label: "In front of text", value: "inFront" }].map(wrap => item(wrap.label, () => {
             const view = editor.current?.getEditorRef()?.getActiveView(); if (view && image !== null) { applyImageWrapType(view, image, wrap.value); view.focus(); }
           }))}
         </DropdownMenuSubContent></DropdownMenuSub>
-        {item("Image size", onImageSize)}
-        {item("Alt text and borders", onImageProperties)}
-        {item("Replace image", onReplaceImage)}
+        <DropdownMenuSub><DropdownMenuSubTrigger><AlignLeft />Alignment</DropdownMenuSubTrigger><DropdownMenuSubContent>
+          {item("Left", () => run(commands.alignLeft))}{item("Centre", () => run(commands.alignCenter))}{item("Right", () => run(commands.alignRight))}
+        </DropdownMenuSubContent></DropdownMenuSub>
+        <DropdownMenuItem disabled={disabled} onClick={onImageProperties}><Captions />Alt text and title</DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" disabled={disabled} onClick={() => run((state, dispatch) => { if (image === null) return false; dispatch?.(state.tr.delete(image, image + 1)); return true; })}>Delete image</DropdownMenuItem>
+        <DropdownMenuItem disabled={disabled} onClick={onReplaceImage}><ImagePlus />Replace image</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" disabled={disabled} onClick={() => run((state, dispatch) => { if (image === null) return false; dispatch?.(state.tr.delete(image, image + 1)); return true; })}><Trash2 />Remove image</DropdownMenuItem>
   </>;
 }
