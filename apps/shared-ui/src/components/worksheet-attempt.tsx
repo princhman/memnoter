@@ -13,7 +13,7 @@ import { Button } from "./ui/button";
 import { IconTooltip } from "./ui/icon-tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { WorksheetAnswerEditor } from "./worksheet-answer-editor";
-import { ownPartLabel, questionCropClass, questionHeadingClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
+import { ownPartLabel, questionCropClass, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { cn } from "@/lib/utils";
 import { WORKSHEET_ACTIONS_SLOT, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
 
@@ -49,11 +49,13 @@ export function worksheetProgress(bank: Bank, attemptId: string, drafts: Record<
   }
   return { total, answered };
 }
-function WorksheetCropImage({ assetId, label }: { assetId: string; label: string }) {
+function WorksheetCropImage({ assetId, label, seam }: { assetId: string; label: string; seam?: string }) {
   const [failed, setFailed] = useState(false);
   const image = useSyncedImageUrl("bank-image", assetId);
-  if (failed || image.isError) return <p role="alert" className="text-sm text-destructive">Question crop unavailable on this device.</p>;
-  return image.data ? <figure className="relative w-fit max-w-full"><img src={image.data} alt={label} className={questionCropClass} onError={() => setFailed(true)} /></figure> : <p className="text-sm text-muted-foreground">Loading question crop…</p>;
+  if (failed || image.isError) return <p role="alert" className="question-sheet-note">Question crop unavailable on this device.</p>;
+  return image.data
+    ? <figure className="question-sheet-crop w-fit max-w-full"><img src={image.data} alt={label} className={questionCropClass} style={{ marginTop: seam }} onError={() => setFailed(true)} /></figure>
+    : <p className="question-sheet-note">Loading question crop…</p>;
 }
 export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onBack }: { moduleId: string; attemptId: string; bank: Bank; nativeToolbar: boolean; onBack: () => void }) {
   const answers = useWorksheetAnswers(moduleId, attemptId);
@@ -173,6 +175,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   const revision = pin && bank.revisions[pin.revisionId];
   const label = pin ? questionLabels[currentIndex] : "";
   const outline = pinnedOutline(revision, label);
+  const seams = revision && outline ? questionCropSeams(revision, outline) : null;
   const answerEditor = (partId: string, partLabel: string) => {
     const key = answerKey(attemptId, pin!.revisionId, partId);
     return <WorksheetAnswerEditor readOnly={finished || finishing} moduleId={moduleId} attemptId={attemptId} revisionId={pin!.revisionId} leafPartId={partId} answer={bank.answers[key]}
@@ -234,7 +237,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
         const collapsed = folded.has(foldKey);
         const root = part.depth === 0;
         const cropIds = revision.parts[part.id].cropIds;
-        const layout = questionReadingLayout(part.depth, collapsed, cropIds.length > 0);
+        const layout = questionReadingLayout(part.depth, collapsed, true);
         const descendants = outline.slice(partIndex + 1);
         const end = descendants.findIndex(child => child.depth <= part.depth);
         const parts = descendants.slice(0, end < 0 ? undefined : end).filter(child => child.depth === part.depth + 1).length;
@@ -252,23 +255,25 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
           ancestorDepth = ancestor.depth;
           if (folded.has(JSON.stringify([moduleId, answerKey(attemptId, pin.revisionId, ancestor.id)]))) hidden = true;
         }
-        return <section key={foldKey} hidden={hidden} className={cn(layout.partClass, root && "worksheet-root-question")} style={{ marginLeft: layout.marginLeft, display: hidden ? "none" : undefined }}>
+        return <section key={foldKey} hidden={hidden} className={layout.partClass} style={{ marginLeft: layout.marginLeft }}>
           <h3 className={cn(questionHeadingClass, "worksheet-question-heading")}>
             <span className="bank-disclosure flex h-7 w-4 shrink-0 items-center justify-center"><button type="button" className="text-muted-foreground hover:text-foreground" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Fold"} ${part.label}`} onClick={toggle}><ChevronRight size={14} className={collapsed ? "" : "rotate-90"} /></button></span>
             <button type="button" className={cn(layout.labelClass, "worksheet-question-label")} aria-expanded={!collapsed} onClick={toggle}>{root ? label : ownPartLabel(revision.parts[part.id].label)}</button>
-            {parts > 0 && collapsed && <button type="button" aria-label={`Show parts of ${part.label}`} aria-expanded={false} className="bank-part-count ml-2 flex h-7 shrink-0 items-center self-center rounded-sm text-sm text-muted-foreground hover:bg-accent hover:text-foreground" onClick={toggle}>{parts} {parts === 1 ? "part" : "parts"}</button>}
+            {parts > 0 && collapsed && <button type="button" aria-label={`Show parts of ${part.label}`} aria-expanded={false} className={questionPartCountClass} onClick={toggle}>{parts} {parts === 1 ? "part" : "parts"}</button>}
           </h3>
           <div hidden={collapsed} className={layout.contentClass}>
-          {cropIds.map(cropId => {
-            const crop = revision.crops[cropId];
-            return crop ? <WorksheetCropImage key={`${cropId}:${crop.assetId}`} assetId={crop.assetId} label={`Question ${part.label}`} /> : <p key={cropId} role="alert" className="text-sm text-destructive">A pinned question crop is unavailable.</p>;
-          })}
-          {!cropIds.length && !root && <p className="py-1 text-sm text-muted-foreground">No crops yet</p>}
-          {part.leaf && <>
+            {cropIds.map(cropId => {
+              const crop = revision.crops[cropId];
+              return crop
+                ? <WorksheetCropImage key={`${cropId}:${crop.assetId}`} assetId={crop.assetId} label={`Question ${part.label}`} seam={seams?.get(cropId)} />
+                : <p key={cropId} role="alert" className="question-sheet-note">A pinned question crop is unavailable.</p>;
+            })}
+            {!cropIds.length && !root && <p className="question-sheet-note">No crops yet</p>}
+          </div>
+          {part.leaf && <div hidden={collapsed} className="question-sheet-answer">
             {answerEditor(part.id, part.label)}
             {answers.errors[key] && <p role="alert" className="text-sm text-destructive">Couldn't save: {answers.errors[key]} <Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => void retryAnswer(pin.revisionId, part.id)}>Retry</Button><Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => answers.discardAnswer(pin.revisionId, part.id)}>Discard</Button></p>}
-          </>}
-          </div>
+          </div>}
         </section>;
       })}
     </article>}
