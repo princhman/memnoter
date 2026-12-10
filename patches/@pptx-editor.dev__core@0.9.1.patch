@@ -135,3 +135,54 @@
      /**
       * Replace host font resources without replacing the document or its edit history, as DOCX
       * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -6047,6 +6047,7 @@
+   return {
+     sync,
+     endComposition: interrupt,
++    hasComposition: composing,
+     destroy: () => {
+       unbindOutside();
+       for (const [target, type, listener] of listeners3) target.removeEventListener(type, listener);
+@@ -18384,6 +18385,8 @@
+    * ends with no edit, and says so when it moved. A crop or adjust handle drag keeps the steps it
+    * wrote, which the undo then reverts. A composition puts its text in at its place.
+    */
++  hasPendingComposition() { return this.#inputBinding.hasComposition(); }
++  commitComposition() { this.#inputBinding.endComposition(); }
+   interrupt() {
+     this.#inputBinding.endComposition();
+     this.#drag.cancel();
+@@ -30565,8 +30568,10 @@
+       }
+     },
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
+-    prepareSave: () => session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null,
+-    save: () => session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null,
++    commitComposition: () => surface?.commitComposition(),
++    hasPendingComposition: () => surface?.hasPendingComposition() ?? false,
++    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null),
++    save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+       else zoom = clampZoom(value);
+@@ -30642,6 +30647,7 @@
+       surface.render();
+     },
+     detach() {
++      surface?.commitComposition();
+       surface?.destroy();
+       surface = null;
+       setSurfaceRoot(instance, null);
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1400,6 +1400,8 @@
+ }
+ /** The editor instance: the Editor contract plus engine extras. @public */
+ interface PptxEditorInstance extends Editor {
++    commitComposition(): void;
++    hasPendingComposition(): boolean;
+     /** Host save seam: repaired immutable package parts for serialization in a worker. Copy binary buffers before transfer. */
+     prepareSave(): ReadonlyMap<string, import("./store.js").PackagePart> | null;
+     /**

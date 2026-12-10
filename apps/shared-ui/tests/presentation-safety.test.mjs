@@ -70,3 +70,30 @@ test('a second view loads the latest saved bytes before taking ownership', async
     assert.match(await zip.file('ppt/notesSlides/notesSlide1.xml').async('string'), /Second owner note/);
   } finally { await page.close(); }
 });
+
+test('active composition is pending and survives flush, leave and reload', async () => {
+  for (const exit of ['flush', 'leave', 'reload']) {
+    const page = await open();
+    try {
+      const title = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
+      const box = await title.boundingBox(); await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2); await page.keyboard.press('Home');
+      const pending = await page.evaluate(() => {
+        const field = document.activeElement;
+        field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+        field.value += '未確定'; field.setSelectionRange(field.value.length, field.value.length);
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: '未確定', isComposing: true }));
+        return window.safetySession.getSnapshot().pending;
+      });
+      assert.equal(pending, true, `${exit}: composition must count as unsaved`);
+      if (exit === 'leave') await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+      else await page.evaluate(() => window.safetySession.flush(true));
+      await page.waitForFunction(() => window.safetyFixture.saves > 0);
+      const zip = await savedZip(page);
+      assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /未確定/, exit);
+      if (exit === 'reload') {
+        await page.reload();
+        await page.locator('.presentation-canvas svg text').filter({ hasText: '未確定' }).first().waitFor();
+      }
+    } finally { await page.close(); }
+  }
+});

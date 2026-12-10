@@ -53,6 +53,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const saving = useMemo(() => backgroundPresentationSave(editor), [editor]);
   const serializer = useMemo(() => async (mode: "background" | "immediate") => {
     while (mode === "background" && host.current?.isConnected && (interacting.current || performance.now() - activity.current < 1500)) await new Promise(resolve => setTimeout(resolve, 100));
+    editor.commitComposition();
     const revision = editor.snapshot().revision;
     const bytes = await saving.save();
     if (bytes) savedRevision.current = revision;
@@ -78,7 +79,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (cancelled) return;
       if (!result.ok) { setError("This presentation could not be opened."); return; }
       savedRevision.current = editor.snapshot().revision; loadedBytes.current = source; loadedRevision.current = state.revision;
-      const claim = () => setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current, loadedBytes.current ?? undefined));
+      const claim = () => setOwned(session.attach(serializer, () => { editor.commitComposition(); return editor.snapshot().revision !== savedRevision.current; }, loadedBytes.current ?? undefined));
       claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
@@ -96,7 +97,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     });
   }, [editor, session, serializer, doc.id]);
   useEffect(() => {
-    const claim = () => { if (editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current, loadedBytes.current ?? undefined)); };
+    const claim = () => { if (editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => { editor.commitComposition(); return editor.snapshot().revision !== savedRevision.current; }, loadedBytes.current ?? undefined)); };
     return session.subscribe(claim);
   }, [editor, session, serializer]);
   useLayoutEffect(() => { editor.setMode(owned && !blocked ? "edit" : "view"); }, [editor, owned, blocked]);
@@ -104,7 +105,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     const flush = () => { void session.flush(true); };
     const hidden = () => { if (document.hidden) flush(); };
     const unload = (event: BeforeUnloadEvent) => {
-      if (session.getSnapshot().pending || editor.snapshot().revision !== savedRevision.current) { event.preventDefault(); event.returnValue = ""; flush(); }
+      if (session.getSnapshot().pending || editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current) { event.preventDefault(); event.returnValue = ""; flush(); }
     };
     document.addEventListener("visibilitychange", hidden); window.addEventListener("pagehide", flush); window.addEventListener("beforeunload", unload);
     return () => { document.removeEventListener("visibilitychange", hidden); window.removeEventListener("pagehide", flush); window.removeEventListener("beforeunload", unload); };
@@ -127,7 +128,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     return () => { element.removeEventListener("wheel", onWheel, true); element.removeEventListener("touchstart", start); element.removeEventListener("touchend", end); };
   }, [editor]);
   const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={() => setPresenting(true)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
-  return <div className="presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={() => { activity.current = performance.now(); }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
+  return <div className="presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={() => { activity.current = performance.now(); }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
     {header ? createPortal(<>{leading}{trailing}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{trailing}{controls}</div>}
     <PresentationToolbar editor={editor} />
