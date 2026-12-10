@@ -65,6 +65,15 @@ export function AddPdf() {
             name = name.replace(/\.doc$/i, ".docx");
           } finally { toast.dismiss(conversion); }
         }
+        if (/\.ppt$/i.test(name)) {
+          const conversion = toast("Converting presentation", { duration: Infinity });
+          try {
+            const { convertPptToPptx } = await import("@/lib/ppt-import");
+            const converted = await convertPptToPptx(bytes); bytes = converted.bytes;
+            name = name.replace(/\.ppt$/i, ".pptx");
+            if (converted.warnings.length) toast.warning("Some presentation content could not be converted", { description: converted.warnings.join(" "), duration: 15000 });
+          } finally { toast.dismiss(conversion); }
+        }
         return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
       }
       if (create) {
@@ -80,7 +89,7 @@ export function AddPdf() {
       } else {
         for (const result of await pickDocuments({ moduleId: target })) {
           if ("Err" in result) { toast.error(result.Err); continue; }
-          if (result.Ok.kind === "legacy_doc") {
+          if ((result.Ok.kind === "legacy_doc" || result.Ok.kind === "legacy_ppt")) {
             try { await store(result.Ok.name, Uint8Array.from(atob(result.Ok.base64), char => char.charCodeAt(0))); }
             catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
           }
