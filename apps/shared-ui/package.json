@@ -20,6 +20,7 @@
     "@floating-ui/dom": "1.7.6",
     "@fontsource-variable/dm-sans": "^5.2.8",
     "@fontsource-variable/inter": "^5.2.8",
+    "@pptx-editor.dev/core": "0.9.1",
     "@stll/folio-core": "0.94.0",
     "@stll/folio-react": "0.45.0",
     "@tailwindcss/vite": "^4.3.2",
