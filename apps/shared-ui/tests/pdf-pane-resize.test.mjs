@@ -26,7 +26,7 @@ test('files resize previews a fixed layout, commits on release, and cleans up ev
     const page = await browser.newPage({ viewport: { width: 1400, height: 950 }, hasTouch: true });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async command => { if (command === 'get_content') return { state: [], updates: [], files: [] };
-      if (command === 'list_documents') return [{ id: 'resize-pdf', moduleId: 'resize-module', moduleName: 'Resize', name: 'Resize.pdf', size: 1000, pageCount: 1, createdAt: 0, available: true }];
+      if (command === 'list_documents') return [{ kind: 'pdf', contentId: 'pdf-content', id: 'resize-pdf', moduleId: 'resize-module', moduleName: 'Resize', name: 'Resize.pdf', size: 1000, pageCount: 1, createdAt: 0, available: true }];
       if (command === 'document_path') return '/resize.pdf';
       throw new Error(command);
     } } }); localStorage.setItem('pdf-pane:resize-module', JSON.stringify({ open: true, active: 'resize-pdf', width: 500 }));
@@ -230,7 +230,7 @@ for (const engine of [chromium, webkit]) test(`PDF navigation and find across pa
     if (engine === chromium) await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
       if (command === 'get_content') return { state: [], updates: [], files: [] };
-      if (command === 'list_documents') return [{ id: 'resize-pdf', moduleId: 'resize-module', moduleName: 'Resize', name: 'Resize.pdf', size: 1000, pageCount: 12, createdAt: 0, available: true }];
+      if (command === 'list_documents') return [{ kind: 'pdf', contentId: 'pdf-content', id: 'resize-pdf', moduleId: 'resize-module', moduleName: 'Resize', name: 'Resize.pdf', size: 1000, pageCount: 12, createdAt: 0, available: true }];
       if (command === 'document_path') return '/resize.pdf';
       if (command === 'load_annotations') return { state: null, revision: 0, generation: 'find-test' };
       throw new Error(command);
@@ -316,7 +316,7 @@ test('PDF arrow keys turn pages only when focus is in the reader', async () => {
       Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command === 'modules') return [{ id: 'logic', name: 'Logic' }];
-        if (command === 'list_documents') return [{ id: 'slides', moduleId: 'logic', moduleName: 'Logic', name: 'Logic slides.pdf', size: 1200, pageCount: 3, createdAt: 0, available: true }];
+        if (command === 'list_documents') return [{ kind: 'pdf', contentId: 'pdf-content', id: 'slides', moduleId: 'logic', moduleName: 'Logic', name: 'Logic slides.pdf', size: 1200, pageCount: 3, createdAt: 0, available: true }];
         if (command === 'document_path') return '/slides.pdf';
         if (command === 'load_annotations') return { state: null, revision: 0, generation: 'slides' };
         if (command === 'get_content') return { state: [], updates: [], files: [] };

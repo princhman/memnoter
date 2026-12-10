@@ -251,10 +251,11 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
     });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
     await page.getByRole('button',{name:'New document',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Word document',exact:true}).click();
     await page.waitForFunction(()=>!document.querySelector('.word-loading') && !!document.querySelector('.word-editor .layout-page'));
     await page.getByRole('button',{name:'Rename document',exact:true}).getByText('Untitled document',{exact:true}).waitFor();
     assert.match(await page.getByRole('button',{name:'Paragraph style',exact:true}).innerText(),/Normal text/);
-    assert.equal(await page.getByRole('spinbutton',{name:'Font size',exact:true}).inputValue(),'11');
+    assert.equal(await page.getByRole('button',{name:'Font size',exact:true}).innerText(),'11');
     assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('contenteditable')),'true','typing starts in the document');
     await page.locator('[data-testid="caret"]').first().waitFor();
     assert.match(await page.locator('[data-testid="caret"]').first().evaluate(caret=>getComputedStyle(caret).animationName),/caret-blink/);

@@ -79,7 +79,7 @@ test("opening, resizing and closing a note beside a worksheet preserves both edi
           state, updates: window.noteUpdates, files: [{ id: "diagram", path: "/diagram.svg", file_type: "image/svg+xml" }],
         } : { state: [], updates: [], files: [] };
         if (command === "resolve_card_image") return "/diagram.svg";
-        if (command === "list_documents") return [{ id: "proof-pdf", moduleId: "equations", moduleName: "Equation rules", name: "Example.pdf", size: 600, pageCount: 1, createdAt: 0, available: true }];
+        if (command === "list_documents") return [{ kind: 'pdf', contentId: 'pdf-content', id: "proof-pdf", moduleId: "equations", moduleName: "Equation rules", name: "Example.pdf", size: 600, pageCount: 1, createdAt: 0, available: true }];
         if (command === "document_path") return "/example.pdf";
         if (command === "add_update") {
           assertNoteModule(args.moduleId);
@@ -227,7 +227,7 @@ test("native Files opens a same-module PDF while a worksheet is hidden in Questi
     page.setDefaultTimeout(10000);
     const pdf = Buffer.from(samplePdf());
     await page.addInitScript(({ bank, data, total }) => {
-      const documents = [{ id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
+      const documents = [{ kind: "pdf", contentId: "pdf-content", id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
         name: "Example.pdf", size: total, pageCount: 1, createdAt: 0, available: true }];
       window.installTestBridge({ native(message) {
         if (message.kind !== "call") return;

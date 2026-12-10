@@ -63,7 +63,7 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
         if (command === 'get_content') return structuredClone(data.contents[args.moduleId]);
         if (command === 'add_update') { const update = { id: Date.now(), bytes: args.bytes }; data.contents[args.moduleId].updates.push(update); localStorage.setItem('mention-fixture', JSON.stringify(data)); return update; }
         if (command === 'rename_module') { data.modules.find(x => x.id === args.moduleId).name = args.name; localStorage.setItem('mention-fixture', JSON.stringify(data)); return; }
-        if (command === 'list_documents') return [{ id: 'pdf1', moduleId: 'm2', moduleName: 'Biology', name: 'Field guide.pdf', size: 1, pageCount: 1, available: true }];
+        if (command === 'list_documents') return [{ kind: 'pdf', contentId: 'pdf-content', id: 'pdf1', moduleId: 'm2', moduleName: 'Biology', name: 'Field guide.pdf', size: 1, pageCount: 1, available: true }];
         return [];
       } } });
     }, { source: seed([['paragraph', 'See ']]), destination: seed([...Array.from({ length: 50 }, (_, i) => ['paragraph', `Background ${i}`]), ['heading', 'Cells', { level: 1, id: 'stable-heading', 'data-toc-id': 'stable-heading' }], ['heading', 'Organelles', { level: 2, 'data-toc-id': 'child-heading' }], ['paragraph', 'Cell notes']]) });
@@ -310,7 +310,7 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
           return update;
         }
         if (command === 'document_path') return '/study-guide.pdf';
-        if (command === 'list_documents') return [{ id: 'pdf1', moduleId: 'm2', moduleName: 'Biology', name: 'Study guide.pdf', size: 1, pageCount, available: true }];
+        if (command === 'list_documents') return [{ kind: 'pdf', contentId: 'pdf-content', id: 'pdf1', moduleId: 'm2', moduleName: 'Biology', name: 'Study guide.pdf', size: 1, pageCount, available: true }];
         if (command === 'set_document_page_count') { pageCount = args.pageCount; return; }
         if (command === 'question_bank_enabled') return true;
         if (command === 'question_bank_get') return args.moduleId === 'm2' ? bank : null;
@@ -461,7 +461,7 @@ test('a stale PDF page mention reports the missing page', async () => {
         if (command === 'modules') return [{ id: 'm1', name: 'Research' }];
         if (command === 'get_content') return { state: source, updates: [], files: [] };
         if (command === 'document_path') return '/short-guide.pdf';
-        if (command === 'list_documents') return [{ id: 'pdf1', moduleId: 'm1', name: 'Guide.pdf', pageCount: 12, available: true }];
+        if (command === 'list_documents') return [{ kind: 'pdf', contentId: 'pdf-content', id: 'pdf1', moduleId: 'm1', name: 'Guide.pdf', pageCount: 12, available: true }];
         return [];
       } } });
     }, source);
@@ -507,7 +507,7 @@ test('the warmed mention menu shows cached results without loading', async t => 
         await page.addInitScript(({ notes, contents, holdBank }) => {
           Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
           const files = Array.from({ length: 50 }, (_, index) => ({
-            id: 'pdf-' + index, moduleId: 'note-1', name: 'Course guide ' + index + '.pdf',
+            kind: 'pdf', contentId: 'pdf-content-' + index, id: 'pdf-' + index, moduleId: 'note-1', name: 'Course guide ' + index + '.pdf',
             available: true, pageCount: 100,
           }));
           const loads = window.mentionLoads = { content: 0, fullBanks: 0, indexes: 0, inFlight: 0, peak: 0 };
