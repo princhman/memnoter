@@ -867,6 +867,9 @@ impl Compiler {
                     atomic_write(&resources.join("preamble.log"), dump_log.as_bytes())?;
                     bail!("Preamble cache unavailable");
                 }
+                if let Ok(fls) = fs::read(out.join(format!("{stem}.fls"))) {
+                    atomic_write(&resources.join("preamble.fls"), &fls)?;
+                }
                 let state = crate::preamble::record(
                     &input,
                     &compiler.bundle.path(),

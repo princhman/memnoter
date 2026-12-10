@@ -179,6 +179,8 @@ pub(crate) fn record(
             (format!("project/{n}"), input.join(n))
         } else if let Ok(n) = Path::new(line).strip_prefix(input) {
             (format!("project/{}", n.display()), input.join(n))
+        } else if crate::validate_name(line).is_ok() {
+            (format!("project/{line}"), input.join(line))
         } else if line == "/dev/null" {
             continue;
         } else {

@@ -1224,7 +1224,7 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
     assert!(
         cache.join("preamble.json").exists(),
         "preamble failed: {:?}",
-        fs::read_to_string(cache.join("preamble.log"))
+        fs::read_to_string(cache.join("preamble.fls"))
     );
     let state = fs::read(cache.join("preamble.json")).unwrap();
     let edited = source.replace("First body.", "Second body.");
