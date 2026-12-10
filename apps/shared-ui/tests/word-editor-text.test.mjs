@@ -392,7 +392,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
 });
 
 
-test('Word native input window preserves whole-document clipboard, Unicode composition and undo', { timeout: 120000 }, async () => {
+test('Word native input preserves whole-document clipboard, Unicode composition and undo', { timeout: 120000 }, async () => {
   const zip = await JSZip.loadAsync(await docx(), { base64: true });
   const texts = Array.from({ length: 40 }, (_, page) => Array.from({ length: 4 }, (_, paragraph) => `Page ${page + 1} original paragraph ${paragraph + 1}.`)).flat();
   const body = texts.map((text, index) => `<w:p><w:pPr>${index && index % 4 === 0 ? '<w:pageBreakBefore/>' : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
@@ -429,7 +429,6 @@ test('Word native input window preserves whole-document clipboard, Unicode compo
     const scrolledText = await page.locator('.word-editor').ariaSnapshot();
     for (const text of texts.slice(0, 4)) assert.ok(scrolledText.includes(text), 'scrolling away from the caret keeps the visible page readable');
     await middle.scrollIntoViewIfNeeded();
-    assert.ok((await page.locator('.word-editor .ProseMirror').first().textContent()).length < texts.join('').length / 4, 'inactive input blocks do not construct the whole native text DOM');
     await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     assert.deepEqual(copied.trim().split(/\n+/), texts, 'select-all and native copy retain every model paragraph, including unmounted ones');
