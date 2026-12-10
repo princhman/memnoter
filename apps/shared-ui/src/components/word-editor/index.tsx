@@ -73,22 +73,27 @@ function centerTextColumn(instance: DocxEditorRef) {
 }
 type Selection = Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0];
 function selectionStore() {
-  let selection: Selection = null;
+  let snapshot = { selection: null as Selection, canUndo: false, canRedo: false };
   const listeners = new Set<() => void>();
   let latestKey = "null";
   return {
-    getSnapshot: () => selection,
+    getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     update: (next: Selection) => {
       const key = JSON.stringify(next);
       if (key === latestKey) return;
-      latestKey = key; selection = next; listeners.forEach(listener => listener());
+      latestKey = key; snapshot = { ...snapshot, selection: next }; listeners.forEach(listener => listener());
+    },
+    updateHistory: (canUndo: boolean, canRedo: boolean) => {
+      if (snapshot.canUndo === canUndo && snapshot.canRedo === canRedo) return;
+      snapshot = { ...snapshot, canUndo, canRedo }; listeners.forEach(listener => listener());
     },
   };
 }
-function Chrome({ store, controls, header, tools, fullscreen, title }: { store: ReturnType<typeof selectionStore>; controls: Omit<WordControlsProps, "selection">; header: HTMLElement | null; tools: ReactNode; fullscreen?: boolean; title: string }) {
-  const selection = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const props = { ...controls, selection };
+type ChromeControls = Omit<WordControlsProps, "selection" | "canUndo" | "canRedo">;
+function Chrome({ store, controls, header, tools, fullscreen, title }: { store: ReturnType<typeof selectionStore>; controls: ChromeControls; header: HTMLElement | null; tools: ReactNode; fullscreen?: boolean; title: string }) {
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const props = { ...controls, ...snapshot };
   const documentControls = <WordDocumentControls {...props} />;
   return <>{fullscreen && header ? createPortal(<>{tools}{documentControls}</>, header) : <div className="word-reader-tools">{tools}<span className="word-reader-title">{title}</span>{documentControls}</div>}<WordToolbar {...props} /></>;
 }
@@ -115,6 +120,12 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const editor = useRef<DocxEditorRef>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const store = useMemo(selectionStore, [session]);
+  const historyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshHistory = useCallback(() => {
+    const folio = editor.current?.getEditor();
+    store.updateHistory(folio?.canUndo() ?? false, folio?.canRedo() ?? false);
+  }, [store]);
+  useEffect(() => () => { if (historyTimer.current !== null) clearTimeout(historyTimer.current); }, []);
   const [zoom, setZoom] = useState(100);
   const [fitWidth, setFitWidth] = useState(true);
   const fit = useRef(true);
@@ -175,7 +186,11 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const fontsLoaded = useCallback(() => {
     requestAnimationFrame(fitPages);
   }, [fitPages]);
-  const changed = useCallback(() => { session.change(serializer); }, [session, serializer]);
+  const changed = useCallback(() => {
+    session.change(serializer);
+    if (historyTimer.current !== null) clearTimeout(historyTimer.current);
+    historyTimer.current = setTimeout(() => { historyTimer.current = null; refreshHistory(); }, 100);
+  }, [session, serializer, refreshHistory]);
   const commentsChanged = useCallback(() => { if (editor.current?.hasPendingChanges()) changed(); }, [changed]);
   const viewReady = useCallback<NonNullable<DocxEditorProps["onEditorViewReady"]>>(view => {
     if (!view) return;
@@ -200,6 +215,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
         });
       };
       const folio = editor.current?.getEditor();
+      refreshHistory();
       initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
       if (folio?.getLayout()) show();
       else if (folio) initialLayoutReadyOff.current = folio.on("layoutComplete", () => {
@@ -207,7 +223,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
         if (!view.isDestroyed) show();
       });
     }));
-  }, [fitPages, fullscreen, buffer, password]);
+  }, [fitPages, fullscreen, buffer, password, refreshHistory]);
   const [mode, setMode] = useState<EditorMode>("editing");
   const [comments, setComments] = useState(false);
   useEffect(() => {
@@ -252,7 +268,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
     backgroundSave.current?.dispose(); backgroundSave.current = null; backgroundView.current = null;
   }, [session, serializer]);
-  const controls: Omit<WordControlsProps, "selection"> = {
+  const controls: ChromeControls = {
     filename: doc.name, editor, mode, setMode, disabled: blocked || !owned || state.downloading,
     outline, setOutline, ruler, setRuler, comments,
     setComments: value => { setComments(value); editor.current?.setCommentsOpen(value); }, zoom, fitWidth,

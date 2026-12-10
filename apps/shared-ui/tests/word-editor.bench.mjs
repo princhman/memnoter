@@ -124,14 +124,15 @@ try {
         const saving = wordBench.workerMessages.filter(type => type === 'save').length > wordBench.workerSaves;
         const id = ++wordBench.sequence;
         const phase = wordBench.phase;
+        const structural = e.key === 'Enter' || e.key === 'Backspace';
         performance.mark(`word-key-${id}`);
         const observer = new MutationObserver(records => {
-          if (!records.some(record => (record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest('.layout-page'))) return;
+          if (!records.some(record => (record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest(structural ? '.layout-page, [data-testid="selection-overlay"]' : '.layout-page'))) return;
           observer.disconnect();
           performance.mark(`word-glyph-${id}`);
           requestAnimationFrame(() => wordBench.keys.push({ id, phase, start, saving, duration: performance.now() - start }));
         });
-        observer.observe(container, { childList: true, subtree: true, characterData: true });
+        observer.observe(structural ? container.parentElement : container, { childList: true, subtree: true, characterData: true });
         setTimeout(() => observer.disconnect(), 2000);
       }, true);
     });
@@ -163,11 +164,12 @@ try {
     const interactions = {};
     if (process.env.WORD_EXTENDED === '1') {
       const reset = label => page.evaluate(label => { wordBench.phase = label; wordBench.keys = []; wordBench.tasks = []; wordBench.commits = []; }, label);
-      const measuredKeys = async (label, action) => {
+      const measuredKeys = async (label, action, expectedKeys) => {
         await reset(label); await action();
         await page.waitForTimeout(100);
-        const data = await page.evaluate(() => ({ keys: wordBench.keys, tasks: wordBench.tasks }));
+        const data = await page.evaluate(label => ({ keys: wordBench.keys.filter(key => key.phase === label), tasks: wordBench.tasks }), label);
         assert.ok(data.keys.length > 0, `${label} actually changed painted content`);
+        if (expectedKeys !== undefined) assert.equal(data.keys.length, expectedKeys, `${label} showed feedback for every key`);
         interactions[label] = { ...summary(data.keys.map(k => k.duration)), longestTask: Math.max(0, ...data.tasks.map(t => t.duration)), nDuringSave: data.keys.filter(k => k.saving).length };
       };
       await page.locator('.layout-page').nth(size - 1).scrollIntoViewIfNeeded();
@@ -175,9 +177,9 @@ try {
       await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
       await page.keyboard.press('Control+End');
       const pagesBeforeEnter = await page.locator('.layout-page').count();
-      await measuredKeys('Enter across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Enter'); });
+      await measuredKeys('Enter across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Enter'); }, 96);
       assert.ok(await page.locator('.layout-page').count() > pagesBeforeEnter, 'Enter pushed text onto additional pages');
-      await measuredKeys('Backspace across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Backspace'); });
+      await measuredKeys('Backspace across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Backspace'); }, 96);
       assert.equal(await page.locator('.layout-page').count(), pagesBeforeEnter, 'Backspace pulled text back across page boundaries');
       await measuredKeys('burst', () => page.keyboard.type('Fast burst content '.repeat(4), { delay: 0 }));
       await measuredKeys('held key', async () => { for (let i = 0; i < 40; i++) await page.keyboard.down('x'); await page.keyboard.up('x'); });

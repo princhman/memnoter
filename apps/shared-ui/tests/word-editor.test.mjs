@@ -239,6 +239,30 @@ test('live reflow after Enter and Backspace matches a full layout on reopen', as
     }, { base64: await zip.generateAsync({ type: 'base64' }) });
     const url = `http://localhost:${server.httpServer.address().port}/files/flow`;
     await page.goto(url);
+    await page.locator('.layout-page').getByText('Flow 10.', { exact: false }).first().click({ position: { x: 20, y: 10 } });
+    await page.keyboard.press('Control+End');
+    const initialPageCount = await page.locator('.layout-page').count();
+    await page.locator('[data-folio-scroll]').first().evaluate(root => { window.flowScrollRoot = root; });
+    const caretVisible = () => page.waitForFunction(() => {
+      const caret = document.querySelector('.word-editor [data-testid="caret"]')?.getBoundingClientRect();
+      const viewport = window.flowScrollRoot?.getBoundingClientRect();
+      return caret && viewport && caret.top >= viewport.top && caret.bottom <= viewport.bottom;
+    }, null, { timeout: 2000 });
+    for (let i = 0; i < 64; i++) await page.keyboard.press('Enter');
+    assert.ok(await page.locator('.layout-page').count() > initialPageCount);
+    await caretVisible();
+    const beforeScroll = await page.evaluate(() => window.flowScrollRoot.scrollTop);
+    const scrollBounds = await page.evaluate(() => { const r = window.flowScrollRoot.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    await page.mouse.move(scrollBounds.x, scrollBounds.y); await page.mouse.wheel(0, -200);
+    await page.waitForFunction(before => window.flowScrollRoot.scrollTop < before - 100, beforeScroll);
+    const afterScroll = await page.evaluate(async () => {
+      for (let i = 0; i < 6; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+      return window.flowScrollRoot.scrollTop;
+    });
+    assert.ok(afterScroll < beforeScroll - 100, 'manual scrolling does not jump back to the caret');
+    for (let i = 0; i < 64; i++) await page.keyboard.press('Backspace');
+    assert.equal(await page.locator('.layout-page').count(), initialPageCount);
+    await caretVisible();
     await page.locator('.layout-page').getByText('Flow 3.', { exact: false }).first().click({ position: { x: 20, y: 10 } });
     await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
     await page.keyboard.press('Home');

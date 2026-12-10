@@ -13,6 +13,8 @@ export type WordControlsProps = {
   filename: string;
   editor: RefObject<DocxEditorRef | null>;
   selection: Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0];
+  canUndo: boolean;
+  canRedo: boolean;
   mode: EditorMode;
   setMode: (mode: EditorMode) => void;
   disabled: boolean;

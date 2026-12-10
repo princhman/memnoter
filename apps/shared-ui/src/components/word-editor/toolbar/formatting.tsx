@@ -227,7 +227,7 @@ export function WordToolbar(props: WordControlsProps) {
                 className="size-7"
                 label="Undo"
                 hint={formatKeys("Mod-z")}
-                disabled={readonly || !editor.current?.getEditor()?.canUndo()}
+                disabled={readonly || !props.canUndo}
                 onClick={() => {
                   editor.current?.undo();
                   editor.current?.focus();
@@ -239,7 +239,7 @@ export function WordToolbar(props: WordControlsProps) {
                 className="size-7"
                 label="Redo"
                 hint={formatKeys("Mod-Shift-z")}
-                disabled={readonly || !editor.current?.getEditor()?.canRedo()}
+                disabled={readonly || !props.canRedo}
                 onClick={() => {
                   editor.current?.redo();
                   editor.current?.focus();

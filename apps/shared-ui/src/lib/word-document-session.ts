@@ -22,6 +22,7 @@ function encode(bytes: ArrayBuffer) {
 let suspended = false;
 class WordDocumentSession {
   snapshot: Snapshot = { bytes: null, revision: 0, downloading: true, pending: false, error: null };
+  bytesContentId: string | null = null;
   listeners = new Set<() => void>();
   record: DocumentRecord;
   deferredRecord: DocumentRecord | null = null;
@@ -82,7 +83,7 @@ class WordDocumentSession {
     if (next.bytes === before.bytes && next.revision === before.revision && next.downloading === before.downloading && next.pending === before.pending && next.error === before.error) return;
     this.snapshot = next; this.listeners.forEach(fn => fn()); status();
   }
-  adopt(record: DocumentRecord) { this.record = record; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
+  adopt(record: DocumentRecord) { this.record = record; this.bytesContentId = record.contentId; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
     if (record.id !== this.record.id) return;
     if (this.snapshot.pending || this.conflict) { this.deferredRecord = record; return; }
@@ -96,8 +97,10 @@ class WordDocumentSession {
       try {
         const content = await readDocumentContent({ id: record.id });
         if (epoch !== this.epoch || this.snapshot.pending) return;
+        const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
-        this.update({ bytes: decodeWordBytes(content.base64), revision: this.snapshot.revision + 1, downloading: false, error: null });
+        this.bytesContentId = content.contentId;
+        this.update(unchanged ? { downloading: false, error: null } : { bytes: decodeWordBytes(content.base64), revision: this.snapshot.revision + 1, downloading: false, error: null });
       } catch (error) { if (epoch === this.epoch) this.update({ error: message(error) }); }
     })().finally(() => { this.loading = null; });
     await this.loading;

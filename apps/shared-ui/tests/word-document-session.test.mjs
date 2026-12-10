@@ -95,6 +95,18 @@ test('read receipt differing from query clears downloading', async t => {
   assert.equal(session.getSnapshot().downloading, false);
   assert.ok(session.getSnapshot().bytes);
 });
+test('a stale query after autosave does not reopen the current editing snapshot', async t => {
+  const { session, record } = setup(t);
+  await session.refresh(record);
+  const revision = session.getSnapshot().revision;
+  session.attach(() => Promise.resolve(bytes('latest typing'))); session.change();
+  await session.refresh(record);
+  await session.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(session.getSnapshot().revision, revision, 'the live editor keeps its input and reading position');
+  assert.equal(session.getSnapshot().downloading, false);
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'latest typing');
+});
 test('close during a save captures the newest generation before destroying the editor', async t => {
   const gate = deferred(); let first = true;
   const { session, record, writes } = setup(t, async command => {
