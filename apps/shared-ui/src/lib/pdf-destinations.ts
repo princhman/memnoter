@@ -3,11 +3,12 @@ import { writeFilesPreview } from "./files-preview-state";
 import { openPdfPane, requestPdfPage, worksheetPdfRequest } from "./pdf-pane";
 import { IS_MAC } from "./platform";
 import { action, matchesShortcut } from "./shortcuts";
-import { setModulePage } from "./store";
+import { setModulePage, type ModulePage } from "./store";
 
 export const pdfDestinations = ["fullscreen", "beside", "files"] as const;
 export type PdfDestination = typeof pdfDestinations[number];
 export type PdfDestinationHandlers = Partial<Record<PdfDestination, () => void>>;
+export type PdfPaneOrigin = { moduleId: string; modulePage: ModulePage };
 
 export const pdfDestinationActions = {
   fullscreen: action("pdf.open-fullscreen"),
@@ -15,6 +16,7 @@ export const pdfDestinationActions = {
   files: action("pdf.open-files"),
 };
 export const openBesideWorksheetLabel = "Open beside worksheet";
+export const openBesideQuestionsLabel = "Open beside questions";
 
 export function runPdfDestinationShortcut(event: KeyboardEvent, handlers: PdfDestinationHandlers) {
   if (event.defaultPrevented || event.repeat || event.isComposing) return false;
@@ -26,21 +28,23 @@ export function runPdfDestinationShortcut(event: KeyboardEvent, handlers: PdfDes
   return true;
 }
 
-export async function openPdfDestination(navigate: NavigateFn, destination: PdfDestination, { id, moduleId, page, worksheetId }: {
+export async function openPdfDestination(navigate: NavigateFn, destination: PdfDestination, { id, moduleId, page, worksheetId, besidePage = "notes", originPane }: {
   id: string;
   moduleId?: string | null;
   page?: number;
   worksheetId?: string | null;
+  besidePage?: ModulePage;
+  originPane?: PdfPaneOrigin;
 }) {
   if (destination === "fullscreen") {
-    await navigate({ to: "/files/$documentId", params: { documentId: id }, search: { page } });
+    await navigate({ to: "/files/$documentId", params: { documentId: id }, search: { page, originPane } });
   } else if (destination === "beside" && moduleId) {
     if (worksheetId) {
       await navigate({ to: "/questions", search: { module: moduleId } });
       worksheetPdfRequest.setState(() => ({ moduleId, attemptId: worksheetId, documentId: id }));
       return;
     }
-    if (IS_MAC) setModulePage(moduleId, "notes");
+    if (IS_MAC) setModulePage(moduleId, besidePage);
     if (page !== undefined) requestPdfPage(id, page, moduleId);
     openPdfPane(moduleId, id);
     await navigate({ to: "/$moduleId", params: { moduleId } });

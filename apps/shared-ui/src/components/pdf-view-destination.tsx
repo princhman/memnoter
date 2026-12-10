@@ -1,7 +1,7 @@
 import { useSyncExternalStore, type ComponentProps } from "react";
-import { ArrowUpRight, ChevronDown, ListStart, Maximize2, PanelRight } from "lucide-react";
+import { ArrowUpRight, ChevronDown, CircleHelp, ListStart, Maximize2, PanelRight } from "lucide-react";
 import { formatKeys } from "@/lib/shortcuts";
-import { openBesideWorksheetLabel, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
+import { openBesideQuestionsLabel, openBesideWorksheetLabel, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { IconTooltip } from "./ui/icon-tooltip";
@@ -14,6 +14,10 @@ const preferenceListeners = new Set<() => void>();
 
 function BesideIcon() {
   return <span className="relative"><PanelRight /><ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>;
+}
+
+function BesideQuestionsIcon() {
+  return <span className="relative"><PanelRight /><CircleHelp strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>;
 }
 
 const modes = {
@@ -53,11 +57,12 @@ function rememberDestination(destination: PdfDestination) {
   for (const notify of preferenceListeners) notify();
 }
 
-export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet = false, split = false, defaultDestination = "fullscreen", container }: {
+export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet = false, besideQuestions = false, split = false, defaultDestination = "fullscreen", container }: {
   fullscreen?: () => void;
   beside?: (() => void) | false;
   files?: () => void;
   besideWorksheet?: boolean;
+  besideQuestions?: boolean;
   split?: boolean;
   defaultDestination?: PdfDestination;
   container?: ComponentProps<typeof DropdownMenuContent>["container"];
@@ -70,9 +75,14 @@ export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet 
   if (!active) return beside === false ? <ToolButton label={modes.beside.label} hint="Requires a module"
     disabled focusableWhenDisabled className="aria-disabled:opacity-50"><BesideIcon /></ToolButton> : null;
 
-  const labelFor = (mode: PdfDestination) => mode === "beside" && besideWorksheet ? openBesideWorksheetLabel : modes[mode].label;
-  const { Icon } = modes[active];
-  const primary = <ToolButton label={labelFor(active)} hint={formatKeys(pdfDestinationActions[active].keys)} className={split ? "rounded-r-none" : undefined}
+  const modeFor = (mode: PdfDestination) => {
+    if (mode !== "beside") return modes[mode];
+    if (besideWorksheet) return { label: openBesideWorksheetLabel, Icon: BesideIcon };
+    if (besideQuestions) return { label: openBesideQuestionsLabel, Icon: BesideQuestionsIcon };
+    return modes.beside;
+  };
+  const { Icon, label } = modeFor(active);
+  const primary = <ToolButton label={label} hint={formatKeys(pdfDestinationActions[active].keys)} className={split ? "rounded-r-none" : undefined}
     onClick={handlers[active]}><Icon /></ToolButton>;
   if (!split) return primary;
 
@@ -90,12 +100,12 @@ export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet 
       <DropdownMenuContent align="end" container={container}>
         <DropdownMenuRadioGroup value={active}>
           {options.map(mode => {
-            const { Icon } = modes[mode];
+            const { Icon, label } = modeFor(mode);
             return <DropdownMenuRadioItem key={mode} value={mode} showIndicator={false} onClick={() => {
               rememberDestination(mode);
               handlers[mode]?.();
             }}>
-              <Icon />{labelFor(mode)}<Kbd className="ml-auto bg-transparent pl-3">{formatKeys(pdfDestinationActions[mode].keys)}</Kbd>
+              <Icon />{label}<Kbd className="ml-auto bg-transparent pl-3">{formatKeys(pdfDestinationActions[mode].keys)}</Kbd>
             </DropdownMenuRadioItem>;
           })}
         </DropdownMenuRadioGroup>
