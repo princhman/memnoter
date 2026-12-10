@@ -1,75 +1,115 @@
-import { useState } from "react";
-import { ArrowUpRight, ChevronDown, ListStart, Maximize2, PanelRight } from "lucide-react";
-import { action, formatKeys } from "@/lib/shortcuts";
+import { useSyncExternalStore, type ComponentProps } from "react";
+import { ArrowUpRight, ChevronDown, CircleHelp, ListStart, Maximize2, PanelRight } from "lucide-react";
+import { formatKeys } from "@/lib/shortcuts";
+import { openBesideQuestionsLabel, openBesideWorksheetLabel, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { IconTooltip } from "./ui/icon-tooltip";
+import { Kbd } from "./ui/kbd";
 import { ToolButton } from "./ui/tool-button";
 
 const preferenceKey = "app-preference:pdfDestination";
-const destinations = ["fullscreen", "beside", "files"] as const;
-type Destination = typeof destinations[number];
+let inMemoryPreference: PdfDestination | null = null;
+const preferenceListeners = new Set<() => void>();
 
-function BesideNoteIcon() {
+function BesideIcon() {
   return <span className="relative"><PanelRight /><ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>;
 }
 
-const modes = {
-  fullscreen: { label: "Open full screen", hint: formatKeys(action("pdf.open-fullscreen").keys), Icon: Maximize2 },
-  files: { label: "Open in Files", hint: undefined, Icon: ListStart },
-  beside: { label: "Open beside note", hint: formatKeys(action("pdf.open-beside").keys), Icon: BesideNoteIcon },
-};
-
-function readDestination(): Destination {
-  try {
-    const stored = localStorage.getItem(preferenceKey);
-    return destinations.find(mode => mode === stored) ?? "fullscreen";
-  }
-  catch { return "fullscreen"; }
+function BesideQuestionsIcon() {
+  return <span className="relative"><PanelRight /><CircleHelp strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>;
 }
 
-export function PdfViewDestination({ fullscreen, beside, files, split = false }: {
+const modes = {
+  fullscreen: { label: "Open full screen", Icon: Maximize2 },
+  files: { label: "Open in Files", Icon: ListStart },
+  beside: { label: "Open beside note", Icon: BesideIcon },
+};
+
+function readDestination(): PdfDestination | null {
+  if (inMemoryPreference) return inMemoryPreference;
+  try {
+    const stored = localStorage.getItem(preferenceKey);
+    return pdfDestinations.find(mode => mode === stored) ?? null;
+  }
+  catch { return null; }
+}
+
+function subscribeToDestination(notify: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== preferenceKey && event.key !== null) return;
+    inMemoryPreference = null;
+    notify();
+  };
+  preferenceListeners.add(notify);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    preferenceListeners.delete(notify);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function rememberDestination(destination: PdfDestination) {
+  try {
+    localStorage.setItem(preferenceKey, destination);
+    inMemoryPreference = null;
+  } catch { inMemoryPreference = destination; }
+  for (const notify of preferenceListeners) notify();
+}
+
+export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet = false, besideQuestions = false, split = false, defaultDestination = "fullscreen", container }: {
   fullscreen?: () => void;
   beside?: (() => void) | false;
   files?: () => void;
+  besideWorksheet?: boolean;
+  besideQuestions?: boolean;
   split?: boolean;
+  defaultDestination?: PdfDestination;
+  container?: ComponentProps<typeof DropdownMenuContent>["container"];
 }) {
-  const [preferred, setPreferred] = useState(readDestination);
-  const handlers = { fullscreen, beside, files };
-  const options = destinations.filter(mode => handlers[mode] !== undefined);
-  const active = handlers[preferred] ? preferred : options.find(mode => handlers[mode]);
+  const preferred = useSyncExternalStore(subscribeToDestination, readDestination, () => null);
+  const handlers: PdfDestinationHandlers = { fullscreen, beside: beside || undefined, files };
+  const options = pdfDestinations.filter(mode => handlers[mode]);
+  const primaryDestination = preferred ?? defaultDestination;
+  const active = handlers[primaryDestination] ? primaryDestination : options[0];
   if (!active) return beside === false ? <ToolButton label={modes.beside.label} hint="Requires a module"
-    disabled focusableWhenDisabled className="aria-disabled:opacity-50"><BesideNoteIcon /></ToolButton> : null;
+    disabled focusableWhenDisabled className="aria-disabled:opacity-50"><BesideIcon /></ToolButton> : null;
 
-  const { label, hint, Icon } = modes[active];
-  const primary = <ToolButton label={label} hint={hint} className={split && options.length > 1 ? "rounded-r-none" : undefined}
-    onClick={handlers[active] || undefined}><Icon /></ToolButton>;
-  if (!split || options.length === 1) return primary;
+  const modeFor = (mode: PdfDestination) => {
+    if (mode !== "beside") return modes[mode];
+    if (besideWorksheet) return { label: openBesideWorksheetLabel, Icon: BesideIcon };
+    if (besideQuestions) return { label: openBesideQuestionsLabel, Icon: BesideQuestionsIcon };
+    return modes.beside;
+  };
+  const { Icon, label } = modeFor(active);
+  const primary = <ToolButton label={label} hint={formatKeys(pdfDestinationActions[active].keys)} className={split ? "rounded-r-none" : undefined}
+    onClick={handlers[active]}><Icon /></ToolButton>;
+  if (!split) return primary;
 
-  return <div className="inline-flex shrink-0 items-center rounded-md bg-muted/40">
+  return <span data-pdf-destination className="inline-flex shrink-0 items-center rounded-md bg-muted/40"
+    onKeyDown={event => {
+      if (runPdfDestinationShortcut(event.nativeEvent, handlers)) event.stopPropagation();
+    }}>
     {primary}
-    <DropdownMenu>
+    <DropdownMenu modal={!container}>
       <IconTooltip label="Choose PDF destination">
         <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="w-5 rounded-l-none" aria-label="Choose PDF destination" />}>
           <ChevronDown className="size-3" />
         </DropdownMenuTrigger>
       </IconTooltip>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" container={container}>
         <DropdownMenuRadioGroup value={active}>
           {options.map(mode => {
-            const { label, Icon } = modes[mode];
-            const run = handlers[mode];
-            return <DropdownMenuRadioItem key={mode} value={mode} showIndicator={false} disabled={!run} onClick={() => {
-              if (!run) return;
-              setPreferred(mode);
-              try { localStorage.setItem(preferenceKey, mode); } catch { /* Storage may be unavailable. */ }
-              run();
+            const { Icon, label } = modeFor(mode);
+            return <DropdownMenuRadioItem key={mode} value={mode} showIndicator={false} onClick={() => {
+              rememberDestination(mode);
+              handlers[mode]?.();
             }}>
-              <Icon />{label}{!run && <span className="ml-1 text-xs">Requires a module</span>}
+              <Icon />{label}<Kbd className="ml-auto bg-transparent pl-3">{formatKeys(pdfDestinationActions[mode].keys)}</Kbd>
             </DropdownMenuRadioItem>;
           })}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
-  </div>;
+  </span>;
 }

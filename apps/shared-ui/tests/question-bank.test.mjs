@@ -100,7 +100,7 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await destinations.waitFor();
     await page.keyboard.press('End');
     await page.keyboard.press('q');
-    await destinations.getByRole('menuitem', { name: 'Quantum mechanics Motion.pdf', exact: true })
+    await destinations.getByRole('menuitem', { name: 'Quantum mechanics Motion', exact: true })
       .and(page.locator(':focus')).waitFor({ timeout: 5000 });
     await page.keyboard.press('Escape');
     await destinations.waitFor({ state: 'hidden' });
@@ -116,6 +116,17 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await page.context().setOffline(false);
 
     const forces = await call('add_document_bytes', { moduleId: module, name: 'Forces.pdf', bytes: [...Buffer.from(source)] });
+    await page.goto(new URL(`?module=${module}&pdf=${forces.id}`, url).href);
+    await crop();
+    const chooseTarget = dialog.getByRole('button', { name: 'Choose a question to add to' });
+    assert.equal(await chooseTarget.innerText(), 'Add to…');
+    await dialog.getByRole('button', { name: /^Question 1\b/ }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: /^(Add to |Part |Sub-part )/ }).count(), 0);
+    await chooseTarget.click();
+    await destinations.getByRole('menuitem', { name: 'Quantum mechanics Motion', exact: true }).click();
+    await dialog.getByRole('button', { name: /^Add to Quantum mechanics\b/ }).waitFor();
+    await dialog.getByRole('button', { name: /^Discard/ }).click();
+
     const cropPath = await call('resolve_card_image', { fileId: firstCrop.assetId });
     const { pageIndex, rect, rotation, pixelSize } = firstCrop;
     const { questionId: forcesQuestion, bank: withForces } = await call('question_bank_edit', {
@@ -132,14 +143,14 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await page.goto(new URL(`/${module}`, url).href);
 
     const questionBank = page.getByRole('region', { name: 'Question bank', exact: true });
-    await questionBank.getByRole('heading', { name: 'Motion.pdf', exact: true }).waitFor();
+    await questionBank.getByRole('heading', { name: 'Motion', exact: true }).waitFor();
     const bankRows = questionBank.getByRole('article');
     await bankRows.nth(2).waitFor();
     const [firstMotion, secondMotion] = await bankRows.evaluateAll(rows => rows.slice(0, 2).map(row => row.dataset.questionId));
     const forcesRow = questionBank.locator(`article[data-question-id="${forcesQuestion}"]`);
     await forcesRow.getByRole('img').waitFor();
-    const fold = questionBank.getByRole('button', { name: 'Fold Motion.pdf', exact: true });
-    const expand = questionBank.getByRole('button', { name: 'Expand Motion.pdf', exact: true });
+    const fold = questionBank.getByRole('button', { name: 'Fold Motion', exact: true });
+    const expand = questionBank.getByRole('button', { name: 'Expand Motion', exact: true });
     await fold.click({ timeout: 5000 });
     await page.reload();
     await expand.waitFor();
@@ -149,7 +160,7 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await bankRows.nth(2).waitFor();
     await fold.click();
 
-    await questionBank.getByRole('button', { name: 'Create worksheet from Motion.pdf', exact: true }).click();
+    await questionBank.getByRole('button', { name: 'Create worksheet from Motion', exact: true }).click();
     const worksheet = page.getByRole('region', { name: 'Motion', exact: true });
     await worksheet.getByRole('img').first().waitFor();
     const saved = await call('question_bank_get', { moduleId: module });
@@ -157,7 +168,8 @@ test('PDF crops create nested revisioned questions through the gated real core a
     assert.equal(attempt.title, 'Motion');
     assert.deepEqual(attempt.questions.map(pin => pin.questionId), [firstMotion, secondMotion]);
 
-    await page.getByRole('button', { name: 'Back to questions', exact: true }).click();
+    await page.getByRole('navigation', { name: 'breadcrumb' })
+      .getByRole('button', { name: 'Questions', exact: true }).click();
     await expand.click();
     await page.getByRole('button', { name: 'New worksheet', exact: true }).click();
     const choices = questionBank.getByRole('checkbox');

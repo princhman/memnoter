@@ -1,12 +1,13 @@
+import { documentName } from "@/lib/pdf-state";
 import { useDocuments } from "@/lib/use-documents";
 import { ToolButton } from "@/components/ui/tool-button";
 import { ImageActionsMenu, ImagePreviewDialog } from "@/components/image-actions-menu";
-import { updatePdfPane, requestPdfPage, setWorksheetOpen } from "@/lib/pdf-pane";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { updatePdfPane, requestPdfPage, readOpenWorksheet, rememberWorksheet, setWorksheetOpen } from "@/lib/pdf-pane";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListOrdered, Pencil, Trash2 } from "lucide-react";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
-import { windowViewStorage, call, isNativeHost, postNativeEvent } from "@/lib/backend";
+import { call, isNativeHost, postNativeEvent } from "@/lib/backend";
 import { useSyncedImageUrl } from "@/lib/synced-image";
 import { nextPartLabel, partStyleLabel, partStyleOf, PART_STYLES, type PartStyle, questionLabel, questionSource, setBankTarget, useBankTarget, partOutline, useBank, useBankEdit, type BankEdit, type Bank } from "@/lib/question-bank";
 import { cn } from "@/lib/utils";
@@ -14,7 +15,7 @@ import { CropDialog, type Crop as CropBox } from "./image-crop-dialog";
 import type { WorksheetCrop } from "@/lib/worksheets";
 import { Button } from "./ui/button";
 import { WorksheetAttempt } from "./worksheet-attempt";
-import { ownPartLabel as own, questionCropClass, questionHeadingClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
+import { ownPartLabel as own, questionCropClass, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { useCreateWorksheet } from "@/lib/worksheet-session";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu";
@@ -22,14 +23,16 @@ import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import "./saved-image.css";
 import "./question-bank.css";
 
-function CropImage({ id, alt, onLoad }: { id: string; alt: string; onLoad: (image: HTMLImageElement) => void }) {
+function CropImage({ id, alt, seam, onLoad }: { id: string; alt: string; seam?: string; onLoad: (image: HTMLImageElement) => void }) {
   const { data, isError } = useSyncedImageUrl("bank-image", id);
-  return data ? <img className={questionCropClass} src={data} alt={alt} onLoad={event => onLoad(event.currentTarget)} /> : <p className="rounded-md bg-muted p-5 text-sm text-muted-foreground">{isError ? "Crop unavailable on this device" : "Loading…"}</p>;
+  return data
+    ? <div className="question-sheet-crop"><img className={questionCropClass} src={data} alt={alt} style={{ marginTop: seam }} onLoad={event => onLoad(event.currentTarget)} /></div>
+    : <p className="question-sheet-note">{isError ? "Crop unavailable on this device" : "Loading…"}</p>;
 }
 
 type ReplacementCrop = NonNullable<BankEdit["crop"]>;
 
-function BankCrop({ moduleId, crop, alt, disabled, onTrim, children }: { moduleId: string; crop: WorksheetCrop; alt: string; disabled: boolean; onTrim: (crop: ReplacementCrop) => Promise<void>; children: React.ReactNode }) {
+function BankCrop({ moduleId, crop, alt, seam, disabled, onTrim, children }: { moduleId: string; crop: WorksheetCrop; alt: string; seam?: string; disabled: boolean; onTrim: (crop: ReplacementCrop) => Promise<void>; children: React.ReactNode }) {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [trimming, setTrimming] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -70,9 +73,9 @@ function BankCrop({ moduleId, crop, alt, disabled, onTrim, children }: { moduleI
       setTrimming(false);
     } finally { URL.revokeObjectURL(url); }
   };
-  return <figure ref={figure} data-selected={selected || undefined} className="group/crop relative w-fit max-w-full" onClick={event => { if (!(event.target as Element).closest("button")) setSelected(true); }}>
-    <CropImage id={crop.assetId} alt={alt} onLoad={setImage} />
-    <div className="absolute right-1 top-1 opacity-0 group-hover/crop:opacity-100 focus-within:opacity-100 has-data-open:opacity-100">
+  return <figure ref={figure} data-selected={selected || undefined} className="group/crop relative w-full" onClick={event => { if (!(event.target as Element).closest("button")) setSelected(true); }}>
+    <CropImage id={crop.assetId} alt={alt} seam={seam} onLoad={setImage} />
+    <div className="bank-crop-actions absolute right-1 top-1 opacity-0 group-hover/crop:opacity-100 focus-within:opacity-100 has-data-open:opacity-100">
       <ImageActionsMenu label="Crop actions" className="bank-crop-menu min-w-60">
         <DropdownMenuItem disabled={!image} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>
         <DropdownMenuSeparator />
@@ -181,12 +184,8 @@ function EditableLabel({ editing, value, placeholder, renameTitle, onStart, onSa
 // shared crops, then its parts in the margin. Clicking a question or part
 // makes it where the next crop goes; crop controls appear on hover.
 function openWorksheet(moduleId: string) {
-  try { const id = windowViewStorage().getItem(`worksheet-open:${moduleId}`); return id ? { moduleId, id } : null; }
-  catch { return null; }
-}
-function rememberWorksheet(moduleId: string, id: string | null) {
-  try { if (id) windowViewStorage().setItem(`worksheet-open:${moduleId}`, id); else windowViewStorage().removeItem(`worksheet-open:${moduleId}`); }
-  catch { /* Storage may be unavailable; the worksheet just won't reopen. */ }
+  const id = readOpenWorksheet(moduleId);
+  return id ? { moduleId, id } : null;
 }
 
 const fileFoldKey = (moduleId: string, source: string) => `file:${moduleId}:${source}`;
@@ -226,10 +225,11 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   const [namingWorksheet, setNamingWorksheet] = useState(false);
   // The open worksheet survives reloads and relaunches, per module.
   const [activeAttempt, setActiveAttemptState] = useState<{ moduleId: string; id: string } | null>(() => openWorksheet(moduleId));
-  const setActiveAttempt = (next: { moduleId: string; id: string } | null) => {
+  const setActiveAttempt = useCallback((next: { moduleId: string; id: string } | null) => {
     setActiveAttemptState(next);
     rememberWorksheet(moduleId, next?.moduleId === moduleId ? next.id : null);
-  };
+  }, [moduleId]);
+  const closeWorksheet = useCallback(() => setActiveAttempt(null), [setActiveAttempt]);
   useEffect(() => {
     if (!savedBank || !activeAttempt || activeAttempt.moduleId !== moduleId) return;
     const attempt = savedBank.attempts[activeAttempt.id];
@@ -237,14 +237,16 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   }, [savedBank, activeAttempt?.id, moduleId]);
   const worksheetOpen = activeAttempt?.moduleId === moduleId;
   useEffect(() => {
-    setWorksheetOpen(moduleId, worksheetOpen);
-    return () => setWorksheetOpen(moduleId, false);
-  }, [moduleId, worksheetOpen]);
+    if (!worksheetOpen) return;
+    setWorksheetOpen(moduleId, closeWorksheet);
+    return () => setWorksheetOpen(moduleId, null);
+  }, [moduleId, worksheetOpen, closeWorksheet]);
   const target = useBankTarget(moduleId, bank);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
   const [reorderFolds, setReorderFolds] = useState<Record<string, boolean>>({});
   const section = useRef<HTMLElement>(null);
+  const previousQuestionReference = useRef(questionReference);
   const anchor = useRef<{ id: string; top: number } | null>(null);
   const suppressClickUntil = useRef(0);
   const dropBoundary = useRef<{ id: string; edge: DropEdge; plan: DropPlan | null } | null>(null);
@@ -265,8 +267,11 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
     try { localStorage.setItem(foldStorageKey, JSON.stringify({ ...readFolds(), [key]: folded })); } catch {}
   };
   const questions = Object.entries(bank?.questions ?? {}).filter(([, q]) => !q.deleted).sort((a, b) => a[1].order - b[1].order || a[0].localeCompare(b[0]));
-  const [allWorksheets, setAllWorksheets] = useState(false);
-  const [allFinished, setAllFinished] = useState(false);
+  const [showAllWorksheets, setShowAllWorksheets] = useState(false);
+  const worksheets = Object.entries(savedBank?.attempts ?? {})
+    .filter(([, attempt]) => !attempt.deleted)
+    .reverse()
+    .sort(([, a], [, b]) => Number(!!a.finished) - Number(!!b.finished));
   // Reorder uses the saved module order so cross-file drag targets keep their meaning.
   const questionOrder = new Map(questions.map(([qid], index) => [qid, index]));
   const questionsBySource = new Map<string | undefined, typeof questions>();
@@ -277,7 +282,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
     else questionsBySource.set(source, [entry]);
   }
   const shownQuestions = reordering ? questions : [...questionsBySource.values()].flat();
-  useEffect(() => { setFailure(""); setReordering(false); setReorderFolds({}); setPicking(false); setSelectedQuestions(new Set()); setWorksheetTitle(""); setActiveAttemptState(openWorksheet(moduleId)); }, [moduleId]);
+  useEffect(() => { setFailure(""); setReordering(false); setReorderFolds({}); setPicking(false); setSelectedQuestions(new Set()); setWorksheetTitle(""); setShowAllWorksheets(false); setActiveAttemptState(openWorksheet(moduleId)); }, [moduleId]);
   useEffect(() => {
     if (!savedBank) return;
     if (worksheetReference && savedBank.attempts[worksheetReference] && !savedBank.attempts[worksheetReference].deleted) {
@@ -295,6 +300,9 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
     }
   }, [moduleId, questionReference, worksheetReference, !!savedBank]);
   useEffect(() => {
+    const returningToBank = previousQuestionReference.current && !questionReference;
+    previousQuestionReference.current = questionReference;
+    if (returningToBank) section.current?.closest(".app-scroll-container")?.scrollTo(0, 0);
     if (!questionReference || worksheetOpen || !savedBank) return;
     const frame = requestAnimationFrame(() => {
       const question = section.current?.querySelector(`[data-question-id="${CSS.escape(questionReference)}"]`);
@@ -433,7 +441,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   };
   if (activeAttempt?.moduleId === moduleId) {
     if (!savedBank) return <section className="space-y-3"><Button variant="ghost" onClick={() => setActiveAttempt(null)}>Back to questions</Button><p role={error ? "alert" : "status"}>{error ? `Could not load worksheet: ${error.message}` : "Loading worksheet…"}</p></section>;
-    return <WorksheetAttempt key={`${moduleId}:${activeAttempt.id}`} moduleId={moduleId} attemptId={activeAttempt.id} bank={savedBank} nativeToolbar={nativeWorksheetToolbar} onBack={() => { setActiveAttempt(null); onCloseWorksheetReference?.(); }} />;
+    return <WorksheetAttempt key={`${moduleId}:${activeAttempt.id}`} moduleId={moduleId} attemptId={activeAttempt.id} bank={savedBank} nativeToolbar={nativeWorksheetToolbar} onBack={() => { closeWorksheet(); onCloseWorksheetReference?.(); }} />;
   }
   // All modules lists only modules with questions; the page shows one shared hint
   // when none have any. Markers let the page hide the heading and that hint by CSS.
@@ -571,20 +579,14 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
         </form>
       </DialogContent>
     </Dialog>
-    {!picking && [false, true].map(finished => {
-      const all = Object.entries(savedBank?.attempts ?? {}).filter(([, attempt]) => !attempt.deleted && !!attempt.finished === finished).reverse();
-      const expanded = finished ? allFinished : allWorksheets;
-      const setExpanded = finished ? setAllFinished : setAllWorksheets;
-      if (!all.length) return null;
-      return <section key={String(finished)} aria-label={finished ? "Finished" : "Recent worksheets"} className="bank-worksheet-list mb-6 space-y-2">
-        <h3 className="text-sm font-medium text-muted-foreground">{finished ? "Finished" : "Recent worksheets"}</h3>
-        {(expanded ? all : all.slice(0, 3)).map(([id, attempt]) => <div key={id} className="flex items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2">
-          <div className="min-w-0"><p className="truncate text-sm font-medium">{attempt.title || "Worksheet"}</p><p className="text-xs text-muted-foreground">{attempt.questions.length} {attempt.questions.length === 1 ? "question" : "questions"}</p></div>
-          <Button size="sm" variant="ghost" onClick={() => setActiveAttempt({ moduleId, id })}>{finished ? "Review" : "Resume"}<span className="sr-only"> {attempt.title || "worksheet"}</span></Button>
-        </div>)}
-        {all.length > 3 && <Button size="sm" variant="ghost" onClick={() => setExpanded(open => !open)}>{expanded ? "Show recent" : `All worksheets (${all.length})`}</Button>}
-      </section>;
-    })}
+    {!picking && worksheets.length > 0 && <section aria-label="Worksheets" className="bank-worksheet-list mb-3">
+      {(showAllWorksheets ? worksheets : worksheets.slice(0, 3)).map(([id, attempt]) => <div key={id} className="flex min-h-8 items-center gap-2 text-sm">
+        <p className="min-w-0 truncate font-medium" title={attempt.title}>{attempt.title || "Worksheet"}</p>
+        <p className="shrink-0 text-xs tabular-nums text-muted-foreground">{attempt.questions.length} {attempt.questions.length === 1 ? "question" : "questions"}</p>
+        <button type="button" className="ml-auto shrink-0 rounded-sm px-1 py-1 font-medium text-control-accent hover:underline" onClick={() => setActiveAttempt({ moduleId, id })}>{attempt.finished ? "Review" : "Resume"}<span className="sr-only"> {attempt.title || "worksheet"}</span></button>
+      </div>)}
+      {worksheets.length > 3 && <button type="button" className="min-h-7 rounded-sm text-xs text-muted-foreground hover:text-foreground hover:underline" aria-expanded={showAllWorksheets} onClick={() => setShowAllWorksheets(open => !open)}>{showAllWorksheets ? "Show fewer" : `Show all ${worksheets.length} worksheets`}</button>}
+    </section>}
     {(failure || error) && <p role="alert" className="mb-4 text-sm text-destructive">{failure || error?.message}</p>}
     {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
     {!isLoading && !questions.length && <p className="text-sm text-muted-foreground">Open a PDF and choose <span className="text-foreground">Crop question</span> to add questions.</p>}
@@ -597,13 +599,13 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
       const fileFolded = !!foldKey && !!folds[foldKey];
       let header: React.ReactNode;
       if (group && group[0]?.[0] === qid) {
-        const headingClass = "flex min-w-0 items-center gap-2 text-sm font-medium text-muted-foreground";
+        const headingClass = "flex min-h-8 min-w-0 items-center gap-1 text-sm font-medium text-foreground";
         if (foldKey) {
-          const name = documents.find(doc => doc.id === source)?.name ?? "Deleted file";
-          header = <div className="bank-file-heading mt-6 mb-2 flex items-center justify-between gap-2 first:mt-0">
+          const name = documentName(documents.find(doc => doc.id === source)?.name ?? "Deleted file");
+          header = <div className="bank-file-heading flex items-center justify-between gap-2">
             <h3 aria-label={name} className={headingClass}>
-              <button type="button" aria-label={`${fileFolded ? "Expand" : "Fold"} ${name}`} aria-expanded={!fileFolded} className="flex h-7 min-w-0 items-center gap-2 hover:text-foreground" onClick={() => toggle(foldKey)}>
-                <ChevronRight size={14} className={cn("w-4 shrink-0", !fileFolded && "rotate-90")} />
+              <button type="button" aria-label={`${fileFolded ? "Expand" : "Fold"} ${name}`} aria-expanded={!fileFolded} className="flex min-h-8 min-w-0 items-center gap-1 hover:underline" onClick={() => toggle(foldKey)}>
+                <ChevronRight size={14} className={cn("bank-file-chevron w-4 shrink-0", !fileFolded && "rotate-90")} />
                 <FileText size={14} className="shrink-0" />
                 <span className="min-w-0 truncate">{name}</span>
               </button>
@@ -614,12 +616,13 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
             }}><FilePlus2 /></ToolButton>}
           </div>;
         } else if (questionsBySource.size > 1) {
-          header = <h3 className={cn("bank-file-heading mt-6 mb-2 first:mt-0", headingClass)}><FileText size={14} className="shrink-0" />No source file</h3>;
+          header = <h3 className={cn("bank-file-heading", headingClass)}><FileText size={14} className="shrink-0" />No source file</h3>;
         }
       }
       if (fileFolded) return header ? <Fragment key={qid}>{header}</Fragment> : null;
       const label = questionLabel(question.title, index + 1);
       const outline = partOutline(revision, label);
+      const seams = reordering ? null : questionCropSeams(revision, outline, id => !!visibleFolds[`${moduleId}:${qid}:${id}`]);
       return <Fragment key={qid}>{header}<article data-question-id={qid} aria-label={`Question ${label}`} className={cn("group/question last:pb-0", !reordering && !visibleFolds[`${moduleId}:${qid}:${revision.rootPartId}`] && "pb-4")}>
         {outline.map((part, position) => {
           const ancestors: typeof outline = [];
@@ -639,7 +642,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
           const siblings = root ? [] : Object.entries(revision.parts).filter(([, p]) => p.parentId === parentId).sort((a, b) => a[1].order - b[1].order || a[0].localeCompare(b[0]));
           const place = siblings.findIndex(([id]) => id === part.id);
           const cropIds = revision.parts[part.id].cropIds; const foldable = subtree.length > 0 || (!reordering && cropIds.length > 0);
-          const layout = questionReadingLayout(part.depth, folded, cropIds.length > 0, reordering);
+          const layout = questionReadingLayout(part.depth, folded, cropIds.length > 0 || parts > 0 || !root, reordering);
           const draggedSubtree = dragging?.questionId === qid && (!dragging.partId || dragging.partId === part.id || ancestors.slice(0, part.depth).some(parent => parent.id === dragging.partId));
           const rowIndex = root ? index : place; const rowCount = root ? questions.length : siblings.length;
           const pin = { questionId: qid, expectedRevisionId: question.revisionId };
@@ -661,20 +664,20 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
                 onSave={text => { setRenaming(null); const trimmed = text.trim(); const pin = { questionId: qid, expectedRevisionId: question.revisionId };
                   if (root) { if (trimmed && trimmed !== label) void run({ kind: "renameQuestion", ...pin, title: trimmed }); }
                   else if (trimmed && trimmed !== own(revision.parts[part.id].label)) void run({ kind: "renamePart", ...pin, partId: part.id, label: trimmed }); }}
-                aria-label={`Add next crops to ${part.label}`} aria-pressed={current} className={cn(layout.labelClass, "-mx-1 rounded-sm px-1", current && "bg-primary/20 text-foreground")} onClick={() => setBankTarget({ moduleId, questionId: qid, partId: part.id })}>{root ? label : own(revision.parts[part.id].label)}</EditableLabel>
-              {parts > 0 && (reordering || folded) && <button type="button" disabled={!!dragging} aria-label={`${folded ? "Show" : "Hide"} parts of ${part.label}`} aria-expanded={!folded} className="bank-part-count ml-2 flex h-7 shrink-0 items-center self-center rounded-sm text-sm text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => toggle(key)}>{parts} {parts === 1 ? "part" : "parts"}</button>}
+                aria-label={`Add next crops to ${part.label}`} aria-pressed={current} className={cn(layout.labelClass, "-mx-1 rounded-sm px-1", current && (root || reordering ? "bg-primary/20 text-foreground" : "underline underline-offset-4"))} onClick={() => setBankTarget({ moduleId, questionId: qid, partId: part.id })}>{root ? label : own(revision.parts[part.id].label)}</EditableLabel>
+              {parts > 0 && (reordering || folded) && <button type="button" disabled={!!dragging} aria-label={`${folded ? "Show" : "Hide"} parts of ${part.label}`} aria-expanded={!folded} className={questionPartCountClass} onClick={() => toggle(key)}>{parts} {parts === 1 ? "part" : "parts"}</button>}
             </BankRow>
             <div className={layout.contentClass}>
-              {!folded && cropIds.map((cid, cropIndex) => {
+              {!reordering && !folded && cropIds.map((cid, cropIndex) => {
                 const crop = revision.crops[cid];
                 const pin = { questionId: qid, partId: part.id, expectedRevisionId: question.revisionId, cropId: cid };
-                return <BankCrop key={`${cid}:${crop.assetId}`} moduleId={moduleId} crop={crop} alt={`Question ${part.label}, crop ${cropIndex + 1}`} disabled={busy} onTrim={async replacement => {
+                return <BankCrop key={`${cid}:${crop.assetId}`} moduleId={moduleId} crop={crop} alt={`Question ${part.label}, crop ${cropIndex + 1}`} seam={seams?.get(cid)} disabled={busy} onTrim={async replacement => {
                   setBusy(true);
                   try { await edit({ kind: "replaceCrop", ...pin, crop: replacement }); }
                   catch (error) { await refetch(); throw error; }
                   finally { setBusy(false); }
                 }}>
-                    <DropdownMenuItem aria-label={`Open ${documents.find(d => d.id === crop.sourcePdfFileId)?.name ?? "source PDF"}, page ${crop.pageIndex + 1}`} onClick={() => { requestPdfPage(crop.sourcePdfFileId, crop.pageIndex + 1); if (onOpenSource) onOpenSource(crop.sourcePdfFileId); else updatePdfPane(moduleId, { open: true, active: crop.sourcePdfFileId }); }}><FileText /><span className="min-w-0 truncate" title={documents.find(d => d.id === crop.sourcePdfFileId)?.name}>Open {documents.find(d => d.id === crop.sourcePdfFileId)?.name ?? "source PDF"}</span><span className="ml-auto shrink-0">page {crop.pageIndex + 1}</span></DropdownMenuItem>
+                    <DropdownMenuItem aria-label={`Open ${documentName(documents.find(d => d.id === crop.sourcePdfFileId)?.name ?? "source PDF")}, page ${crop.pageIndex + 1}`} onClick={() => { requestPdfPage(crop.sourcePdfFileId, crop.pageIndex + 1); if (onOpenSource) onOpenSource(crop.sourcePdfFileId); else updatePdfPane(moduleId, { open: true, active: crop.sourcePdfFileId }); }}><FileText /><span className="min-w-0 truncate" title={documentName(documents.find(d => d.id === crop.sourcePdfFileId)?.name ?? "")}>Open {documentName(documents.find(d => d.id === crop.sourcePdfFileId)?.name ?? "source PDF")}</span><span className="ml-auto shrink-0">page {crop.pageIndex + 1}</span></DropdownMenuItem>
                     {cropIds.length > 1 && <>
                       <DropdownMenuItem disabled={busy || cropIndex === 0} onClick={() => void run({ kind: "reorderCrop", ...pin, index: cropIndex - 1 })}><ArrowUp />Move up</DropdownMenuItem>
                       <DropdownMenuItem disabled={busy || cropIndex === cropIds.length - 1} onClick={() => void run({ kind: "reorderCrop", ...pin, index: cropIndex + 1 })}><ArrowDown />Move down</DropdownMenuItem>
@@ -683,7 +686,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
                     <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => void run({ kind: "removeCrop", ...pin })}><Trash2 />Remove crop</DropdownMenuItem>
                 </BankCrop>;
               })}
-              {!folded && !cropIds.length && !root && <p className="py-1 text-sm text-muted-foreground">No crops yet</p>}
+              {!reordering && !folded && !cropIds.length && !root && <p className="question-sheet-note">No crops yet</p>}
             </div>
           </div>;
         })}

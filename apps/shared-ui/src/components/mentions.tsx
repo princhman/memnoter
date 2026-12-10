@@ -1,3 +1,4 @@
+import { documentName } from "@/lib/pdf-state";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { Popover } from "@base-ui/react/popover";
 import { FileText, ArrowUpRight } from "lucide-react";
@@ -6,7 +7,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, type NodeViewPro
 import { Extension, type Editor, type Range } from "@tiptap/core";
 import { NodeSelection, Plugin, PluginKey } from "@tiptap/pm/state";
 import { shift, size } from "@floating-ui/dom";
-import Suggestion, { type SuggestionProps } from "@tiptap/suggestion";
+import Suggestion, { exitSuggestion, type SuggestionProps } from "@tiptap/suggestion";
 import { useNavigate } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import { createStore } from "@tanstack/react-store";
@@ -22,12 +23,15 @@ import { setModulePage } from "@/lib/store";
 import type { DocumentRecord } from "@/lib/documents";
 import { IS_MAC } from "@/lib/platform";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
+import { openPdfDestination, type PdfDestination } from "@/lib/pdf-destinations";
+import { toast } from "sonner";
 import { NoteMentionPreview, PdfMentionPreview, usePdfMentionDocument } from "./mention-preview";
 import { InsertMenu, type InsertMenuHandle, type InsertItem } from "./insert-menu";
 
 type Target = NonNullable<ReturnType<typeof mentionTarget>>;
 const EMPTY_FILES: DocumentRecord[] = [];
 const MAX_MENTION_RESULTS = 100;
+const mentionSuggestKey = new PluginKey("mention-suggest");
 function previewFileId(item: InsertItem | undefined, target: MentionTarget | undefined) {
   if (target?.kind === "file") return target.id;
   if (item?.id?.startsWith("pdf:")) return item.id.slice(4);
@@ -144,6 +148,7 @@ function insertMention(editor: Editor, range: Range, target: MentionTarget) {
 
 const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, InsertItem>>((props, ref) => {
   const catalog = useCatalog();
+  const navigate = useNavigate();
   const menu = useRef<InsertMenuHandle>(null);
   // Where Tab has dug to: a module id, then one section id per level below it.
   const [trail, setTrail] = useState<string[]>([]);
@@ -181,7 +186,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     let initialIndex = 0;
     const maxResults = MAX_MENTION_RESULTS + Number(!!pdf);
     if (pdf && pdfScope) {
-      header = pdf.name;
+      header = documentName(pdf.name);
       const pageQuery = props.query.startsWith(pdfScope.query) ? props.query.slice(pdfScope.query.length) : props.query;
       const prefix = pageQuery.trim().toLocaleLowerCase().replace(/^p(?:age)?[. ]*/, "");
       const wholeDocumentTitle = "Whole document";
@@ -224,7 +229,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     }
     if (!scope && !pdfScope) {
       const files = catalog.files.filter(file => matches([file.name]));
-      for (const file of files) candidates.push({ id: `file:${file.id}`, title: file.name, group: "Files", expandable: true, target: { kind: "file", id: file.id, nodeId: null, locator: null } });
+      for (const file of files) candidates.push({ id: `file:${file.id}`, title: documentName(file.name), group: "Files", expandable: true, target: { kind: "file", id: file.id, nodeId: null, locator: null } });
       for (const note of notes) for (const image of note.note.images) {
         if (matches([note.name, image.title, "image"])) candidates.push({
           id: `image:${note.id}:${image.id}`, title: image.title, detail: note.name, group: "Images",
@@ -232,10 +237,10 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
         });
       }
       for (const file of catalog.files) if (matches([file.name, "pdf pages"])) candidates.push({
-        id: `pdf:${file.id}`, title: `${file.name} pages`, group: "PDF pages", expandable: true,
+        id: `pdf:${file.id}`, title: `${documentName(file.name)} pages`, group: "PDF pages", expandable: true,
       });
       const noteNames = new Map(notes.map(note => [note.id, note.name]));
-      const fileNames = new Map(catalog.files.map(file => [file.id, file.name]));
+      const fileNames = new Map(catalog.files.map(file => [file.id, documentName(file.name)]));
       for (const kind of ["question", "worksheet"] as const) for (const item of catalog.bankItems) {
         if (item.kind !== kind) continue;
         const moduleName = noteNames.get(item.moduleId) ?? "";
@@ -345,8 +350,19 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     const file = pdf ?? catalog.files.find(file => file.id === fileId);
     const page = pageFor(item) ?? 1;
     if (!file && !(previewOpen && target?.kind === "module")) return null;
-    return <section aria-label="Mention preview" className="min-w-0 max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))] overflow-auto p-1">
+    const editorElement = props.editor.view.dom;
+    const besideModule = file?.moduleId && (editorElement.closest<HTMLElement>("[data-pdf-note]")?.dataset.pdfNote ?? file.moduleId);
+    const open = (destination: PdfDestination) => () => {
+      if (!file) return;
+      exitSuggestion(props.editor.view, mentionSuggestKey);
+      const moduleId = destination === "beside" ? besideModule : file.moduleId;
+      void openPdfDestination(navigate, destination, { id: file.id, moduleId, page })
+        .catch(() => toast.error("Could not open PDF. Try again."));
+    };
+    return <section aria-label="Mention preview" className={file && IS_MAC ? "min-w-0 p-1" : "min-w-0 max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))] overflow-auto p-1"}>
       {file ? <PdfMentionPreview key={file.id} file={file} page={page} browsePages={!!pdf}
+        editorElement={IS_MAC ? editorElement : undefined}
+        destinations={IS_MAC ? { fullscreen: open("fullscreen"), beside: besideModule ? open("beside") : undefined, files: open("files") } : undefined}
         pdfDocument={pdfDocument?.id === file.id ? pdfDocument : undefined} />
         : target?.kind === "module" && <NoteMentionPreview id={target.id} editor={target.id === editingModule ? props.editor : undefined} />}
     </section>;
@@ -378,7 +394,7 @@ export const MentionSuggest = Extension.create({
     const previewKeys = new Plugin({ props: {
       handleKeyDown: (_view, event) => event.key === "Escape" && (renderer?.ref?.onKeyDown({ event }) ?? false),
     } });
-    return [previewKeys, Suggestion<InsertItem, InsertItem>({ editor: this.editor, pluginKey: new PluginKey("mention-suggest"), char: "@", allowSpaces: true,
+    return [previewKeys, Suggestion<InsertItem, InsertItem>({ editor: this.editor, pluginKey: mentionSuggestKey, char: "@", allowSpaces: true,
       floatingUi: { middleware: [
         shift({ padding: 8 }),
         size({ padding: 8, apply({ availableHeight, elements }) {

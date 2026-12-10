@@ -25,13 +25,17 @@ test('massive note select-all and copy remain responsive; TOC ignores in-section
     await page.waitForTimeout(400);
     let session;
     if (process.env.COPY_PROFILE) { session = await page.context().newCDPSession(page); await session.send('Profiler.enable'); await session.send('Profiler.start'); }
-    const samples = await page.evaluate(async () => {
+    const inSectionCommits = await page.evaluate(async () => {
       editor.commands.setTextSelection(positions[0]); await paint();
       const commits = tocCommits.length;
       for (let i=1; i<=5; i++) { editor.commands.setTextSelection(positions[0]+i); await paint(); }
-      const inSectionCommits = tocCommits.length - commits;
-      editor.commands.setTextSelection(positions[positions.length - 1]); await paint();
-      const crossedSection = !!document.querySelector('.toc-dash[aria-label="Details 999"]');
+      return tocCommits.length - commits;
+    });
+    await page.locator('.tiptap h3').filter({ hasText: /Details 999$/ }).evaluate(heading => {
+      heading.scrollIntoView({ behavior: 'instant', block: 'start' });
+    });
+    await page.locator('.toc-dash[data-active="true"][aria-label="Topic 999"]').waitFor();
+    const samples = await page.evaluate(async () => {
       timings.clear();
       const start = performance.now(); editor.commands.selectAll();
       const selection = performance.now() - start;
@@ -49,7 +53,7 @@ test('massive note select-all and copy remain responsive; TOC ignores in-section
       editor.view.dom.dispatchEvent(new ClipboardEvent('copy', {clipboardData:data, bubbles:true, cancelable:true}));
       const copy = performance.now() - copyStart;
       const plain = data.getData('text/plain'), html = data.getData('text/html');
-      return {selection, copy, crossedSection, stages, selectionPlugins, inSectionCommits, plainLength:plain.length, htmlLength:html.length, complete:plain.includes('Section 999') && plain.includes('value') && html.includes('<table') && html.includes('<img') && html.includes('inline-math')};
+      return {selection, copy, stages, selectionPlugins, plainLength:plain.length, htmlLength:html.length, complete:plain.includes('Section 999') && plain.includes('value') && html.includes('<table') && html.includes('<img') && html.includes('inline-math')};
     });
     if (session) {
       const {profile} = await session.send('Profiler.stop');
@@ -57,11 +61,10 @@ test('massive note select-all and copy remain responsive; TOC ignores in-section
       for (const id of profile.samples ?? []) counts.set(id,(counts.get(id) ?? 0)+1);
       console.log('CPU self samples', profile.nodes.map(n=>({name:n.callFrame.functionName, url:n.callFrame.url, samples:counts.get(n.id) ?? 0})).sort((a,b)=>b.samples-a.samples).slice(0,20));
     }
-    console.log(JSON.stringify({stats, ...samples}));
-    assert.ok(samples.crossedSection, 'TOC follows cursor into the final root section');
+    console.log(JSON.stringify({stats, inSectionCommits, ...samples}));
     assert.ok(samples.complete, 'real clipboard event serializes the entire note and tables');
     assert.ok(samples.copy < 3000, `copy blocked for ${samples.copy}ms`);
     assert.ok(samples.selection < 3000, `select-all blocked for ${samples.selection}ms`);
-    assert.equal(samples.inSectionCommits, 0, 'TOC must not commit for cursor moves within a root section');
+    assert.equal(inSectionCommits, 0, 'TOC must not commit for cursor moves within a root section');
   } finally { await browser?.close(); await server.close(); }
 });

@@ -32,6 +32,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
   { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open PDF full screen", keys: "Mod-Shift-o" },
+  { id: "pdf.open-files", title: "Open PDF in Files", keys: "Mod-Alt-Shift-o" },
   { id: "pdf.zoom-in", title: "Zoom in PDF", keys: "Mod-Alt-ArrowUp" },
   { id: "pdf.zoom-out", title: "Zoom out PDF", keys: "Mod-Alt-ArrowDown" },
   { id: "pdf.go-to-page", title: "Go to PDF page", keys: "Mod-Alt-p" },
@@ -102,14 +103,14 @@ export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", 
 
 // PDF commands may run from the adjacent note cursor, but never from find,
 // page-number fields, unrelated editors, or portalled menus and dialogs.
-export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[]): boolean {
+export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[], allowScopedEditor = false): boolean {
   if (event.defaultPrevented || event.repeat || event.isComposing) return false;
   const target = event.target;
   if (!(target instanceof Element)) return false;
   if (target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], input, textarea, select, [role="textbox"]:not(.ProseMirror)')) return false;
   if (target !== document.body && !scopes.some(scope => scope?.contains(target))) return false;
   const editable = target.closest('[contenteditable="true"]');
-  return !editable || editable.matches('.ProseMirror') && !!editable.closest('[data-pdf-note]');
+  return !editable || editable.matches('.ProseMirror') && (allowScopedEditor || !!editable.closest('[data-pdf-note]'));
 }
 
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';

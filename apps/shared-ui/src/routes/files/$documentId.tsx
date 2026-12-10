@@ -1,17 +1,23 @@
 import { createFileRoute } from "@tanstack/react-router";
+import type { PdfPaneOrigin } from "@/lib/pdf-destinations";
 import { useDocuments } from "@/lib/use-documents";
 import { PdfViewer } from "@/components/pdf-viewer";
 export const Route = createFileRoute("/files/$documentId")({
-  validateSearch: (search: Record<string, unknown>): { page?: number } => {
+  validateSearch: (search: Record<string, unknown>): { page?: number; originPane?: PdfPaneOrigin } => {
     const value = typeof search.page === "string" && /^\d+$/.test(search.page) ? Number(search.page) : search.page;
-    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? { page: value } : {};
+    const origin = search.originPane as Partial<PdfPaneOrigin> | undefined;
+    return {
+      page: typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined,
+      originPane: typeof origin?.moduleId === "string" && origin.moduleId && (origin.modulePage === "notes" || origin.modulePage === "questions")
+        ? { moduleId: origin.moduleId, modulePage: origin.modulePage } : undefined,
+    };
   },
   component: Reader,
 });
 function Reader() {
   const { documentId } = Route.useParams();
-  const { page } = Route.useSearch();
+  const { page, originPane } = Route.useSearch();
   const { data: docs, error } = useDocuments();
   const doc = docs?.find(doc => doc.id === documentId);
-  return doc ? <PdfViewer key={`${doc.id}:${page ?? "saved"}`} doc={doc} fullscreen initialPage={page} /> : <p className="p-8 text-center text-sm text-muted-foreground">{error?.message ?? (docs ? "PDF not found" : "Loading PDF…")}</p>;
+  return doc ? <PdfViewer key={`${doc.id}:${page ?? "saved"}`} doc={doc} fullscreen initialPage={page} originPane={originPane} /> : <p className="p-8 text-center text-sm text-muted-foreground">{error?.message ?? (docs ? "PDF not found" : "Loading PDF…")}</p>;
 }

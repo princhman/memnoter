@@ -6,6 +6,8 @@ import type { DocumentRecord } from "@/lib/documents";
 import { loadStoredNote } from "@/lib/note-index";
 import { extractFromDoc, extractFromYDoc } from "@/lib/search-text";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
+import { runPdfDestinationShortcut, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
+import { PdfViewDestination } from "./pdf-view-destination";
 
 export function NoteMentionPreview({ id, editor }: { id: string; editor?: Editor }) {
   const note = useQuery({
@@ -104,23 +106,39 @@ export function usePdfMentionDocument(id: string | undefined) {
   return { document: result?.id === id && !result?.signal.aborted ? result : undefined, retry };
 }
 
-export function PdfMentionPreview({ file, page, browsePages, pdfDocument }: {
+export function PdfMentionPreview({ file, page, browsePages, pdfDocument, destinations, editorElement }: {
   file: DocumentRecord;
   page: number;
   browsePages: boolean;
   pdfDocument: PdfMentionDocument | undefined;
+  destinations?: PdfDestinationHandlers;
+  editorElement?: HTMLElement;
 }) {
+  const menuContainer = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!file.available) requestSyncedFile(file.id);
   }, [file.id, file.available]);
+  useEffect(() => {
+    if (!destinations || !editorElement) return;
+    const handle = (event: KeyboardEvent) => {
+      if (event.target === editorElement) runPdfDestinationShortcut(event, destinations);
+    };
+    // The editor keeps focus while browsing suggestions. Prefer its preview
+    // over a PDF that happens to be open beside the note.
+    window.addEventListener("keydown", handle, true);
+    return () => window.removeEventListener("keydown", handle, true);
+  }, [destinations, editorElement]);
 
-  return (
-    <div className="grid place-items-center" style={{ height: `min(${PREVIEW_HEIGHT}px, var(--suggestion-max-height, ${PREVIEW_HEIGHT}px))` }}>
+  return <div className="flex flex-col gap-1" style={{ height: `min(${PREVIEW_HEIGHT}px, var(--suggestion-max-height, ${PREVIEW_HEIGHT}px))` }}>
+    {destinations && <div ref={menuContainer} className="flex shrink-0 justify-end">
+      <PdfViewDestination split container={menuContainer} {...destinations} />
+    </div>}
+    <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] place-items-center">
       {!file.available ? <PreviewStatus message="Downloading PDF…" />
         : pdfDocument?.kind === "error" ? <PreviewStatus message="Could not load PDF" />
         : <PdfPreviewPage key={page} id={file.id} pdf={pdfDocument?.pdf} number={page} browsePages={browsePages} />}
     </div>
-  );
+  </div>;
 }
 
 function PreviewStatus({ message }: { message: string }) {
