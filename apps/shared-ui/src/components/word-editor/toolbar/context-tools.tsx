@@ -1,40 +1,30 @@
-import { Suspense, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useContext, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Command, Selection } from "@tiptap/pm/state";
+import { CellSelection, TableMap } from "@tiptap/pm/tables";
 import * as commands from "@stll/folio-core/prosemirror";
-import { paintedStartSelector } from "@stll/folio-core/utils/paintedPositions";
+import { paintedStartSelector, readPaintedStart, readPaintedEnd, PAINTED_RANGE_SELECTOR } from "@stll/folio-core/utils/paintedPositions";
 import { expectTableAttrs } from "@stll/folio-core/prosemirror/attrs";
 import { applyImageWrapType } from "@stll/folio-core/prosemirror/commands/image";
 import { TablePropertiesDialog } from "@stll/folio-react/dialogs";
-import {
-  Rows3,
-  Columns3,
-  Rows2,
-  Columns2,
-  Merge,
-  Split,
-  PaintBucket,
-  Palette,
-  Square,
-  MoreHorizontal,
-  WrapText,
-  TextCursorInput,
-  Replace,
-  Scaling,
-} from "lucide-react";
-import { ToolButton } from "@/components/ui/tool-button";
-import { Menu, MenuItem, type WordControlsProps } from "./shared";
+import { MoreHorizontal, PaintBucket, Palette } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { IconTooltip } from "@/components/icon-tooltip";
+import { TableActionButtons, type TableAction } from "@/components/table-bubble-actions";
+import { TableControlsView, type TablePlacement } from "@/components/table-controls-view";
+import { ImageActionsMenu } from "@/components/image-actions-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "@/components/ui/dropdown-menu";
+import { WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker } from "./pickers";
 
-export function ContextTools({
-  editor,
-  selection,
-  disabled,
-  run,
-  onImageProperties,
-  onReplaceImage,
-  onImageSize,
-}: Pick<WordControlsProps, "editor" | "selection" | "disabled"> & {
+const tableCommands = {
+  mergeCells: "mergeCells", splitCell: "splitCell", addRowBefore: "addRowAbove", addRowAfter: "addRowBelow",
+  addColumnBefore: "addColumnLeft", addColumnAfter: "addColumnRight", deleteRow: "deleteRow", deleteColumn: "deleteColumn", deleteTable: "deleteTable",
+} as const;
+
+type Placement = { kind: "table"; rect: TablePlacement; tablePos: number; caret: boolean; toolbar: { left: number; top: number; maxWidth: number } | null } | { kind: "image"; left: number; top: number };
+
+export function ContextTools({ editor, selection, disabled, run, onImageProperties, onReplaceImage, onImageSize }: Pick<WordControlsProps, "editor" | "selection" | "disabled"> & {
   run: (command: Command) => void;
   onImageProperties: () => void;
   onReplaceImage: () => void;
@@ -43,187 +33,146 @@ export function ContextTools({
   const state = editor.current?.getEditor()?.getState();
   const table = state ? commands.getTableContext(state) : null;
   const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
-  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+  const [placement, setPlacement] = useState<Placement | null>(null);
   const [properties, setProperties] = useState(false);
   const tableSelection = useRef<Selection | null>(null);
   const tableProperties = useRef<ReturnType<typeof expectTableAttrs> | undefined>(undefined);
-  const bar = useRef<HTMLDivElement>(null);
+  const overlay = useRef<HTMLDivElement>(null);
+  const finalFocus = useContext(WordFocus);
   useLayoutEffect(() => {
-    if (!table?.isInTable && image === null) {
-      setPosition(null);
-      return;
-    }
-    const host = editor.current?.getEditorRef()?.getActiveView()?.dom.closest(".word-editor");
-    if (!host) return;
+    const view = editor.current?.getEditorRef()?.getActiveView();
+    const host = view?.dom.closest(".word-editor");
+    const scroll = editor.current?.getScrollRoot();
+    if (!host || !view || !scroll || disabled) { setPlacement(null); return; }
+    let hovered: HTMLElement | null = null;
+    let frame = 0;
     const update = () => {
-      const start = image ?? table?.tablePos;
-      const target =
-        start === undefined ? null : host.querySelector<HTMLElement>(`.layout-page ${paintedStartSelector(start)}`);
+      frame = 0;
+      const current = editor.current?.getEditorRef()?.getActiveView();
+      if (!current) return;
+      const context = commands.getTableContext(current.state);
+      const selectedImage = current.state.selection.$from.nodeAfter?.type.name === "image" ? current.state.selection.from : null;
+      const focused = current.hasFocus() || !!overlay.current?.contains(document.activeElement) || !!document.activeElement?.closest('[data-slot="dropdown-menu-content"]');
+      const clip = scroll.getBoundingClientRect();
+      const clipLeft = Math.max(8, clip.left), clipRight = Math.min(innerWidth - 24, clip.right - 24);
+      const clipTop = Math.max(0, clip.top), clipBottom = Math.min(innerHeight - 20, clip.bottom - 20);
+      const caret = host.querySelector<HTMLElement>('[data-testid="caret"]')?.getBoundingClientRect();
+      const parts = context.isInTable ? Array.from(host.querySelectorAll<HTMLElement>(`.layout-page .layout-table${paintedStartSelector(context.tablePos)}`)) : [];
+      // A logical table can paint on several pages. Follow the part containing the caret.
+      const active = parts.find(part => {
+        const rect = part.getBoundingClientRect();
+        return caret && caret.top >= rect.top - 1 && caret.top < rect.bottom;
+      }) ?? parts.find(part => Array.from(part.querySelectorAll<HTMLElement>(PAINTED_RANGE_SELECTOR)).some(cell => {
+        const from = readPaintedStart(cell), to = readPaintedEnd(cell);
+        return from !== undefined && to !== undefined && current.state.selection.head >= from && current.state.selection.head <= to;
+      })) ?? parts[0];
+      const target = hovered?.isConnected ? hovered : focused && selectedImage !== null ? host.querySelector<HTMLElement>(`.layout-page ${paintedStartSelector(selectedImage)}`) : focused ? active : null;
       const bounds = target?.getBoundingClientRect();
-      if (!bounds || bounds.bottom < 68 || bounds.top > innerHeight) {
-        setPosition(null);
+      if (!target || !bounds || bounds.bottom < clipTop || bounds.top > clipBottom) { setPlacement(null); return; }
+      if (!target.matches('.layout-table')) {
+        setPlacement({ kind: "image", left: Math.max(clipLeft, Math.min(bounds.right - 32, clipRight - 32)), top: Math.max(clipTop, bounds.top + 4) });
         return;
       }
-      const hostBounds = host.getBoundingClientRect();
-      const width = bar.current?.offsetWidth ?? 290;
-      setPosition({
-        left: Math.min(innerWidth - width - 8, Math.max(hostBounds.left + 8, bounds.left)),
-        top: bounds.bottom + 44 < innerHeight ? bounds.bottom + 6 : Math.max(hostBounds.top + 68, bounds.top - 40),
-      });
+      const tablePos = readPaintedStart(target);
+      const left = Math.max(bounds.left, clipLeft), right = Math.min(bounds.right, clipRight);
+      const top = Math.max(bounds.top, clipTop), bottom = Math.min(bounds.bottom, clipBottom);
+      if (tablePos === undefined || right <= left || bottom <= top) { setPlacement(null); return; }
+      const toolbarBounds = overlay.current?.querySelector('[role="toolbar"]')?.getBoundingClientRect();
+      const toolbarHeight = toolbarBounds?.height ?? 40;
+      const toolbarWidth = toolbarBounds?.width ?? 320;
+      let toolbarTop: number | null = bounds.top - toolbarHeight - 2 >= clipTop
+        ? bounds.top - toolbarHeight - 2
+        : bounds.bottom + 20 + toolbarHeight <= clipBottom
+          ? bounds.bottom + 20
+          : clipTop + 4;
+      // A long table can fill the pane. Keep its bar visible without covering the caret line.
+      if (caret && toolbarTop < caret.bottom + 4 && toolbarTop + toolbarHeight > caret.top - 4) {
+        toolbarTop = caret.bottom + 8 + toolbarHeight <= clipBottom ? caret.bottom + 8
+          : caret.top - toolbarHeight - 8 >= clipTop ? caret.top - toolbarHeight - 8 : null;
+      }
+      setPlacement({ kind: "table", tablePos, rect: { left, right, top, bottom }, caret: focused && target === active && (current.state.selection.empty || context.hasMultiCellSelection), toolbar: toolbarTop === null ? null : { left: Math.max(clipLeft, Math.min(left, clipRight - toolbarWidth)), top: toolbarTop, maxWidth: clipRight - clipLeft } });
     };
-    let frame = 0;
-    const schedule = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        update();
-      });
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const over = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || overlay.current?.contains(event.target) || event.target.closest('[data-slot="dropdown-menu-content"]')) return;
+      hovered = host.contains(event.target) ? event.target.closest<HTMLElement>('.layout-table') : null;
+      schedule();
     };
+    const leave = () => { hovered = null; schedule(); };
     schedule();
+    document.addEventListener("pointerover", over);
+    document.addEventListener("pointerleave", leave);
+    document.addEventListener("focusin", schedule);
     document.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
+    const observer = new ResizeObserver(schedule); observer.observe(scroll);
     const stop = editor.current?.onLayoutChange(schedule);
     return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-      stop?.();
+      cancelAnimationFrame(frame); observer.disconnect(); stop?.();
+      document.removeEventListener("pointerover", over); document.removeEventListener("pointerleave", leave);
+      document.removeEventListener("focusin", schedule); document.removeEventListener("scroll", schedule, true); window.removeEventListener("resize", schedule);
     };
-  }, [editor, selection, table?.tablePos, table?.isInTable, image]);
-  const item = (label: string, action: () => void) => (
-    <MenuItem key={label} label={label} action={action} disabled={disabled} />
-  );
-  const tool = (label: string, icon: React.ReactNode, command: Command, unavailable = false) => (
-    <ToolButton
-      className="size-7"
-      key={label}
-      label={label}
-      disabled={disabled || unavailable}
-      onClick={() => run(command)}
-    >
-      {icon}
-    </ToolButton>
-  );
-  return (
-    <>
-      {position &&
-        createPortal(
-          <div
-            ref={bar}
-            role="toolbar"
-            aria-label={image !== null ? "Image editing" : "Table editing"}
-            className="fixed z-30 flex items-center gap-0.5 rounded-lg bg-background p-1 shadow-md"
-            style={position}
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            {image === null ? (
-              <>
-                {tool("Add row below", <Rows3 />, commands.singletonManager.requireCommand("addRowBelow")())}
-                {tool("Add column right", <Columns3 />, commands.singletonManager.requireCommand("addColumnRight")())}
-                {tool("Delete row", <Rows2 />, commands.singletonManager.requireCommand("deleteRow")())}
-                {tool("Delete column", <Columns2 />, commands.singletonManager.requireCommand("deleteColumn")())}
-                {tool(
-                  "Merge cells",
-                  <Merge />,
-                  commands.singletonManager.requireCommand("mergeCells")(),
-                  !table?.hasMultiCellSelection,
-                )}
-                {tool(
-                  "Split cell",
-                  <Split />,
-                  commands.singletonManager.requireCommand("splitCell")(),
-                  !table?.canSplitCell,
-                )}
-                <ColourPicker
-                  label="Cell shading"
-                  icon={<PaintBucket className="size-4" />}
-                  colour={table?.cellBackgroundColor}
-                  disabled={disabled}
-                  none="None"
-                  onChange={(value) => run(commands.setCellFillColor(value))}
-                />
-                <ColourPicker
-                  label="Border colour"
-                  none="Automatic"
-                  icon={<Palette className="size-4" />}
-                  disabled={disabled}
-                  onChange={(value) => run(commands.setTableBorderColor(value ?? "000000"))}
-                />
-                <Menu label="Table borders" disabled={disabled} icon={<Square className="size-4" />}>
-                  {item("All borders", () =>
-                    run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } })),
-                  )}
-                  {item("Outside borders", () => run(commands.setTableBorders("outside")))}
-                  {item("Inside borders", () => run(commands.setTableBorders("inside")))}
-                  {item("Remove borders", () => run(commands.setTableBorderPreset("none")))}
-                </Menu>
-                <Menu label="More table options" disabled={disabled} icon={<MoreHorizontal className="size-4" />}>
-                  {item("Add row above", () => run(commands.singletonManager.requireCommand("addRowAbove")()))}
-                  {item("Add column left", () => run(commands.singletonManager.requireCommand("addColumnLeft")()))}
-                  {item("Distribute columns", () => run(commands.distributeColumns()))}
-                  {item("Fit columns to content", () => run(commands.autoFitContents()))}
-                  {item("Repeat header row", () => run(commands.toggleHeaderRow()))}
-                  {item("Table properties", () => {
-                    tableSelection.current = editor.current?.getEditorRef()?.getActiveView()?.state.selection ?? null;
-                    tableProperties.current = table?.table ? expectTableAttrs(table.table) : undefined;
-                    setProperties(true);
-                  })}
-                  {item("Delete table", () => run(commands.singletonManager.requireCommand("deleteTable")()))}
-                </Menu>
-              </>
-            ) : (
-              <>
-                <Menu label="Image wrapping" icon={<WrapText className="size-4" />} disabled={disabled}>
-                  {[
-                    { label: "In line", value: "inline" },
-                    { label: "Wrap text", value: "square" },
-                    { label: "Top and bottom", value: "topAndBottom" },
-                    { label: "Behind text", value: "behind" },
-                    { label: "In front of text", value: "inFront" },
-                  ].map((wrap) =>
-                    item(wrap.label, () => {
-                      const view = editor.current?.getEditorRef()?.getActiveView();
-                      if (view) {
-                        applyImageWrapType(view, image, wrap.value);
-                        view.focus();
-                      }
-                    }),
-                  )}
-                </Menu>
-                <ToolButton
-                  className="size-7"
-                  label="Alt text and borders"
-                  disabled={disabled}
-                  onClick={onImageProperties}
-                >
-                  <TextCursorInput />
-                </ToolButton>
-                <ToolButton className="size-7" label="Replace image" disabled={disabled} onClick={onReplaceImage}>
-                  <Replace />
-                </ToolButton>
-                <ToolButton className="size-7" label="Image size" disabled={disabled} onClick={onImageSize}>
-                  <Scaling />
-                </ToolButton>
-              </>
-            )}
-          </div>,
-          document.body,
-        )}
-      <Suspense fallback={null}>
-        {properties && (
-          <TablePropertiesDialog
-            isOpen
-            currentProps={tableProperties.current}
-            onClose={() => setProperties(false)}
-            onApply={(value) => {
-              const view = editor.current?.getEditorRef()?.getActiveView();
-              if (view && tableSelection.current) view.dispatch(view.state.tr.setSelection(tableSelection.current));
-              run(commands.setTableProperties(value));
-              setProperties(false);
-            }}
-          />
-        )}
-      </Suspense>
-    </>
-  );
+  }, [editor, selection, disabled]);
+
+  const command = (action: TableAction) => commands.singletonManager.requireCommand(tableCommands[action])();
+  const enabled = (action: TableAction) => !disabled && !!state && command(action)(state);
+  const item = (label: string, action: () => void) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}>{label}</DropdownMenuItem>;
+  const append = (column: boolean) => {
+    if (placement?.kind !== "table") return;
+    const view = editor.current?.getEditorRef()?.getActiveView();
+    const node = view?.state.doc.nodeAt(placement.tablePos);
+    if (!view || !node) return;
+    const map = TableMap.get(node);
+    const lastCell = placement.tablePos + 1 + map.map[map.map.length - 1];
+    view.dispatch(view.state.tr.setSelection(CellSelection.create(view.state.doc, lastCell)));
+    run(command(column ? "addColumnAfter" : "addRowAfter"));
+  };
+  return <>
+    {placement && createPortal(placement.kind === "table" ? <TableControlsView ref={overlay} placement={placement.rect} caret={placement.caret} toolbarPosition={placement.toolbar} append={append}>
+      <TableActionButtons enabled={enabled} run={action => run(command(action))} />
+      <DropdownMenu>
+        <IconTooltip label="More table options"><DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="More table options" />}><MoreHorizontal /></DropdownMenuTrigger></IconTooltip>
+        <DropdownMenuContent finalFocus={finalFocus}>
+          <DropdownMenuGroup>
+            <div className="flex gap-1 px-1" role="group" aria-label="Cell appearance">
+              <ColourPicker label="Cell shading" icon={<PaintBucket className="size-4" />} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => run(commands.setCellFillColor(value))} />
+              <ColourPicker label="Border colour" icon={<Palette className="size-4" />} disabled={disabled} none="Automatic" onChange={value => run(commands.setTableBorderColor(value ?? "000000"))} />
+            </div>
+            <DropdownMenuSub><DropdownMenuSubTrigger>Table borders</DropdownMenuSubTrigger><DropdownMenuSubContent>
+              {item("All borders", () => run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } })))}
+              {item("Outside borders", () => run(commands.setTableBorders("outside")))}
+              {item("Inside borders", () => run(commands.setTableBorders("inside")))}
+              {item("Remove borders", () => run(commands.setTableBorderPreset("none")))}
+            </DropdownMenuSubContent></DropdownMenuSub>
+          </DropdownMenuGroup><DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            {item("Distribute columns", () => run(commands.distributeColumns()))}
+            {item("Fit columns to content", () => run(commands.autoFitContents()))}
+            {item("Repeat header row", () => run(commands.toggleHeaderRow()))}
+            {item("Table properties", () => {
+              tableSelection.current = editor.current?.getEditorRef()?.getActiveView()?.state.selection ?? null;
+              tableProperties.current = table?.table ? expectTableAttrs(table.table) : undefined; setProperties(true);
+            })}
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </TableControlsView> : <div ref={overlay} className="fixed z-40" style={{ left: placement.left, top: placement.top }} onMouseDown={event => event.preventDefault()}>
+      <ImageActionsMenu label="Image actions" finalFocus={finalFocus}>
+        <DropdownMenuSub><DropdownMenuSubTrigger>Text wrapping</DropdownMenuSubTrigger><DropdownMenuSubContent>
+          {[{ label: "In line", value: "inline" }, { label: "Wrap text", value: "square" }, { label: "Top and bottom", value: "topAndBottom" }, { label: "Behind text", value: "behind" }, { label: "In front of text", value: "inFront" }].map(wrap => item(wrap.label, () => {
+            const view = editor.current?.getEditorRef()?.getActiveView(); if (view && image !== null) { applyImageWrapType(view, image, wrap.value); view.focus(); }
+          }))}
+        </DropdownMenuSubContent></DropdownMenuSub>
+        {item("Image size", onImageSize)}
+        {item("Alt text and borders", onImageProperties)}
+        {item("Replace image", onReplaceImage)}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" disabled={disabled} onClick={() => run((state, dispatch) => { if (image === null) return false; dispatch?.(state.tr.delete(image, image + 1)); return true; })}>Delete image</DropdownMenuItem>
+      </ImageActionsMenu>
+    </div>, document.body)}
+    <Suspense fallback={null}>{properties && <TablePropertiesDialog isOpen currentProps={tableProperties.current} onClose={() => setProperties(false)} onApply={value => {
+      const view = editor.current?.getEditorRef()?.getActiveView(); if (view && tableSelection.current) view.dispatch(view.state.tr.setSelection(tableSelection.current));
+      run(commands.setTableProperties(value)); setProperties(false);
+    }} />}</Suspense>
+  </>;
 }

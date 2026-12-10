@@ -5,7 +5,7 @@ import { IconTooltip } from "@/components/icon-tooltip";
 
 // Each "between" icon draws two blocks; the filled one is where the new row
 // or column goes (first: above/left, last: below/right).
-const actions = [
+const tableActions = [
   ["Merge cells", "mergeCells", <Merge />],
   ["Split cell", "splitCell", <Split />],
   ["Add row above", "addRowBefore", <BetweenHorizontalStart className="table-add-icon" data-new="first" />],
@@ -19,13 +19,22 @@ const actions = [
 
 export function TableBubbleActions({ editor }: { editor: Editor }) {
   const enabled = useEditorState({ editor, selector: ({ editor }) =>
-    actions.map(([, command]) => editor.can()[command]()),
+    tableActions.map(([, command]) => editor.can()[command]()),
   });
-  return actions.map(([label, command, icon], index) => (
-    (command === "mergeCells" || command === "splitCell") && !enabled[index] ? null :
+  return <TableActionButtons enabled={command => !!enabled[tableActions.findIndex(([, name]) => name === command)]} run={command => editor.chain().focus()[command]().run()} />;
+}
+
+export type TableAction = typeof tableActions[number][1];
+
+export function TableActionButtons({ enabled, run }: {
+  enabled: (command: TableAction) => boolean;
+  run: (command: TableAction) => void;
+}) {
+  return tableActions.map(([label, command, icon]) => (
+    (command === "mergeCells" || command === "splitCell") && !enabled(command) ? null :
     <IconTooltip key={command} label={label}>
       <Button size="icon-sm" variant="ghost" aria-label={label}
-        disabled={!enabled[index]} onClick={() => editor.chain().focus()[command]().run()}>
+        disabled={!enabled(command)} onClick={() => run(command)}>
         {icon}
       </Button>
     </IconTooltip>
