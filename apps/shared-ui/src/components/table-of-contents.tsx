@@ -420,7 +420,7 @@ function DesktopTableOfContents({
   }, [hasOutline]);
   useEffect(() => {
     if (!pinned) return;
-    const dismiss = (event: PointerEvent) => {
+    const dismiss = (event: globalThis.PointerEvent) => {
       if (event.target instanceof Node && !navRef.current?.contains(event.target)) closeOutline();
     };
     document.addEventListener("pointerdown", dismiss);
@@ -612,7 +612,7 @@ function DesktopTableOfContents({
 
   // The rail shows only h1 and h2, so a deeper reading heading marks its
   // nearest visible ancestor as current.
-  const railCurrentId = railItems.filter(item => readingPath.has(item.id)).at(-1)?.id ?? null;
+  const railCurrentId = railItems.reduce<string | null>((current, item) => readingPath.has(item.id) ? item.id : current, null);
 
   if (!editor || !railItems.length) return null;
   return <nav ref={navRef} className="toc" aria-label="Table of contents"
