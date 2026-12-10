@@ -325,7 +325,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     const page = shownPage.current;
     const top = latestHeights.current.slice(0, page - 1).reduce((sum, height) => sum + height, 0);
     const height = latestHeights.current[page - 1] - PAGE_GAP;
-    writePdfView(doc.id, { page, zoom: zoomValue.current, horizontal: viewport.scrollLeft, ...(!IS_IOS && height > 0 ? { vertical: Math.max(0, (viewport.scrollTop - top) / height) } : {}) });
+    writePdfView(doc.id, { page, zoom: zoomValue.current, horizontal: viewport.scrollLeft, ...(!IS_IOS && height > 0 ? { vertical: Math.min(1, Math.max(0, (viewport.scrollTop - top) / height)) } : {}) });
   }
   function scheduleMeasure() {
     if (frame.current) return;

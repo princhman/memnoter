@@ -175,6 +175,13 @@ test('PDF reopen restores a vertical fraction across zoom and viewport changes',
     assert.ok(Math.abs(fraction - saved.vertical) < .003, JSON.stringify({ fraction, saved }));
     const picker = page.getByLabel('Page number'); await picker.fill('1'); await picker.press('Enter');
     await page.waitForFunction(() => document.querySelector('.pdf-viewport').scrollTop === 0);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:workspace')).vertical === 0);
+    await page.locator('[data-pdf-page="2"] .textLayer span').first().waitFor();
+    await page.locator('.pdf-viewport').evaluate(el => { const p = el.querySelector('[data-pdf-page="2"]'); el.scrollTop = p.offsetTop - 8; });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:workspace')).vertical !== 0);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('pdf-view:workspace')).vertical), 1, 'the page gap saves the bottom of the page');
+    await page.reload();
+    await page.waitForFunction(() => { const el = document.querySelector('.pdf-viewport'), p = el?.querySelector('[data-pdf-page="1"]'); return p && Math.abs(el.scrollTop - p.offsetTop - p.offsetHeight) < 2; });
   });
 });
 test('PDF undo and redo preserve merged text before removing a box', async () => {
