@@ -304,7 +304,11 @@ impl Compiler {
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
-            let entry = if project.files.contains_key(&leaf) {
+            let fold = |name: &str| name.nfc().flat_map(char::to_lowercase).collect::<String>();
+            let occupied: BTreeSet<_> = project.files.keys().map(|name| fold(name)).collect();
+            let mut entry = if occupied.contains(&fold(&leaf))
+                || leaf.chars().any(|c| "#$%&~^{} \"".contains(c))
+            {
                 format!(
                     "memnoter-entry-{}.tex",
                     crate::content_hash(project.main_file.as_bytes())
@@ -312,9 +316,28 @@ impl Compiler {
             } else {
                 leaf
             };
+            let mut suffix = 0;
+            while occupied.contains(&fold(&entry)) {
+                suffix += 1;
+                entry = format!(
+                    "memnoter-entry-{}-{suffix}.tex",
+                    crate::content_hash(project.main_file.as_bytes())
+                );
+            }
+            let filename: String = project
+                .main_file
+                .chars()
+                .map(|c| {
+                    if "#$%&_~^{} \"".contains(c) {
+                        format!("\\string\\{c}")
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect();
             fs::write(
                 input.join(&entry),
-                format!("\\input{{{}}}\n", project.main_file),
+                format!("\\begingroup\\escapechar=-1\\relax\\edef\\memnoterentry{{\\endgroup\\noexpand\\input{{{filename}}}}}\\memnoterentry\n"),
             )?;
             entry
         } else {
