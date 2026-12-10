@@ -111,3 +111,80 @@ test('presentation edits, slide operations and immediate close preserve the deck
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('authored Calibri and Cambria paint the bundled metric-compatible pixels', async () => {
+  const source = await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url));
+  const variants = [];
+  for (const family of ['Calibri', 'Calibri Light', 'Cambria']) {
+    const zip = await JSZip.loadAsync(source);
+    for (const name of Object.keys(zip.files).filter(name => name.endsWith('.xml'))) {
+      zip.file(name, (await zip.file(name).async('string')).replace(/typeface="Calibri(?: Light)?"/g, `typeface="${family}"`));
+    }
+    variants.push({ family, base64: await zip.generateAsync({ type: 'base64' }) });
+  }
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : undefined);
+    const page = await browser.newPage();
+    await page.goto(`http://localhost:${server.httpServer.address().port}`);
+    const pixels = await page.evaluate(async variants => {
+      const { createPptxEditor } = await import('/node_modules/@pptx-editor.dev/core/dist/editor.js');
+      const { presentationFonts } = await import('/src/lib/presentation/fonts.ts');
+      const results = [];
+      for (const variant of variants) {
+        const fontErrors = [];
+        const editor = createPptxEditor({ fonts: presentationFonts, onFontError: error => fontErrors.push(String(error.diagnostic ?? error.code)) });
+        const result = await editor.load(Uint8Array.from(atob(variant.base64), c => c.charCodeAt(0)));
+        if (!result.ok) throw new Error('Font fixture failed to open');
+        const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:0;top:0;width:960px;height:540px'; document.body.append(host); editor.attach(host);
+        await document.fonts.ready;
+        await new Promise((resolve, reject) => {
+          const deadline = performance.now() + 5000;
+          const ready = () => {
+            const title = [...host.querySelectorAll('svg text')].find(node => node.textContent === 'Title of the first slide');
+            const family = title?.getAttribute('font-family')?.split(',')[0].replaceAll('"', '');
+            if (!editor.fontMeasurement().resolving && editor.session.faces.some(face => face.id === family) && [...document.fonts].some(face => face.family === family && face.status === 'loaded')) resolve();
+            else if (performance.now() > deadline) reject(new Error('Paint did not adopt the loaded font generation'));
+            else requestAnimationFrame(ready);
+          }; ready();
+        });
+        let text = [...host.querySelectorAll('svg text')].find(node => node.textContent === 'Title of the first slide');
+        if (!text) throw new Error('No painted title');
+        const file = variant.family === 'Cambria' ? 'Caladea-Regular.ttf' : 'Carlito-Regular.ttf';
+        const url = (await import(`/src/assets/presentation-fonts/${file}?url`)).default;
+        const expected = new FontFace('ExpectedPresentationFace', await (await fetch(url)).arrayBuffer());
+        await expected.load(); document.fonts.add(expected);
+        const paint = family => {
+          const canvas = document.createElement('canvas'); canvas.width = 1000; canvas.height = 100;
+          const context = canvas.getContext('2d');
+          context.font = `44px ${family}`; context.fillText('Title of the first slide', 10, 65);
+          return context.getImageData(0, 0, 1000, 100).data;
+        };
+        await new Promise((resolve, reject) => {
+          const deadline = performance.now() + 5000;
+          const painted = () => {
+            text = [...host.querySelectorAll('svg text')].find(node => node.textContent === 'Title of the first slide');
+            const family = text?.getAttribute('font-family')?.split(',')[0];
+            if (!editor.fontMeasurement().resolving && editor.session.faces.some(face => face.id === family) && [...document.fonts].some(face => face.family === family && face.status === 'loaded')) resolve();
+            else if (performance.now() > deadline) reject(new Error('Font generation did not paint'));
+            else requestAnimationFrame(painted);
+          }; painted();
+        });
+        const actual = paint(text.getAttribute('font-family'));
+        const reference = paint('ExpectedPresentationFace');
+        const wrong = paint('Arial, sans-serif');
+        results.push({ family: variant.family, paintedFamily: text.getAttribute("font-family"), fontErrors, expectedDifferences: actual.reduce((count, value, index) => count + (value !== reference[index] ? 1 : 0), 0), arialDifferences: actual.reduce((count, value, index) => count + (value !== wrong[index] ? 1 : 0), 0) });
+        document.fonts.delete(expected); editor.destroy(); host.remove();
+      }
+      return results;
+    }, variants);
+    console.log("font pixel proof", pixels);
+    for (const result of pixels) {
+      assert.deepEqual(result.fontErrors, []);
+      assert.equal(result.expectedDifferences, 0, `${result.family} paints exactly the bundled face`);
+      assert.ok(result.arialDifferences > 100, `${result.family} must not paint Arial pixels`);
+    }
+  } finally { await browser?.close(); await server.close(); }
+});

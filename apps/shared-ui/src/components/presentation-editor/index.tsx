@@ -70,7 +70,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   }, [editor, session, serializer, saving]);
   useEffect(() => {
     let cancelled = false;
-    if (state.bytes) void editor.load(state.bytes).then(result => {
+    if (state.bytes) void editor.load(state.bytes, { startSlide: Math.max(0, Number(localStorage.getItem(`presentation-slide-${doc.id}`)) || 0) }).then(result => {
       if (cancelled) return;
       if (!result.ok) { setError("This presentation could not be opened."); return; }
       savedRevision.current = editor.snapshot().revision;
@@ -78,17 +78,19 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
-  }, [editor, state.revision, session, serializer]);
+  }, [editor, state.revision, session, serializer, doc.id]);
   useEffect(() => {
     let revision = editor.snapshot().revision;
+    let slide = editor.snapshot().currentSlide;
     return editor.subscribe(() => {
       const next = editor.snapshot();
+      if (next.status === "ready" && next.currentSlide !== slide) { slide = next.currentSlide; localStorage.setItem(`presentation-slide-${doc.id}`, String(slide)); }
       if (next.status === "ready" && next.revision !== revision) {
         revision = next.revision; activity.current = performance.now();
         if (session.serializer === serializer) session.change(serializer);
       }
     });
-  }, [editor, session, serializer]);
+  }, [editor, session, serializer, doc.id]);
   useEffect(() => {
     const claim = () => { if (editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current)); };
     return session.subscribe(claim);

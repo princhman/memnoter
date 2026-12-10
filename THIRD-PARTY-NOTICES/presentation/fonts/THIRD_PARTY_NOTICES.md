@@ -29,6 +29,6 @@ so they cannot appear below. Their licenses travel with the package in
 - `licenses/NotoSansSymbols2-OFL.txt`
 - `licenses/OFL-Carlito.txt`
 - `licenses/OFL-Selawik.txt`
-- `licenses/TwemojiMozilla-LICENSE.md`
+- `licenses/TwemojiMozilla-LICENSE.txt`
 
 No third-party code is bundled into this package.
