@@ -49,7 +49,7 @@ function BesidePicker({ onChoose, onClose }: { onChoose: (target: Target) => voi
   });
   const query = search.trim().toLowerCase();
   const notes = modules.filter(module => (module.name || "Untitled note").toLowerCase().includes(query));
-  const pdfs = documents.filter(doc => doc.kind !== "docx" && `${documentName(doc.name)} ${doc.moduleName}`.toLowerCase().includes(query));
+  const pdfs = documents.filter(doc => doc.kind === "pdf" && `${documentName(doc.name)} ${doc.moduleName}`.toLowerCase().includes(query));
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="gap-2 sm:max-w-md">

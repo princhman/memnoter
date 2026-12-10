@@ -1,9 +1,10 @@
+import { DocumentIcon, documentLabel } from "@/lib/document-kinds";
 import { useCallback, useEffect, useLayoutEffect, useState, type DragEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type Modifier } from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Ellipsis, FileType, FileText, Folder, FolderPlus } from "lucide-react";
+import { ChevronRight, Ellipsis, Folder, FolderPlus } from "lucide-react";
 import { documentsKey, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
@@ -61,10 +62,10 @@ function FolderLabel({ folder, open }: { folder: FileFolder; open: boolean }) {
 
 function FileLabel({ doc, showModule }: { doc: DocumentRecord; showModule: boolean }) {
   return <>
-    {doc.kind === "docx" ? <FileType className="size-4 shrink-0 text-muted-foreground" /> : <FileText className="size-4 shrink-0 text-muted-foreground" />}
+    <DocumentIcon kind={doc.kind} className="size-4 shrink-0 text-muted-foreground" />
     <span className="min-w-0 flex-1 truncate">{documentName(doc.name)}</span>
     {showModule && doc.moduleName && <span className="max-w-[30%] truncate text-xs text-muted-foreground">{doc.moduleName}</span>}
-    <span className="shrink-0 text-xs text-muted-foreground">{!doc.available ? "Downloading" : doc.kind === "docx" ? "Word" : doc.pageCount === null ? "PDF" : `${doc.pageCount} pages`}</span>
+    <span className="shrink-0 text-xs text-muted-foreground">{documentLabel(doc)}</span>
   </>;
 }
 

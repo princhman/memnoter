@@ -1150,7 +1150,7 @@ fn pdf_commands_validate_scope_rename_and_delete() {
     };
     assert_eq!(
         add("note", "bad.pdf", b"not pdf".to_vec()).unwrap_err(),
-        "This file is not a PDF or Word document (.docx)"
+        "This file is not a PDF, Word (.docx) or PowerPoint (.pptx) document"
     );
     let mut oversized = vec![0; 50 * 1024 * 1024 + 1];
     oversized[..5].copy_from_slice(b"%PDF-");

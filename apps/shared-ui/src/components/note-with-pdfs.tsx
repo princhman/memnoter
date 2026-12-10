@@ -1,3 +1,4 @@
+import { acceptsDocument } from "@/lib/document-kinds";
 import { dropPdfs } from "./add-pdf";
 import { useBankGate } from "@/lib/question-bank";
 import { setOpenedModule, useModulePage } from "@/lib/store";
@@ -69,7 +70,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
     return () => window.removeEventListener("keydown", toggle, true);
   }, [moduleId, pane.open]);
   return <div ref={root} onDragOverCapture={event => { if (Array.from(event.dataTransfer.items).some(item => item.kind === "file" && /pdf|word|officedocument|msword/.test(item.type))) event.preventDefault(); }} onDropCapture={event => {
-    const files = Array.from(event.dataTransfer.files).filter(file => /\.(pdf|docx?)$/i.test(file.name));
+    const files = Array.from(event.dataTransfer.files).filter(file => acceptsDocument(file.name));
     if (!files.length) return;
     event.preventDefault(); event.stopPropagation(); dropPdfs(files, moduleId);
   }} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">

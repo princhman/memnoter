@@ -36,7 +36,7 @@ pub(crate) async fn pick_documents(
     let core = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new().set_title("Add documents")
-            .add_filter("Documents", &["pdf", "doc", "docx"]).pick_files().unwrap_or_default()
+            .add_filter("Documents", &std::iter::once("pdf").chain(std::iter::once("doc")).chain(std::iter::once("ppt")).chain(memnoter_core::documents::EDITABLE_KINDS.iter().map(|kind| kind.extension)).collect::<Vec<_>>()).pick_files().unwrap_or_default()
             .into_iter().map(|path| {
                 if path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("doc")) {
                     let file=std::fs::File::open(&path).map_err(|e|e.to_string())?;
@@ -68,10 +68,19 @@ pub(crate) async fn save_document_as(
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["id"] == id))
             .ok_or_else(|| CoreError::Storage("Document not found".into()))?;
-        let name = record["name"].as_str().unwrap_or("Document.docx");
+        let name = record["name"].as_str().unwrap_or("Document");
+        let kind = record["kind"].as_str().unwrap_or("pdf");
+        let extension =
+            memnoter_core::documents::editable_kind(kind).map_or("pdf", |kind| kind.extension);
+        let suffix = format!(".{extension}");
+        let name = if name.to_lowercase().ends_with(&suffix) {
+            name.to_owned()
+        } else {
+            format!("{name}{suffix}")
+        };
         let Some(destination) = rfd::FileDialog::new()
             .set_title("Download document")
-            .set_file_name(name)
+            .set_file_name(&name)
             .save_file()
         else {
             return Ok(());

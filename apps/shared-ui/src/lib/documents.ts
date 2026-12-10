@@ -1,3 +1,4 @@
+import { documentKinds, documentDownloadName, type DocumentKind } from "./document-kinds";
 import { invoke } from "@tauri-apps/api/core";
 import { call, isTauri } from "./backend";
 
@@ -10,7 +11,7 @@ export interface DocumentRecord {
   pageCount: number | null;
   createdAt: number;
   available: boolean;
-  kind: "pdf" | "docx";
+  kind: DocumentKind;
   contentId: string;
 }
 
@@ -55,9 +56,9 @@ export async function downloadDocument({ id }: { id: string }) {
   if (!record) throw new Error("Document not found");
   const content = await readDocumentContent({ id });
   const bytes = Uint8Array.from(atob(content.base64), char => char.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: record.kind === "docx" ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/pdf" }));
+  const url = URL.createObjectURL(new Blob([bytes], { type: documentKinds[record.kind].mime }));
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = record.name;
+  anchor.href = url; anchor.download = documentDownloadName(record.name, record.kind);
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
