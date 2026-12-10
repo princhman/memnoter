@@ -224,10 +224,14 @@ for (const marginMarks of [false, true]) test(`desktop PDF pinch keeps the point
       JSON.stringify({ before, actual }));
     await page.mouse.move(x, y);
     if (process.env.PROOF_DIR) await page.waitForTimeout(850);
+    // Keep the wheel idle deadline frozen across browser round trips. Advance
+    // frames and timers explicitly so each sample is still mid-gesture.
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
     await page.keyboard.down('Control');
     for (let step = 0; step < 16; step++) {
       await page.mouse.wheel(0, -6);
-      await page.waitForTimeout(65);
+      await page.clock.runFor(65);
       const preview = await geometry();
       samePoint(preview);
       assert.equal(preview.scrollWidth, before.scrollWidth, 'preview does not expand the scrollable area');
@@ -235,6 +239,7 @@ for (const marginMarks of [false, true]) test(`desktop PDF pinch keeps the point
       await alignedMarks();
     }
     await page.keyboard.up('Control');
+    await page.clock.resume();
     await page.waitForFunction(() => document.querySelector('[data-pdf-page="1"]').offsetWidth > 900);
     const committed = await geometry();
     samePoint(committed);
