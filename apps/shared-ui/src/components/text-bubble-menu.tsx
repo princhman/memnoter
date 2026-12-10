@@ -3,7 +3,7 @@ import { ToolButton } from "./ui/tool-button";
 import { surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { isImageNode } from "../lib/cards.ts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { posToDOMRect, type Command } from "@tiptap/core";
 import { BubbleMenu } from "@tiptap/react/menus";
@@ -108,7 +108,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
   const [menuContainer] = useState(() => document.createElement("div"));
   useEffect(() => {
     // TipTap uses the menu parent's containment to decide whether focus left it.
-    const parent = editor?.view.dom.parentElement;
+    const parent = editor?.view.dom.closest<HTMLElement>(".tiptap-shell") ?? editor?.view.dom.parentElement;
     if (!parent) return;
     if (getComputedStyle(parent).position === "static") parent.style.position = "relative";
     parent.appendChild(menuContainer);
@@ -186,6 +186,12 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
       };
     },
   });
+
+  useLayoutEffect(() => {
+    if (editor && active?.inTable) {
+      editor.view.dispatch(editor.state.tr.setMeta(TEXT_BUBBLE_MENU_KEY, "updatePosition"));
+    }
+  }, [editor, active]);
 
   if (!editor || !active) return null;
 
@@ -276,7 +282,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
         }
         return true;
       }}
-      className={`${surfaceClass} z-40 flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-x-2 gap-y-0.5 p-1`}
+      className={`${surfaceClass} z-40 flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-x-2 gap-y-0.5 p-1 ${active.inTable ? "table-selection-toolbar" : ""}`}
       // Keep the editor selection while clicking menu buttons.
       onMouseDown={(event) => event.preventDefault()}
       onContextMenu={event => {
@@ -293,8 +299,10 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
         if (!underneath.dispatchEvent(forwarded)) event.preventDefault();
       }}
     >
-      {active.cells ? <TableBubbleActions editor={editor} /> : active.inMathBlock ? clozeButton : <>
+      <div className={active.inTable ? "table-selection-groups" : "contents"}>
+      {active.cells ? <TableBubbleActions editor={editor} embedded /> : active.inMathBlock ? clozeButton : <>
       {!compact && <>
+      <div className="flex items-center gap-0.5">
       <DropdownMenu onOpenChange={open => { pickerOpen.current = open; }}>
         <DropdownMenuTrigger render={<Button size="sm" variant="ghost" className="w-[5.75rem] justify-between" />}
           ref={blockTypeTrigger} aria-keyshortcuts="Alt+F10" title="Block type (Alt+F10)"
@@ -317,6 +325,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      </div>
       <span aria-hidden="true" className="h-4 w-px bg-border" />
       </>}
       <div role="group" aria-label="Text style" className="flex items-center gap-0.5">
@@ -445,8 +454,9 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
           </MarkButton>
         )}
       </div>}
-      {!compact && active.inTable && <TableBubbleActions editor={editor} />}
+      {!compact && active.inTable && <TableBubbleActions editor={editor} embedded />}
       </>}
+      </div>
     </BubbleMenu>
     </>
   );

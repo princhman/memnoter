@@ -2062,6 +2062,28 @@ body {
   padding: 4px;
   border-radius: 8px;
 }
+.table-selection-toolbar {
+  max-width: min(100%, calc(100vw - 1rem));
+  overflow: hidden;
+}
+.table-selection-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-left: -11px;
+}
+.table-selection-groups > span,
+.table-selection-groups .table-action-groups > div > span { display: none; }
+.table-selection-groups > div:not(.contents)::before,
+.table-selection-groups .table-action-groups > div::before {
+  content: "";
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--border);
+}
 .table-delete-icon { position: relative; display: inline-flex; }
 .table-delete-icon svg:last-child {
   position: absolute;

@@ -61,6 +61,35 @@ test("slash insertion and contextual actions are scoped to tables", async () => 
   assert.equal((await counts()).tableRow, 4);
 });
 
+test("selection toolbar alignment follows table and container widths without changing selection", async () => {
+  await insert();
+  await cell(0);
+  await page.keyboard.type("selected text");
+  await page.evaluate(() => {
+    const to = editor.state.selection.to;
+    editor.commands.setTextSelection({ from: to - 13, to });
+  });
+  const alignment = page.getByRole("toolbar", { name: "Text formatting" }).getByRole("button", { name: "Align center", exact: true });
+  await alignment.waitFor({ state: "visible" });
+  assert.equal(await alignment.isDisabled(), true);
+  await page.evaluate(() => {
+    editor.commands.command(({ tr, dispatch }) => {
+      tr.doc.descendants((node, pos) => {
+        if (["tableCell", "tableHeader"].includes(node.type.name)) tr.setNodeMarkup(pos, null, { ...node.attrs, colwidth: [80] });
+      });
+      dispatch?.(tr);
+      return true;
+    });
+  });
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Text formatting"] button[aria-label="Align center"]').disabled, null, { timeout: 3000 });
+  await page.evaluate(() => { document.querySelector(".tiptap").parentElement.style.width = "200px"; });
+  await page.waitForFunction(() => document.querySelector('[aria-label="Text formatting"] button[aria-label="Align center"]').disabled);
+  await page.evaluate(() => { document.querySelector(".tiptap").parentElement.style.width = "420px"; });
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Text formatting"] button[aria-label="Align center"]').disabled);
+  assert.equal(await page.evaluate(() => editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to)), "selected text");
+  await page.evaluate(() => { document.querySelector(".tiptap").parentElement.style.removeProperty("width"); });
+});
+
 test("Tab precedes prose spacing, Shift-Tab goes back, final Tab adds a row", async () => {
   await insert();
   await cell(0);

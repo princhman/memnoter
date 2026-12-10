@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { AlignLeft, AlignCenter, AlignRight, Columns3, Rows3, Minus, BetweenHorizontalStart, BetweenHorizontalEnd, BetweenVerticalStart, BetweenVerticalEnd, Merge, Split, Trash2 } from "lucide-react";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
@@ -18,17 +19,47 @@ const actions = [
   ["Delete table", "deleteTable", <Trash2 />],
 ] as const;
 
-export function TableBubbleActions({ editor }: { editor: Editor }) {
+export function TableBubbleActions({ editor, embedded = false }: { editor: Editor; embedded?: boolean }) {
   const alignment = useEditorState({ editor, selector: ({ editor }) => editor.getAttributes("table").alignment ?? "left" });
-  const { $from } = editor.state.selection;
-  let table: HTMLTableElement | null = null;
-  for (let depth = $from.depth; depth > 0; depth--) {
-    if ($from.node(depth).type.name !== "table") continue;
-    const dom = editor.view.nodeDOM($from.before(depth));
-    if (dom instanceof HTMLElement) table = dom.querySelector("table");
-    break;
-  }
-  const fullWidth = !table || table.getBoundingClientRect().width >= (table.parentElement?.clientWidth ?? 0) - 1;
+  const [fullWidth, setFullWidth] = useState(true);
+  useEffect(() => {
+    let table: HTMLTableElement | null = null;
+    let container: HTMLElement | null = null;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      setFullWidth(!table || table.getBoundingClientRect().width >= (container?.clientWidth ?? 0) - 1);
+    };
+    const observer = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    });
+    const trackTable = () => {
+      const { $from } = editor.state.selection;
+      let selected: HTMLTableElement | null = null;
+      for (let depth = $from.depth; depth > 0; depth--) {
+        if ($from.node(depth).type.name !== "table") continue;
+        const dom = editor.view.nodeDOM($from.before(depth));
+        if (dom instanceof HTMLElement) selected = dom.querySelector("table");
+        break;
+      }
+      const parent = selected?.parentElement ?? null;
+      if (selected === table && parent === container) return;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      table = selected;
+      container = parent;
+      if (table) observer.observe(table);
+      if (container) observer.observe(container);
+      measure();
+    };
+    trackTable();
+    editor.on("transaction", trackTable);
+    return () => {
+      editor.off("transaction", trackTable);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [editor]);
   const align = (value: string) => {
     const history = yUndoPluginKey.getState(editor.state)?.undoManager;
     history?.stopCapturing();
@@ -39,7 +70,7 @@ export function TableBubbleActions({ editor }: { editor: Editor }) {
     actions.map(([, command]) => editor.can()[command]()),
   });
   // Clip the first divider on each wrapped row; each group keeps its divider attached.
-  return <div className="overflow-hidden"><div className="flex flex-wrap items-center gap-0.5 -ml-[11px]">
+  return <div className={embedded ? "contents" : "min-w-0 max-w-full overflow-hidden py-1 -my-1"}><div className={embedded ? "table-action-groups contents" : "flex flex-wrap items-center gap-0.5 -ml-[11px]"}>
     <div role="group" aria-label="Table alignment" className="flex items-center gap-0.5">
       <span aria-hidden="true" className="h-4 w-px bg-border mx-1" />
       {([["left", "Align left", AlignLeft], ["center", "Align center", AlignCenter], ["right", "Align right", AlignRight]] as const).map(([value, label, Icon]) => <IconTooltip key={value} label={label}>
