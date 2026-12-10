@@ -5,6 +5,7 @@ export interface LatexProject {
   remove(path: string): void;
   isText(path: string): boolean;
   textIssue(path: string): string | null;
+  canInsertText(path: string, text: string): boolean;
   trackText(path: string, read: () => string): void;
   read(path: string): string | Uint8Array | undefined;
   write(path: string, content: string | Uint8Array): void;
@@ -28,6 +29,11 @@ export function memoryProject(files: Iterable<readonly [string, string | Uint8Ar
   return {
     files: exposed, mainFile, read, isText: path => textFiles.has(path) || sources.has(path) || typeof data.get(path) === "string",
     textIssue: path => textFiles.get(path)?.issue ?? null,
+    canInsertText: (path, text) => {
+      if (textFiles.get(path)?.encoding !== "latin1") return true;
+      for (const character of text) if (character.charCodeAt(0) > 255) return false;
+      return true;
+    },
     remove: path => { sources.delete(path); textFiles.delete(path); data.delete(path); },
     trackText: (path, read) => { sources.set(path, read); },
     write: (path, content) => {

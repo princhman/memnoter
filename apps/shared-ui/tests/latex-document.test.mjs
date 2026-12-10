@@ -130,7 +130,11 @@ test('switching an untouched BOM/CRLF source and editing a Latin-1 source preser
     await page.goto(origin+'/files/latex-1'); await page.locator('.cm-content').waitFor();
     await page.getByRole('button',{name:'chapter.tex',exact:true}).click();
     assert.match(await page.locator('.cm-content').innerText(), /Café/);
-    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type('Edited');
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.insertText('λ');
+    assert.doesNotMatch(await page.locator('.cm-content').innerText(), /λ/);
+    await page.getByText('This file uses Latin-1. Choose a character supported by Latin-1.', {exact:true}).waitFor();
+    await page.keyboard.type('Edited');
     await page.getByRole('button',{name:'main.tex',exact:true}).click();
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
     const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-1']), {base64:true});
