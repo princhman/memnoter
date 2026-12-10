@@ -47,6 +47,17 @@ function findTablesOfContents(blocks: BlockContent[]): Toc[] {
   return found;
 }
 
+export function isTableOfContentsPosition(instance: DocxEditorRef | null, position: number) {
+  const engine = instance?.getEditor();
+  if (!engine || instance?.getEditorRef()?.getActiveView() !== engine.getView()) return false;
+  const model = instance?.getDocument();
+  const state = engine.getState();
+  if (!model || !state) return false;
+  const caretId: unknown = state.doc.resolve(position).parent.attrs.paraId;
+  return findTablesOfContents(model.package.document.content).some(table =>
+    table.paragraphs.some(paragraph => paragraph.paraId === caretId));
+}
+
 export function updateTableOfContents(instance: DocxEditorRef | null, position?: number) {
   const engine = instance?.getEditor();
   const model = instance?.getDocument();

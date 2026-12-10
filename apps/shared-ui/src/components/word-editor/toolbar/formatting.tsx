@@ -261,6 +261,7 @@ export function WordToolbar(props: WordControlsProps) {
                     defaultValue={Number(((selection?.paragraphFormatting.lineSpacing ?? 240) / 240).toFixed(2))}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
+                        event.preventDefault();
                         const value = Number(event.currentTarget.value);
                         if (value >= 0.5 && value <= 10) run(commands.setLineSpacing(value * 240, "auto"));
                       }
@@ -281,11 +282,15 @@ export function WordToolbar(props: WordControlsProps) {
                 <MenuGap />
                 <MenuItem label="Indent less" action={() => run(commands.decreaseIndent())} />
                 <MenuItem label="Indent more" action={() => run(commands.increaseIndent())} /></>;
-  const sizeItems = <>{[8,9,10,11,12,14,16,18,20,24,28,36,48,72].map(value =>
+  const sizeItems = <>
+    <MenuItem label="Increase font size" disabled={size >= 400} action={() => run(commands.setFontSize(Math.min(400, size + 1) * 2))} />
+    <MenuItem label="Decrease font size" disabled={size <= 1} action={() => run(commands.setFontSize(Math.max(1, size - 1) * 2))} />
+    <MenuGap />
+    {[8,9,10,11,12,14,16,18,20,24,28,36,48,72].map(value =>
     <MenuItem key={value} label={String(value)} checked={value === size} action={() => run(commands.setFontSize(value * 2))} />)}
     <label className="flex items-center gap-2 px-1.5 py-1 text-sm">Custom
       <input aria-label="Custom font size" type="number" defaultValue={size} min={1} max={400} className="h-7 w-16 rounded bg-muted px-2"
-        onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") { const value = Number(event.currentTarget.value); if (value >= 1 && value <= 400) run(commands.setFontSize(value * 2)); } }} />
+        onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") { event.preventDefault(); const value = Number(event.currentTarget.value); if (value >= 1 && value <= 400) run(commands.setFontSize(value * 2)); } }} />
     </label></>;
   const formattingItems = <>
     <MenuItem label="Strikethrough" checked={selection?.textFormatting.strike} action={() => run(commands.toggleStrike)} />
@@ -409,8 +414,9 @@ export function WordToolbar(props: WordControlsProps) {
                 onInsert={(text) => {
                   const engine = editor.current?.getEditor();
                   const view = engine?.getView();
-                  if (view && engine)
-                    engine.replaceCanonicalStoryText({
+                  if (view && engine) {
+                    const end = view.state.selection.from + text.length;
+                    const inserted = engine.replaceCanonicalStoryText({
                       view,
                       story: "main",
                       intent: {
@@ -419,8 +425,12 @@ export function WordToolbar(props: WordControlsProps) {
                         text,
                       },
                     });
-                  setDialog(null);
-                  requestAnimationFrame(() => editor.current?.focus());
+                    setDialog(null);
+                    requestAnimationFrame(() => {
+                      if (inserted && !view.isDestroyed) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)));
+                      editor.current?.focus();
+                    });
+                  } else setDialog(null);
                 }}
               />
             )}
