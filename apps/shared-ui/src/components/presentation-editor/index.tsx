@@ -19,6 +19,7 @@ import { SpeakerNotes } from "./notes";
 import { PresentationContextMenu } from "./context-menu";
 import { PresentationShow } from "./slideshow";
 import { ShapeDrawing, ShapeDrawingLayer } from "./drawing";
+import { PresentationTableControls } from "./table-controls";
 import { PresentationFind } from "./find";
 import "@pptx-editor.dev/core/styles/editor.css";
 import "./presentation-editor.css";
@@ -160,7 +161,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
           finally { bitmap.close(); }
         } catch { toast.error("This picture could not be opened."); }
       }} /><ShapeDrawingLayer editor={editor} /></PresentationContextMenu>
-      <PresentationFind editor={editor} />
+      <PresentationFind editor={editor} /><PresentationTableControls editor={editor} />
       <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} />} />
     </div></div>
     {presenting && <PresentationShow editor={editor} close={() => setPresenting(false)} />}

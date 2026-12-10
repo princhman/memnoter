@@ -89,3 +89,4 @@
 }
 
 .presentation-canvas-wrap { position:relative; }
+.presentation-editor .pptx-surface__table-insert, .presentation-editor .pptx-surface__table-handle { display:none; }
