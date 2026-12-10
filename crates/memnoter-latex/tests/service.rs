@@ -6,6 +6,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[path = "fixtures/documents.rs"]
+mod documents;
 fn resources() -> Option<(tempfile::TempDir, Arc<Compiler>)> {
     let engine = std::env::var_os("MEMNOTER_LATEX_ENGINE")?;
     let bundle = std::env::var_os("MEMNOTER_LATEX_BUNDLE")?;
@@ -613,4 +615,80 @@ fn cancelling_stalled_headers_and_body_returns_within_a_second() {
         );
         assert!(!temp.path().join("bundle/support.zip").exists());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_real_documents_and_plain_font_crash_diagnostic() {
+    use std::io::Read;
+    let Some((_temp, c)) = resources() else {
+        eprintln!("SKIP macOS documents: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE");
+        return;
+    };
+    for (id, text, pages, extra) in [
+        ("article", documents::ARTICLE.to_string(), 1, false),
+        ("paper", documents::paper(), 30, true),
+        ("beamer", documents::BEAMER.to_string(), 3, true),
+        ("sample", documents::SAMPLE.to_string(), 15, false),
+    ] {
+        let mut p = project(&c, &text);
+        p.id = id.into();
+        let files: Vec<(&str, &[u8])> = if extra {
+            vec![
+                ("figure.png", documents::IMAGE),
+                ("refs.bib", documents::REFERENCES),
+            ]
+        } else if id == "sample" {
+            vec![("chapter.tex", documents::CHAPTER.as_bytes())]
+        } else {
+            vec![]
+        };
+        for (name, bytes) in files {
+            let digest = content_hash(bytes);
+            c.put_blob(&digest, bytes).unwrap();
+            p.files.insert(name.into(), digest);
+        }
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(
+            result.pdf.as_ref().is_some_and(|b| b.starts_with(b"%PDF")),
+            "{id}: {:?}",
+            result.diagnostics
+        );
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error || d.message.contains("undefined")),
+            "{id}: {:?}",
+            result.diagnostics
+        );
+        let mut sync = String::new();
+        flate2::read::GzDecoder::new(&result.synctex.unwrap()[..])
+            .read_to_string(&mut sync)
+            .unwrap();
+        let rendered = sync
+            .lines()
+            .filter_map(|l| l.strip_prefix('{')?.parse::<u32>().ok())
+            .max()
+            .unwrap();
+        assert_eq!(rendered, pages, "{id}");
+        assert!(
+            c.forward(&p.id, "main.tex", 4).is_some(),
+            "{id}: no live SyncTeX map"
+        );
+        eprintln!("macOS {id}: {pages} pages, {}ms", result.ms);
+    }
+    let p = project(&c, "\\documentclass{article}\n\\usepackage{fontspec}\n\\setmainfont{Helvetica}\n\\begin{document}System font\\end{document}");
+    let result = c.compile(&p, &|_| {}).unwrap();
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.file == "main.tex"
+                && d.message.contains("engine crashed")),
+        "{:?}",
+        result.diagnostics
+    );
+    eprintln!("Helvetica: {:?}", result.diagnostics);
 }

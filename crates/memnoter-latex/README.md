@@ -6,7 +6,7 @@ engine code, executable, or support files are linked or included in Memnoter.
 `manifest.json` lists the observed bootstrap resources with their sizes and
 SHA-256 digests; the service obtains those resources directly from the public
 Tectonic bundle and builds a local ZIP. Additional packages are fetched on
-missing-file diagnostics, with at most three retries. The upstream bundle
+missing-file diagnostics, with at most eight retries. The upstream bundle
 index supplies offsets and sizes, but no digests for additional packages.
 
 `Compiler` accepts project-relative file names and content hashes. Upload new
@@ -21,8 +21,8 @@ preview callback receives the first pass; the return value contains the final
 pass when references require one. SyncTeX maps update with each preview. The
 service keeps up to 500 MB of project intermediates in LRU order and separately
 bounds its blob cache. PDFs are limited to 100 MB; Linux engine address space
-is limited to 2 GB. Download cancellation is checked between network chunks;
-a stalled HTTP operation can delay cancellation until its request timeout.
+is limited to 2 GB. Download cancellation drops outstanding HTTP requests, including stalled
+headers and body reads.
 
 Run unit tests with `CARGO_BUILD_JOBS=4 cargo test -p memnoter-latex`. To include
 the real engine, security, cancellation, offline compilation and range hydration

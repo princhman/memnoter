@@ -192,12 +192,12 @@ impl Compiler {
             cache: &resources,
         };
         let mut result = None;
-        for attempt in 0..=3 {
+        for attempt in 0..=8 {
             cancel.check()?;
             let (console, success) =
                 self.run(&workspace, &project.main_file, true, &cancel, start)?;
             let missing = missing_files(&console);
-            if attempt < 3 && !missing.is_empty() {
+            if attempt < 8 && !missing.is_empty() {
                 let mut hydrated = false;
                 for file in &missing {
                     cancel.check()?;
@@ -398,6 +398,7 @@ impl Compiler {
             "--synctex",
             "-k",
             "--keep-logs",
+            "--print",
             "--color",
             "never",
             "-Z",

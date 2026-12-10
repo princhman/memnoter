@@ -69,13 +69,26 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
     result.into_iter().collect()
 }
 pub(crate) fn missing_files(text: &str) -> Vec<String> {
-    let regex=Regex::new(r#"(?:File [`']([^`']+)[`'] not found|could not find (?:input )?file [`']([^`']+)[`']|could not open (?:input )?file [`']([^`']+)[`'])"#).unwrap();
-    regex
+    let regex=Regex::new(r#"(?:File [`']([^`']+)[`'] not found|could not find (?:input )?file [`']([^`']+)[`']|could not open (?:input )?file [`']([^`']+)[`']|kpathsea library can find this font: ([^\s]+)|I couldn't open style file ([^\s]+))"#).unwrap();
+    let mut missing: BTreeSet<String> = regex
         .captures_iter(text)
         .filter_map(|c| {
-            (1..=3)
+            (1..=5)
                 .find_map(|i| c.get(i))
                 .map(|m| m.as_str().to_owned())
         })
-        .collect()
+        .collect();
+    // XeTeX reports missing font metrics and OpenType faces differently from
+    // package lookups. Collect all faces in the pass before retrying.
+    let metrics = Regex::new(r"Font [^\r\n=]+=([A-Za-z0-9_-]+) at [^\r\n]+not loadable").unwrap();
+    for c in metrics.captures_iter(text) {
+        if &c[1] != "nullfont" {
+            missing.insert(format!("{}.tfm", &c[1]));
+        }
+    }
+    let opentype = Regex::new(r"Font [^\r\n=]+=\[([A-Za-z0-9_-]+)\][^\r\n]+not loadable").unwrap();
+    for c in opentype.captures_iter(text) {
+        missing.insert(format!("{}.otf", &c[1]));
+    }
+    missing.into_iter().collect()
 }
