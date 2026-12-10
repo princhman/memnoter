@@ -242,12 +242,19 @@ impl Compiler {
             cache: &cache,
             neutral: &input,
         };
+        let integrity_path = self.bundle.path().join("formats.sha256.json");
+        let mut integrity: BTreeMap<String, String> = fs::read(&integrity_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         for (program, format) in [("pdftex", "pdflatex"), ("xetex", "xelatex")] {
             let target = self
                 .bundle
                 .path()
                 .join(format!("texmf-var/web2c/{program}/{format}.fmt"));
-            if target.is_file() {
+            if fs::read(&target)
+                .is_ok_and(|bytes| integrity.get(format) == Some(&crate::content_hash(&bytes)))
+            {
                 continue;
             }
             let args = vec![
@@ -273,7 +280,10 @@ impl Compiler {
                 bail!("Could not initialize {format}: {log}");
             }
             fs::create_dir_all(target.parent().unwrap())?;
-            atomic_write(&target, &fs::read(out.join(format!("{format}.fmt")))?)?;
+            let bytes = fs::read(out.join(format!("{format}.fmt")))?;
+            atomic_write(&target, &bytes)?;
+            integrity.insert(format.into(), crate::content_hash(&bytes));
+            atomic_write(&integrity_path, &serde_json::to_vec(&integrity)?)?;
         }
         Ok(())
     }

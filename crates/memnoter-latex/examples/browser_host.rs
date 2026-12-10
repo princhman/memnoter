@@ -1,6 +1,6 @@
 //! Test-only JSON-lines bridge around the same sandboxed compiler used by Tauri.
 use anyhow::{anyhow, Result};
-use memnoter_latex::{CompileOutput, Compiler, Project};
+use memnoter_latex::{BundleStore, CompileOutput, Compiler, Project, BUNDLE_URL};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, Write},
@@ -16,7 +16,33 @@ fn main() -> Result<()> {
             .nth(1)
             .ok_or_else(|| anyhow!("host data path required"))?,
     );
-    let service = Compiler::new(root);
+    let service = if let Some(tree) = std::env::var_os("MEMNOTER_LATEX_TREE") {
+        let tree = std::fs::canonicalize(tree)?;
+        let arch = match std::env::consts::OS {
+            "macos" => "universal-darwin",
+            "linux" => "x86_64-linux",
+            "windows" => "windows",
+            _ => return Err(anyhow!("Unsupported native TeX Live platform")),
+        };
+        let bundle = BundleStore::new(
+            tree.parent()
+                .ok_or_else(|| anyhow!("Invalid native tree path"))?
+                .into(),
+            BUNDLE_URL.into(),
+        );
+        anyhow::ensure!(
+            bundle.path() == tree,
+            "MEMNOTER_LATEX_TREE must point to an installed Memnoter tree"
+        );
+        let engine = tree.join("bin").join(arch).join(if cfg!(windows) {
+            "pdftex.exe"
+        } else {
+            "pdftex"
+        });
+        Compiler::with_resources(root, engine, bundle)
+    } else {
+        Compiler::new(root)
+    };
     let service = Arc::new(service);
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
     let mut jobs = Vec::new();
@@ -49,10 +75,13 @@ fn main() -> Result<()> {
                             )?;
                             Value::Null
                         }
-                        "latex_compile" => output(&service.compile_request(args["requestId"].as_str().unwrap_or("proof"),
-                            &serde_json::from_value::<Project>(args["project"].clone())?,
-                            &|preview| send("preview", output(preview)),
-                        )?),
+                        "latex_compile" => {
+                            let request_id=args["requestId"].as_str().unwrap_or("proof");
+                            let project=serde_json::from_value::<Project>(args["project"].clone())?;
+                            output(&service.compile_request_with_progress(request_id,&project,
+                                &|preview|send("preview",output(preview)),
+                                &|progress|send("progress",json!({"requestId":request_id,"phase":progress.phase,"bytes":progress.bytes,"total":progress.total})))?)
+                        },
                         "latex_sync_forward" => serde_json::to_value(service.forward(
                             args["id"].as_str().unwrap_or(""),
                             args["file"].as_str().unwrap_or(""),

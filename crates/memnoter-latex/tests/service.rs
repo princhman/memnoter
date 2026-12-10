@@ -506,6 +506,32 @@ fn package_archives_resume_integrity_and_offline_install() {
         "snapshot upgrade mixed package generations"
     );
     assert!(compiler.status().sandboxed);
+    let binary = tree.join("bin").join(arch).join("pdftex");
+    let good = fs::read(&binary).unwrap();
+    fs::write(&binary, b"damaged program").unwrap();
+    compiler.install(&|_| {}).unwrap();
+    assert_eq!(
+        fs::read(&binary).unwrap(),
+        good,
+        "verified archives did not repair the program"
+    );
+    fs::write(
+        tree.join("texmf-var/web2c/pdftex/pdflatex.fmt"),
+        b"damaged format",
+    )
+    .unwrap();
+    compiler.install(&|_| {}).unwrap();
+    assert!(compiler
+        .compile(
+            &project(
+                &compiler,
+                "\\documentclass{article}\\begin{document}Repaired resources.\\end{document}"
+            ),
+            &|_| {}
+        )
+        .unwrap()
+        .pdf
+        .is_some());
     assert_eq!(requests.load(Ordering::Relaxed), before);
 }
 
