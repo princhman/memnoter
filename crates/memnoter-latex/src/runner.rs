@@ -1809,28 +1809,26 @@ fn select_engine(source: &str) -> Result<&'static str> {
             _ => bail!("This TeX engine is not supported. Use pdfLaTeX or XeLaTeX."),
         };
     }
-    let source = source
-        .lines()
-        .map(|line| {
-            let mut escaped = false;
-            let end = line
-                .char_indices()
-                .find_map(|(index, c)| {
-                    if c == '%' && !escaped {
-                        return Some(index);
-                    };
-                    escaped = c == '\\' && !escaped;
-                    None
-                })
-                .unwrap_or(line.len());
-            &line[..end]
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut clean = String::with_capacity(source.len());
+    for line in source.lines() {
+        let mut escaped = false;
+        let end = line
+            .char_indices()
+            .find_map(|(index, c)| {
+                if c == '%' && !escaped {
+                    return Some(index);
+                }
+                escaped = c == '\\' && !escaped;
+                None
+            })
+            .unwrap_or(line.len());
+        clean.push_str(&line[..end]);
+        clean.push('\n');
+    }
     let packages =
         regex::Regex::new(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
             .unwrap();
-    let preamble = source.split("\\begin{document}").next().unwrap_or(&source);
+    let preamble = clean.split("\\begin{document}").next().unwrap_or(&clean);
     if packages.captures_iter(preamble).any(|c| {
         c[1].split(',').any(|p| {
             matches!(
