@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TableMap } from "@tiptap/pm/tables";
 import type { Editor } from "@tiptap/react";
+import { tableViewport } from "@/lib/table-viewport";
 import { Plus } from "lucide-react";
 import { TableBubbleActions } from "@/components/table-bubble-actions";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -32,19 +33,11 @@ export function TableControls({ editor }: { editor: Editor }) {
       const table = hovered?.isConnected ? hovered : focused ? active : null;
       if (!editor.isEditable || !table || !table.getClientRects().length) { setPlacement(null); return; }
       const rect = table.getBoundingClientRect();
-      const wrapper = table.closest(".tableWrapper")?.getBoundingClientRect() ?? rect;
-      const left = Math.max(rect.left, wrapper.left, 8);
-      const right = Math.min(rect.right, wrapper.right, window.innerWidth - 24);
-      // Also respect vertical scrolling containers (the note pane on desktop).
-      let clipTop = 0, clipBottom = window.innerHeight;
-      for (let parent = table.parentElement; parent; parent = parent.parentElement) {
-        if (/(auto|scroll|hidden)/.test(getComputedStyle(parent).overflowY)) {
-          const bounds = parent.getBoundingClientRect();
-          clipTop = Math.max(clipTop, bounds.top); clipBottom = Math.min(clipBottom, bounds.bottom);
-        }
-      }
-      if (rect.bottom < clipTop || rect.top > clipBottom || right <= left) { setPlacement(null); return; }
-      setPlacement({ table, left, right, top: Math.max(rect.top, clipTop), bottom: Math.min(rect.bottom, clipBottom), caret: focused && table === active && selection.empty });
+      const clip = tableViewport(table);
+      const left = Math.max(rect.left, clip.left, 8);
+      const right = Math.min(rect.right, clip.right, window.innerWidth - 24);
+      if (rect.bottom < clip.top || rect.top > clip.bottom || right <= left) { setPlacement(null); return; }
+      setPlacement({ table, left, right, top: Math.max(rect.top, clip.top), bottom: Math.min(rect.bottom, clip.bottom), caret: focused && table === active && selection.empty });
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     const over = (event: PointerEvent) => {

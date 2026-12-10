@@ -1,3 +1,4 @@
+import { tableViewport } from "./table-viewport";
 import { Plugin } from "@tiptap/pm/state";
 import { TableMap } from "@tiptap/pm/tables";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
@@ -7,7 +8,7 @@ import type { Node } from "@tiptap/pm/model";
 const minimumWidth = 48;
 
 type Border = { table: HTMLTableElement; node: Node; pos: number; column: number; edgeX: number };
-type Drag = Border & { pointer: number; x: number; widths: number[]; preview: number[]; scale: boolean; doc: Node; tableStyle: string; columnStyles: string[] };
+type Drag = Border & { pointer: number; x: number; clientX: number; left: number; widths: number[]; preview: number[]; scale: boolean; doc: Node; tableStyle: string; columnStyles: string[] };
 
 // WebKit reports zero-sized <col> rectangles. Measure actual cells, preferring
 // unmerged cells; if every row is merged, retain the saved proportions.
@@ -52,7 +53,10 @@ export function tableResizing() {
     if (!border) return;
     const rect = border.table.getBoundingClientRect();
     const x = drag ? rect.left + drag.preview.slice(0, border.column + 1).reduce((sum, width) => sum + width, 0) : border.edgeX;
-    Object.assign(line.style, { left: `${x - 1}px`, top: `${rect.top}px`, height: `${rect.height}px` });
+    const clip = tableViewport(border.table);
+    const top = Math.max(rect.top, clip.top), bottom = Math.min(rect.bottom, clip.bottom);
+    line.hidden = x < clip.left || x > clip.right || top >= bottom;
+    Object.assign(line.style, { left: `${Math.max(clip.left, Math.min(x - 1, clip.right - 2))}px`, top: `${top}px`, height: `${Math.max(0, bottom - top)}px` });
   };
   const findBorder = (event: PointerEvent): Border | null => {
     if (!view.editable || event.pointerType !== "mouse" || !(event.target instanceof Element)) return null;
@@ -94,10 +98,12 @@ export function tableResizing() {
   const keydown = (event: KeyboardEvent) => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); }
   };
-  const move = (event: PointerEvent) => {
-    if (!drag || event.pointerId !== drag.pointer) return;
-    if (!event.buttons) { cancel(); return; }
-    const delta = event.clientX - drag.x;
+  const preview = () => {
+    if (!drag) return;
+    // Horizontal scrolling moves the table under a stationary pointer. Include
+    // that movement so the grabbed border stays under the pointer.
+    const left = drag.table.getBoundingClientRect().left;
+    const delta = drag.clientX - drag.x + drag.left - left;
     const width = drag.widths[drag.column];
     const prefix = drag.widths.slice(0, drag.column + 1).reduce((sum, value) => sum + value, 0);
     const ratio = Math.max(1 + delta / prefix, minimumWidth / Math.min(...drag.widths));
@@ -108,10 +114,25 @@ export function tableResizing() {
     drag.table.style.width = `${drag.preview.reduce((sum, value) => sum + value, 0)}px`;
     drag.table.style.minWidth = "";
     paint(drag);
+    // Shrinking at the scroll limit can make the browser clamp scrollLeft.
+    // That automatic adjustment must not feed back into another width change.
+    drag.left += drag.table.getBoundingClientRect().left - left;
+  };
+  const scroll = () => {
+    if (drag) preview();
+    else if (hovered) paint(null);
+  };
+  const move = (event: PointerEvent) => {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    if (!event.buttons) { cancel(); return; }
+    drag.clientX = event.clientX;
+    preview();
     event.preventDefault();
   };
   const finish = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointer) return;
+    drag.clientX = event.clientX;
+    preview();
     const current = cleanup();
     if (!current) return;
     restore(current);
@@ -143,7 +164,7 @@ export function tableResizing() {
           if (!border) return false;
           const widths = measureColumns(border);
           if (!widths.length || widths.some(width => width <= 0)) return false;
-          drag = { ...border, pointer: event.pointerId, x: event.clientX, widths, preview: widths.map(Math.round), scale: event.shiftKey, doc: view.state.doc, tableStyle: border.table.style.cssText, columnStyles: Array.from(border.table.querySelectorAll("col"), col => col.style.cssText) };
+          drag = { ...border, pointer: event.pointerId, x: event.clientX, clientX: event.clientX, left: border.table.getBoundingClientRect().left, widths, preview: widths.map(Math.round), scale: event.shiftKey, doc: view.state.doc, tableStyle: border.table.style.cssText, columnStyles: Array.from(border.table.querySelectorAll("col"), col => col.style.cssText) };
           paint(border);
           window.addEventListener("pointermove", move);
           window.addEventListener("pointerup", finish);
@@ -163,6 +184,8 @@ export function tableResizing() {
       line.className = "table-column-resize-handle";
       line.hidden = true;
       view.dom.ownerDocument.body.appendChild(line);
+      document.addEventListener("scroll", scroll, true);
+      window.addEventListener("resize", scroll);
       return {
         update() {
           if (drag && view.state.doc !== drag.doc) {
@@ -178,7 +201,11 @@ export function tableResizing() {
           } else if (drag && !view.editable) cancel();
           else if (hovered && !drag) paint(null);
         },
-        destroy() { cancel(); line.remove(); },
+        destroy() {
+          document.removeEventListener("scroll", scroll, true);
+          window.removeEventListener("resize", scroll);
+          cancel(); line.remove();
+        },
       };
     },
   });

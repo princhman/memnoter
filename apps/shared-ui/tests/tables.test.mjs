@@ -491,3 +491,74 @@ test('resized merged cells, appended columns, selection and read-only borders re
   assert.equal(await page.locator('.table-column-resize-handle:not([hidden])').count(), 0);
   await page.evaluate(() => editor.setEditable(true));
 });
+
+test('resize lines clip to the note viewport and track scrolling without a drag jump', async () => {
+  await fresh();
+  await page.evaluate(() => {
+    const cells = Array.from({ length: 8 }, () => '<td colwidth="150"><p>entry</p></td>').join('');
+    editor.commands.setContent(`<table>${Array.from({ length: 40 }, () => `<tr>${cells}</tr>`).join('')}</table>`);
+    const host = editor.view.dom.parentElement;
+    window.tableViewportStyle = host.style.cssText;
+    host.style.height = '260px'; host.style.overflow = 'auto'; host.scrollTop = 300;
+  });
+  const cell = page.locator('tr').nth(8).locator('td').nth(1);
+  const box = await cell.boundingBox();
+  const x = box.x + box.width - 2, y = box.y + box.height / 2;
+  const line = page.locator('.table-column-resize-handle');
+  const visible = () => line.evaluate(line => !line.hidden);
+  try {
+    await page.mouse.move(x, y);
+    const bounds = await page.locator('.tiptap').evaluate(root => {
+      const line = document.querySelector('.table-column-resize-handle').getBoundingClientRect();
+      const host = root.parentElement.getBoundingClientRect();
+      return { top: line.top, bottom: line.bottom, clipTop: host.top, clipBottom: host.bottom };
+    });
+    assert.ok(await visible());
+    assert.ok(bounds.top >= bounds.clipTop && bounds.bottom <= bounds.clipBottom, JSON.stringify(bounds));
+    await page.mouse.down();
+    await page.mouse.move(x + 180, y, { steps: 8 });
+    assert.equal(await visible(), false, 'a border outside the wrapper has no overlay line');
+    await page.keyboard.press('Escape'); await page.mouse.up();
+    await page.mouse.move(x, y);
+    assert.ok(await visible());
+    await page.locator('.tableWrapper').evaluate(wrapper => { wrapper.scrollLeft = 80; });
+    await page.waitForFunction(() => document.querySelector('.table-column-resize-handle').hidden);
+    const shifted = await cell.boundingBox();
+    const startX = shifted.x + shifted.width - 2;
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 20, y);
+    await page.locator('.tableWrapper').evaluate(wrapper => { wrapper.scrollLeft += 100; });
+    await page.waitForFunction(expected => {
+      const line = document.querySelector('.table-column-resize-handle');
+      return !line.hidden && Math.abs(line.getBoundingClientRect().left - expected) < 3;
+    }, startX + 21);
+    await page.mouse.move(startX + 30, y);
+    assert.ok(Math.abs((await line.boundingBox()).x - (startX + 31)) < 3, 'the border follows the pointer after a wrapper scroll');
+    await page.locator('.tiptap').evaluate(root => { root.parentElement.scrollTop += 80; });
+    await page.waitForFunction(() => {
+      const line = document.querySelector('.table-column-resize-handle').getBoundingClientRect();
+      const host = document.querySelector('.tiptap').parentElement.getBoundingClientRect();
+      return line.top >= host.top && line.bottom <= host.bottom;
+    });
+    await page.mouse.up();
+    assert.ok(Math.abs(await cell.evaluate(cell => cell.getBoundingClientRect().width) - 280) < 3, 'scroll offset contributes to the committed width');
+    const current = await cell.boundingBox();
+    await page.mouse.move(current.x + current.width - 2, current.y + current.height / 2);
+    assert.ok(await visible());
+    await page.locator('.tiptap').evaluate(root => { root.parentElement.scrollTop += 60; });
+    await page.waitForFunction(() => document.querySelector('.table-column-resize-handle').hidden);
+    await page.locator('.tiptap').evaluate(root => { root.parentElement.scrollTop = 300; });
+    await page.locator('.tableWrapper').evaluate(wrapper => { wrapper.scrollLeft = wrapper.scrollWidth; });
+    const last = page.locator('tr').nth(8).locator('td').last();
+    const end = await last.boundingBox();
+    await page.mouse.move(end.x + end.width - 2, end.y + end.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width - 42, end.y + end.height / 2, { steps: 8 });
+    await page.mouse.up();
+    assert.ok(Math.abs(await last.evaluate(cell => cell.getBoundingClientRect().width) - 110) < 3, 'automatic scroll clamping cannot amplify the resize');
+  } finally {
+    await page.keyboard.press('Escape'); await page.mouse.up();
+    await page.locator('.tiptap').evaluate(root => { root.parentElement.style.cssText = window.tableViewportStyle; root.parentElement.scrollTop = 0; });
+  }
+});
