@@ -99,8 +99,17 @@ try{
  await page.evaluate(async()=>{const {flushAll}=await import('/assets/bench.js');await flushAll();});
  const reopenCount=await page.evaluate(()=>{tracking=false;activeEdit=null;return pdfProfiles.length;});await leaveLatex(page);await page.getByText(name,{exact:true}).last().evaluate(button=>button.addEventListener('click',()=>window.reopenStarted=performance.now(),{capture:true,once:true}));await page.getByText(name,{exact:true}).last().click();await page.waitForFunction(count=>pdfProfiles.length>count&&pdfProfiles.at(-1)?.firstPaint,reopenCount);await page.waitForTimeout(500);
  console.log('REOPEN',length,JSON.stringify(await page.evaluate(()=>({...pdfProfiles.at(-1),reopen:pdfProfiles.at(-1).firstPaint-reopenStarted}))));
+ const reopenDuration=await page.evaluate(()=>pdfProfiles.at(-1).firstPaint-reopenStarted);
+ let reopenEdit;
+ if(process.env.LATEX_REOPEN_EDIT==='1'){
+  await page.evaluate(async({marker,offset})=>{const {EditorView}=await import('/assets/bench.js');window.view=EditorView.findFromDOM(document.querySelector('.cm-editor'));view.dispatch({selection:{anchor:view.state.doc.toString().indexOf(marker)+offset}});view.focus();activeEdit={start:performance.now()};tracking=true;},{marker:fixture.marker,offset:fixture.offset});
+  await page.keyboard.press('z');await page.waitForFunction(()=>activeEdit.final&&pdfProfiles.at(-1)?.firstPaint);await page.waitForTimeout(200);
+  const data=await page.evaluate(()=>({edits:[activeEdit],profiles:pdfProfiles,reopenStarted:Infinity,typing:[],frameGaps:[]}));reopenEdit=summarizePreview(data);
+  await page.evaluate(()=>{activeEdit=null;tracking=false;});
+  console.log('REOPEN_EDIT',length,JSON.stringify(reopenEdit));
+ }
  const result=await page.evaluate(()=>({build:'production',backend:'release',firstOpen:pdfProfiles.find(m=>m.firstPaint).firstPaint-firstOpenStarted,reopenStarted,dpr:devicePixelRatio,blankFrames,compilerRequests,typingProgress:window.typingProgress,reopen:pdfProfiles.at(-1).firstPaint-reopenStarted,profiles:pdfProfiles,edits,received,frameGaps,typing,compile:lastRealCompile,lines:view.state.doc.lines}));
- result.navigation=navigation;result.preamble={state:preamble,warmWait};result.memory=memory;result.summary=summarizePreview(result);await writeFile(`${out}/${length}.json`,JSON.stringify(result,null,2));
+ result.reopen=reopenDuration;result.reopenEdit=reopenEdit;result.navigation=navigation;result.preamble={state:preamble,warmWait};result.memory=memory;result.summary=summarizePreview(result);await writeFile(`${out}/${length}.json`,JSON.stringify(result,null,2));
  console.log('SUMMARY',length,JSON.stringify(result.summary));
  if(process.env.LATEX_PERF_ASSERT==='1'){
   assert.ok(result.summary.bytesToPaint<(length==='15'?60:150),`visible paint ${result.summary.bytesToPaint} ms`);
