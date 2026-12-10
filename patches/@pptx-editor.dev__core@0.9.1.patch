@@ -334,3 +334,27 @@
    addRelationship(batch, notesName, REL.slide, ref.partName);
    addOverride(batch, notesName, CONTENT_TYPE.notesSlide);
    addRelationship(batch, ref.partName, REL.notesSlide, notesName);
+--- a/dist/chunk-ZWEKMUYV.js
++++ b/dist/chunk-ZWEKMUYV.js
+@@ -3914,6 +3914,11 @@
+   if (!metafileFormat(bytes) || bytes.length > DEFAULT_IMAGE_RESOURCE_LIMITS.maxEncodedBytes)
+     return null;
+   try {
++    const renderer = drawingRenderers().metafile;
++    if (renderer) {
++      try { return await renderer(bytes, fonts, signal); }
++      catch { /* Preserve conversion where a host cannot create a worker. */ }
++    }
+     const { convertMetafileToDataUrl } = await import("emf-converter");
+     const url = await convertMetafileToDataUrl(bytes.slice(), {
+       maxWidth: MAX_METAFILE_RASTER_EDGE,
+--- a/dist/drawing-renderers-C_uiyfI0.d.ts
++++ b/dist/drawing-renderers-C_uiyfI0.d.ts
+@@ -164,6 +164,7 @@
+  * @internal
+  */
+ interface DrawingRenderers {
++    readonly metafile?: (bytes: Uint8Array, fonts: readonly Uint8Array[], signal?: AbortSignal) => Promise<Uint8Array | null | undefined>;
+     /** Host raster decoder. Display-only; original media bytes remain in the package. */
+     readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
+     /** Glow, inner shadow, reflection, and soft edge. */
