@@ -11,7 +11,7 @@ export function decodeText(bytes: Uint8Array): TextFile {
   let text: string, encoding: TextFile["encoding"] = "utf8";
   try { text = new TextDecoder("utf-8", {fatal:true}).decode(bytes); }
   catch { encoding = "latin1"; text = new TextDecoder("latin1").decode(bytes); }
-  const issue = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text) || encoding === "latin1" && bytes.some(byte => byte >= 128 && byte < 160) ? "This file contains binary or unsupported text. It is read-only; downloads keep the original bytes." : null;
+  const issue = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text) || encoding === "latin1" && bytes.some(byte => byte >= 128 && byte < 160) ? "This file is read-only because its text encoding is unsupported." : null;
   return { encoding, bom: encoding === "utf8" && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191, text, cachedText:text, cachedBytes:bytes, issue };
 }
 export function textBytes(file: TextFile, text: string) {

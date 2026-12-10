@@ -1,0 +1,89 @@
+//! Test-only JSON-lines bridge around the same sandboxed compiler used by Tauri.
+use anyhow::{anyhow, Result};
+use memnoter_latex::{BundleStore, CompileOutput, Compiler, Project, BUNDLE_URL};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, Write},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+fn output(result: &CompileOutput) -> Value {
+    json!({"pdf":result.pdf,"synctex":result.synctex,"diagnostics":result.diagnostics,"ms":result.ms})
+}
+fn main() -> Result<()> {
+    let root = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .ok_or_else(|| anyhow!("host data path required"))?,
+    );
+    let engine = PathBuf::from(std::env::var("MEMNOTER_LATEX_ENGINE")?);
+    let bundle = BundleStore::new(root.join("bundle"), BUNDLE_URL.into());
+    std::fs::create_dir_all(bundle.path().parent().unwrap())?;
+    if !bundle.path().exists() {
+        std::fs::copy(std::env::var("MEMNOTER_LATEX_BUNDLE")?, bundle.path())?;
+    }
+    let service = Arc::new(Compiler::with_resources(root, engine, bundle));
+    let stdout = Arc::new(Mutex::new(std::io::stdout()));
+    let mut jobs = Vec::new();
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line?)?;
+        let service = service.clone();
+        let stdout = stdout.clone();
+        jobs.push(std::thread::spawn(move || {
+            let id = request["id"].clone();
+            let send = |kind: &str, result: Value| {
+                let mut stream = stdout.lock().unwrap();
+                let _ = writeln!(stream, "{}", json!({"id":id,"type":kind,"result":result}));
+                let _ = stream.flush();
+            };
+            let run =
+                || -> Result<Value> {
+                    let args = &request["args"];
+                    Ok(match request["command"].as_str().unwrap_or("") {
+                        "latex_status" => serde_json::to_value(service.status())?,
+                        "latex_missing_blobs" => serde_json::to_value(service.missing_blobs(
+                            &serde_json::from_value::<Vec<String>>(args["hashes"].clone())?,
+                        )?)?,
+                        "latex_put_blob" => {
+                            service.put_blob(
+                                args["hash"]
+                                    .as_str()
+                                    .ok_or_else(|| anyhow!("missing hash"))?,
+                                &serde_json::from_value::<Vec<u8>>(args["bytes"].clone())?,
+                            )?;
+                            Value::Null
+                        }
+                        "latex_compile" => output(&service.compile(
+                            &serde_json::from_value::<Project>(args["project"].clone())?,
+                            &|preview| send("preview", output(preview)),
+                        )?),
+                        "latex_sync_forward" => serde_json::to_value(service.forward(
+                            args["id"].as_str().unwrap_or(""),
+                            args["file"].as_str().unwrap_or(""),
+                            args["line"].as_u64().unwrap_or(1) as u32,
+                        ))?,
+                        "latex_sync_inverse" => serde_json::to_value(service.inverse(
+                            args["id"].as_str().unwrap_or(""),
+                            args["page"].as_u64().unwrap_or(1) as u32,
+                            args["x"].as_f64().unwrap_or(0.0),
+                            args["y"].as_f64().unwrap_or(0.0),
+                        ))?,
+                        "latex_cancel" => {
+                            service.cancel();
+                            Value::Null
+                        }
+                        _ => return Err(anyhow!("unsupported test-host command")),
+                    })
+                };
+            match run() {
+                Ok(result) => send("result", result),
+                Err(error) => send("error", json!(error.to_string())),
+            }
+        }));
+    }
+    service.cancel();
+    for job in jobs {
+        let _ = job.join();
+    }
+    Ok(())
+}

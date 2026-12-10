@@ -4,7 +4,7 @@ import type { EditorView } from "@codemirror/view";
 import { EditorContextSurface, editorContextListClass } from "@/components/editor-context-surface";
 import { wrap } from "./source-editor";
 import { toggleComment } from "@codemirror/commands";
-export function LatexContextMenu({ view, host, insert, inserts }: { view: RefObject<EditorView | null>; host: RefObject<HTMLElement | null>; insert: (text: string) => void; inserts: string[][] }) {
+export function LatexContextMenu({ view, host, insert, inserts, showInPdf }: { showInPdf?: () => void; view: RefObject<EditorView | null>; host: RefObject<HTMLElement | null>; insert: (text: string) => void; inserts: string[][] }) {
   const [position, setPosition] = useState<{x: number; y: number} | null>(null), [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const close = () => { setPosition(null); view.current?.focus(); };
@@ -17,6 +17,7 @@ export function LatexContextMenu({ view, host, insert, inserts }: { view: RefObj
   }, [host]);
   if (!position || !view.current) return null;
   const actions = [
+    ...(showInPdf ? [{ label: "Show in PDF", run: showInPdf }] : []),
     { label: 'Bold', run: () => { if (view.current) wrap(view.current,'textbf'); } },
     { label: 'Italic', run: () => { if (view.current) wrap(view.current,'textit'); } },
     { label: 'Comment', run: () => { if (view.current) toggleComment(view.current); } },

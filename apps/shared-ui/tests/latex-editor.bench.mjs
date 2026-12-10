@@ -1,4 +1,4 @@
-import { newLatex } from "./support/latex-app.mjs";
+import { newLatex, projectAction } from "./support/latex-app.mjs";
 import JSZip from "jszip";
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,8 +17,7 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
       page.on('request', request => { if(request.url().includes('codemirror')) modules.push(request.url()); });
       page.on('pageerror', error => errors.push(error.message));
       await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
-      await page.getByRole('button', {name:'Project file actions',exact:true}).click();
-      await page.getByRole('menuitem', {name:'New file',exact:true}).click();
+      await projectAction(page, 'New file');
       await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');
       await page.getByRole('button', {name:'Apply',exact:true}).click();
       await page.getByRole('button', {name:'main.tex',exact:true}).click();

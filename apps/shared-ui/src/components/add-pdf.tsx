@@ -1,3 +1,4 @@
+import { markNewLatexDocument } from "@/lib/latex/new-document";
 import { blankProject, importProject, packProject } from "@/lib/latex/archive";
 import { documentKinds } from "@/lib/document-kinds";
 import blankDocumentUrl from "@/assets/blank.docx?url";
@@ -69,6 +70,7 @@ export function AddPdf() {
       }
       if (create) {
         const doc = await store(create === "latex" ? "Untitled article.tex" : "Untitled document.docx", new Uint8Array(create === "latex" ? await packProject(blankProject()) : await blankBytes()));
+        if (create === "latex") markNewLatexDocument(doc.id);
         client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
         await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
       } else if (files.length) {

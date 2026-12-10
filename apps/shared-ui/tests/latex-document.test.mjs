@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { mkdir } from 'node:fs/promises';
 import { browserHarness } from './support/browser.mjs';
-import { newLatex } from './support/latex-app.mjs';
+import { newLatex, leaveLatex, projectAction } from './support/latex-app.mjs';
 import { blankProject, importProject, packProject, unpackProject } from '../src/lib/latex/archive.ts';
 test('portable project import preserves assets, picks main and produces deterministic archives', async () => {
   const project = blankProject(); project.write('figures/image.png', new Uint8Array([1,2,3]));
@@ -26,13 +26,15 @@ test('Files creates a LaTeX project; worker autosave, close and reload preserve 
     await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    await page.keyboard.type('Initial selected body', {delay:15});
+    assert.doesNotMatch(await page.locator('.cm-content').innerText(), /Write your article here/);
     await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type('\n\\section{Persistence}\n\\[ E = mc^2 \\]\n', {delay:35});
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
     const firstSave = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
     assert.match(await firstSave.file('main.tex').async('string'), /Persistence/);
     await page.waitForFunction(() => window.latexApp.saves > 0);
-    await page.getByRole('button', {name:'Project file actions',exact:true}).click(); await page.getByRole('menuitem', {name:'New file',exact:true}).click();
+    await projectAction(page, 'New file');
     await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex'); await page.getByRole('button', {name:'Apply',exact:true}).click();
     await page.locator('.cm-content').click(); await page.keyboard.type('Chapter text', {delay:50});
     await page.getByRole('button', {name:'main.tex',exact:true}).click(); await page.getByRole('button', {name:'chapter.tex',exact:true}).click();
@@ -43,7 +45,7 @@ test('Files creates a LaTeX project; worker autosave, close and reload preserve 
     await page.getByRole('button', {name:'figure.png',exact:true}).waitFor();
     // Leave immediately after typing: detach must capture without waiting for autosave.
     await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type('Last instant edit');
-    await page.getByRole('button', {name:'Back to notes',exact:true}).click();
+    await leaveLatex(page);
     await page.waitForFunction(() => !document.querySelector('[data-latex-editor]'));
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/latex-0`); await page.locator('.cm-content').waitFor();
     assert.match(await page.locator('.cm-content').innerText(), /Last instant edit/);
@@ -66,7 +68,7 @@ test('failed save retains the draft across leaving, reopening and retry; quit an
     await page.evaluate(() => { window.latexApp.failSaves = true; });
     await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type('Unsaved recovery draft');
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll().catch(() => {}); });
-    await page.getByRole('button',{name:'Back to notes',exact:true}).click();
+    await leaveLatex(page);
     await page.getByText('Untitled article',{exact:true}).last().click(); await page.locator('.cm-content').waitFor();
     assert.match(await page.locator('.cm-content').innerText(), /Unsaved recovery draft/);
     await page.evaluate(async () => { window.latexApp.failSaves = false; const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });

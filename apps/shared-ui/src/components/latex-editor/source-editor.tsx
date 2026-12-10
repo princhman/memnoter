@@ -18,7 +18,7 @@ export function wrap(view: EditorView, command: string) {
   view.dispatch({ changes: { from, to, insert: prefix + selected + "}" }, selection: { anchor: from + prefix.length, head: from + prefix.length + selected.length }, userEvent: "input" });
   view.focus(); return true;
 }
-export const SourceEditor = memo(function SourceEditor({ project, path, onChange, onView, openFind, states, onSelection }: { project: LatexProject; path: string; onChange: () => void; onView: (view: EditorView | null) => void; openFind: () => void; states: Map<string, EditorState>; onSelection: (line: number) => void }) {
+export const SourceEditor = memo(function SourceEditor({ project, path, onChange, onView, openFind, states, onSelection, selectPlaceholder, onOpened }: { selectPlaceholder?: boolean; onOpened?: () => void; project: LatexProject; path: string; onChange: () => void; onView: (view: EditorView | null) => void; openFind: () => void; states: Map<string, EditorState>; onSelection: (line: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -45,6 +45,11 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
     const originalText = view.state.sliceDoc();
     const capture = () => { if (!edited) return content; const text = view.state.sliceDoc(); return text === originalText ? content : text; };
     project.trackText(path, capture);
+    if (selectPlaceholder && path === project.mainFile && !cached) {
+      const placeholder = "Write your article here.", from = view.state.doc.toString().indexOf(placeholder);
+      if (from >= 0) view.dispatch({selection:{anchor:from,head:from+placeholder.length}});
+      onOpened?.();
+    }
     onView(view); view.focus();
     return () => { unwatch(); if (project.files.has(path)) project.write(path, capture()); states.set(path, view.state); onView(null); view.destroy(); };
   }, [project, path, onChange, onView, openFind, states, onSelection]);

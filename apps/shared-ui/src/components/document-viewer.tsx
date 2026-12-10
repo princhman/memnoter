@@ -5,7 +5,7 @@ import type { PdfViewer } from "./pdf-viewer";
 
 export function DocumentViewer(props: ComponentProps<typeof PdfViewer>) {
   const kind = documentKinds[props.doc.kind];
-  if (kind.editable && isNativeHost()) return <p className="p-8 text-center text-sm text-muted-foreground">Open this document on your computer</p>;
+  if (kind.editable && kind.kind !== "latex" && isNativeHost()) return <p className="p-8 text-center text-sm text-muted-foreground">Open this document on your computer</p>;
   const Viewer = kind.viewer;
   return <Suspense fallback={<p className="p-8 text-center text-sm text-muted-foreground">Loading document…</p>}><Viewer {...props} /></Suspense>;
 }

@@ -58,7 +58,7 @@ export async function downloadDocument({ id }: { id: string }) {
   const bytes = Uint8Array.from(atob(content.base64), char => char.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: documentKinds[record.kind].mime }));
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = documentDownloadName(record.name, record.kind);
+  anchor.href = url; anchor.download = record.kind === "latex" ? record.name.replace(/\.(tex|zip)$/i, "") + ".zip" : documentDownloadName(record.name, record.kind);
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }

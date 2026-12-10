@@ -82,6 +82,7 @@ Write your article here.
 \begin{equation}
 E = mc^2
 \end{equation}
+
 \end{document}
 `]]); }
 

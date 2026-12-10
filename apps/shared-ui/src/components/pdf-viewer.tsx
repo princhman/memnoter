@@ -855,12 +855,12 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     };
     return pdfReaderControls.set({ documentId: doc.id, state: JSON.parse(nativeState), actions });
   }, [nativeState, doc.id]);
-  return <div onClick={event => {
+  return <div onDoubleClick={event => {
     if (!preview?.onPoint || !(event.target instanceof Element)) return;
     const page = event.target.closest<HTMLElement>("[data-pdf-page]");
     if (!page) return;
     const bounds = page.getBoundingClientRect();
-    preview.onPoint({ page: Number(page.dataset.pdfPage), x: (event.clientX - bounds.left) / bounds.width, y: (event.clientY - bounds.top) / bounds.height });
+    preview.onPoint({ page: Number(page.dataset.pdfPage), x: (event.clientX - bounds.left) / zoom, y: (event.clientY - bounds.top) / zoom });
   }} ref={root} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={-1} onKeyDown={event => {
     if (event.key === "Escape" && annotationEditor?.kind === "area") setAnnotationEditor(null);
     const key = event.nativeEvent;

@@ -18,10 +18,9 @@ export function acceptsDocument(name: string) {
 }
 export function documentDisplayName(name: string) {
   const dot = name.lastIndexOf(".");
-  return dot >= 0 && documentExtensions.some(extension => extension === name.slice(dot + 1).toLowerCase()) ? name.slice(0, dot) : name;
+  return dot >= 0 && [...documentExtensions, "zip"].some(extension => extension === name.slice(dot + 1).toLowerCase()) ? name.slice(0, dot) : name;
 }
 export function documentDownloadName(name: string, kind: DocumentKind) {
-  if (kind === "latex") return name.replace(/\.(tex|zip)$/i, "") + ".zip";
   const extension = documentKinds[kind].extensions[0];
   return name.toLowerCase().endsWith(`.${extension}`) ? name : `${name}.${extension}`;
 }
