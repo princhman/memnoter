@@ -87,3 +87,5 @@
   --ring: inherit;
   --radius: inherit;
 }
+
+.presentation-canvas-wrap { position:relative; }

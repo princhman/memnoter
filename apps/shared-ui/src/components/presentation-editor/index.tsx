@@ -18,12 +18,13 @@ import { SlideNavigation } from "./navigation";
 import { SpeakerNotes } from "./notes";
 import { PresentationContextMenu } from "./context-menu";
 import { PresentationShow } from "./slideshow";
+import { ShapeDrawing, ShapeDrawingLayer } from "./drawing";
 import { PresentationFind } from "./find";
 import "@pptx-editor.dev/core/styles/editor.css";
 import "./presentation-editor.css";
 
 type Props = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
-export default function PresentationEditor(props: Props) { return <PresentationSession key={props.doc.id} {...props} />; }
+export default function PresentationEditor(props: Props) { return <ShapeDrawing><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
 function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const navigate = useNavigate();
   const session = useMemo(() => openWordDocument(doc), [doc.id]);
@@ -158,7 +159,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
           try { if (handle === JSON.stringify(editor.getDocumentHandle()) && slide === editor.snapshot().currentSlide) { editor.exec({ type: "insertImage", bytes, mime: image.type, width: bitmap.width, height: bitmap.height }); editor.focus(); } }
           finally { bitmap.close(); }
         } catch { toast.error("This picture could not be opened."); }
-      }} /></PresentationContextMenu>
+      }} /><ShapeDrawingLayer editor={editor} /></PresentationContextMenu>
       <PresentationFind editor={editor} />
       <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} />} />
     </div></div>
