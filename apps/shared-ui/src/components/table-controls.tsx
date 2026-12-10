@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TableMap } from "@tiptap/pm/tables";
 import type { Editor } from "@tiptap/react";
-import { Plus } from "lucide-react";
+import { TableControlsView } from "@/components/table-controls-view";
 import { TableBubbleActions } from "@/components/table-bubble-actions";
-import { IconTooltip } from "@/components/icon-tooltip";
 
 type Placement = { table: HTMLTableElement; left: number; top: number; right: number; bottom: number; caret: boolean };
 
@@ -90,15 +89,7 @@ export function TableControls({ editor }: { editor: Editor }) {
     const lastCell = $pos.start(depth) + map.map[map.map.length - 1];
     editor.chain().focus().setCellSelection({ anchorCell: lastCell })[column ? "addColumnAfter" : "addRowAfter"]().run();
   };
-  return createPortal(<div ref={overlay} data-table-controls onMouseDown={event => event.preventDefault()}>
-    <IconTooltip label="Add column">
-      <button type="button" className="table-edge table-edge-column bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add column" style={{ left: right, top, height: bottom - top }} onClick={() => append(true)}><Plus size={14} /></button>
-    </IconTooltip>
-    <IconTooltip label="Add row" hint="Tab in the last cell also adds a row">
-      <button type="button" className="table-edge table-edge-row bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add row" style={{ left, top: bottom, width: right - left }} onClick={() => append(false)}><Plus size={14} /></button>
-    </IconTooltip>
-    {caret && <div role="toolbar" aria-label="Table actions" className="table-caret-toolbar floating-surface bg-popover text-popover-foreground shadow-md" style={{ left: Math.max(8, Math.min(left, window.innerWidth - 320)), top: top >= 44 ? top - 42 : bottom + 20 }}>
-      <TableBubbleActions editor={editor} />
-    </div>}
-  </div>, document.body);
+  return createPortal(<TableControlsView ref={overlay} placement={{ left, right, top, bottom }} caret={caret} append={append}>
+    <TableBubbleActions editor={editor} />
+  </TableControlsView>, document.body);
 }

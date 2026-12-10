@@ -1,3 +1,4 @@
+import { useWordFind } from "./find-bar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DocxEditor, loadFolioMessages, type DocxEditorProps, type EditorMode, type DocxEditorRef } from "@stll/folio-react";
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
@@ -134,6 +135,8 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const [loadError, setLoadError] = useState<string | null>(null);
   const [password, setPassword] = useState<string>();
   const [passwordInput, setPasswordInput] = useState("");
+  const [mode, setMode] = useState<EditorMode>("editing");
+  const [blocked, setBlocked] = useState(false);
   const [owned, setOwned] = useState(true);
   const backgroundSave = useRef<ReturnType<typeof backgroundWordSave>>(null);
   const initialLayoutReadyOff = useRef<(() => void) | null>(null);
@@ -170,9 +173,10 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     // It must not take the lease from the document the user can actually edit.
     if (viewport.current?.isConnected && editor.current) setOwned(session.attach(serializer, hasPendingChanges));
   }, [session, serializer, hasPendingChanges]);
+  const { openFind, openReplace, onResult: onFindResultChange, bar: findBar } = useWordFind(editor, blocked || !owned || state.downloading || mode === "viewing");
   const attach = useCallback((instance: DocxEditorRef | null) => {
-    if (instance) { editor.current = instance; claim(); }
-  }, [claim]);
+    if (instance) { editor.current = { ...instance, openFind, openReplace }; claim(); }
+  }, [claim, openFind, openReplace]);
   useLayoutEffect(() => { claim(); return session.subscribe(claim); }, [session, claim]);
   useEffect(() => {
     if (!ready) return;
@@ -229,7 +233,6 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
       });
     }));
   }, [fitPages, fullscreen, buffer, password, refreshHistory]);
-  const [mode, setMode] = useState<EditorMode>("editing");
   const [comments, setComments] = useState(false);
   useEffect(() => {
     const host = viewport.current; if (!host) return;
@@ -241,7 +244,6 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   useEffect(() => { const root = viewport.current; if (root) return previewMetafiles(root); }, []);
   const [outline, setOutline] = useState(false);
   const [ruler, setRuler] = useState(false);
-  const [blocked, setBlocked] = useState(false);
   useEffect(() => watchWriteAdmission(setBlocked), []);
   useEffect(() => {
     const root = viewport.current;
@@ -293,7 +295,8 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
       {ready && comments && <ReviewTools editor={editor} source={session} onChange={changed} disabled={blocked || !owned || mode === "viewing"} />}
       {!ready && !loadError && placeholder}
       {loadError && <div className="word-load-error" role="alert"><p>{/password|encrypt/i.test(loadError) ? "This document needs a password." : "This document could not be opened. It may be damaged or unsupported."}</p>{/password|encrypt/i.test(loadError) && <form onSubmit={event => { event.preventDefault(); setLoadError(null); setPassword(passwordInput); }}><input type="password" autoFocus aria-label="Document password" value={passwordInput} onChange={event => setPasswordInput(event.target.value)} /><Button type="submit">Open</Button></form>}<Button variant="ghost" onClick={() => { void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Back to notes</Button></div>}
-      {state.bytes && <div className="word-engine" style={{ visibility: loadError || !ready ? "hidden" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} author="You" password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={fullscreen && fitWidth ? "fit-width" : zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
+      {findBar}
+      {state.bytes && <div className="word-engine" style={{ visibility: loadError || !ready ? "hidden" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} author="You" password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={fullscreen && fitWidth ? "fit-width" : zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
   </div></IntlProvider>;
 }

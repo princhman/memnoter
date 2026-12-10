@@ -1,28 +1,16 @@
-import { ToolButton } from "./ui/tool-button";
-import { surfaceClass } from "./ui/surface";
-import { action, formatKeys, bindsInJS, matchesShortcut } from "@/lib/shortcuts";
+import { FindBarView } from "./find-bar-view";
+import { action, bindsInJS, matchesShortcut } from "@/lib/shortcuts";
 import {
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactNode,
 } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { FindAndReplacePluginKey } from "@tiptap/extension-find-and-replace";
 import { useEditorState } from "@tiptap/react";
 import { useSelector } from "@tanstack/react-store";
-import {
-  CaseSensitive,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  Regex,
-  Replace,
-  ReplaceAll,
-  X,
-} from "lucide-react";
 import type { Editor } from "@tiptap/core";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { getFoldedRanges, headingFoldKey } from "@/lib/heading-fold";
@@ -31,12 +19,6 @@ import { scrollCurrentResultIntoView } from "@/lib/find-highlights";
 import { clearFindRequest, findInInlineMath, findRequestStore } from "@/lib/find-request";
 import { stopScrollRestore } from "@/lib/view-persistence";
 import { FIND_EVENT, usesNativeMenuShortcuts } from "@/lib/app-events";
-import { Button } from "@/components/ui/button";
-import { IconTooltip } from "@/components/icon-tooltip";
-
-
-const inputClassName =
-  "h-7 min-w-0 flex-1 rounded-md bg-muted px-2 text-sm outline-none placeholder:text-muted-foreground dark:bg-muted";
 
 // A match outside the focused section or inside a fold is hidden, so show it first.
 function revealCurrentResult(editor: Editor) {
@@ -312,156 +294,5 @@ export function FindBar() {
   };
   const replace = () => replaceMatches(false);
 
-  return (
-    <div className={`${surfaceClass} absolute top-10 right-4 z-40 flex w-80 flex-col gap-1 p-1`}>
-      <div className="flex items-center gap-1">
-        <IconTooltip
-          label="Toggle replace"
-          hint={formatKeys(action("find.replace").keys)}
-          side="bottom"
-        >
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Toggle replace"
-            aria-expanded={showReplace}
-            onClick={() => setShowReplace((value) => !value)}
-          >
-            {showReplace ? <ChevronDown /> : <ChevronRight />}
-          </Button>
-        </IconTooltip>
-        <input
-          ref={searchInput}
-          aria-label="Find"
-          className={inputClassName}
-          placeholder="Find"
-          value={searchTerm}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          onChange={(event) => setSearchTerm(event.target.value)}
-          onKeyDown={(event) =>
-            handleKeyDown(event, event.shiftKey ? goToPrevious : goToNext)
-          }
-        />
-        <span
-          aria-hidden="true"
-          className="w-12 shrink-0 text-center text-xs text-muted-foreground tabular-nums"
-        >
-          {searchTerm
-            ? hasResults
-              ? `${(search?.current ?? 0) + 1}/${search?.count}`
-              : "0/0"
-            : ""}
-        </span>
-        {/* The count read out as it changes, in words rather than "3/10". */}
-        <span aria-live="polite" aria-atomic="true" className="sr-only">
-          {searchTerm
-            ? hasResults
-              ? `Match ${(search?.current ?? 0) + 1} of ${search?.count}`
-              : "No matches"
-            : ""}
-        </span>
-        <ToggleButton
-          label="Match case"
-          pressed={caseSensitive}
-          onToggle={() => setCaseSensitive((value) => !value)}
-        >
-          <CaseSensitive />
-        </ToggleButton>
-        <ToggleButton
-          label="Use regular expression"
-          pressed={useRegex}
-          onToggle={() => setUseRegex((value) => !value)}
-        >
-          <Regex />
-        </ToggleButton>
-        <IconTooltip
-          label="Previous match"
-          hint={formatKeys(action("find.previous").keys)}
-          side="bottom"
-        >
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Previous match"
-            disabled={!hasResults}
-            onClick={goToPrevious}
-          >
-            <ChevronUp />
-          </Button>
-        </IconTooltip>
-        <IconTooltip label="Next match" hint={formatKeys(action("find.next").keys)} side="bottom">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Next match"
-            disabled={!hasResults}
-            onClick={goToNext}
-          >
-            <ChevronDown />
-          </Button>
-        </IconTooltip>
-        <IconTooltip label="Close" hint="Esc" side="bottom">
-          <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}>
-            <X />
-          </Button>
-        </IconTooltip>
-      </div>
-      {showReplace && (
-        <div className="flex items-center gap-1 pl-7">
-          <input
-            ref={replaceInput}
-            aria-label="Replace with"
-            className={inputClassName}
-            placeholder="Replace"
-            value={replaceTerm}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            onChange={(event) => setReplaceTerm(event.target.value)}
-            onKeyDown={(event) =>
-              handleKeyDown(event, replace)
-            }
-          />
-          <IconTooltip label="Replace" hint="Enter" side="bottom">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Replace"
-              disabled={!hasResults}
-              onClick={replace}
-            >
-              <Replace />
-            </Button>
-          </IconTooltip>
-          <IconTooltip label="Replace all" side="bottom">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Replace all"
-              disabled={!hasResults}
-              onClick={() => replaceMatches(true)}
-            >
-              <ReplaceAll />
-            </Button>
-          </IconTooltip>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ToggleButton({
-  label,
-  pressed,
-  onToggle,
-  children,
-}: {
-  label: string;
-  pressed: boolean;
-  onToggle: () => void;
-  children: ReactNode;
-}) {
-  return (<ToolButton label={label} side="bottom" size="icon-xs" pressed={pressed} onClick={onToggle}>{children}</ToolButton>);
+  return <FindBarView searchInput={searchInput} replaceInput={replaceInput} searchTerm={searchTerm} setSearchTerm={setSearchTerm} replaceTerm={replaceTerm} setReplaceTerm={setReplaceTerm} showReplace={showReplace} setShowReplace={setShowReplace} caseSensitive={caseSensitive} setCaseSensitive={setCaseSensitive} option={{ kind: "regex", pressed: useRegex, onToggle: () => setUseRegex(value => !value) }} search={search ?? null} hasResults={hasResults} goToPrevious={goToPrevious} goToNext={goToNext} close={close} handleKeyDown={handleKeyDown} replace={replace} replaceMatches={replaceMatches} />;
 }
