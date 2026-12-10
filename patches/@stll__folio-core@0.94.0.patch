@@ -501,10 +501,18 @@ index 022c584231bbd26c8c71c4263ac2d84401676d25..0498a774284ecae5402e702c117f50be
  export {};
 \ No newline at end of file
 diff --git a/dist/controller/layoutPipelineExecution.js b/dist/controller/layoutPipelineExecution.js
-index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dce910d14d 100644
+index 7d390e0e953f46a09571034fad9d705b1c06894f..976cc6bee1c5cb72b4d6e050a2529fecd6944f2e 100644
 --- a/dist/controller/layoutPipelineExecution.js
 +++ b/dist/controller/layoutPipelineExecution.js
-@@ -27,7 +27,7 @@ import { recordLayoutComplete, recordLayoutError, recordLayoutPhase, recordLayou
+@@ -20,6 +20,7 @@ import "../layout-bridge/convert/wordFontSize.js";
+ import { getColumns } from "../layout-bridge/sectionColumns.js";
+ import { resolveAnchorLayoutInCellCompatibility } from "../layout-engine/anchorLayoutInCellCompatibility.js";
+ import { footnoteHeadHeights, settleFootnoteContinuation } from "../layout-engine/footnoteContinuation.js";
++import { hasPageBreakBefore } from "../layout-engine/keep-together.js";
+ import { layoutDocument } from "../layout-engine/index.js";
+ import { resolveJustificationCompatibility } from "../layout-engine/justificationCompatibility.js";
+ import { keepNextOverflowForCompatibility } from "../layout-engine/keepNextCompatibility.js";
+@@ -27,7 +28,7 @@ import { recordLayoutComplete, recordLayoutError, recordLayoutPhase, recordLayou
  import { resolveLineBreakRules } from "../layout-engine/lineBreakRulesCompatibility.js";
  import { labelMeasureCachesFontSet, syncMeasureCachesToFontSet } from "../layout-engine/measure/cache.js";
  import { collectRequestedHyphenationDictionaries } from "../layout-engine/measure/hyphenationDictionaries.js";
@@ -513,15 +521,17 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dc
  import { installCanvasMeasureProvider, resetCanvasContext } from "../layout-engine/measure/measureContainer.js";
  import { settleRaisedTableWrap } from "../layout-engine/measure/raisedTableWrap.js";
  import { forgetTableMeasures } from "../layout-engine/measure/tableMeasureMemo.js";
-@@ -38,6 +38,7 @@ import { tableHeaderGroupStartForCompatibility } from "../layout-engine/tableHea
+@@ -38,7 +39,8 @@ import { tableHeaderGroupStartForCompatibility } from "../layout-engine/tableHea
  import { resolveTableIndentCompatibility } from "../layout-engine/tableIndentCompatibility.js";
  import "../layout-engine/types.js";
  import { renderPages } from "../layout-painter/renderPage.js";
+-import { tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
 +import { reusePagination } from "../paged-layout/reusePagination.js";
- import { tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
++import { hasIndependentMeasures, tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
  import { computePerBlockMeasureInputs } from "../paged-layout/sectionBlockWidths.js";
  import { getMargins, getPageNumbering, getPageSize, twipsToPixels } from "../paged-layout/sectionGeometry.js";
-@@ -133,11 +134,25 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
+ import { markupViewNotes } from "../prosemirror/markupViewNotes.js";
+@@ -133,11 +135,25 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
  	} : layout;
  }
  function runLayoutPipelineWithPainter(deps, state, options = {}) {
@@ -549,11 +559,63 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dc
  	const { contentWidth, columns, pageSize, margins, pageGap, showMarginGuides, marginGuideColor, syncCoordinator, headerContent, footerContent, firstPageHeaderContent, firstPageFooterContent, headerContentRId, footerContentRId, firstPageHeaderContentRId, firstPageFooterContentRId, sectionHeaderFooterRefs, theme: _theme, sectionProperties, document: model, defaultTabStop, mirrorMargins, styles, layout, hfPMs, painter, pagesContainer, session, renderHfFromContentOrPm, renderHeaderFooterContentByRId, readFontSetSignature, buildFootnoteRenderItems, describeInvalidHighlightMarks, displayListPagePainter, emptyTemplatePreviewEntries: EMPTY_TEMPLATE_PREVIEW_ENTRIES, emptyTemplatePreviewHidden: EMPTY_TEMPLATE_PREVIEW_HIDDEN, markupView, showCommentHighlights = true, altChunkMarkerText } = deps;
  	const document = model && readModel(model);
  	let outcome = {};
-@@ -399,7 +414,22 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -382,6 +398,41 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			columnCount: blockMeasureInputs.columnCounts,
+ 			sectionAdvances: blockMeasureInputs.sectionAdvances
+ 		};
++		const buildLayoutOpts = () => {
++			const nextLayoutOpts = {
++				pageSize,
++				margins: initialBodyMargins,
++				pageNumbering: bodyLayoutConfig.pageNumbering,
++				pageGap,
++				mirrorMargins,
++				columnBalancing: columnBalancingForCompatibility(document?.package.settings?.noColumnBalance, document?.package.settings?.compatibilityMode),
++				tableHeaderGroupStart: tableHeaderGroupStartForCompatibility(document?.package.settings?.compatibilityMode),
++				keepNextOverflow: keepNextOverflowForCompatibility(document?.package.settings?.compatibilityMode),
++				paragraphStartBreakSpacing: paragraphStartBreakSpacingForCompatibility(document?.package.settings?.compatibilityMode)
++			};
++			if (document?.package.document.sections !== void 0) nextLayoutOpts.sectionVerticalAlignments = document.package.document.sections.map(({ properties }) => properties.verticalAlign);
++			else if (sectionProperties !== null && sectionProperties !== void 0) nextLayoutOpts.sectionVerticalAlignments = [sectionProperties.verticalAlign];
++			if (sectionFirstPageMargins !== void 0) nextLayoutOpts.sectionFirstPageMargins = sectionFirstPageMargins;
++			else if (hasTitlePg) nextLayoutOpts.firstPageMargins = bodyMarginsClearHeaderFooter({
++				authoredMargins: margins,
++				pageHeight: pageSize.h,
++				preparedHeader: firstPageHeaderForRender,
++				preparedFooter: firstPageFooterForRender
++			});
++			if (finalSectionProperties) {
++				nextLayoutOpts.finalPageSize = finalLayoutConfig.pageSize;
++				nextLayoutOpts.finalMargins = finalLayoutConfig.margins;
++				nextLayoutOpts.finalColumns = finalLayoutConfig.columns ?? {
++					count: 1,
++					gap: 0
++				};
++				nextLayoutOpts.finalPageNumbering = finalLayoutConfig.pageNumbering;
++			}
++			if (columns !== void 0) nextLayoutOpts.columns = columns;
++			if (sectionHeaderFooterRefs !== void 0) nextLayoutOpts.sectionHeaderFooterRefs = sectionHeaderFooterRefs;
++			if (sectionEvenPageMargins !== void 0) nextLayoutOpts.sectionEvenPageMargins = sectionEvenPageMargins;
++			return nextLayoutOpts;
++		};
+ 		const measureBody = (inputs = {}) => measureBlocks(newBlocks, blockWidths, blockMeasureInputs.marginTops, bodyMeasureGeometry, inputs.fieldValues, inputs);
+ 		const previousArtifacts = session.artifacts;
+ 		const dirtyRange = options.measure === LAYOUT_MEASURE.incremental ? incrementalDirtyRange({
+@@ -399,7 +450,46 @@ function runLayoutPipelineMeasured(deps, state, options) {
  			dirtyRange,
  			measureBlock: measureSingleBlockWithoutFloatingZones
  		}) : null;
 -		let forwardMeasures = incrementalResult?.measures ?? measureBody();
++        // A sealed first page with no fields, notes, floating content or section
++        // transitions is independent of the remaining pages. Paint it while the
++        // complete, authoritative measure/layout continues cooperatively.
++        const firstBreak = newBlocks.findIndex((block, index) => index > 0 && (block.kind === "pageBreak" || hasPageBreakBefore(block)));
++        const previewEnd = firstBreak > 0 && firstBreak < 128 ? firstBreak + 1 : 0;
++        let previewPending = !!(options.cooperative && !layout && pagesContainer && painter && !displayListPagePainter
++            && previewEnd && !headerContentForRender && !footerContentForRender && !firstPageHeaderForRender && !firstPageFooterForRender
++            && !document?.package.headers?.size && !document?.package.footers?.size
++            && newBlocks.every(block => block.kind !== "sectionBreak" && hasIndependentMeasures(block))
++            && newBlocks.slice(0, firstBreak + 1).every(block => block.attrs?.keepNext !== true));
 +		let forwardMeasures = incrementalResult?.measures;
 +		if (forwardMeasures === void 0) {
 +			if (!options.cooperative) forwardMeasures = measureBody();
@@ -562,6 +624,20 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dc
 +				let deadline = performance.now() + 6;
 +				for (const measured of measureBlocksSteps(newBlocks, blockWidths, blockMeasureInputs.marginTops, bodyMeasureGeometry)) {
 +					forwardMeasures.push(measured);
++                    if (previewPending && forwardMeasures.length === previewEnd) {
++                        previewPending = false;
++                        const prefix = newBlocks.slice(0, previewEnd);
++                        const preview = layoutDocument(prefix, forwardMeasures, buildLayoutOpts());
++                        const lookup = new Map(prefix.map((block, index) => [String(block.id), { block, measure: forwardMeasures[index] }]));
++                        const renderOpts = { ...embeddedFontFamilies, ...documentFontFacts === undefined ? {} : { documentFontFacts },
++                            pageGap, showShadow: true, blockLookup: lookup, titlePg: hasTitlePg,
++                            showMarginGuides, marginGuideColor, pageBorders: sectionProperties?.pageBorders, theme: _theme };
++                        renderPages(preview.pages.slice(0, 1), pagesContainer, renderOpts);
++                        pagesContainer.dispatchEvent(new CustomEvent("painter:first-page", { bubbles: true }));
++                        yield;
++                        if (options.shouldAbort?.()) { syncCoordinator.onLayoutComplete(currentEpoch); return {}; }
++                        deadline = performance.now() + 6;
++                    }
 +					if (performance.now() >= deadline) {
 +						yield;
 +						if (options.shouldAbort?.()) { syncCoordinator.onLayoutComplete(currentEpoch); return {}; }
@@ -573,15 +649,52 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dc
  		let newMeasures = forwardMeasures;
  		newBlocks = resolveEffectiveParagraphSpacingTree(newBlocks);
  		outcome.blocks = newBlocks;
-@@ -530,6 +560,7 @@ function runLayoutPipelineMeasured(deps, state, options) {
- 			return nextLayoutOpts;
- 		};
+@@ -494,42 +584,9 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 		let footnoteContentMap = /* @__PURE__ */ new Map();
+ 		let footnoteSeparator;
+ 		let footnoteContinuationSeparator;
+-		const buildLayoutOpts = () => {
+-			const nextLayoutOpts = {
+-				pageSize,
+-				margins: initialBodyMargins,
+-				pageNumbering: bodyLayoutConfig.pageNumbering,
+-				pageGap,
+-				mirrorMargins,
+-				columnBalancing: columnBalancingForCompatibility(document?.package.settings?.noColumnBalance, document?.package.settings?.compatibilityMode),
+-				tableHeaderGroupStart: tableHeaderGroupStartForCompatibility(document?.package.settings?.compatibilityMode),
+-				keepNextOverflow: keepNextOverflowForCompatibility(document?.package.settings?.compatibilityMode),
+-				paragraphStartBreakSpacing: paragraphStartBreakSpacingForCompatibility(document?.package.settings?.compatibilityMode)
+-			};
+-			if (document?.package.document.sections !== void 0) nextLayoutOpts.sectionVerticalAlignments = document.package.document.sections.map(({ properties }) => properties.verticalAlign);
+-			else if (sectionProperties !== null && sectionProperties !== void 0) nextLayoutOpts.sectionVerticalAlignments = [sectionProperties.verticalAlign];
+-			if (sectionFirstPageMargins !== void 0) nextLayoutOpts.sectionFirstPageMargins = sectionFirstPageMargins;
+-			else if (hasTitlePg) nextLayoutOpts.firstPageMargins = bodyMarginsClearHeaderFooter({
+-				authoredMargins: margins,
+-				pageHeight: pageSize.h,
+-				preparedHeader: firstPageHeaderForRender,
+-				preparedFooter: firstPageFooterForRender
+-			});
+-			if (finalSectionProperties) {
+-				nextLayoutOpts.finalPageSize = finalLayoutConfig.pageSize;
+-				nextLayoutOpts.finalMargins = finalLayoutConfig.margins;
+-				nextLayoutOpts.finalColumns = finalLayoutConfig.columns ?? {
+-					count: 1,
+-					gap: 0
+-				};
+-				nextLayoutOpts.finalPageNumbering = finalLayoutConfig.pageNumbering;
+-			}
+-			if (columns !== void 0) nextLayoutOpts.columns = columns;
+-			if (sectionHeaderFooterRefs !== void 0) nextLayoutOpts.sectionHeaderFooterRefs = sectionHeaderFooterRefs;
+-			if (sectionEvenPageMargins !== void 0) nextLayoutOpts.sectionEvenPageMargins = sectionEvenPageMargins;
+-			return nextLayoutOpts;
+-		};
++
  		const layoutOpts = buildLayoutOpts();
 +        const paginationInputs = JSON.stringify(layoutOpts);
  		let layoutOptsUsed = layoutOpts;
  		if (hasFootnotes) {
  			footnoteContentMap = buildFootnoteContentMap(documentFootnotes, footnoteRefs, contentWidth, buildNoteOptions());
-@@ -539,7 +570,11 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -539,7 +596,11 @@ function runLayoutPipelineMeasured(deps, state, options) {
  			newLayout = layoutWithNoteAreas(layoutOptsUsed);
  			pageFootnoteMap = /* @__PURE__ */ new Map();
  			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
@@ -594,7 +707,7 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dc
  		const rebuildFootnotePageMap = () => {
  			pageFootnoteMap = /* @__PURE__ */ new Map();
  			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
-@@ -725,7 +760,8 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -725,7 +786,8 @@ function runLayoutPipelineMeasured(deps, state, options) {
  		}
  		const measuredFontSet = readFontSetSignature();
  		labelMeasureCachesFontSet(measuredFontSet);
@@ -604,7 +717,7 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dc
  		session.lastTemplatePreview = pendingTemplatePreview;
  		session.lastEditorState = state;
  		session.lastPmDoc = state.doc;
-@@ -742,4 +778,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -742,4 +804,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
  	syncCoordinator.onLayoutComplete(currentEpoch);
  	return outcome;
  }
@@ -921,7 +1034,7 @@ index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6af
  		}
  		fragmentEl.append(lineEl);
 diff --git a/dist/paged-layout/incrementalMeasure.js b/dist/paged-layout/incrementalMeasure.js
-index 9a451064c51e5c3ebf28adb281ce10a05b272b21..21e8137cea4f94e2dc7ece6da80dc65057df12e9 100644
+index 9a451064c51e5c3ebf28adb281ce10a05b272b21..8ed2ce86bbd4e29930c42a8701acf520e3316e89 100644
 --- a/dist/paged-layout/incrementalMeasure.js
 +++ b/dist/paged-layout/incrementalMeasure.js
 @@ -1,3 +1,5 @@
@@ -964,6 +1077,12 @@ index 9a451064c51e5c3ebf28adb281ce10a05b272b21..21e8137cea4f94e2dc7ece6da80dc650
  	if (block.kind !== "paragraph") return false;
  	const paragraph = block;
  	if (paragraph.attrs?.listMarker || paragraph.attrs?.contextualSpacing || paragraph.attrs?.borders) return false;
+@@ -55,4 +67,4 @@ function isIncrementalMeasureEligibleBlock(block) {
+ 		return !("footnoteRefId" in run || "endnoteRefId" in run || "isInsertion" in run || "isDeletion" in run || "changeRevisionId" in run);
+ 	});
+ }
+-export { findDirtyBlockIndexes, tryBuildIncrementalMeasures };
++export { findDirtyBlockIndexes, hasIndependentMeasures, tryBuildIncrementalMeasures };
 diff --git a/dist/paged-layout/reusePagination.js b/dist/paged-layout/reusePagination.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..d45c36306004ce947ec7a3554071aed39515cafc
