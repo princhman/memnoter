@@ -113,6 +113,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const [passwordInput, setPasswordInput] = useState("");
   const [owned, setOwned] = useState(true);
   const backgroundSave = useRef<ReturnType<typeof backgroundWordSave>>(null);
+  const initialLayoutReadyOff = useRef<(() => void) | null>(null);
   const backgroundView = useRef<Parameters<NonNullable<DocxEditorProps["onEditorViewReady"]>>[0]>(null);
   const serializer = useCallback(async (mode: "background" | "immediate") => {
     if (mode === "background" && backgroundSave.current) {
@@ -175,14 +176,23 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
         backgroundSave.current = instance && buffer ? backgroundWordSave(instance, buffer, password) : null;
         backgroundView.current = view;
       }
-      fitPages();
-      requestAnimationFrame(() => {
-        if (view.isDestroyed) return;
-        const root = editor.current?.getScrollRoot();
-        if (root) root.scrollTop = scroll.current;
-        if (!fullscreen && fit.current && editor.current) centerTextColumn(editor.current);
-        readyRef.current = true;
-        setReady(true);
+      const show = () => {
+        fitPages();
+        requestAnimationFrame(() => {
+          if (view.isDestroyed) return;
+          const root = editor.current?.getScrollRoot();
+          if (root) root.scrollTop = scroll.current;
+          if (!fullscreen && fit.current && editor.current) centerTextColumn(editor.current);
+          readyRef.current = true;
+          setReady(true);
+        });
+      };
+      const folio = editor.current?.getEditor();
+      initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
+      if (folio?.getLayout()) show();
+      else if (folio) initialLayoutReadyOff.current = folio.on("layoutComplete", () => {
+        initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
+        if (!view.isDestroyed) show();
       });
     }));
   }, [fitPages, fullscreen, buffer, password]);
@@ -227,6 +237,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   // Capture the canonical snapshot before the engine's passive cleanup destroys it.
   useLayoutEffect(() => () => {
     void session.detach(serializer);
+    initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
     backgroundSave.current?.dispose(); backgroundSave.current = null; backgroundView.current = null;
   }, [session, serializer]);
   const controls: Omit<WordControlsProps, "selection"> = {

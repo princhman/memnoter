@@ -70,6 +70,19 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await page.close(); await open(); toolbar = page.getByRole('toolbar', { name: 'Word formatting' }); await start();
       try { await fn(); if (new URL(page.url()).pathname === '/files/word') { await page.getByRole('button', { name: 'Files', exact: true }).first().click(); const persisted = await xml(); await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`); await toolbar.waitFor(); assert.equal(await xml(), persisted); } } catch (error) { console.error(name, error.message, await page.locator('body').innerText()); throw error; } finally { await page.screenshot({ path: join(proof, name.replaceAll(/[^a-z0-9]/gi, '-') + '.png') }); }
     }); };
+    await scenario('native composition after typing across formatting runs', async () => {
+      await page.keyboard.type('Latin ');
+      await page.keyboard.press('Control+b'); await page.keyboard.type('run'); await page.keyboard.press('Control+b');
+      await page.keyboard.type(' ');
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+      await cdp.send('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 });
+      await saved(() => cdp.send('Input.insertText', { text: '日本' }));
+      const text = await page.locator('.word-editor [contenteditable=true]').first().textContent();
+      assert.ok(text.startsWith('Latin run 日本Original paragraph'), text);
+      await page.reload(); await toolbar.waitFor();
+      assert.ok((await page.locator('.word-editor [contenteditable=true]').first().textContent()).startsWith('Latin run 日本Original paragraph'));
+    });
     await scenario('lists nesting and exit', async () => {
       await start(true); assert.match(await saved(() => tool('Bullets')), /<w:numPr>/);
       for (let level = 1; level <= 3; level++) assert.match(await saved(() => page.keyboard.press('Tab')), new RegExp('w:ilvl w:val="' + level + '"'));

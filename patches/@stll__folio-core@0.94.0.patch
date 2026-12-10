@@ -324,10 +324,77 @@ index 2a941e7b708471c9a73752a3fa6678418b16e041..0a10de45f4dc946a073b0961a9fddf0f
  		getCanonicalStorySelection: (story) => deps.canonicalOperations?.getCanonicalStorySelection(story) ?? null,
  		getCanonicalStoryProjection: (story) => deps.canonicalOperations?.getCanonicalStoryProjection(story) ?? null,
 diff --git a/dist/controller/hiddenEditorManager.js b/dist/controller/hiddenEditorManager.js
-index 73a870cfefe846ffe80794c54c068d3279e2334f..e6a13c60060cfe08a945266d49e8c3cd0d540c9d 100644
+index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2c0e05730 100644
 --- a/dist/controller/hiddenEditorManager.js
 +++ b/dist/controller/hiddenEditorManager.js
-@@ -1190,6 +1190,14 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -796,13 +796,23 @@ const createHiddenEditorManager = (hostDeps) => {
+ 	let isInitialized = false;
+ 	let lastDocumentId = null;
+ 	let lastCanonicalRoom = null;
++	let initialViewTimer = null;
++	let initialSeed = null;
++	const clearInitialViewTimer = () => {
++		if (initialViewTimer !== null) clearTimeout(initialViewTimer);
++		initialViewTimer = null;
++	};
++	const sameInitialSeed = (document) => initialSeed?.document === document && initialSeed.identity === deps.getDocumentIdentity() && initialSeed.room === (deps.getCanonicalRoom?.() ?? null) && editorSession.type === "canonical";
+ 	const tryCreate = () => {
+ 		if (!requested || view !== null || isDestroying) return;
+ 		const host = deps.getHost();
+ 		if (!host) return;
+ 		const document = deps.getDocument();
++		clearInitialViewTimer();
+ 		input.reset();
+-		if (!seedSession(document) || editorSession.type !== "canonical") return;
++		const seeded = sameInitialSeed(document) || seedSession(document);
++		initialSeed = null;
++		if (!seeded || editorSession.type !== "canonical") return;
+ 		const editorProps = {
+ 			state: canonicalState(editorSession.session),
+ 			attributes: HIDDEN_EDITOR_ATTRIBUTES,
+@@ -1001,11 +1011,31 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		requested = true;
+ 		tryCreate();
+ 	};
++	const requestInitialView = () => {
++		requested = true;
++		if (view || isDestroying || initialViewTimer !== null) return;
++		initialViewTimer = setTimeout(() => {
++			initialViewTimer = null;
++			if (view || isDestroying || !deps.getHost()) return;
++			const document = deps.getDocument();
++			if (!sameInitialSeed(document) && !seedSession(document)) return;
++			initialSeed = { document, identity: deps.getDocumentIdentity(), room: deps.getCanonicalRoom?.() ?? null };
++			initialViewTimer = setTimeout(() => { initialViewTimer = null; tryCreate(); }, 0);
++		}, 0);
++	};
+ 	const retryViewCreation = () => {
+-		tryCreate();
++		if (requested) requestInitialView();
+ 	};
+ 	const isViewRequested = () => requested;
+ 	const destroyView = () => {
++		clearInitialViewTimer();
++		if (initialSeed && !view) {
++			offHistoryDrop();
++			offAutocompleteEdits();
++			leaveRoom();
++			editorSession = { type: "unopened" };
++		}
++		initialSeed = null;
+ 		if (view && !isDestroying) {
+ 			isDestroying = true;
+ 			autocomplete.clear();
+@@ -1024,7 +1054,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 	const syncExternalDocument = () => {
+ 		if (isDestroying) return;
+ 		if (!view) {
+-			if (deps.getDocument() !== null) ensureView();
++			if (deps.getDocument() !== null) requestInitialView();
+ 			return;
+ 		}
+ 		const document = deps.getDocument();
+@@ -1190,6 +1220,14 @@ const createHiddenEditorManager = (hostDeps) => {
  				return canonicalSaved?.session !== session || session.version !== canonicalSaved.version;
  			},
  			captureCanonicalSave: () => editorSession.type === "canonical" ? editorSession.session.captureSaveSnapshot() : null,
@@ -342,7 +409,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..e6a13c60060cfe08a945266d49e8c3cd
  			getCanonicalDocument: () => editorSession.type === "canonical" ? editorSession.session.document : null,
  			autocomplete: autocompleteApi,
  			insertField,
-@@ -1242,7 +1250,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1242,7 +1280,7 @@ const createHiddenEditorManager = (hostDeps) => {
  				canRedo: () => editorSession.type === "canonical" && editorSession.session.canRedo
  			} : null,
  			canonicalOperations: {
@@ -351,7 +418,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..e6a13c60060cfe08a945266d49e8c3cd
  					ensureView();
  					const fail = (message, ground) => {
  						refuse(message, ground);
-@@ -1256,7 +1264,12 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1256,7 +1294,12 @@ const createHiddenEditorManager = (hostDeps) => {
  					if (!view || deps.getReadOnly() || isDestroying) return fail("The document is not editable.", { condition: CANONICAL_CONDITION.notEditable });
  					const session = editorSession.session;
  					if (session.isComposing) return fail("Section properties cannot change during composition.", { condition: CANONICAL_CONDITION.composing });
@@ -365,6 +432,88 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..e6a13c60060cfe08a945266d49e8c3cd
  					if (prepared.isErr()) return fail(prepared.error.message, prepared.error.ground);
  					let failure = {
  						message: "The section projection could not publish.",
+diff --git a/dist/controller/layoutPipelineExecution.d.ts b/dist/controller/layoutPipelineExecution.d.ts
+index 022c584231bbd26c8c71c4263ac2d84401676d25..0498a774284ecae5402e702c117f50be79f4593b 100644
+--- a/dist/controller/layoutPipelineExecution.d.ts
++++ b/dist/controller/layoutPipelineExecution.d.ts
+@@ -91,4 +91,5 @@ type LayoutPipelineExecutionDeps<THfPMs> = Omit<LayoutPipelineDeps<THfPMs>, "pag
+   displayListPagePainter?: DisplayListPagePainterFactory;
+ };
+ export declare function runLayoutPipelineWithPainter<THfPMs>(deps: LayoutPipelineExecutionDeps<THfPMs>, state: EditorState, options?: LayoutRunOptions): LayoutOutcome;
++export declare function runLayoutPipelineWithPainterCooperatively<THfPMs>(deps: LayoutPipelineExecutionDeps<THfPMs>, state: EditorState, options?: LayoutRunOptions & { shouldAbort?: () => boolean }): Promise<LayoutOutcome>;
+ export {};
+\ No newline at end of file
+diff --git a/dist/controller/layoutPipelineExecution.js b/dist/controller/layoutPipelineExecution.js
+index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782fa1446fbe 100644
+--- a/dist/controller/layoutPipelineExecution.js
++++ b/dist/controller/layoutPipelineExecution.js
+@@ -27,7 +27,7 @@ import { recordLayoutComplete, recordLayoutError, recordLayoutPhase, recordLayou
+ import { resolveLineBreakRules } from "../layout-engine/lineBreakRulesCompatibility.js";
+ import { labelMeasureCachesFontSet, syncMeasureCachesToFontSet } from "../layout-engine/measure/cache.js";
+ import { collectRequestedHyphenationDictionaries } from "../layout-engine/measure/hyphenationDictionaries.js";
+-import { measureBlocks, measureSingleBlockWithoutFloatingZones } from "../layout-engine/measure/measureBlocks.js";
++import { measureBlocks, measureBlocksSteps, measureSingleBlockWithoutFloatingZones } from "../layout-engine/measure/measureBlocks.js";
+ import { installCanvasMeasureProvider, resetCanvasContext } from "../layout-engine/measure/measureContainer.js";
+ import { settleRaisedTableWrap } from "../layout-engine/measure/raisedTableWrap.js";
+ import { forgetTableMeasures } from "../layout-engine/measure/tableMeasureMemo.js";
+@@ -133,11 +133,25 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
+ 	} : layout;
+ }
+ function runLayoutPipelineWithPainter(deps, state, options = {}) {
+-	const { result, missing } = collectRequestedHyphenationDictionaries(() => runLayoutPipelineMeasured(deps, state, options));
++	const { result, missing } = collectRequestedHyphenationDictionaries(() => {
++		const steps = runLayoutPipelineMeasured(deps, state, options);
++		let step;
++		do { step = steps.next(); } while (!step.done);
++		return step.value;
++	});
+ 	deps.hyphenationReadiness.track(missing);
+ 	return result;
+ }
+-function runLayoutPipelineMeasured(deps, state, options) {
++async function runLayoutPipelineWithPainterCooperatively(deps, state, options = {}) {
++	const steps = runLayoutPipelineMeasured(deps, state, { ...options, cooperative: true });
++	for (;;) {
++		const { result: step, missing } = collectRequestedHyphenationDictionaries(() => steps.next());
++		deps.hyphenationReadiness.track(missing);
++		if (step.done) return step.value;
++		await new Promise((resolve) => setTimeout(resolve, 0));
++	}
++}
++function* runLayoutPipelineMeasured(deps, state, options) {
+ 	const { contentWidth, columns, pageSize, margins, pageGap, showMarginGuides, marginGuideColor, syncCoordinator, headerContent, footerContent, firstPageHeaderContent, firstPageFooterContent, headerContentRId, footerContentRId, firstPageHeaderContentRId, firstPageFooterContentRId, sectionHeaderFooterRefs, theme: _theme, sectionProperties, document: model, defaultTabStop, mirrorMargins, styles, layout, hfPMs, painter, pagesContainer, session, renderHfFromContentOrPm, renderHeaderFooterContentByRId, readFontSetSignature, buildFootnoteRenderItems, describeInvalidHighlightMarks, displayListPagePainter, emptyTemplatePreviewEntries: EMPTY_TEMPLATE_PREVIEW_ENTRIES, emptyTemplatePreviewHidden: EMPTY_TEMPLATE_PREVIEW_HIDDEN, markupView, showCommentHighlights = true, altChunkMarkerText } = deps;
+ 	const document = model && readModel(model);
+ 	let outcome = {};
+@@ -399,7 +413,22 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			dirtyRange,
+ 			measureBlock: measureSingleBlockWithoutFloatingZones
+ 		}) : null;
+-		let forwardMeasures = incrementalResult?.measures ?? measureBody();
++		let forwardMeasures = incrementalResult?.measures;
++		if (forwardMeasures === void 0) {
++			if (!options.cooperative) forwardMeasures = measureBody();
++			else {
++				forwardMeasures = [];
++				let deadline = performance.now() + 6;
++				for (const measured of measureBlocksSteps(newBlocks, blockWidths, blockMeasureInputs.marginTops, bodyMeasureGeometry)) {
++					forwardMeasures.push(measured);
++					if (performance.now() >= deadline) {
++						yield;
++						if (options.shouldAbort?.()) { syncCoordinator.onLayoutComplete(currentEpoch); return {}; }
++						deadline = performance.now() + 6;
++					}
++				}
++			}
++		}
+ 		let newMeasures = forwardMeasures;
+ 		newBlocks = resolveEffectiveParagraphSpacingTree(newBlocks);
+ 		outcome.blocks = newBlocks;
+@@ -742,4 +771,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 	syncCoordinator.onLayoutComplete(currentEpoch);
+ 	return outcome;
+ }
+-export { runLayoutPipelineWithPainter };
++export { runLayoutPipelineWithPainter, runLayoutPipelineWithPainterCooperatively };
 diff --git a/dist/controller/layoutScheduler.d.ts b/dist/controller/layoutScheduler.d.ts
 index 2242e614548fdb8118830ecdc8a3e1ed4b85a3b2..68b6768ed143dc5acddbb6b18169d9ff2f6b8936 100644
 --- a/dist/controller/layoutScheduler.d.ts
@@ -442,6 +591,36 @@ index 5d205b9dd37fce312773f1b1b04e932620ae5af4..957ce47a64de52f76b38505d6dd37358
  			if (!pending) return;
  			if (pending.timerId !== null) clock.clearTimer(pending.timerId);
  			if (pending.rafId !== null) clock.cancelFrame(pending.rafId);
+diff --git a/dist/docx/canonicalSessionInput.js b/dist/docx/canonicalSessionInput.js
+index 297450b205ebd41a5cc42ce4958310646dfc9fee..0c2ff00c276402ee0ed7642d9641d6f642fac279 100644
+--- a/dist/docx/canonicalSessionInput.js
++++ b/dist/docx/canonicalSessionInput.js
+@@ -12,6 +12,7 @@ import { keepNormalizedSourceParts } from "./normalizedSourceParts.js";
+ import { MalformedPackageRelationshipsError } from "./packageRelationshipsRoot.js";
+ import { parseDocx, parseDocxWithPreviewBudget } from "./parser.js";
+ // src/docx/canonicalSessionInput.ts
++const yieldDuringOpen = async () => { if (typeof window !== "undefined") await new Promise((resolve) => setTimeout(resolve, 0)); };
+ const CanonicalDocxInputErrorBase = TaggedError("CanonicalDocxInputError");
+ var CanonicalDocxInputError = class extends CanonicalDocxInputErrorBase {};
+ /**
+@@ -116,7 +117,9 @@ const openCanonical = async (input, options, sourceBody) => {
+ 	if (bytes.isErr()) return Result.err(bytes.error);
+ 	const prepared = await prepareCanonicalDocxSource(bytes.value);
+ 	if (prepared.isErr()) return Result.err(prepared.error);
++	await yieldDuringOpen();
+ 	const document = await parseDocxWithPreviewBudget(prepared.value.docx, options, {}, sourceBody);
++	await yieldDuringOpen();
+ 	keepSourceRevisionIds(document, prepared.value.revisionIds);
+ 	const sameBuffer = (left, right) => {
+ 		if (left.byteLength !== right.byteLength) return false;
+@@ -129,6 +132,7 @@ const openCanonical = async (input, options, sourceBody) => {
+ 		document,
+ 		...originalParts === void 0 ? {} : { originalParts }
+ 	});
++	await yieldDuringOpen();
+ 	return Result.ok({
+ 		document,
+ 		mintedParaIds: prepared.value.mintedParaIds
 diff --git a/dist/fields/bookmarkPages.js b/dist/fields/bookmarkPages.js
 index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db66d28a48 100644
 --- a/dist/fields/bookmarkPages.js
@@ -461,6 +640,61 @@ index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db
  		if (!fragmentContainsAnchor(fragment, anchor)) continue;
  		assignBookmarkPage(pageByBookmark, anchor.names, page.logicalNumber);
  	}
+diff --git a/dist/layout-engine/measure/measureBlocks.d.ts b/dist/layout-engine/measure/measureBlocks.d.ts
+index 1cb385f6dde8e4f2be3f6f957348d3eee5317617..ee7b1800fc9a9f5dd064c61d248cb2b11c1032e3 100644
+--- a/dist/layout-engine/measure/measureBlocks.d.ts
++++ b/dist/layout-engine/measure/measureBlocks.d.ts
+@@ -48,4 +48,5 @@ export declare function measureTextBoxBlock(tb: TextBoxBlock, fieldValues?: Read
+  */
+ export declare function measureBlocks(blocks: FlowBlock[], contentWidth: number | number[], marginTop?: number | number[], pageGeometry?: BandPageGeometry, fieldValues?: ReadonlyMap<number, string>, options?: MeasureBlocksOptions): Measure[];
+ export declare function measureSingleBlockWithoutFloatingZones(block: FlowBlock, blockWidth: number, blockIndex: number): Measure;
++export declare function measureBlocksSteps(...args: Parameters<typeof measureBlocks>): Generator<ReturnType<typeof measureBlocks>[number], void, unknown>;
+ export {};
+\ No newline at end of file
+diff --git a/dist/layout-engine/measure/measureBlocks.js b/dist/layout-engine/measure/measureBlocks.js
+index 5998b9feea9c0c09eb7f566a8c4263d386af7292..61f5aefcb8337132359b67d283d6bda028d00d74 100644
+--- a/dist/layout-engine/measure/measureBlocks.js
++++ b/dist/layout-engine/measure/measureBlocks.js
+@@ -653,6 +653,9 @@ function measureTextBoxBlock(tb, fieldValues) {
+ * per-line widths based on vertical overlap with floating images.
+ */
+ function measureBlocks(blocks, contentWidth, marginTop = 0, pageGeometry, fieldValues, options) {
++	return Array.from(measureBlocksSteps(blocks, contentWidth, marginTop, pageGeometry, fieldValues, options));
++}
++function* measureBlocksSteps(blocks, contentWidth, marginTop = 0, pageGeometry, fieldValues, options) {
+ 	blocks = resolveFloatingTableAnchorContextualSpacing(blocks);
+ 	const defaultWidth = Array.isArray(contentWidth) ? contentWidth[0] ?? 0 : contentWidth;
+ 	const extractedZones = extractFloatingZones(blocks, contentWidth, marginTop, pageGeometry);
+@@ -706,7 +709,7 @@ function measureBlocks(blocks, contentWidth, marginTop = 0, pageGeometry, fieldV
+ 	const columnIndexInput = pageGeometry?.columnIndex ?? 0;
+ 	const columnCountInput = pageGeometry?.columnCount ?? 1;
+ 	const sectionAdvances = pageGeometry?.sectionAdvances;
+-	return blocks.map((block, blockIndex) => {
++	for (const [blockIndex, block] of blocks.entries()) {
+ 		const blockWidth = Array.isArray(contentWidth) ? contentWidth[blockIndex] ?? defaultWidth : contentWidth;
+ 		const blockContentLeft = perBlockNumberValue(contentLeftInput, blockIndex, defaultContentLeft);
+ 		const blockContentTop = perBlockNumberValue(physicalMarginTopInput, blockIndex, defaultPhysicalMarginTop);
+@@ -789,15 +792,16 @@ function measureBlocks(blocks, contentWidth, marginTop = 0, pageGeometry, fieldV
+ 			};
+ 			cumulativeY += fallback.totalHeight;
+ 			pageRelativeY += fallback.totalHeight;
+-			return fallback;
++			yield fallback;
++			continue;
+ 		}
+ 		recordMeasureOutcome(blockIndex, block, outcome);
+-		return measure;
+-	});
++		yield measure;
++	}
+ }
+ function measureSingleBlockWithoutFloatingZones(block, blockWidth, blockIndex) {
+ 	const { measure, outcome } = measureBlockWithOutcome(block, blockWidth);
+ 	recordMeasureOutcome(blockIndex, block, outcome);
+ 	return measure;
+ }
+-export { isUndecoratedParagraphMark, measureBlock, measureBlocks, measureSingleBlockWithoutFloatingZones, measureTableBlock, measureTextBoxBlock };
++export { isUndecoratedParagraphMark, measureBlock, measureBlocks, measureBlocksSteps, measureSingleBlockWithoutFloatingZones, measureTableBlock, measureTextBoxBlock };
 diff --git a/dist/layout-painter/renderPage.js b/dist/layout-painter/renderPage.js
 index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..b4fc1167c6468045ea3f81ee49a0af60baec1a28 100644
 --- a/dist/layout-painter/renderPage.js
@@ -546,6 +780,50 @@ index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6af
  			lineEl.prepend(marker);
  		}
  		fragmentEl.append(lineEl);
+diff --git a/dist/paged-layout/incrementalMeasure.js b/dist/paged-layout/incrementalMeasure.js
+index 9a451064c51e5c3ebf28adb281ce10a05b272b21..21e8137cea4f94e2dc7ece6da80dc65057df12e9 100644
+--- a/dist/paged-layout/incrementalMeasure.js
++++ b/dist/paged-layout/incrementalMeasure.js
+@@ -1,3 +1,5 @@
++import { getParagraphFrame } from "../utils/paragraphFrame.js";
++import { isFloatingImageRun } from "../layout-engine/types.js";
+ // src/paged-layout/incrementalMeasure.ts
+ function findDirtyBlockIndexes(blocks, dirtyRange) {
+ 	const indexes = [];
+@@ -27,9 +29,9 @@ function insideGap(gapStart, gapEnd, dirtyFrom, dirtyTo) {
+ function tryBuildIncrementalMeasures({ previousBlocks, previousMeasures, previousBlockWidths, nextBlocks, nextBlockWidths, dirtyRange, measureBlock }) {
+ 	if (previousBlocks.length !== nextBlocks.length || previousMeasures.length !== nextBlocks.length || previousBlockWidths.length !== nextBlockWidths.length) return null;
+ 	for (let i = 0; i < nextBlockWidths.length; i += 1) if (previousBlockWidths[i] !== nextBlockWidths[i]) return null;
+-	if (!nextBlocks.every(isIncrementalMeasureEligibleBlock)) return null;
++	if (!nextBlocks.every(hasIndependentMeasures)) return null;
+ 	const dirtyBlockIndexes = findDirtyBlockIndexes(nextBlocks, dirtyRange);
+-	if (dirtyBlockIndexes.length === 0) return null;
++	if (dirtyBlockIndexes.length === 0 || !dirtyBlockIndexes.every((index) => isIncrementalMeasureEligibleBlock(nextBlocks[index]))) return null;
+ 	const measures = previousMeasures.slice();
+ 	for (const blockIndex of dirtyBlockIndexes) {
+ 		const block = nextBlocks[blockIndex];
+@@ -42,11 +44,21 @@ function tryBuildIncrementalMeasures({ previousBlocks, previousMeasures, previou
+ 		measuredBlockIndexes: dirtyBlockIndexes
+ 	};
+ }
++// Inline objects and tables do not invalidate unrelated paragraph measures.
++// Floating content, fields and notes can depend on preceding flow or page numbers.
++function hasIndependentMeasures(block) {
++	if (block.kind === "image") return !isFloatingImageRun(block);
++	if (block.kind === "pageBreak" || block.kind === "columnBreak" || block.kind === "sectionBreak") return true;
++	if (block.kind === "table") return !block.floating && block.rows.every((row) => row.cells.every((cell) => cell.blocks.every(hasIndependentMeasures)));
++	if (block.kind !== "paragraph" || getParagraphFrame(block) !== void 0) return false;
++	return block.runs.every((run) => run.kind !== "field" && !("footnoteRefId" in run || "endnoteRefId" in run) && (run.kind !== "image" || !isFloatingImageRun(run)));
++}
+ function rangesTouch(blockStart, blockEnd, dirtyFrom, dirtyTo) {
+ 	if (dirtyFrom === dirtyTo) return dirtyFrom >= blockStart && dirtyFrom <= blockEnd;
+ 	return dirtyFrom <= blockEnd && dirtyTo >= blockStart;
+ }
+ function isIncrementalMeasureEligibleBlock(block) {
++	if (block.kind === "table") return hasIndependentMeasures(block);
+ 	if (block.kind !== "paragraph") return false;
+ 	const paragraph = block;
+ 	if (paragraph.attrs?.listMarker || paragraph.attrs?.contextualSpacing || paragraph.attrs?.borders) return false;
 diff --git a/dist/prosemirror/canonicalCommands.d.ts b/dist/prosemirror/canonicalCommands.d.ts
 index cd5070c57ecf0b31d41480ad1a277eb36184c103..dc57ae140baeb1ab6e0762e9fbb807d31f8bde1b 100644
 --- a/dist/prosemirror/canonicalCommands.d.ts
@@ -621,3 +899,44 @@ index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3
  				let insertPos = $from.pos;
  				for (let d = $from.depth; d > 0; d--) {
  					const node = $from.node(d);
+diff --git a/dist/prosemirror/nativeSelection.js b/dist/prosemirror/nativeSelection.js
+index 3697abb9a817986f2b36801992f0c2da2cc3cb41..843b246dd5f006df2a6ff02b5de8cea201ca0c97 100644
+--- a/dist/prosemirror/nativeSelection.js
++++ b/dist/prosemirror/nativeSelection.js
+@@ -86,23 +86,10 @@ const textCaretOf = (view) => {
+ 	} : null;
+ };
+ /**
+-* Sets the browser's selection again after an update that changed the
+-* document, unless it was just set where it belongs.
+-*
+-* ProseMirror leaves a DOM selection it reads as the same position, such as
+-* the start of the next run instead of the end of the previous one, or a
+-* caret beside a redrawn paragraph. Chromium's input method then resolves the
+-* next composition's start from the start of the editable content, and it
+-* picks the text node to compose into before `compositionstart`, so the
+-* text in progress shows elsewhere. A caret goes into the text before it,
+-* where a composition continues the run it follows. A caret with no text
+-* beside it, such as one before a bookmark boundary at a paragraph's start,
+-* is set again where it is.
+-*
+-* A selection the browser or ProseMirror set during the update has a new
+-* range; one left alone keeps its range and is set again. The range held is
+-* the one the last update or the last `selectionchange` left, so a caret set
+-* between updates, by focus or a click, counts as left alone too.
++* Keep a text caret at its canonical node and offset after a document update.
++* Equivalent PM positions can straddle run boundaries, which changes the node
++* the browser composes into. An already matching text caret needs no refresh.
++* Non-text selections retain the stale-range refresh.
+ */
+ const createNativeSelectionRefreshPlugin = () => new Plugin({ view: (view) => {
+ 	let held = nativeRange(view);
+@@ -120,7 +107,7 @@ const createNativeSelectionRefreshPlugin = () => new Plugin({ view: (view) => {
+ 				const stale = range === held;
+ 				const caret = native.isCollapsed ? textCaretOf(current) : null;
+ 				const { anchorNode, anchorOffset, focusNode, focusOffset } = native;
+-				if (caret !== null && (stale || anchorNode !== caret.node || anchorOffset !== caret.offset)) {
++				if (caret !== null && (anchorNode !== caret.node || anchorOffset !== caret.offset)) {
+ 					native.removeAllRanges();
+ 					native.collapse(caret.node, caret.offset);
+ 				} else if (caret === null && stale && anchorNode && focusNode) {

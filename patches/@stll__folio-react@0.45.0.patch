@@ -117,7 +117,7 @@ index 36d0a7e629b096b9cee1d36f03e85540aa74233a..5dcb7b48454b503ef93be045e8582db6
  	return /* @__PURE__ */ jsx("ol", {
  		ref: listRef,
 diff --git a/dist/renderAsync-BcJHeF4V.js b/dist/renderAsync-BcJHeF4V.js
-index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe27deb799 100644
+index 6544891884199e05b34ef2195634708e67dabb89..fae35f37188d64cbb29f61350c099b1aa69a0179 100644
 --- a/dist/renderAsync-BcJHeF4V.js
 +++ b/dist/renderAsync-BcJHeF4V.js
 @@ -1,3 +1,5 @@
@@ -126,6 +126,15 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  import React, { Component, Suspense, cloneElement, createContext, forwardRef, isValidElement, lazy, memo, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
  import { createRoot } from "react-dom/client";
  import { IntlProvider, useTranslations } from "use-intl";
+@@ -71,7 +73,7 @@ import { createFolioEditorEmitter } from "@stll/folio-core/controller/folioEdito
+ import { readFontSetSignature, waitForInitialLayoutFonts, watchLayoutFontLoads } from "@stll/folio-core/controller/fontReadiness";
+ import { createHyphenationReadiness } from "@stll/folio-core/controller/hyphenationReadiness";
+ import { createLatestRequestGate } from "@stll/folio-core/controller/latestRequestGate";
+-import { runLayoutPipelineWithPainter } from "@stll/folio-core/controller/layoutPipelineExecution";
++import { runLayoutPipelineWithPainter, runLayoutPipelineWithPainterCooperatively } from "@stll/folio-core/controller/layoutPipelineExecution";
+ import { TRANSACTION_LAYOUT_TIMING, browserClock, createLayoutScheduler } from "@stll/folio-core/controller/layoutScheduler";
+ import { createLayoutSession } from "@stll/folio-core/controller/layoutSession";
+ import { PAGE_RENDERER } from "@stll/folio-core/display-list/editor/pageRenderer";
 @@ -1771,6 +1773,35 @@ const SelectionOverlay = ({ selectionRects, caretPosition, isFocused, caretColor
  		}, `${caretPosition.x}-${caretPosition.y}-${caretPosition.height}`)]
  	});
@@ -265,29 +274,86 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  	const [selectionOverlayRequestGate] = useState(createLatestRequestGate);
  	/**
  	* Reads the hidden editor state converted from the document for the pages
-@@ -3204,6 +3278,21 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
- 		if (outcome.blockLookup) painterRef.current?.setBlockLookup(outcome.blockLookup);
- 		if (outcome.layout) {
- 			layoutRef.current = outcome.layout;
-+			const viewport = pagesContainerRef.current?.parentElement;
-+			const extent = viewport?.parentElement;
-+			if (viewport && extent) {
-+				const count = outcome.layout.pages.length;
-+				const height = count * pageSize.h + (count - 1) * pageGap + 48;
-+				const width = Math.max(pageSize.w, ...outcome.layout.pages.map((page) => page.size.w));
-+				const scaledWidth = Math.max(1, width * zoom + pageEndGutter);
-+				const nextHeight = `${Math.max(1, height * zoom)}px`;
-+				if (extent.style.height !== nextHeight) extent.style.height = nextHeight;
-+				extent.style.width = `max(100%, ${scaledWidth}px)`;
-+				viewport.style.minHeight = `${height}px`;
-+				viewport.style.width = `${width}px`;
-+				viewport.style.left = `max(0px, calc((100% - ${scaledWidth}px) / 2))`;
+@@ -3153,10 +3227,22 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		});
+ 		return displayListPainterLoaderRef.current();
+ 	}, []);
++	const initialLayoutWorkRef = useRef(null);
++	const queuedInitialLayoutRef = useRef(null);
++	useEffect(() => () => {
++		if (initialLayoutWorkRef.current) initialLayoutWorkRef.current.cancelled = true;
++		queuedInitialLayoutRef.current = null;
++	}, []);
+ 	const runLayoutPipeline = useCallback((state_0, options = {}) => {
+ 		const displayListPagePainter = pageRenderer === PAGE_RENDERER.displayList ? readDisplayListPainter() : void 0;
+ 		if (pageRenderer === PAGE_RENDERER.displayList && !displayListPagePainter) return;
+-		const outcome = runLayoutPipelineWithPainter({
++
++		if (initialLayoutWorkRef.current) {
++			initialLayoutWorkRef.current.cancelled = true;
++			queuedInitialLayoutRef.current = { state: state_0, options };
++			return;
++		}
++		const deps = {
+ 			contentWidth,
+ 			columns,
+ 			pageSize,
+@@ -3197,16 +3283,44 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 			markupView,
+ 			showCommentHighlights,
+ 			...altChunkMarkerText === void 0 ? {} : { altChunkMarkerText }
+-		}, state_0, options);
+-		if (outcome.blocks) setBlocks(outcome.blocks);
+-		if (outcome.measures !== void 0) setMeasures(outcome.measures);
+-		if (outcome.layout) setLayout(outcome.layout);
+-		if (outcome.blockLookup) painterRef.current?.setBlockLookup(outcome.blockLookup);
+-		if (outcome.layout) {
+-			layoutRef.current = outcome.layout;
+-			laidOutLayoutInputSignatureRef.current = layoutInputSignature;
+-			folioEmitterRef.current.emit("layoutComplete", outcome.layout);
+-		}
++		};
++		const commit = (outcome) => {
++			if (outcome.blocks) setBlocks(outcome.blocks);
++			if (outcome.measures !== void 0) setMeasures(outcome.measures);
++			if (outcome.layout) setLayout(outcome.layout);
++			if (outcome.blockLookup) painterRef.current?.setBlockLookup(outcome.blockLookup);
++			if (outcome.layout) {
++				layoutRef.current = outcome.layout;
++				const viewport = pagesContainerRef.current?.parentElement;
++				const extent = viewport?.parentElement;
++				if (viewport && extent) {
++					const count = outcome.layout.pages.length;
++					const height = count * pageSize.h + (count - 1) * pageGap + 48;
++					const width = Math.max(pageSize.w, ...outcome.layout.pages.map((page) => page.size.w));
++					const scaledWidth = Math.max(1, width * zoom + pageEndGutter);
++					const nextHeight = `${Math.max(1, height * zoom)}px`;
++					if (extent.style.height !== nextHeight) extent.style.height = nextHeight;
++					extent.style.width = `max(100%, ${scaledWidth}px)`;
++					viewport.style.minHeight = `${height}px`;
++					viewport.style.width = `${width}px`;
++					viewport.style.left = `max(0px, calc((100% - ${scaledWidth}px) / 2))`;
++				}
++				suppressSelectionOverlayRef.current = false;
++				laidOutLayoutInputSignatureRef.current = layoutInputSignature;
++				folioEmitterRef.current.emit("layoutComplete", outcome.layout);
 +			}
-+			suppressSelectionOverlayRef.current = false;
- 			laidOutLayoutInputSignatureRef.current = layoutInputSignature;
- 			folioEmitterRef.current.emit("layoutComplete", outcome.layout);
- 		}
-@@ -3237,7 +3326,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
++		};
++		if (layoutRef.current !== null && options.reason !== "initial") { commit(runLayoutPipelineWithPainter(deps, state_0, options)); return; }
++		const request = { cancelled: false };
++		initialLayoutWorkRef.current = request;
++		runLayoutPipelineWithPainterCooperatively(deps, state_0, { ...options, shouldAbort: () => request.cancelled }).then((outcome) => {
++			if (!request.cancelled) commit(outcome);
++		}, (error) => onErrorRef.current?.(error)).finally(() => {
++			if (initialLayoutWorkRef.current === request) initialLayoutWorkRef.current = null;
++			const queued = queuedInitialLayoutRef.current;
++			queuedInitialLayoutRef.current = null;
++			if (queued) runLayoutPipelineRef.current(queued.state, queued.options);
++		});
+ 	}, [
+ 		contentWidth,
+ 		columns,
+@@ -3237,7 +3351,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		showCommentHighlights,
  		altChunkMarkerText,
  		layoutInputSignature,
@@ -298,7 +364,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  	]);
  	const runLayoutPipelineRef = useRef(runLayoutPipeline);
  	useLayoutEffect(() => {
-@@ -3361,7 +3452,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3361,7 +3477,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  				noteEditorRef.current?.sync();
  				hfPMsRef.current?.sync();
  				onDocumentChangeRef.current?.(change);
@@ -307,7 +373,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			}
  		};
  		flush();
-@@ -3473,7 +3564,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3473,7 +3589,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  				}
  			}
  		}
@@ -316,7 +382,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			syncImeCaretAnchor({
  				hiddenHost: hiddenPMRef.current?.getHostElement(),
  				editorView: hiddenPMRef.current?.getView(),
-@@ -3504,7 +3595,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3504,7 +3620,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  					setCaretPosition(null);
  					loadSelectionGeometry().then(({ getCaretPosition }) => {
  						if (!isCurrentRequest()) return;
@@ -325,7 +391,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  						if (caret_0) {
  							const fallbackCaret = {
  								...caret_0,
-@@ -3574,7 +3665,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3574,7 +3690,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  						setSelectionRects([]);
  						loadSelectionGeometry().then(({ selectionToRects }) => {
  							if (!isCurrentRequest()) return;
@@ -334,7 +400,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  								height: rect_1.height,
  								pageIndex: rect_1.pageIndex,
  								width: rect_1.width,
-@@ -3591,9 +3682,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3591,9 +3707,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			setCaretPosition(null);
  		}
  	}, [
@@ -347,7 +413,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		getCaretFromDom,
  		selectionOverlayRequestGate,
  		zoom,
-@@ -3638,9 +3729,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3638,9 +3754,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		projectRangesToRects(highlights.shown, {
  			pagesContainer: pagesContainer_2,
  			zoom,
@@ -360,7 +426,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		}).then((projected) => {
  			if (!isCurrentRequest_0()) return void 0;
  			setAnonymizationRectGroups(projected.map(({ range, rects: rects_0 }) => ({
-@@ -3653,9 +3744,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3653,9 +3769,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		anonymizationOverlayRequestGate,
  		anonymizationTerms,
  		folioEditor,
@@ -373,7 +439,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		zoom,
  		setAnonymizationRectGroups
  	]);
-@@ -3669,7 +3760,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3669,7 +3785,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			setAutocompleteIsStreaming(false);
  			return;
  		}
@@ -382,7 +448,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		const anchor_0 = hiddenPMRef.current?.autocomplete.editorAnchor() ?? null;
  		if (anchor_0 === null) {
  			setAutocompleteCaret(null);
-@@ -3677,7 +3768,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3677,7 +3793,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		}
  		loadSelectionGeometry().then(({ getCaretPosition: getCaretPosition_0 }) => {
  			if (!isCurrentRequest_1()) return;
@@ -391,7 +457,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			if (!isCurrentRequest_1()) return;
  			if (caret_1 === null) {
  				setAutocompleteCaret(null);
-@@ -3695,7 +3786,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3695,7 +3811,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			const pageOffsetX_0 = (pageRect_1.left - overlayRect_4.left) / zoom;
  			const pageOffsetY_0 = (pageRect_1.top - overlayRect_4.top) / zoom;
  			if (!isCurrentRequest_1()) return;
@@ -400,7 +466,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			const maxWidth = caretPage ? Math.max(AUTOCOMPLETE_GHOST_MIN_WIDTH, caretPage.size.w - caretPage.margins.right - caret_1.x) : void 0;
  			setAutocompleteCaret({
  				x: caret_1.x + pageOffsetX_0,
-@@ -3708,9 +3799,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3708,9 +3824,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		}, () => void 0);
  	}, [
  		autocompleteOverlayRequestGate,
@@ -413,7 +479,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		zoom,
  		setAutocompleteText,
  		setAutocompleteCaret
-@@ -3733,9 +3824,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3733,9 +3849,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			const projected_0 = await projectRangesToRects(ranges, {
  				pagesContainer: pagesContainer_4,
  				zoom,
@@ -426,7 +492,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			});
  			if (isCurrentRequest_2()) setDirectiveProjection({
  				groups: projected_0,
-@@ -3744,9 +3835,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3744,9 +3860,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		})();
  	}, [
  		directivesOverlayRequestGate,
@@ -439,7 +505,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		zoom,
  		setDirectiveProjection,
  		setDirectiveGutter
-@@ -3768,9 +3859,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3768,9 +3884,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			})), {
  				pagesContainer: pagesContainer_5,
  				zoom,
@@ -452,7 +518,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			});
  			if (!isCurrentRequest_3()) return;
  			const focused = projected_1.find(({ range: range_1 }) => range_1.suggestion.id === focusedId);
-@@ -3784,9 +3875,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3784,9 +3900,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		})();
  	}, [
  		aiSuggestionsOverlayRequestGate,
@@ -465,7 +531,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		zoom,
  		setAiSuggestionRectGroups
  	]);
-@@ -3802,18 +3893,18 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -3802,18 +3918,18 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			const projected_2 = await projectRangesToRects([range_3], {
  				pagesContainer: pagesContainer_6,
  				zoom,
@@ -490,7 +556,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		zoom,
  		setPassageHighlightRects
  	]);
-@@ -4010,12 +4101,12 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4010,12 +4126,12 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			if (documentChangeNotifyTimerRef.current !== null) return;
  			const settled = hiddenPMRef.current?.readCanonicalDocument() ?? documentModelRef.current;
  			if (!settled) return;
@@ -506,7 +572,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		}, DOCUMENT_CHANGE_NOTIFY_DELAY_MS);
  	}, [cancelNoteChangeNotification]);
  	const dragSurfaceModeRef = useRef(hfEditMode);
-@@ -4066,7 +4157,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4066,7 +4182,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  	* Falls back to geometry-based calculation if DOM mapping fails.
  	*/
  	const getPositionFromMouse = useCallback((clientX, clientY) => {
@@ -515,7 +581,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		const domPos = clickToPositionDom(pagesContainerRef.current, clientX, clientY, zoom);
  		if (domPos !== null) return domPos;
  		const pageElements = pagesContainerRef.current.querySelectorAll(".layout-page");
-@@ -4083,20 +4174,20 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4083,20 +4199,20 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		if (clickedPageIndex < 0 || !pageRect_2) return null;
  		const pageX = (clientX - pageRect_2.left) / zoom;
  		const pageY = (clientY - pageRect_2.top) / zoom;
@@ -539,7 +605,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  				x: pageX,
  				y: pageY
  			});
-@@ -4104,9 +4195,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4104,9 +4220,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		}
  		return clickToPosition(fragmentHit);
  	}, [
@@ -552,7 +618,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		zoom
  	]);
  	/**
-@@ -4151,7 +4242,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4151,7 +4267,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		scrollPagesToPmPosition(pageContainer, pmPos_5);
  	}, []);
  	const scrollToPageImpl = useCallback((pageNumber_0) => {
@@ -561,7 +627,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		if (!target_0) return;
  		if (target_0.type === "position") {
  			scrollToPositionImpl(target_0.pmPos);
-@@ -4159,7 +4250,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4159,7 +4275,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		}
  		const shell = pagesContainerRef.current?.querySelector(`[data-page-number="${String(target_0.pageIndex + 1)}"]`);
  		scrollEditorElementIntoView(shell ?? null);
@@ -570,7 +636,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  	const scrollToParaIdImpl = useCallback((paraId, options_1) => {
  		const state_9 = hiddenPMRef.current?.getState();
  		if (!state_9) return false;
-@@ -4270,7 +4361,13 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4270,7 +4386,13 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		if (!target_1) return;
  		noteEditorRef.current?.close();
  		const anchorClosest = target_1.closest("a[href]");
@@ -585,7 +651,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		if (!readOnly && hfEditMode && onBodyClick) {
  			if (!(findHfSlotForTarget(target_1) !== null || target_1.closest(".hf-inline-editor"))) {
  				e.preventDefault();
-@@ -4835,6 +4932,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4835,6 +4957,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			e_3.preventDefault();
  			const href = anchorEl_0.getAttribute("href") || "";
  			if (href.startsWith("#")) {
@@ -595,7 +661,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  				const bookmarkName = href.slice(1);
  				if (bookmarkName && hiddenPMRef.current) {
  					const view_15 = hiddenPMRef.current.getView();
-@@ -4842,9 +4942,13 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4842,9 +4967,13 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  						const targetPos = { value: null };
  						view_15.state.doc.descendants((node_5, pos_2) => {
  							if (targetPos.value !== null) return false;
@@ -610,7 +676,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  									return false;
  								}
  							}
-@@ -4852,7 +4956,8 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -4852,7 +4981,8 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  						if (targetPos.value !== null) {
  							const tp = targetPos.value;
  							scrollToPositionImpl(tp);
@@ -620,7 +686,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  						}
  					}
  				}
-@@ -5202,7 +5307,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5202,7 +5332,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		if (!hiddenPMRef.current?.isFocused()) focusHiddenEditor();
  	}, [focusHiddenEditor]);
  	useEffect(() => {
@@ -629,7 +695,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			preHiddenInitialLayoutDoneRef.current = false;
  			precomputedInitialDocumentRef.current = null;
  		}
-@@ -5214,6 +5319,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5214,6 +5344,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		const initialState = hiddenPMRef.current?.getView()?.state ?? readPrecomputedInitialState();
  		if (!initialState) return void 0;
  		precomputedInitialDocumentRef.current = document;
@@ -637,7 +703,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		directivesRef.current = templateDirectivesKey.getState(initialState)?.ranges ?? [];
  		let cancelled = false;
  		const fontWait = {};
-@@ -5240,6 +5346,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5240,6 +5371,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		};
  	}, [
  		document,
@@ -645,7 +711,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		readPrecomputedInitialState,
  		runLayoutPipeline,
  		runLayoutInputDeferredByFontWait,
-@@ -5348,12 +5455,12 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5348,12 +5480,12 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		updatePassageHighlightOverlay();
  	}, [updatePassageHighlightOverlay]);
  	useEffect(() => {
@@ -660,7 +726,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  				onAnchorPositionsChange(positions);
  			} catch {}
  		}, () => void 0);
-@@ -5362,9 +5469,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5362,9 +5494,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		};
  	}, [
  		anchorPositionMode,
@@ -673,7 +739,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		onAnchorPositionsChange,
  		pageGap
  	]);
-@@ -5549,7 +5656,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5549,7 +5681,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		},
  		undo() {
  			const target_5 = getActiveEditorStory();
@@ -682,7 +748,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			return hiddenPMRef.current?.applyCanonicalStoryHistory({
  				view: target_5.view,
  				story: getCanonicalActiveStory(),
-@@ -5558,7 +5665,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5558,7 +5690,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		},
  		redo() {
  			const target_6 = getActiveEditorStory();
@@ -691,7 +757,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			return hiddenPMRef.current?.applyCanonicalStoryHistory({
  				view: target_6.view,
  				story: getCanonicalActiveStory(),
-@@ -5566,11 +5673,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5566,11 +5698,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  			}) ?? false;
  		},
  		canUndo() {
@@ -703,7 +769,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			return hiddenPMRef.current?.canRedo() ?? false;
  		},
  		setSelection(anchor_3, head_1) {
-@@ -5629,28 +5734,28 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5629,28 +5759,28 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  		setPassageHighlightImpl
  	]);
  	useEffect(() => {
@@ -742,7 +808,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  	const scaledViewportWidth = Math.max(1, widestPageWidth * zoom + pageEndGutter);
  	const viewportExtentStyle = {
  		position: "relative",
-@@ -5783,9 +5888,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5783,9 +5913,9 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  							caretPos: directiveCaretPos,
  							ranges: directiveProjection.ranges
  						}),
@@ -755,7 +821,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  							isFocused,
  							pageGap,
  							markCaretRect: true,
-@@ -5796,10 +5901,10 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+@@ -5796,10 +5926,10 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
  							getSurface: getHeaderFooterSurface,
  							zoom
  						}),
@@ -770,7 +836,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  							getPagesContainer,
  							remoteSelection,
  							zoom
-@@ -11199,7 +11304,7 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -11199,7 +11329,7 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  	const visibleOutlineHeadings = useMemo(() => filterHeadingsByDepth(outlineHeadings, outlineDepth), [outlineDepth, outlineHeadings]);
  	const { rowRef: attachPanelsRow, layout: panelLayout, overlay: panelOverlay, setOverlay: setPanelOverlay, layoutWithCommentsOpen } = usePanelLayout({
  		pageWidth: (widestLaidOutPageWidth ?? getPageSize(effectiveSectionProperties).w) * zoom,
@@ -779,7 +845,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		comments: showCommentsSidebar ? "open" : "closed",
  		scrollContainer
  	});
-@@ -11441,7 +11546,8 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -11441,7 +11571,8 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  			else onChange?.(cloneDocumentWithParagraphPropertySources(built));
  		} else {
  			if (change.model) pushDocument(change.model);
@@ -789,7 +855,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  				cancelBuiltChangeNotification();
  				onChange?.(change.forHost);
  			}
-@@ -11586,10 +11692,8 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -11586,10 +11717,8 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  			if (timer_0 !== null) clearTimeout(timer_0);
  			timer_0 = setTimeout(() => refreshFindRef.current(), 200);
  		};
@@ -800,7 +866,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			unsubscribeLayout();
  			if (timer_0 !== null) clearTimeout(timer_0);
  		};
-@@ -12044,11 +12148,12 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -12044,11 +12173,12 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  	const handleFormat = useCallback((action_1) => {
  		const view_7 = getActiveEditorView();
  		if (!view_7) return;
@@ -814,7 +880,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  			const tr = view_7.state.tr.setSelection(TextSelection.create(view_7.state.doc, savedSelection.from, savedSelection.to));
  			view_7.dispatch(tr);
  		} catch {}
-@@ -12652,6 +12757,17 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -12652,6 +12782,17 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  	}, [onError, t]);
  	useImperativeHandle(ref, () => ({
  		getReadOnlyReason: () => readOnlyReason,
@@ -832,7 +898,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		getDocument: () => buildCurrentDocument(),
  		find: (searchText, options_2) => handleFind(searchText, {
  			...createDefaultFindOptions(),
-@@ -12661,6 +12777,13 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -12661,6 +12802,13 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  		findPrevious: handleFindPrevious,
  		getFindResult,
  		clearFind: resetFindResult,
@@ -846,7 +912,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		hasPendingChanges: () => {
  			const pagedEditor_1 = pagedEditorRef.current;
  			if (!pagedEditor_1?.getView()) return false;
-@@ -13043,7 +13166,34 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -13043,7 +13191,34 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  		getPositionPage: (position_1) => pagedEditorRef.current?.getEditor()?.getPositionPage(position_1) ?? null,
  		autocomplete: delegateAutocomplete(() => pagedEditorRef.current?.getEditor()?.autocomplete ?? NO_AUTOCOMPLETE),
  		getAnonymizationMatches: () => pagedEditorRef.current?.getEditor()?.getAnonymizationHighlights().matches ?? NO_ANONYMIZATION_HIGHLIGHTS.matches,
@@ -882,7 +948,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  		getBlockRect: (blockId_1) => pagedEditorRef.current?.getBlockRect(blockId_1) ?? null,
  		getBlockRects: (blockIds) => pagedEditorRef.current?.getBlockRects(blockIds) ?? /* @__PURE__ */ new Map(),
  		getScrollRoot: () => pagedEditorRef.current?.getScrollRoot() ?? null,
-@@ -13219,9 +13369,26 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -13219,9 +13394,26 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  		onScrollTopChange?.(event_1.currentTarget.scrollTop);
  		requestAnimationFrame(syncCommentHighlightStyles);
  	}, [onScrollTopChange, syncCommentHighlightStyles]);
@@ -911,7 +977,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..c1ae042a27378f226effcc725010e2fe
  	}, [getActiveEditorView, handleSelectionChange]);
  	const handleTotalPagesChange = useCallback((totalPages) => {
  		setScrollPageInfo((previous_0) => updateScrollPageTotal(previous_0, totalPages));
-@@ -13774,18 +13941,18 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -13774,18 +13966,18 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  									children: [
  										panelLayout.outline !== "none" && panelLayout.outline !== "drawer" && /* @__PURE__ */ jsx(DocumentOutline, {
  											headings: visibleOutlineHeadings,
