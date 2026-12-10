@@ -112,8 +112,8 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await saved(() => cdp.send('Input.insertText', { text: '日本' }));
       await page.keyboard.press('Enter'); await page.keyboard.press('Backspace'); await page.keyboard.press('Enter');
       await cdp.send('Input.imeSetComposition', { text: 'ご', selectionStart: 1, selectionEnd: 1 });
-      await saved(() => cdp.send('Input.insertText', { text: '語' }));
-      const paragraphs = await page.locator('.word-editor [contenteditable=true]').first().evaluate(node => [...node.querySelectorAll('p')].map(p => p.textContent));
+      const xml = await saved(() => cdp.send('Input.insertText', { text: '語' }));
+      const paragraphs = await page.evaluate(xml => [...new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'p')].map(p => p.textContent), xml);
       assert.deepEqual(paragraphs, ['Original paragraph', 'Separate words', '日本', '語']);
       await page.reload(); await toolbar.waitFor();
       assert.equal(await page.locator('.layout-page').getByText('日本', { exact: true }).count(), 1);
@@ -389,4 +389,65 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     });
     console.log('Word text proof:', proof);
   } finally { await browser.close(); await server.close(); }
+});
+
+
+test('Word native input window preserves whole-document clipboard, Unicode composition and undo', { timeout: 120000 }, async () => {
+  const zip = await JSZip.loadAsync(await docx(), { base64: true });
+  const texts = Array.from({ length: 40 }, (_, index) => `Page ${index + 1} original paragraph.`);
+  const body = texts.map((text, index) => `<w:p><w:pPr>${index ? '<w:pageBreakBefore/>' : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
+  zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace(/<w:body>.*?<w:sectPr>/s, `<w:body>${body}<w:sectPr>`));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  const requested = process.env.BROWSER; process.env.BROWSER = 'chromium';
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
+    await page.addInitScript(({ base64 }) => {
+      const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Native input.docx', kind: 'docx', size: 100, available: true, createdAt: 0, contentId: 'v1' };
+      window.nativeSaved = base64;
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+        if (command === 'list_documents') return [record];
+        if (command === 'read_document_content') return { contentId: record.contentId, base64: window.nativeSaved };
+        if (command === 'save_document_content') { window.nativeSaved = args.bytesBase64; record.contentId += 'x'; return { ...record }; }
+        return [];
+      } } });
+    }, { base64: await zip.generateAsync({ type: 'base64' }) });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    const middle = page.locator('.layout-page').nth(20);
+    await middle.scrollIntoViewIfNeeded();
+    await middle.getByText(texts[20], { exact: true }).click();
+    await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('Page 21'));
+    assert.ok((await page.getByRole('textbox', { name: 'Document content', exact: true }).first().ariaSnapshot()).includes(texts[20]), 'the active visible text remains readable through the native input accessibility tree');
+    assert.ok((await page.locator('.word-editor .ProseMirror').first().textContent()).length < texts.join('').length / 4, 'inactive input blocks do not construct the whole native text DOM');
+    await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.deepEqual(copied.trim().split(/\n+/), texts, 'select-all and native copy retain every model paragraph, including unmounted ones');
+    await middle.getByText(texts[20], { exact: true }).click();
+    await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('Page 21'));
+    await page.keyboard.insertText('café naïve ');
+    // Move away from the accent insertion so composition has its own undo group.
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => {
+      const selection = getSelection(), paragraph = selection?.focusNode?.parentElement?.closest('p');
+      if (!paragraph || !selection.focusNode) return false;
+      const range = document.createRange(); range.selectNodeContents(paragraph); range.setStart(selection.focusNode, selection.focusOffset);
+      return range.toString() === '';
+    });
+    const beforeComposition = await page.evaluate(() => window.nativeSaved);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+    await cdp.send('Input.insertText', { text: '日本' });
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('日本')));
+    await page.waitForFunction(before => window.nativeSaved !== before, beforeComposition);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('café naïve ')) && ![...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('日本')));
+    await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
+    const after = await page.evaluate(() => navigator.clipboard.readText());
+    assert.ok(after.includes(texts[0]) && after.includes(texts.at(-1)), 'undo preserves the unmounted ends of the document');
+    assert.ok(after.includes('café naïve ') && !after.includes('日本'), 'undo removes only the committed composition');
+  } finally { process.env.BROWSER = requested ?? ''; await browser?.close(); await server.close(); }
 });
