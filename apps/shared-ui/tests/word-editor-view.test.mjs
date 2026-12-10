@@ -287,21 +287,27 @@ test('pending Word saves stay quiet and failed saves show a retry', async () => 
   try {
     await server.listen(); browser = await harness.webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-    await page.clock.install();
+    const clockStart = new Date('2026-01-01T12:00:00Z');
+    await page.clock.install({ time: clockStart });
     await page.addInitScript(() => window.installTestBridge({ tauri: { invoke: async command => command.startsWith('plugin:') ? 1 : [] } }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
     await page.getByRole('button', { name: 'Files', exact: true }).first().waitFor();
-    const setStatus = value => page.evaluate(async value => {
-      const { wordDocumentSaveStatusStore } = await import('/src/lib/word-document-session.ts');
-      wordDocumentSaveStatusStore.setState(() => value);
-    }, value);
+    await page.clock.pauseAt(new Date(clockStart.getTime() + 60_000));
+    const setStatus = async value => {
+      await page.evaluate(async value => {
+        const { wordDocumentSaveStatusStore } = await import('/src/lib/word-document-session.ts');
+        wordDocumentSaveStatusStore.setState(() => value);
+      }, value);
+      await page.clock.runFor(32);
+    };
     await setStatus({ pending: 1, failing: false, lastError: null });
     await page.clock.fastForward(16_000);
     assert.equal(await page.getByText('Saving document…', { exact: true }).count(), 0);
-    await setStatus({ pending: 1, failing: false, lastError: null, attemptStartedAt: await page.evaluate(() => Date.now()) });
-    await page.clock.fastForward(14_999);
+    const attemptStartedAt = await page.evaluate(() => Date.now());
+    await setStatus({ pending: 1, failing: false, lastError: null, attemptStartedAt });
+    await page.clock.fastForward(attemptStartedAt + 14_999 - await page.evaluate(() => Date.now()));
     assert.equal(await page.getByText('Saving document…', { exact: true }).count(), 0);
-    await page.clock.fastForward(1);
+    await page.clock.runFor(32);
     await page.getByText('Saving document…', { exact: true }).waitFor();
     await setStatus({ pending: 1, failing: true, lastError: 'Disk is full', attemptStartedAt: null });
     await page.getByText('Document not saved', { exact: true }).waitFor();

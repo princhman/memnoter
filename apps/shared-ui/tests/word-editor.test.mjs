@@ -52,10 +52,14 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     await page.screenshot({path:'/tmp/word-light.png'});
     await page.locator('.word-editor input[type=file]').first().setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAFAAAAA8CAIAAAB+RarbAAAAYElEQVR4nO3PAQ3AIADAMMC/DXSCi5PsrYJtnj1+Zb0O+JrhOsN1husM1xmuM1xnuM5wneE6w3WG6wzXGa4zXGe4znCd4TrDdYbrDNcZrjNcZ7jOcJ3hOsN1husM1xmuuyTpAhxPesoTAAAAAElFTkSuQmCC', 'base64') });
     const image = page.locator('.word-editor .layout-page img').first(); await image.waitFor(); await image.click();
-    const handle = page.locator('.word-editor [data-handle="se"]'); await handle.waitFor(); const bounds = await handle.boundingBox();
+    const handle = page.locator('.word-editor [data-handle="se"]'); await handle.waitFor();
+    await handle.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
+    await handle.scrollIntoViewIfNeeded(); const bounds = await handle.boundingBox();
     await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down(); await page.mouse.move(bounds.x + 80, bounds.y + 60, { steps: 8 }); await page.mouse.up();
     await page.waitForTimeout(2000); const imageZip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
-    const imageXml = await imageZip.file('word/document.xml').async('string'); assert.match(imageXml, /<w:drawing/); const extent = imageXml.match(/<wp:extent cx="(\d+)" cy="(\d+)"/); assert.ok(extent && Number(extent[1]) > 762000 && Number(extent[2]) > 571500, 'pointer resize persists larger dimensions in DOCX');
+    const imageXml = await imageZip.file('word/document.xml').async('string'); assert.match(imageXml, /<w:drawing/); const extent = imageXml.match(/<wp:extent cx="(\d+)" cy="(\d+)"/);
+    const paintedImage = await image.evaluate(node => ({ width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height }));
+    assert.ok(extent && Number(extent[1]) > 762000 && Number(extent[2]) > 571500, `pointer resize persists larger dimensions in DOCX: ${JSON.stringify({ extent, paintedImage })}`);
 
     await page.getByRole('button', { name: 'Alt text and borders', exact: true }).click();
     await page.getByRole('dialog').locator('textarea').fill('Orange rectangle'); await page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click(); await page.waitForTimeout(1800);
