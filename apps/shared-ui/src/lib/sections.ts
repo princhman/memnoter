@@ -6,13 +6,12 @@ import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { getSectionRange, sectionFocusBackground, sectionFocusKey } from "./section-focus.ts";
 
-export type SectionKind = "sibling" | "subsection";
+export type SectionKind = "parent" | "sibling" | "subsection";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     sections: {
-      // Adds a heading on the level of the section the cursor is in, or one
-      // level below it.
+      // Adds a heading relative to the section holding the cursor.
       insertHeadingAbove: () => ReturnType;
       insertSection: (kind: SectionKind) => ReturnType;
     };
@@ -63,7 +62,7 @@ export const Sections = Extension.create<{ sidebarSectionsEnabled: () => boolean
           const { $from } = state.selection;
           const { heading, end } = currentSection(state);
           const level = heading
-            ? Math.min(heading.level + (kind === "subsection" ? 1 : 0), MAX_LEVEL)
+            ? Math.max(1, Math.min(heading.level + (kind === "parent" ? -1 : kind === "subsection" ? 1 : 0), MAX_LEVEL))
             : 1;
           const id = dispatch && this.options.sidebarSectionsEnabled() ? crypto.randomUUID() : null;
           const attrs = id ? { level, id, [TOC_ID_ATTRIBUTE]: id } : { level };
@@ -75,6 +74,19 @@ export const Sections = Extension.create<{ sidebarSectionsEnabled: () => boolean
             // the heading itself.
             headingPos = $from.before(1);
             tr.setBlockType(headingPos, headingPos + 1, headingType, attrs);
+          } else if (kind === "parent" && block) {
+            const blockPos = $from.before(1);
+            if (block.type.name === "paragraph" && $from.depth === 1) {
+              if ($from.parentOffset === 0) headingPos = blockPos;
+              else if ($from.parentOffset === block.content.size) headingPos = blockPos + block.nodeSize;
+              else {
+                tr.split($from.pos);
+                headingPos = $from.pos + 1;
+              }
+            } else {
+              headingPos = blockPos + block.nodeSize;
+            }
+            tr.insert(headingPos, headingType.create(attrs));
           } else {
             // Otherwise the new section goes after the current one, so it
             // does not take over the rest of that section's content.
