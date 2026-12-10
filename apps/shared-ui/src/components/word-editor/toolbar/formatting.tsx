@@ -29,7 +29,7 @@ import { ToolButton } from "@/components/ui/tool-button";
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
 import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
-import { Menu, MenuItem, MenuGap, SubMenu, WordFocus, type WordControlsProps } from "./shared";
+import { Menu, MenuItem, useWordModel, MenuGap, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
 import { WordContextMenu } from "../context-menu";
 import { WordLinkMenu } from "../link-menu";
@@ -122,7 +122,7 @@ export function WordToolbar(props: WordControlsProps) {
   const imageSize = () => { imageTarget.current = image; setDialog("image-size"); };
   const dialogImage = imageTarget.current;
   const size = (selection?.textFormatting.fontSize ?? 24) / 2;
-  const model = editor.current?.getEditor()?.getDocument();
+  const model = useWordModel(editor);
   const sectionIndex = caretSectionIndex(editor);
   const section =
     model?.package.document.sections?.[sectionIndex]?.properties ?? model?.package.document.finalSectionProperties;

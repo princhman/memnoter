@@ -142,9 +142,9 @@ test('production Word ownership and background saves', { timeout: 180_000 }, asy
       await page.keyboard.press(`${mod}+z`);
       await page.waitForFunction(text => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent === text, beforeAccent);
       await page.keyboard.press(`${mod}+f`);
-      await page.getByRole('textbox', { name: 'Find text', exact: true }).fill('Filler paragraph 9');
-      await page.getByRole('dialog').getByText('1 / 1', { exact: true }).waitFor();
-      await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
+      await page.getByRole('textbox', { name: 'Find', exact: true }).fill('Filler paragraph 9');
+      await page.locator('.word-editor').getByText('Match 1 of 1', { exact: true }).waitFor();
+      await page.locator('.word-editor').getByRole('button', { name: 'Close', exact: true }).click();
     });
     await t.test('page-count fields in paragraphs and tables refresh across page changes', async () => {
       await page.goto(url + '?page-count');

@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
 import { resolveFontFamily, resolveThemeFont } from "@stll/folio-core/utils/fontResolver";
-import { Menu, MenuItem, SubMenu, type WordControlsProps } from "./shared";
+import { Menu, MenuItem, useWordModel, SubMenu, type WordControlsProps } from "./shared";
 
 export function StyleFontControls({
   editor,
@@ -28,7 +28,7 @@ export function StyleFontControls({
   const inheritedFont = resolver?.resolveParagraphStyle(styleId).runFormatting?.fontFamily;
   const font = selection?.textFormatting.fontFamily ?? inheritedFont;
   const themeRef = font?.asciiTheme ?? font?.hAnsiTheme;
-  const theme = editor.current?.getEditor()?.getDocument()?.package.theme?.fontScheme;
+  const theme = useWordModel(editor)?.package.theme?.fontScheme;
   const fontName = (themeRef ? resolveThemeFont(themeRef, theme) : null) ?? font?.ascii ?? font?.hAnsi ?? "Times New Roman";
   const styleName = styleId ? resolver?.getStyle(styleId)?.name ?? styleId.replace(/Heading\s*(\d)/i, "Heading $1") : undefined;
   const name = selectedStyles.size > 1 ? "Style" : !styleName || styleName === "Normal" ? "Normal text" : styleName;
