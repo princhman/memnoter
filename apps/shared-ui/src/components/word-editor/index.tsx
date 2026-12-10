@@ -12,7 +12,7 @@ import "@stll/folio-react/standalone.css";
 import "./word-editor.css";
 import { createPortal } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
-import { PanelRight } from "lucide-react";
+import { PanelRight, ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { openPdfPane } from "@/lib/pdf-pane";
@@ -91,11 +91,11 @@ function selectionStore() {
   };
 }
 type ChromeControls = Omit<WordControlsProps, "selection" | "canUndo" | "canRedo">;
-function Chrome({ store, controls, header, tools, fullscreen, title }: { store: ReturnType<typeof selectionStore>; controls: ChromeControls; header: HTMLElement | null; tools: ReactNode; fullscreen?: boolean; title: string }) {
+function Chrome({ store, controls, header, tools, beside, fullscreen, title }: { store: ReturnType<typeof selectionStore>; controls: ChromeControls; header: HTMLElement | null; tools: ReactNode; beside: ReactNode; fullscreen?: boolean; title: string }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const props = { ...controls, ...snapshot };
-  const documentControls = <WordDocumentControls {...props} />;
-  return <>{fullscreen && header ? createPortal(<>{tools}{documentControls}</>, header) : <div className="word-reader-tools">{tools}<span className="word-reader-title">{title}</span>{documentControls}</div>}<WordToolbar {...props} /></>;
+  const documentControls = <WordDocumentControls {...props} beside={beside} />;
+  return <>{fullscreen && header ? createPortal(<>{tools}{documentControls}</>, header) : <div className="word-reader-tools">{tools}{title && <span className="word-reader-title">{title}</span>}{documentControls}</div>}<WordToolbar {...props} /></>;
 }
 type WordEditorProps = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
 export function WordEditor(props: WordEditorProps) { return <WordEditorSession key={props.doc.id} {...props} />; }
@@ -283,13 +283,18 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     onDownload: async () => { if (await session.flush()) await downloadDocument({ id: doc.id }); },
     onPrint: () => { void printPages(editor.current); },
   };
-  const tools = <>{leading}{fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><PanelRight /></ToolButton>}{trailing}</>;
+  const beside = fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span></ToolButton>;
+  const tools = <>{leading}{trailing}</>;
   const placeholder = <div className="word-loading" aria-label="Opening document"><div className="word-loading-page" /></div>;
   return <IntlProvider locale="en" messages={messages}><div className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
-    <Chrome store={store} controls={controls} tools={tools} header={header} fullscreen={fullscreen} title={leading ? "" : doc.name} />
+    <Chrome store={store} controls={controls} tools={tools} beside={beside} header={header} fullscreen={fullscreen} title={leading ? "" : doc.name} />
     {!owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     {state.error && !state.bytes && <div className="word-load-error"><p>{state.error}</p><Button variant="ghost" onClick={() => { void session.refresh(doc); }}>Try again</Button></div>}
-    <div ref={viewport} className="word-viewport relative flex min-h-0 min-w-0 flex-1">
+    <div ref={viewport} onWheelCapture={event => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      fit.current = false; setFitWidth(false);
+      requestAnimationFrame(() => { if (editor.current) setZoom(Math.round(editor.current.getZoom() * 100)); });
+    }} className="word-viewport relative flex min-h-0 min-w-0 flex-1">
       {ready && comments && <ReviewTools editor={editor} source={session} onChange={changed} disabled={blocked || !owned || mode === "viewing"} />}
       {!ready && !loadError && placeholder}
       {loadError && <div className="word-load-error" role="alert"><p>{/password|encrypt/i.test(loadError) ? "This document needs a password." : "This document could not be opened. It may be damaged or unsupported."}</p>{/password|encrypt/i.test(loadError) && <form onSubmit={event => { event.preventDefault(); setLoadError(null); setPassword(passwordInput); }}><input type="password" autoFocus aria-label="Document password" value={passwordInput} onChange={event => setPasswordInput(event.target.value)} /><Button type="submit">Open</Button></form>}<Button variant="ghost" onClick={() => { void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}>Back to notes</Button></div>}

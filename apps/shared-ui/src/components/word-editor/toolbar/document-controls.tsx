@@ -1,11 +1,13 @@
-import { useState } from "react";
-import { Pencil, Eye, PenLine, MessageSquare, MoreHorizontal } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { MessageSquare, MoreHorizontal, Undo2, Redo2, ZoomOut, ZoomIn } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Menu, MenuItem, WordFocus, type WordControlsProps } from "./shared";
+import { Menu, MenuItem, MenuGap, WordFocus, type WordControlsProps } from "./shared";
 import { toast } from "sonner";
 
-export function WordDocumentControls(props: WordControlsProps) {
+import { formatKeys } from "@/lib/shortcuts";
+
+export function WordDocumentControls(props: WordControlsProps & { beside?: ReactNode }) {
   const {
     editor,
     mode,
@@ -34,24 +36,38 @@ export function WordDocumentControls(props: WordControlsProps) {
     setMode(nextMode);
     requestAnimationFrame(() => editor.current?.focus());
   };
-  const ModeIcon = mode === "viewing" ? Eye : mode === "suggesting" ? PenLine : Pencil;
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const view = editor.current?.getEditorRef()?.getActiveView();
+      if (!view || !(event.target instanceof Node) || !view.dom.closest(".word-editor")?.contains(event.target)) return;
+      if (!["+", "=", "-", "0"].includes(event.key)) return;
+      event.preventDefault(); event.stopPropagation();
+      if (event.key === "0") onZoom(1);
+      else onZoom(Math.max(.25, Math.min(3, zoom / 100 + (event.key === "-" ? -.1 : .1))));
+    };
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+  }, [editor, onZoom, zoom]);
   const item = (label: string, action: () => void, checked?: boolean) => (
     <MenuItem key={label} label={label} action={action} checked={checked} />
   );
   return (
     <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
       <div className="flex shrink-0 items-center gap-1" aria-label="Document controls">
+        <div className="flex items-center gap-1 mr-3">
+          <ToolButton label="Undo" hint={formatKeys("Mod-z")} disabled={disabled || mode === "viewing" || !props.canUndo} onClick={() => { editor.current?.undo(); editor.current?.focus(); }}><Undo2 /></ToolButton>
+          <ToolButton label="Redo" hint={formatKeys("Mod-Shift-z")} disabled={disabled || mode === "viewing" || !props.canRedo} onClick={() => { editor.current?.redo(); editor.current?.focus(); }}><Redo2 /></ToolButton>
+        </div>
+        <div className="word-header-zoom flex items-center gap-1 mr-3">
+          <ToolButton label="Zoom out" hint={formatKeys("Mod--")} disabled={zoom <= 25} onClick={() => onZoom(Math.max(.25, zoom / 100 - .1))}><ZoomOut /></ToolButton>
+          <span className="min-w-8 text-center text-[11px] tabular-nums text-muted-foreground" aria-label="Zoom level">{zoom}%</span>
+          <ToolButton label="Zoom in" hint={formatKeys("Mod-=")} disabled={zoom >= 300} onClick={() => onZoom(Math.min(3, zoom / 100 + .1))}><ZoomIn /></ToolButton>
+        </div>
         <Menu
           label={mode === "editing" ? "Editing" : mode === "suggesting" ? "Suggesting" : "Viewing"}
           disabled={disabled}
-          icon={
-            <>
-              <ModeIcon className="size-4" />
-              <span className="text-xs">
-                {mode === "editing" ? "Editing" : mode === "suggesting" ? "Suggesting" : "Viewing"}
-              </span>
-            </>
-          }
+          className={mode === "editing" ? "" : "text-primary"}
         >
           {item("Editing", () => changeMode("editing"), mode === "editing")}
           {item("Suggesting", () => changeMode("suggesting"), mode === "suggesting")}
@@ -65,14 +81,21 @@ export function WordDocumentControls(props: WordControlsProps) {
         >
           <MessageSquare />
         </ToolButton>
-        <Menu label={`${zoom}%`}>
-          {item("Fit width", onFitWidth, fitWidth)}
-          {[50, 75, 100, 125, 150, 200].map((value) =>
-            item(`${value}%`, () => onZoom(value / 100), !fitWidth && zoom === value),
-          )}
-        </Menu>
-        <Menu label="More" icon={<MoreHorizontal className="size-4" />}>
+        {props.beside}
+        <Menu label="More" icon={<MoreHorizontal className="size-4" />} chevron={false}>
           {item("Find and replace", () => editor.current?.openReplace())}
+          {item("Outline", () => setOutline(!outline), outline)}
+          {item("Ruler", () => setRuler(!ruler), ruler)}
+          <MenuGap />
+          <div className="word-menu-zoom items-center gap-1 px-1.5 py-1">
+            <span className="mr-auto text-sm">Zoom</span>
+            <ToolButton label="Zoom out" hint={formatKeys("Mod--")} disabled={zoom <= 25} onClick={() => onZoom(Math.max(.25, zoom / 100 - .1))}><ZoomOut /></ToolButton>
+            <span className="min-w-10 text-center text-xs tabular-nums">{zoom}%</span>
+            <ToolButton label="Zoom in" hint={formatKeys("Mod-=")} disabled={zoom >= 300} onClick={() => onZoom(Math.min(3, zoom / 100 + .1))}><ZoomIn /></ToolButton>
+          </div>
+          {item("Fit width", onFitWidth, fitWidth)}
+          {item("Actual size", () => onZoom(1), !fitWidth && zoom === 100)}
+          <MenuGap />
           {item("Word count", () => {
             const state = editor.current?.getEditor()?.getState();
             const text = state?.doc.textBetween(0, state.doc.content.size, "\n", " ") ?? "";
@@ -83,14 +106,13 @@ export function WordDocumentControls(props: WordControlsProps) {
               compact: [...text.replace(/\s/gu, "")].length,
             });
           })}
-          {item(outline ? "Hide outline" : "Show outline", () => setOutline(!outline))}
-          {item(ruler ? "Hide ruler" : "Show ruler", () => setRuler(!ruler))}
-          {item("Print / Save as PDF", onPrint)}
+          <MenuGap />
           {item("Download .docx", () => {
             void onDownload().catch((error) =>
               toast.error(error instanceof Error ? error.message : "Could not download document"),
             );
           })}
+          {item("Print / Save as PDF", onPrint)}
         </Menu>
         {count && (
           <Dialog

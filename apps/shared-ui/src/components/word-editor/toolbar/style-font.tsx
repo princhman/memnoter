@@ -2,15 +2,17 @@ import { useState, useMemo } from "react";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
 import { resolveFontFamily, resolveThemeFont } from "@stll/folio-core/utils/fontResolver";
-import { Menu, MenuItem, type WordControlsProps } from "./shared";
+import { Menu, MenuItem, SubMenu, type WordControlsProps } from "./shared";
 
 export function StyleFontControls({
   editor,
   selection,
   disabled,
   run,
+  controls,
 }: Pick<WordControlsProps, "editor" | "selection" | "disabled"> & {
   run: (command: Command) => void;
+  controls: "style" | "font" | "font-menu";
 }) {
   const [query, setQuery] = useState("");
   const state = editor.current?.getEditor()?.getState();
@@ -57,9 +59,19 @@ export function StyleFontControls({
     ];
     return [...used, ...packaged.filter((font) => !used.has(font))];
   }, [resolver]);
+  const fontItems = <>
+        <input autoFocus aria-label="Search fonts" placeholder="Search fonts"
+          className="m-1 h-7 w-44 rounded bg-muted px-2 text-sm outline-none"
+          value={query} onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
+          onChange={event => setQuery(event.target.value)} />
+        {fonts.filter(font => font.toLowerCase().includes(query.toLowerCase())).map(font =>
+          <MenuItem key={font} label={font} checked={fontName === font}
+            action={() => { setQuery(""); run(commands.setFontFamily(font)); }}
+            style={{fontFamily:resolveFontFamily(font).cssFallback}} />)}
+      </>;
   return (
     <>
-      <Menu ariaLabel="Paragraph style" label={name} width={96} disabled={disabled}>
+      {controls === "style" && <Menu ariaLabel="Paragraph style" label={name} width={96} disabled={disabled}>
         {styles.map((style) => {
           const formatting = resolver?.resolveParagraphStyle(style.styleId).runFormatting;
           return (
@@ -72,41 +84,15 @@ export function StyleFontControls({
                 fontFamily: formatting?.fontFamily?.ascii
                   ? resolveFontFamily(formatting.fontFamily.ascii).cssFallback
                   : undefined,
-                fontSize: formatting?.fontSize ? Math.min(24, formatting.fontSize / 2) : undefined,
                 fontWeight: formatting?.bold ? 600 : 400,
                 fontStyle: formatting?.italic ? "italic" : "normal",
               }}
             />
           );
         })}
-      </Menu>
-      <Menu
-        ariaLabel="Font"
-        label={fontName}
-        width={80}
-        disabled={disabled}
-      >
-        <input
-          autoFocus
-          aria-label="Search fonts"
-          placeholder="Search fonts"
-          className="m-1 h-7 w-44 rounded bg-muted px-2 text-sm outline-none"
-          value={query}
-          onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        {fonts
-          .filter((font) => font.toLowerCase().includes(query.toLowerCase()))
-          .map((font) => (
-            <MenuItem
-              key={font}
-              label={font}
-              action={() => { setQuery(""); run(commands.setFontFamily(font)); }}
-              checked={fontName === font}
-              style={{ fontFamily: resolveFontFamily(font).cssFallback }}
-            />
-          ))}
-      </Menu>
+      </Menu>}
+      {controls === "font" && <Menu ariaLabel="Font" label={fontName} width={132} disabled={disabled}>{fontItems}</Menu>}
+      {controls === "font-menu" && <SubMenu label="Font" value={fontName}>{fontItems}</SubMenu>}
     </>
   );
 }

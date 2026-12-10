@@ -1,4 +1,4 @@
-.word-editor { overflow: hidden; background: var(--muted); }
+.word-editor { container-type: inline-size; overflow: hidden; background: var(--muted); }
 .word-editor .folio-root { flex: 1; min-height: 0; font-family: inherit; --folio-font-sans: var(--font-sans); }
 .word-editor .folio-page { background: white; color: black; box-shadow: 0 2px 10px #0002; }
 .word-editor .folio-root, .dark .word-editor .folio-root {
@@ -90,12 +90,6 @@
   max-width: none;
 }
 
-.word-list-presets { display: grid; grid-template-columns: repeat(3, 82px); gap: 4px; padding: 4px; }
-.word-list-presets [role=menuitem] { height: 76px; padding: 8px; border-radius: 6px; }
-.word-list-presets [role=menuitem] > span { width: 100%; }
-.word-list-presets [role=menuitem] span span { display: flex; align-items: center; gap: 5px; height: 18px; font-size: 12px; }
-.word-list-presets i { flex: 1; height: 3px; border-radius: 2px; background: currentColor; opacity: .25; }
-
 .word-editor .folio-editor { background: var(--word-workspace) !important; }
 
 .word-font-size { appearance: textfield; -moz-appearance: textfield; }
@@ -110,3 +104,18 @@
 .word-editor .paged-editor__hidden-pm-wrapper .ProseMirror > :not(.folio-hidden-laid-out) { display: none; }
 
 .word-editor .layout-page { contain: layout style paint; }
+
+.word-formatting-toolbar { gap: 16px; height: 36px; overflow: visible; }
+.word-tool-group { display: flex; flex: none; align-items: center; gap: 4px; }
+.word-menu-zoom { display: none; }
+.word-reader-tools .word-header-zoom { display: none; }
+.word-reader-tools .word-menu-zoom { display: flex; }
+@media (max-width: 1100px) {
+  .word-header-zoom { display: none; }
+  .word-menu-zoom { display: flex; }
+}
+.word-tool-group:last-child { margin-left: auto; }
+@container (max-width: 680px) {
+  .word-formatting-toolbar { gap: 8px; }
+}
+.word-reader-tools > span { flex: 1 1 auto; min-width: 0; }

@@ -1,6 +1,7 @@
 import { useContext, useState, type ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Button } from "@/components/ui/button";
+import { ToolButton } from "@/components/ui/tool-button";
 import { WordFocus } from "./shared";
 
 export function Picker({
@@ -20,7 +21,7 @@ export function Picker({
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         disabled={disabled}
-        render={<Button variant="ghost" size="icon-sm" className="size-7 shrink-0" aria-label={label} />}
+        render={<ToolButton label={label} className="size-7 shrink-0" />}
       >
         {icon}
       </Popover.Trigger>
@@ -201,10 +202,13 @@ export function TablePicker({
   insert: (rows: number, columns: number) => void;
   icon: ReactNode;
 }) {
+  return <Picker label="Table" icon={icon} disabled={disabled}>
+    {close => <TableGrid insert={(rows, columns) => { insert(rows, columns); close(); }} />}
+  </Picker>;
+}
+export function TableGrid({insert}: {insert:(rows:number,columns:number)=>void}) {
   const [size, setSize] = useState({ rows: 1, columns: 1 });
   return (
-    <Picker label="Table" icon={icon} disabled={disabled}>
-      {(close) => (
         <div>
           <p className="mb-2 text-xs text-muted-foreground">
             {size.columns} × {size.rows} table
@@ -223,14 +227,11 @@ export function TablePicker({
                   onFocus={() => setSize({ rows, columns })}
                   onClick={() => {
                     insert(rows, columns);
-                    close();
                   }}
                 />
               );
             })}
           </div>
         </div>
-      )}
-    </Picker>
   );
 }

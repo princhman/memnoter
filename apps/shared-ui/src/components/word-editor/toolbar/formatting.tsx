@@ -7,12 +7,9 @@ import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditor
 import * as commands from "@stll/folio-core/prosemirror";
 import { TextSelection, type Command } from "@tiptap/pm/state";
 import {
-  Undo2,
-  Redo2,
   Bold,
   Italic,
   Underline,
-  Strikethrough,
   Link,
   Image,
   Table,
@@ -22,17 +19,11 @@ import {
   AlignJustify,
   List,
   ListOrdered,
-  ListChecks,
-  IndentDecrease,
-  IndentIncrease,
-  RemoveFormatting,
-  Minus,
-  Plus,
   Highlighter,
   Baseline,
-  Subscript,
-  Superscript,
   AlignVerticalSpaceAround,
+  CaseSensitive,
+  MoreHorizontal,
 } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
 import { expectImageAttrs } from "@stll/folio-core/prosemirror/attrs";
@@ -40,7 +31,7 @@ import { applyImageProperties } from "@stll/folio-core/prosemirror/commands/imag
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
 import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
-import { Menu, MenuItem, WordFocus, type WordControlsProps } from "./shared";
+import { Menu, MenuItem, MenuGap, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
 import { ContextTools } from "./context-tools";
 import { insertImageFile } from "../insert-image";
@@ -48,36 +39,29 @@ import { ImageSizeDialog } from "./image-size";
 import { caretSectionIndex } from "./section";
 import { PageSetupDialog } from "./page-setup";
 import { InsertLayoutMenus } from "./insert-layout";
-import { ListPresets, checklist } from "./list-presets";
+import { ListPresets } from "./list-presets";
 import { StyleFontControls } from "./style-font";
 
 export function WordToolbar(props: WordControlsProps) {
-  const { editor, selection, mode, disabled, ruler, setRuler, onComment } = props;
+  const { editor, selection, mode, disabled, onComment } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
   const [sectionScope, setSectionScope] = useState<"all" | "section">("all");
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(1200);
   useEffect(() => {
     const element = row.current;
     if (!element) return;
-    element.scrollLeft = 0;
-    const fade = () => {
-      const left = element.scrollLeft > 1;
-      const right = element.scrollLeft + element.clientWidth < element.scrollWidth - 1;
-      element.style.maskImage =
-        left || right
-          ? `linear-gradient(to right, ${left ? "transparent, black 12px" : "black"}, ${right ? "black calc(100% - 12px), transparent" : "black"})`
-          : "none";
-    };
-    const observer = new ResizeObserver(fade);
+    const observer = new ResizeObserver(() => setWidth(element.clientWidth));
     observer.observe(element);
-    element.addEventListener("scroll", fade, { passive: true });
-    fade();
-    return () => {
-      observer.disconnect();
-      element.removeEventListener("scroll", fade);
-    };
+    setWidth(element.clientWidth);
+    return () => observer.disconnect();
   }, []);
+  const compactInsert = width < 1040;
+  const compactSpacing = width < 920;
+  const compactFont = width < 800;
+  const compactFormatting = width < 680;
+  const narrow = width < 540;
   const readonly = disabled || mode === "viewing";
   const run = (command: Command) => {
     if (readonly) return;
@@ -203,115 +187,18 @@ export function WordToolbar(props: WordControlsProps) {
         : alignment === "both"
           ? AlignJustify
           : AlignLeft;
-  return (
-    <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
-      <FolioUIProvider components={folioComponents}>
-        <div className="relative shrink-0 min-w-0">
-          <div
-            ref={row}
-            role="toolbar"
-            aria-label="Word formatting"
-            className="word-formatting-toolbar flex flex-nowrap items-center bg-background px-2 py-1"
-            style={{
-              overflowX: "auto",
-              gap: 8,
-              scrollbarWidth: "none",
-              maskImage: "linear-gradient(to right, black calc(100% - 12px), transparent)",
-            }}
-            onMouseDown={(event) => {
-              if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
-            }}
-          >
-            <div className="flex shrink-0 items-center gap-0.5">
-              <ToolButton
-                className="size-7"
-                label="Undo"
-                hint={formatKeys("Mod-z")}
-                disabled={readonly || !props.canUndo}
-                onClick={() => {
-                  editor.current?.undo();
-                  editor.current?.focus();
-                }}
-              >
-                <Undo2 />
-              </ToolButton>
-              <ToolButton
-                className="size-7"
-                label="Redo"
-                hint={formatKeys("Mod-Shift-z")}
-                disabled={readonly || !props.canRedo}
-                onClick={() => {
-                  editor.current?.redo();
-                  editor.current?.focus();
-                }}
-              >
-                <Redo2 />
-              </ToolButton>
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} />
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <ToolButton
-                className="size-6"
-                label="Decrease font size"
-                disabled={readonly}
-                onClick={() => run(commands.setFontSize(Math.max(1, size - 1) * 2))}
-              >
-                <Minus />
-              </ToolButton>
-              <input
-                key={size}
-                aria-label="Font size"
-                className="word-font-size h-7 w-8 shrink-0 rounded bg-muted/50 px-0 text-center text-xs outline-none focus:bg-muted"
-                type="number"
-                min={1}
-                max={400}
-                defaultValue={size}
-                disabled={readonly}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    event.currentTarget.blur();
-                  }
-                }}
-                onBlur={(event) => {
-                  const value = Number(event.currentTarget.value);
-                  if (value >= 1 && value <= 400 && value !== size) run(commands.setFontSize(value * 2));
-                }}
-              />
-              <ToolButton
-                className="size-6"
-                label="Increase font size"
-                disabled={readonly}
-                onClick={() => run(commands.setFontSize(Math.min(400, size + 1) * 2))}
-              >
-                <Plus />
-              </ToolButton>
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
-              {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, "Ctrl+B")}
-              {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, "Ctrl+I")}
-              {tool(
-                "Underline",
-                <Underline />,
-                commands.toggleUnderline,
-                !!selection?.textFormatting.underline,
-                "Ctrl+U",
-              )}
-              {tool("Strikethrough", <Strikethrough />, commands.toggleStrike, selection?.textFormatting.strike)}
-              {tool(
-                "Subscript",
-                <Subscript />,
-                commands.toggleSubscript,
-                selection?.textFormatting.vertAlign === "subscript",
-              )}
-              {tool(
-                "Superscript",
-                <Superscript />,
-                commands.toggleSuperscript,
-                selection?.textFormatting.vertAlign === "superscript",
-              )}
+  const alignmentItems = <>{[
+                  ["Left", "left", commands.alignLeft],
+                  ["Centre", "center", commands.alignCenter],
+                  ["Right", "right", commands.alignRight],
+                  ["Justify", "both", commands.alignJustify],
+                ].map(([label, value, command]) =>
+                  typeof label === "string" && typeof command === "function" ? (
+                    <MenuItem key={label} label={label} action={() => run(command)}
+                      checked={alignment === value || (!alignment && value === "left")} />
+                  ) : null,
+                )}</>;
+  const colourTools = <>
               <ColourPicker
                 label="Text colour"
                 icon={<Baseline className="size-4" />}
@@ -333,53 +220,8 @@ export function WordToolbar(props: WordControlsProps) {
                 none="None"
                 onChange={(value) => run(value ? commands.setHighlight(`#${value}`) : commands.clearHighlight)}
               />
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <ToolButton
-                className="size-7"
-                label="Link"
-                hint={formatKeys("Mod-l")}
-                disabled={readonly}
-                onClick={openLink}
-              >
-                <Link />
-              </ToolButton>
-              <ToolButton
-                className="size-7"
-                label="Image"
-                disabled={readonly}
-                onClick={() => imageInput.current?.click()}
-              >
-                <Image />
-              </ToolButton>
-              <TablePicker
-                disabled={readonly}
-                icon={<Table className="size-4" />}
-                insert={(rows, columns) => {
-                  run(commands.insertTable(rows, columns));
-                }}
-              />
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <Menu label="Alignment" disabled={readonly} icon={<AlignmentIcon className="size-4" />}>
-                {[
-                  ["Left", "left", commands.alignLeft],
-                  ["Centre", "center", commands.alignCenter],
-                  ["Right", "right", commands.alignRight],
-                  ["Justify", "both", commands.alignJustify],
-                ].map(([label, value, command]) =>
-                  typeof label === "string" && typeof command === "function" ? (
-                    <MenuItem
-                      key={label}
-                      label={label}
-                      action={() => run(command)}
-                      checked={alignment === value || (!alignment && value === "left")}
-                    />
-                  ) : null,
-                )}
-              </Menu>
-              <Menu label="Line spacing" disabled={readonly} icon={<AlignVerticalSpaceAround className="size-4" />}>
-                <p className="px-1.5 py-1 text-xs text-muted-foreground">Line spacing</p>
+  </>;
+  const spacingItems = <>                <p className="px-1.5 py-1 text-xs text-muted-foreground">Line spacing</p>
                 {[1, 1.15, 1.5, 2].map((value) => (
                   <MenuItem
                     key={value}
@@ -417,57 +259,74 @@ export function WordToolbar(props: WordControlsProps) {
                   checked={!!selection?.paragraphFormatting.spaceAfter}
                   action={() => run(setSpaceAfter(selection?.paragraphFormatting.spaceAfter ? 0 : 120))}
                 />
-              </Menu>
-              {tool(
-                "Bullets",
-                <List />,
-                commands.toggleBulletList,
-                selection?.listState.type === "bullet",
-                "Ctrl+Shift+8",
-              )}
-              <ListPresets kind="bullet" disabled={readonly} run={run} />
-              {tool(
-                "Numbering",
-                <ListOrdered />,
-                commands.toggleNumberedList,
-                selection?.listState.type === "numbered",
-                "Ctrl+Shift+7",
-              )}
-              <ListPresets kind="numbered" disabled={readonly} run={run} />
-              <Menu
-                label="Numbering options"
-                disabled={readonly || selection?.listState.type !== "numbered"}
-                icon={<></>}
-              >
-                <MenuItem label="Restart numbering" action={() => run(commands.restartNumbering)} />
-                <MenuItem
-                  label="Continue numbering"
-                  disabled={
-                    !state ||
-                    commands.listNumberingMenuState(state).type === "none" ||
-                    !commands.continueNumbering(state)
-                  }
-                  action={() => run(commands.continueNumbering)}
-                />
-                <MenuItem label="Increase list level" action={() => run(commands.increaseListLevel)} />
-                <MenuItem label="Decrease list level" action={() => run(commands.decreaseListLevel)} />
-              </Menu>
-              {tool("Checklist", <ListChecks />, checklist())}
-              {tool("Outdent", <IndentDecrease />, commands.decreaseIndent(), undefined, "Ctrl+[")}
-              {tool("Indent", <IndentIncrease />, commands.increaseIndent(), undefined, "Ctrl+]")}
+                <MenuGap />
+                <MenuItem label="Indent less" action={() => run(commands.decreaseIndent())} />
+                <MenuItem label="Indent more" action={() => run(commands.increaseIndent())} /></>;
+  const sizeItems = <>{[8,9,10,11,12,14,16,18,20,24,28,36,48,72].map(value =>
+    <MenuItem key={value} label={String(value)} checked={value === size} action={() => run(commands.setFontSize(value * 2))} />)}
+    <label className="flex items-center gap-2 px-1.5 py-1 text-sm">Custom
+      <input aria-label="Custom font size" type="number" defaultValue={size} min={1} max={400} className="h-7 w-16 rounded bg-muted px-2"
+        onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") { const value = Number(event.currentTarget.value); if (value >= 1 && value <= 400) run(commands.setFontSize(value * 2)); } }} />
+    </label></>;
+  const formattingItems = <>
+    <MenuItem label="Strikethrough" checked={selection?.textFormatting.strike} action={() => run(commands.toggleStrike)} />
+    <MenuItem label="Subscript" checked={selection?.textFormatting.vertAlign === "subscript"} action={() => run(commands.toggleSubscript)} />
+    <MenuItem label="Superscript" checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
+    <MenuItem label="Clear formatting" action={() => run(commands.clearFormatting)} />
+  </>;
+  return (
+    <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
+      <FolioUIProvider components={folioComponents}>
+        <div className="relative shrink-0 min-w-0">
+          <div
+            ref={row}
+            role="toolbar"
+            aria-label="Word formatting"
+            className="word-formatting-toolbar flex flex-nowrap items-center bg-background px-2 py-1"
+            onMouseDown={(event) => {
+              if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+            }}
+          >
+
+            <div className="word-tool-group">
+              <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />
+              {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
+              {width >= 620 && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
             </div>
-            {tool("Clear formatting", <RemoveFormatting />, commands.clearFormatting, undefined, "Ctrl+\\")}
-            <InsertLayoutMenus
-              editor={editor}
-              disabled={readonly}
-              ruler={ruler}
-              setRuler={setRuler}
-              onComment={onComment}
-              run={run}
-              openDialog={setDialog}
-              scope={sectionScope}
-              setScope={setSectionScope}
-            />
+            <div className="word-tool-group">
+              {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, "Ctrl+B")}
+              {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, "Ctrl+I")}
+              {tool("Underline", <Underline />, commands.toggleUnderline, !!selection?.textFormatting.underline, "Ctrl+U")}
+              {!compactFormatting && colourTools}
+              {!narrow && <Menu label="More formatting" icon={<CaseSensitive className="size-4" />} chevron={false} disabled={readonly}>
+                {compactFormatting && <div className="flex gap-1 px-1">{colourTools}</div>}
+                {formattingItems}
+              </Menu>}
+            </div>
+            <div className="word-tool-group">
+              {tool("Bullets", <List />, commands.toggleBulletList, selection?.listState.type === "bullet", "Ctrl+Shift+8")}
+              {tool("Numbering", <ListOrdered />, commands.toggleNumberedList, selection?.listState.type === "numbered", "Ctrl+Shift+7")}
+              <ListPresets disabled={readonly} run={run} state={state} />
+              {!narrow && <Menu label="Align" disabled={readonly} icon={<AlignmentIcon className="size-4" />}>{alignmentItems}</Menu>}
+              {!compactSpacing && <Menu label="Spacing" disabled={readonly} icon={<AlignVerticalSpaceAround className="size-4" />}>{spacingItems}</Menu>}
+            </div>
+            <div className="word-tool-group">
+              {!compactInsert && <>
+                <ToolButton label="Link" hint={formatKeys("Mod-l")} disabled={readonly} onClick={openLink}><Link /></ToolButton>
+                <ToolButton label="Image" disabled={readonly} onClick={() => imageInput.current?.click()}><Image /></ToolButton>
+                <TablePicker disabled={readonly} icon={<Table className="size-4" />} insert={(rows, columns) => run(commands.insertTable(rows, columns))} />
+              </>}
+              <InsertLayoutMenus editor={editor} disabled={readonly} onComment={onComment} run={run}
+                openDialog={setDialog} scope={sectionScope} setScope={setSectionScope}
+                collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={() => imageInput.current?.click()} />
+              {compactSpacing && <Menu label="More tools" icon={<MoreHorizontal className="size-4" />} chevron={false} disabled={readonly}>
+                {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
+                {width < 620 && <SubMenu label="Font size" value={String(size)}>{sizeItems}</SubMenu>}
+                {narrow && <SubMenu label="More formatting"><div className="flex gap-1 px-1">{colourTools}</div>{formattingItems}</SubMenu>}
+                {narrow && <SubMenu label="Align">{alignmentItems}</SubMenu>}
+                <SubMenu label="Spacing">{spacingItems}</SubMenu>
+              </Menu>}
+            </div>
           </div>
           <ContextTools
             editor={editor}

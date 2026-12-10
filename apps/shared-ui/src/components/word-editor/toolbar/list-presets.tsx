@@ -1,8 +1,9 @@
 import type { Command } from "@tiptap/pm/state";
 import type { ListLevel, NumberFormat } from "@stll/folio-core/types/document";
 import { withCanonicalCommand } from "@stll/folio-core/prosemirror/canonicalCommands";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Menu } from "./shared";
+import * as commands from "@stll/folio-core/prosemirror";
+import type { EditorState } from "@tiptap/pm/state";
+import { Menu, MenuItem, MenuGap, SubMenu } from "./shared";
 
 type ListPreset = { label: string; formats: NumberFormat[]; markers: string[]; outline?: boolean };
 const bullets: ListPreset[] = [
@@ -30,12 +31,19 @@ export function applyListPreset(preset: ListPreset): Command {
   }));
   return withCanonicalCommand(() => false, () => [{ type: "setListPreset", levels }]);
 }
-export function ListPresets({ kind, disabled, run }: { kind: "bullet" | "numbered"; disabled: boolean; run: (command: Command) => void }) {
-  return <Menu label={kind === "bullet" ? "Bullet styles" : "Number styles"} chevronOnly disabled={disabled}>
-    <div className="word-list-presets">
-      {(kind === "bullet" ? bullets : numbers).map(preset => <DropdownMenuItem key={preset.label} aria-label={preset.label} onClick={() => run(applyListPreset(preset))}>
-        <span aria-hidden="true">{preset.formats[0] === "bullet" ? preset.markers.map((marker, index) => <span key={index}>{marker} <i /></span>) : preset.label.split(" ").map((marker, index) => <span key={index}>{marker} <i /></span>)}</span>
-      </DropdownMenuItem>)}
-    </div>
+export function ListPresets({ disabled, run, state }: { disabled: boolean; run: (command: Command) => void; state?: EditorState }) {
+  return <Menu label="List options" chevronOnly disabled={disabled}>
+    <SubMenu label="Bullet styles">
+      {bullets.map(preset => <MenuItem key={preset.label} label={preset.label} action={() => run(applyListPreset(preset))} />)}
+    </SubMenu>
+    <SubMenu label="Number styles">
+      {numbers.map(preset => <MenuItem key={preset.label} label={preset.label} action={() => run(applyListPreset(preset))} />)}
+    </SubMenu>
+    <MenuItem label="Checklist" action={() => run(checklist())} />
+    <MenuGap />
+    <MenuItem label="Restart numbering" disabled={!state || commands.listNumberingMenuState(state).type === "none"} action={() => run(commands.restartNumbering)} />
+    <MenuItem label="Continue numbering" disabled={!state || !commands.continueNumbering(state)} action={() => run(commands.continueNumbering)} />
+    <MenuItem label="Increase list level" action={() => run(commands.increaseListLevel)} />
+    <MenuItem label="Decrease list level" action={() => run(commands.decreaseListLevel)} />
   </Menu>;
 }
