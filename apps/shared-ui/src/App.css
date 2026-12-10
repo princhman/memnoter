@@ -1956,8 +1956,8 @@ body {
   margin-block: 0.25em;
 }
 /* Paint cell selection behind its contents so the tint never washes out ink. */
-.tiptap .selectedCell { isolation: isolate; }
-.tiptap .selectedCell::after {
+.tiptap .selectedCell, .word-editor .layout-table-cell-selected { isolation: isolate; }
+.tiptap .selectedCell::after, .word-editor .layout-table-cell-selected::after {
   z-index: var(--z-behind);
   content: "";
   position: absolute;

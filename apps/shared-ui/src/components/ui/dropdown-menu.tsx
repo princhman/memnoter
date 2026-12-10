@@ -133,7 +133,7 @@ function DropdownMenuSub(props: MenuPrimitive.SubmenuRoot.Props) {
   return <MenuPrimitive.SubmenuRoot {...props} />;
 }
 function DropdownMenuSubTrigger({ children, className, ...props }: MenuPrimitive.SubmenuTrigger.Props) {
-  return <MenuPrimitive.SubmenuTrigger className={cn("flex w-full cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-open:bg-accent data-open:text-accent-foreground", className)} {...props}>{children}<ChevronRight className="ml-auto size-3.5" /></MenuPrimitive.SubmenuTrigger>;
+  return <MenuPrimitive.SubmenuTrigger render={<DropdownMenuItem />} className={cn("w-full data-open:bg-accent data-open:text-accent-foreground", className)} {...props}>{children}<ChevronRight className="ml-auto" /></MenuPrimitive.SubmenuTrigger>;
 }
 function DropdownMenuSubContent(props: Parameters<typeof DropdownMenuContent>[0]) {
   return <DropdownMenuContent side="right" align="start" {...props} />;

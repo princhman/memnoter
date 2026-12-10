@@ -97,8 +97,8 @@
 /* Image selection uses the resize overlay's live bounds, not cached text rectangles. */
 .word-editor:has(.image-selection-overlay [data-handle]) [data-folio-selection-rect] { visibility: hidden; }
 .word-editor .image-selection-overlay > div:first-child { background: transparent !important; }
-.word-editor .folio-root { --doc-image-selection: var(--primary); }
-.word-editor .image-selection-overlay [data-handle] { width: 8px !important; height: 8px !important; border-radius: 0 !important; background: white !important; box-shadow: none !important; }
+.word-editor .folio-root { --doc-image-selection: var(--control-accent); }
+.word-editor .image-selection-overlay [data-handle] { width: 12px !important; height: 12px !important; border: 2px solid var(--background) !important; border-radius: 3px !important; background: var(--control-accent) !important; box-shadow: none !important; transform: translate(-1px, -1px); }
 .word-editor .image-selection-overlay :is([data-handle="n"], [data-handle="s"], [data-handle="e"], [data-handle="w"]) { display: none; }
 .word-review-tools { pointer-events: auto; }
 
@@ -125,8 +125,7 @@
 }
 .word-reader-tools > span { flex: 1 1 auto; min-width: 0; }
 
-.word-editor .layout-table-cell-selected { outline-color: color-mix(in srgb, var(--primary) 60%, transparent); }
-.word-editor .layout-table-cell-selected::after { background: color-mix(in srgb, var(--primary) 12%, transparent); }
+.word-editor .layout-table-cell-selected { outline: none; }
 .word-editor:has(.layout-table-cell-selected) [data-folio-selection-rect] { visibility: hidden; }
 .word-editor .folio-root { --doc-find-highlight: #ffdf4d; --doc-find-current: #ff9933; }
 .word-editor [data-folio-find-overlay] { mix-blend-mode: multiply; }
