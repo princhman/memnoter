@@ -33,12 +33,13 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
         const indent = begin[1] + "  ";
         view.dispatch({ changes: { from: head, insert: `\n${indent}\n${begin[1]}\\end{${begin[2]}}` }, selection: { anchor: head + 1 + indent.length }, userEvent: "input" }); return true;
       } }, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, ...searchKeymap, indentWithTab]),
-      EditorView.updateListener.of(update => { if (update.selectionSet || update.docChanged) onSelection(update.state.doc.lineAt(update.state.selection.main.head).number); if (update.docChanged) { project.write(path, update.state.doc.toString()); onChange(); } }),
+      EditorView.updateListener.of(update => { if (update.selectionSet || update.docChanged) onSelection(update.state.doc.lineAt(update.state.selection.main.head).number); if (update.docChanged) onChange(); }),
     ];
     const cached = states.get(path);
     const view = new EditorView({ state: cached?.doc.toString() === content ? cached : EditorState.create({ doc: content, extensions }), parent: host.current });
+    project.trackText(path, () => view.state.doc.toString());
     onView(view); view.focus();
-    return () => { states.set(path, view.state); onView(null); view.destroy(); };
+    return () => { if (project.files.has(path)) project.write(path, view.state.doc.toString()); states.set(path, view.state); onView(null); view.destroy(); };
   }, [project, path, onChange, onView, openFind, states, onSelection]);
   return <div ref={host} className="latex-source h-full min-h-0 min-w-0" />;
 });

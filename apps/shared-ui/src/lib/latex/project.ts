@@ -2,12 +2,30 @@ export interface LatexProject {
   readonly files: ReadonlyMap<string, string | Uint8Array>;
   mainFile: string;
   remove(path: string): void;
+  isText(path: string): boolean;
+  trackText(path: string, read: () => string): void;
   read(path: string): string | Uint8Array | undefined;
   write(path: string, content: string | Uint8Array): void;
 }
 export function memoryProject(files: Iterable<readonly [string, string | Uint8Array]>, mainFile = "main.tex"): LatexProject {
   const data = new Map(files);
-  return { files: data, mainFile, remove: path => { data.delete(path); }, read: path => data.get(path), write: (path, content) => { data.set(path, content); } };
+  const sources = new Map<string, () => string>();
+  const read = (path: string) => sources.get(path)?.() ?? data.get(path);
+  // Names and sizes stay cheap. Text is captured only at save, compile or navigation boundaries.
+  const exposed: ReadonlyMap<string, string | Uint8Array> = {
+    get size() { return data.size; },
+    has: path => data.has(path), get: read, keys: () => data.keys(),
+    *values() { for (const path of data.keys()) { const value = read(path); if (value !== undefined) yield value; } return undefined; },
+    *entries() { for (const path of data.keys()) { const value = read(path); if (value !== undefined) yield [path, value]; } return undefined; },
+    [Symbol.iterator]() { return this.entries(); },
+    forEach(callback, thisArg) { for (const [path, value] of this) callback.call(thisArg, value, path, this); },
+  };
+  return {
+    files: exposed, mainFile, read, isText: path => sources.has(path) || typeof data.get(path) === "string",
+    remove: path => { sources.delete(path); data.delete(path); },
+    trackText: (path, read) => { sources.set(path, read); },
+    write: (path, content) => { sources.delete(path); data.set(path, content); },
+  };
 }
 export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string }
 export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnostics: LatexDiagnostic[]; ms: number }

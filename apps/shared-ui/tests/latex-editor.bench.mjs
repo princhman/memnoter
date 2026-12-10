@@ -46,6 +46,7 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
         };
         latexView.focus(); return opened;
       });
+      await page.evaluate(async () => { const {flushAll} = await import("/src/lib/write-lifecycle.ts"); await flushAll(); });
       await page.waitForFunction(() => window.latexApp.saves > 0);
       const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
       assert.equal((await saved.file('main.tex').async('string')).split('\n').length, 3000);

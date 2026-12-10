@@ -60,6 +60,7 @@ export function chooseMain(files: ReadonlyMap<string, string | Uint8Array>) {
   return (roots.length ? roots : tex).sort((a, b) => Number(b === "main.tex") - Number(a === "main.tex") || a.split("/").length - b.split("/").length || a.localeCompare(b, undefined, { numeric: true }))[0];
 }
 export async function importProject(files: File[]) {
+  if (files.reduce((total, file) => total + file.size, 0) > limit) throw new Error("LaTeX project exceeds 50 MB");
   if (files.length === 1 && /\.zip$/i.test(files[0].name)) return unpackProject(await files[0].arrayBuffer(), true);
   const entries = new Map<string, string | Uint8Array>();
   for (const file of files) {
