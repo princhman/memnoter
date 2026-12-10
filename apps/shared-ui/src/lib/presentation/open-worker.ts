@@ -20,7 +20,7 @@ export function warmOpenWorker() {
       pending.delete(event.data.id); clearTimeout(job.timer);
       performance.mark('pptx:worker-inflate-end', { detail: { elapsed: event.data.elapsed } });
       job.resolve(event.data.result);
-      if (!pending.size) idle = setTimeout(() => stop(), 30000);
+      if (!pending.size) stop();
     };
   }
   clearTimeout(idle);
@@ -31,6 +31,7 @@ export function warmOpenWorker() {
 export function readPresentationZip(bytes: Uint8Array, limits: ZipLimits): Promise<ZipResult> {
   const ready = limits === PPTX_ZIP_LIMITS ? prepared.get(bytes) : undefined;
   if (ready) { prepared.delete(bytes); return ready; }
+  if (limits === PPTX_ZIP_LIMITS) warmed.add(bytes);
   return inflate(bytes, limits);
 }
 /** Session bytes are immutable; retain one validated result only until the editor takes it. */

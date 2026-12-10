@@ -28,36 +28,50 @@ test.before(async () => {
   browser = await harness.webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : undefined);
 });
 test.after(async () => { await browser?.close(); await server?.close(); });
-async function open(bytes = sample, search = '') {
+async function open(bytes = sample, search = '', prepare) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15000);
+  page.presentationRequests = [];
+  page.on('request', request => page.presentationRequests.push(request.url()));
   await page.addInitScript(({ base64 }) => {
     const initial = { id: 'safety', moduleId: 'module', moduleName: 'Notes', name: 'Safety.pptx', kind: 'pptx', size: 100, pageCount: null, createdAt: 0, available: true, contentId: 'original' };
     const state = JSON.parse(localStorage.getItem('safety-fixture') ?? 'null') ?? { record: initial, base64, saves: 0 };
     window.safetyFixture = state;
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command === 'plugin:opener|open_url') { (state.links ??= []).push(args.url); return; }
       if (command.startsWith('plugin:')) return 1;
       if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
       if (command === 'get_content') return { state: [], updates: [], files: [] };
-      if (command === 'list_documents') return [{ ...state.record }];
-      if (command === 'read_document_content') { if (state.holdRead) await new Promise(resolve => { state.releaseRead = resolve; }); return { contentId: state.record.contentId, base64: state.base64 }; }
+      if (command === 'list_documents') return state.deleted ? (state.recovery ? [state.recovery] : []) : [{ ...state.record }];
+      if (command === 'resolve_document_conflict') { state.recovery = { ...state.record, id: 'recovered', moduleId: 'recovery', contentId: 'recovered-v1' }; state.recoveryBytes = args.bytesBase64; return state.recovery; }
+      if (command === 'read_document_content') { if (state.deleted) throw new Error('Document not found'); if (state.holdRead) await new Promise(resolve => { state.releaseRead = resolve; }); return { contentId: state.record.contentId, base64: state.base64 }; }
       if (command === 'save_document_content') {
         if (state.holdSave) await new Promise(resolve => { state.releaseSave = resolve; });
         if (state.failSaves) throw new Error('Disk full');
+        if (state.deleted) { if (args.id === state.record.id) throw new Error('STALE_DOCUMENT_CONTENT'); state.recoveryBytes = args.bytesBase64; return state.recovery; }
         if (args.expectedContentId !== state.record.contentId) throw new Error('STALE_DOCUMENT_CONTENT');
         state.base64 = args.bytesBase64; state.record.contentId = `saved-${++state.saves}`;
         localStorage.setItem('safety-fixture', JSON.stringify(state)); return { ...state.record };
       }
-      if (command === 'publish_document') return { ...state.record };
+      if (command === 'publish_document') return { ...(state.deleted ? state.recovery : state.record) };
+      if (command === 'print_document') { state.print = { images: document.querySelectorAll('#presentation-print image').length, pending: document.querySelectorAll('#presentation-print [data-pptx-picture-pending]').length }; return; }
       return [];
     } } });
   }, { base64: bytes.toString('base64') });
-  await page.goto(`http://localhost:${server.httpServer.address().port}/files/safety${search}`);
-  await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().mode === 'edit'));
+  await page.addInitScript(() => {
+    window.safetyUrls = new Set();
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = blob => { const url = create(blob); window.safetyUrls.add(url); return url; };
+    URL.revokeObjectURL = url => { window.safetyUrls.delete(url); revoke(url); };
+  });
+  const origin = `http://localhost:${server.httpServer.address().port}`;
+  if (prepare) { await page.goto(`${origin}/files`); await prepare(page); await page.getByRole('link', { name: /Safety/ }).click(); }
+  else await page.goto(`${origin}/files/safety${search}`);
+  await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready'));
   await page.evaluate(async () => {
     const { openWordDocument } = await import('/src/lib/word-document-session.ts');
     window.safetySession = openWordDocument(window.safetyFixture.record);
-    window.safetyEditor = [...window.safetyEditors].find(editor => editor.snapshot().mode === 'edit');
+    window.safetyEditor = [...window.safetyEditors].find(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready');
   });
   return page;
 }
@@ -262,3 +276,125 @@ test('typing is refused throughout the remote byte fetch as well as engine loadi
     const zip = await savedZip(page); assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /After fetching/);
   } finally { await page.close(); }
 });
+
+async function pictureDeck(external = false) {
+  const zip = await JSZip.loadAsync(sample);
+  zip.file('ppt/slides/slide2.xml', (await zip.file('ppt/slides/slide2.xml').async('string')).replace('</p:spTree>', `<p:pic><p:nvPicPr><p:cNvPr id="99" name="Picture"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:${external ? 'link' : 'embed'}="testPicture"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic></p:spTree>`));
+  zip.file('ppt/slides/_rels/slide2.xml.rels', (await zip.file('ppt/slides/_rels/slide2.xml.rels').async('string')).replace('</Relationships>', `<Relationship Id="testPicture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${external ? 'https://example.com/private-picture.png' : '../media/test.emf'}"${external ? ' TargetMode="External"' : ''}/></Relationships>`));
+  if (!external) {
+    zip.file('ppt/media/test.emf', await readFile(new URL('./fixtures/presentation/bitmap.emf', import.meta.url)));
+    zip.file('[Content_Types].xml', (await zip.file('[Content_Types].xml').async('string')).replace('</Types>', '<Default Extension="emf" ContentType="image/x-emf"/></Types>'));
+  }
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+test('closing repeatedly releases picture URLs and font faces after capturing an unsaved edit', async () => {
+  const page = await open(await pictureDeck());
+  try {
+    const closedFaces = [];
+    for (let index = 0; index < 3; index++) {
+      await page.waitForFunction(() => [...window.safetyEditors].some(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready'));
+      await page.evaluate(() => {
+        window.safetyEditor = [...window.safetyEditors].find(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready');
+        window.safetyEditor.goToSlide(1);
+        window.safetyEditor.exec({ type: 'setNotes', index: 0, text: 'Saved before destroy' });
+      });
+      await page.waitForFunction(() => document.querySelector('.presentation-canvas image'));
+      await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+      await page.locator('.presentation-editor').waitFor({ state: 'detached' });
+      await page.waitForFunction(() => window.safetyUrls.size === 0);
+      closedFaces.push(await page.evaluate(() => [...document.fonts].filter(face => face.family.startsWith('pptx-')).length));
+      const zip = await savedZip(page);
+      assert.match(await zip.file('ppt/notesSlides/notesSlide1.xml').async('string'), /Saved before destroy/);
+      if (index < 2) await page.getByRole('link', { name: /Safety/ }).click();
+    }
+    assert.deepEqual(closedFaces, [0, 0, 0], 'closed decks release their registered font faces');
+  } finally { await page.close(); }
+});
+
+test('an early read followed by sync opens the newer deck and preserves it on the next edit', async () => {
+  const zip = await JSZip.loadAsync(sample);
+  zip.file('ppt/slides/slide1.xml', (await zip.file('ppt/slides/slide1.xml').async('string')).replace('Title of the first slide', 'New synced title'));
+  const newer = await zip.generateAsync({ type: 'base64' });
+  const page = await open(sample, '', async page => {
+    await page.evaluate(async newer => {
+      const { startPresentationRead } = await import('/src/lib/presentation/preload.ts');
+      const { openWordDocument } = await import('/src/lib/word-document-session.ts');
+      startPresentationRead(window.safetyFixture.record);
+      const session = openWordDocument(window.safetyFixture.record);
+      await session.refresh(window.safetyFixture.record);
+      window.safetyFixture.base64 = newer; window.safetyFixture.record.contentId = 'synced';
+      const { queryClient } = await import('/src/lib/query-client.ts');
+      await queryClient.invalidateQueries({ queryKey: ['documents'] });
+    }, newer);
+  });
+  try {
+    await page.locator('.presentation-canvas svg text').filter({ hasText: 'New synced title' }).waitFor();
+    await page.evaluate(async () => { window.safetyEditor.exec({ type: 'setNotes', index: 0, text: 'After sync' }); await window.safetySession.flush(true); });
+    const saved = await savedZip(page);
+    assert.match(await saved.file('ppt/slides/slide1.xml').async('string'), /New synced title/);
+    assert.match(await saved.file('ppt/notesSlides/notesSlide1.xml').async('string'), /After sync/);
+  } finally { await page.close(); }
+});
+
+test('deletion closes a clean deck and recovers an unsaved edit using the Word session rule', async () => {
+  for (const dirty of [false, true]) {
+    const page = await open();
+    try {
+      await page.evaluate(async dirty => {
+        if (dirty) window.safetyEditor.exec({ type: 'setNotes', index: 0, text: 'Recovered after deletion' });
+        window.safetyFixture.deleted = true;
+        const { queryClient } = await import('/src/lib/query-client.ts');
+        await queryClient.invalidateQueries({ queryKey: ['documents'] });
+      }, dirty);
+      await page.locator('.presentation-editor').waitFor({ state: 'detached' });
+      await page.waitForFunction(() => !window.safetySession.getSnapshot().pending);
+      const state = await page.evaluate(() => ({ deleted: window.safetyFixture.deleted, copy: window.safetyFixture.recoveryBytes }));
+      assert.equal(state.deleted, true);
+      if (dirty) {
+        const recovered = await JSZip.loadAsync(state.copy, { base64: true });
+        assert.match(await recovered.file('ppt/notesSlides/notesSlide1.xml').async('string'), /Recovered after deletion/);
+      } else assert.equal(state.copy, undefined);
+    } finally { await page.close(); }
+  }
+});
+
+test('linked web pictures stay offline and retain their relationship after editing', async () => {
+  const page = await open(await pictureDeck(true));
+  try {
+
+    await page.evaluate(async () => { window.safetyEditor.goToSlide(1); window.safetyEditor.exec({ type: 'setNotes', index: 0, text: 'Offline image' }); await window.safetySession.flush(true); });
+    assert.equal(await page.locator('.presentation-canvas image').count(), 0);
+    const zip = await savedZip(page);
+    assert.match(await zip.file('ppt/slides/_rels/slide2.xml.rels').async('string'), /Target="https:\/\/example.com\/private-picture.png" TargetMode="External"/);
+    assert.deepEqual(page.presentationRequests.filter(url => url.includes('private-picture')), []);
+  } finally { await page.close(); }
+});
+
+test('ten quick and paced close/reopens always release the editing lease, clean or saving', async () => {
+  for (const pendingSave of [false, true]) {
+    const page = await open();
+    try {
+      for (let index = 0; index < 10; index++) {
+        await page.waitForFunction(() => [...window.safetyEditors].some(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready'));
+        await page.evaluate(({ pendingSave, index }) => {
+          window.safetyEditor = [...window.safetyEditors].find(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready');
+          if (pendingSave) window.safetyFixture.holdSave = true;
+          window.safetyEditor.exec({ type: 'setNotes', index: 0, text: `Cycle ${index}` });
+        }, { pendingSave, index });
+        if (!pendingSave) await page.evaluate(() => window.safetySession.flush(true));
+        await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+        await page.locator('.presentation-editor').waitFor({ state: 'detached' });
+        if (index % 2) await page.waitForTimeout(300); // Deliberately exercise both fast and paced navigation.
+        await page.getByRole('link', { name: /Safety/ }).click();
+        if (pendingSave) {
+          await page.waitForFunction(() => !!window.safetyFixture.releaseSave);
+          await page.evaluate(() => { window.safetyFixture.holdSave = false; window.safetyFixture.releaseSave(); window.safetyFixture.releaseSave = null; });
+        }
+        await page.waitForFunction(() => [...window.safetyEditors].some(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready'));
+        await page.locator('p').filter({ hasText: 'Open for editing in another pane' }).waitFor({ state: 'detached' });
+      }
+    } finally { await page.close(); }
+  }
+});
+

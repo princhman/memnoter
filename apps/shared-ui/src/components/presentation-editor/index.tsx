@@ -45,6 +45,8 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   }, [session]);
   const state = useSyncExternalStore(session.subscribe, read);
   const editor = useMemo(() => createPptxEditor({ ...installPresentationEngine(), zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key }), []);
+  const lifetime = useRef(0);
+  const attached = useRef(false);
   const host = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
   const [owned, setOwned] = useState(false);
@@ -77,13 +79,25 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   useEffect(() => { void session.refresh(doc); }, [session, doc]);
   useEffect(() => { if (state.downloading) requestSyncedFile(doc.contentId); }, [state.downloading, doc.contentId]);
   useLayoutEffect(() => {
+    const generation = ++lifetime.current;
+    attached.current = true;
     saving.activate();
     if (host.current) editor.attach(host.current);
-    return () => { void session.detach(serializer); editor.detach(); saving.dispose(); };
+    return () => {
+      // detach publishes synchronously while this DOM and its passive claim
+      // subscription still exist. Retiring views must not reclaim the lease.
+      attached.current = false;
+      const saved = session.detach(serializer);
+      editor.detach(); saving.dispose();
+      // StrictMode immediately reattaches this instance. Real unmounts wait for
+      // the final capture, including a worker-save fallback, before disposal.
+      void saved.finally(() => { if (lifetime.current === generation) editor.destroy(); });
+    };
   }, [editor, session, serializer, saving]);
   useLayoutEffect(() => {
     let cancelled = false;
-    if (!state.bytes || (session.serializer === serializer && loadedRevision.current === state.revision)) return;
+    if (!state.bytes) return;
+    if (session.serializer === serializer && loadedRevision.current === state.revision) { loadedBytes.current = state.bytes; return; }
     editor.commitComposition();
     editor.setMode("view"); setOwned(false); loadedBytes.current = null;
     const source = state.bytes;
@@ -92,7 +106,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (cancelled) return;
       if (!result.ok) { setError("This presentation could not be opened."); return; }
       savedRevision.current = editor.snapshot().revision; loadedBytes.current = source; loadedRevision.current = state.revision;
-      const claim = () => { if (host.current?.isConnected && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
+      const claim = () => { if (attached.current && host.current?.isConnected && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
       claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
@@ -110,7 +124,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     });
   }, [editor, session, serializer, doc.id]);
   useEffect(() => {
-    const claim = () => { if (host.current?.isConnected && loadedBytes.current && editor.snapshot().status === "ready" && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
+    const claim = () => { if (attached.current && host.current?.isConnected && loadedBytes.current && editor.snapshot().status === "ready" && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
     const offSession = session.subscribe(claim), offEditor = editor.subscribe(claim);
     return () => { offSession(); offEditor(); };
   }, [editor, session, serializer]);
