@@ -1,4 +1,4 @@
-import blankDocumentUrl from "@/assets/blank.docx?url";
+import blankDocumentUrl from "@/assets/blank.docx?url&inline";
 import { documentName } from "@/lib/pdf-state";
 import { MiddleTruncate } from "./middle-truncate";
 import { useEffect, useRef, useState } from "react";
@@ -27,13 +27,12 @@ const NEW_DOCUMENT_EVENT = "memnoter:new-document";
 export function newDocument(moduleId?: string) {
   window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId } }));
 }
-let blankDocument: Promise<ArrayBuffer> | undefined;
+let blankDocument: Uint8Array | undefined;
 function blankBytes() {
-  return blankDocument ??= fetch(blankDocumentUrl).then(response => { if (!response.ok) throw new Error("Could not create document"); return response.arrayBuffer(); });
+  return blankDocument ??= Uint8Array.from(atob(blankDocumentUrl.slice(blankDocumentUrl.indexOf(",") + 1)), character => character.charCodeAt(0));
 }
 export function AddPdf() {
   const navigate = useNavigate();
-  useEffect(() => { void blankBytes().catch(() => {}); }, []);
   const location = useRouterState({ select: state => state.location });
   const matches = useRouterState({ select: state => state.matches });
   const { data: modules = [] } = useModules();

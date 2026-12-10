@@ -249,6 +249,7 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
         return [];
       }}});
     });
+    await page.route('**/src/assets/blank.docx', route => route.abort('failed'));
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
     await page.getByRole('button',{name:'New document',exact:true}).click();
     await page.waitForFunction(()=>!document.querySelector('.word-loading') && !!document.querySelector('.word-editor .layout-page'));
