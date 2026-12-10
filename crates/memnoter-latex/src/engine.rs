@@ -35,6 +35,18 @@ pub fn engine_path(root: &Path) -> PathBuf {
         "tectonic-0.16.0"
     })
 }
+pub(crate) fn download_size(root: &Path, cancel: &Cancellation) -> Result<u64> {
+    if let (Ok(data), Ok(digest)) = (
+        fs::read(engine_path(root)),
+        fs::read_to_string(root.join("engine.sha256")),
+    ) {
+        if content_hash(&data) == digest {
+            return Ok(0);
+        }
+    }
+    let (asset, _) = release()?;
+    crate::download::content_length(&format!("https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.16.0/tectonic-0.16.0-{asset}"), cancel)
+}
 pub fn install_engine(
     root: &Path,
     cancel: &Cancellation,

@@ -83,6 +83,27 @@ impl BundleStore {
             })
             .collect()
     }
+    pub(crate) fn download_size(&self, cancel: &Cancellation) -> Result<u64> {
+        fs::create_dir_all(&self.root)?;
+        let manifest: BTreeMap<String, Integrity> =
+            serde_json::from_str(include_str!("../manifest.json"))?;
+        let index = self.index(cancel)?;
+        let mut needed = Vec::new();
+        for (name, integrity) in manifest {
+            if !fs::read(self.root.join("files").join(&name)).is_ok_and(|b| {
+                b.len() as u64 == integrity.size && content_hash(&b) == integrity.sha256
+            }) {
+                needed.push(
+                    index
+                        .iter()
+                        .find(|e| e.name == name)
+                        .context("Bundle lacks bootstrap file")?
+                        .clone(),
+                );
+            }
+        }
+        Ok(download_groups(needed)?.1)
+    }
     /// Verified files are committed individually, so an interrupted install resumes.
     pub fn install(
         &self,
@@ -194,32 +215,12 @@ impl BundleStore {
     }
     fn fetch(
         &self,
-        mut entries: Vec<Entry>,
+        entries: Vec<Entry>,
         manifest: &BTreeMap<String, Integrity>,
         cancel: &Cancellation,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<()> {
-        entries.sort_by_key(|e| e.offset);
-        let mut groups: Vec<Vec<Entry>> = Vec::new();
-        for e in entries {
-            validate_name(&e.name)?;
-            if e.length == 0 || e.length > 100 * 1024 * 1024 {
-                bail!("Invalid bundle file size");
-            }
-            let merge = groups.last().is_some_and(|g| {
-                e.offset <= g.last().unwrap().offset + g.last().unwrap().length + 8192
-                    && e.offset + e.length - g[0].offset < 8 * 1024 * 1024
-            });
-            if merge {
-                groups.last_mut().unwrap().push(e);
-            } else {
-                groups.push(vec![e]);
-            }
-        }
-        let total: u64 = groups
-            .iter()
-            .map(|g| g.last().unwrap().offset + g.last().unwrap().length - g[0].offset)
-            .sum();
+        let (groups, total) = download_groups(entries)?;
         let bytes = Mutex::new(0u64);
         let queue = Mutex::new(groups.into_iter());
         std::thread::scope(|scope| -> Result<()> {
@@ -335,4 +336,29 @@ pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+fn download_groups(mut entries: Vec<Entry>) -> Result<(Vec<Vec<Entry>>, u64)> {
+    entries.sort_by_key(|e| e.offset);
+    let mut groups: Vec<Vec<Entry>> = Vec::new();
+    for e in entries {
+        validate_name(&e.name)?;
+        if e.length == 0 || e.length > 100 * 1024 * 1024 {
+            bail!("Invalid bundle file size");
+        }
+        let merge = groups.last().is_some_and(|g| {
+            e.offset <= g.last().unwrap().offset + g.last().unwrap().length + 8192
+                && e.offset + e.length - g[0].offset < 8 * 1024 * 1024
+        });
+        if merge {
+            groups.last_mut().unwrap().push(e);
+        } else {
+            groups.push(vec![e]);
+        }
+    }
+    let total: u64 = groups
+        .iter()
+        .map(|g| g.last().unwrap().offset + g.last().unwrap().length - g[0].offset)
+        .sum();
+    Ok((groups, total))
 }

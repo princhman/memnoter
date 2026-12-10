@@ -183,8 +183,21 @@ impl Compiler {
         let cancel = self.begin(request_id)?;
         let _gate = self.gate.lock().unwrap();
         cancel.check()?;
-        crate::install_engine(&self.root, &cancel, progress)?;
-        self.bundle.install(&cancel, progress)
+        let engine_size = crate::engine::download_size(&self.root, &cancel)?;
+        let total = engine_size + self.bundle.download_size(&cancel)?;
+        progress(Progress {
+            phase: "engine".into(),
+            bytes: 0,
+            total,
+        });
+        crate::install_engine(&self.root, &cancel, &|p| progress(Progress { total, ..p }))?;
+        self.bundle.install(&cancel, &|p| {
+            progress(Progress {
+                bytes: engine_size + p.bytes,
+                total,
+                ..p
+            })
+        })
     }
     pub fn missing_blobs(&self, hashes: &[String]) -> Result<Vec<String>> {
         if hashes.len() > 4096 {
