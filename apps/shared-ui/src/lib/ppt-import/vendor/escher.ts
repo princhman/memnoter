@@ -365,13 +365,15 @@ export function readBlip(bytes: Uint8Array, offset: number): PictureMedia | unde
   let payload: Uint8Array
   if (kind.metafile) {
     if (dataStart + 34 > end) return undefined
+    const expandedSize = v.getUint32(dataStart, true)
+    if (expandedSize > 50 * 1024 * 1024) return undefined
     const cbSave = v.getUint32(dataStart + 28, true)
     const compression = bytes[dataStart + 32]!
     dataStart += 34
     const raw = bytes.slice(dataStart, dataStart + Math.min(cbSave, end - dataStart))
     if (compression === 0) {
       try {
-        payload = new Uint8Array(inflateSync(raw))
+        payload = new Uint8Array(inflateSync(raw, { out: new Uint8Array(expandedSize) }))
       } catch {
         return undefined
       }

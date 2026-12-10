@@ -24,19 +24,21 @@ function zipEntry(bytes: Uint8Array, name: string): Uint8Array | null {
     if (v.getUint32(at, true) !== 0x02014b50) return null
     const method = v.getUint16(at + 10, true)
     const compressed = v.getUint32(at + 20, true)
+    const expandedSize = v.getUint32(at + 24, true)
     const nameLength = v.getUint16(at + 28, true)
     const extraLength = v.getUint16(at + 30, true)
     const commentLength = v.getUint16(at + 32, true)
     const local = v.getUint32(at + 42, true)
     const entryName = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength))
     if (entryName === name) {
+      if (expandedSize > 4 * 1024 * 1024) return null
       if (local + 30 > bytes.length) return null
       const dataAt = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true)
       const data = bytes.subarray(dataAt, dataAt + compressed)
       if (method === 0) return data
       if (method !== 8) return null
       try {
-        return new Uint8Array(inflateRawSync(data))
+        return new Uint8Array(inflateRawSync(data, { out: new Uint8Array(expandedSize) }))
       } catch {
         return null
       }
