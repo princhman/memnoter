@@ -156,7 +156,7 @@ const RootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              <UndoRedo />
+              <div id="history-actions"><UndoRedo /></div>
             </div>
           </div>
           <CommandPalette />

@@ -114,7 +114,9 @@
   .word-header-zoom { display: none; }
   .word-menu-zoom { display: flex; }
 }
-.word-tool-group:last-child { margin-left: auto; }
+@container (max-width: 900px) {
+  .word-formatting-toolbar { gap: 12px; }
+}
 @container (max-width: 680px) {
   .word-formatting-toolbar { gap: 8px; }
 }

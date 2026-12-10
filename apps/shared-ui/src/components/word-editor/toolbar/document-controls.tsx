@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { MessageSquare, MoreHorizontal, Undo2, Redo2, ZoomOut, ZoomIn } from "lucide-react";
+import { MessageSquare, MoreHorizontal, ZoomOut, ZoomIn } from "lucide-react";
+import { HistoryButtons } from "@/components/undo-redo";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Menu, MenuItem, MenuGap, WordFocus, type WordControlsProps } from "./shared";
@@ -7,7 +8,7 @@ import { toast } from "sonner";
 
 import { formatKeys } from "@/lib/shortcuts";
 
-export function WordDocumentControls(props: WordControlsProps & { beside?: ReactNode }) {
+export function WordDocumentControls(props: WordControlsProps & { beside?: ReactNode; paneHistory?: boolean }) {
   const {
     editor,
     mode,
@@ -55,10 +56,7 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
   return (
     <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
       <div className="flex shrink-0 items-center gap-1" aria-label="Document controls">
-        <div className="flex items-center gap-1 mr-3">
-          <ToolButton label="Undo" hint={formatKeys("Mod-z")} disabled={disabled || mode === "viewing" || !props.canUndo} onClick={() => { editor.current?.undo(); editor.current?.focus(); }}><Undo2 /></ToolButton>
-          <ToolButton label="Redo" hint={formatKeys("Mod-Shift-z")} disabled={disabled || mode === "viewing" || !props.canRedo} onClick={() => { editor.current?.redo(); editor.current?.focus(); }}><Redo2 /></ToolButton>
-        </div>
+        {props.paneHistory && <WordHistory {...props} />}
         <div className="word-header-zoom flex items-center gap-1 mr-3">
           <ToolButton label="Zoom out" hint={formatKeys("Mod--")} disabled={zoom <= 25} onClick={() => onZoom(Math.max(.25, zoom / 100 - .1))}><ZoomOut /></ToolButton>
           <span className="min-w-8 text-center text-[11px] tabular-nums text-muted-foreground" aria-label="Zoom level">{zoom}%</span>
@@ -139,4 +137,12 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
       </div>
     </WordFocus>
   );
+}
+
+
+export function WordHistory(props: WordControlsProps) {
+  const readonly = props.disabled || props.mode === "viewing";
+  return <HistoryButtons canUndo={!readonly && props.canUndo} canRedo={!readonly && props.canRedo}
+    onUndo={() => { props.editor.current?.undo(); props.editor.current?.focus(); }}
+    onRedo={() => { props.editor.current?.redo(); props.editor.current?.focus(); }} />;
 }

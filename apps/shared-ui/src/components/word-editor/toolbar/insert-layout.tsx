@@ -54,7 +54,7 @@ export function InsertLayoutMenus({
   const multiSection = (model?.package.document.sections?.length ?? 0) > 1;
   const margins = [{name:"Normal", value:1440}, {name:"Narrow",value:720}, {name:"Wide",value:2880}];
   const sizes = [{name:"A4",width:11906,height:16838}, {name:"Letter",width:12240,height:15840}, {name:"Legal",width:12240,height:20160}];
-  const marginName = margins.find(p => [properties?.marginTop,properties?.marginBottom,properties?.marginLeft,properties?.marginRight].every(value => value === p.value))?.name ?? "Custom";
+  const marginName = margins.find(p => [properties?.marginTop,properties?.marginBottom,properties?.marginLeft,properties?.marginRight].every(value => typeof value === "number" && Math.abs(value - p.value) <= 1))?.name ?? "Custom";
   const sizeName = sizes.find(p => Math.min(properties?.pageWidth ?? 11906,properties?.pageHeight ?? 16838) === p.width && Math.max(properties?.pageWidth ?? 11906,properties?.pageHeight ?? 16838) === p.height)?.name ?? "Custom";
   const columnCount = properties?.columns?.length || 1;
   const hasToc = (blocks: BlockContent[]): boolean => blocks.some(block => {

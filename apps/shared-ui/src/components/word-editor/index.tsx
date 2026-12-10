@@ -21,6 +21,7 @@ import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
+import { WordHistory } from "./toolbar/document-controls";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
 const engineMessages = await loadFolioMessages("en");
 const messages = { ...engineMessages, folio: { ...engineMessages.folio, comments: { ...(typeof engineMessages.folio.comments === "object" ? engineMessages.folio.comments : {}), replyPlaceholder: "Reply" } } };
@@ -94,8 +95,9 @@ type ChromeControls = Omit<WordControlsProps, "selection" | "canUndo" | "canRedo
 function Chrome({ store, controls, header, tools, beside, fullscreen, title }: { store: ReturnType<typeof selectionStore>; controls: ChromeControls; header: HTMLElement | null; tools: ReactNode; beside: ReactNode; fullscreen?: boolean; title: string }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const props = { ...controls, ...snapshot };
-  const documentControls = <WordDocumentControls {...props} beside={beside} />;
-  return <>{fullscreen && header ? createPortal(<>{tools}{documentControls}</>, header) : <div className="word-reader-tools">{tools}{title && <span className="word-reader-title">{title}</span>}{documentControls}</div>}<WordToolbar {...props} /></>;
+  const documentControls = <WordDocumentControls {...props} beside={beside} paneHistory={!fullscreen} />;
+  const historyHost = fullscreen ? document.getElementById("history-actions") : null;
+  return <>{historyHost && createPortal(<WordHistory {...props} />, historyHost)}{fullscreen && header ? createPortal(<>{tools}{documentControls}</>, header) : <div className="word-reader-tools">{tools}{title && <span className="word-reader-title">{title}</span>}{documentControls}</div>}<WordToolbar {...props} /></>;
 }
 type WordEditorProps = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
 export function WordEditor(props: WordEditorProps) { return <WordEditorSession key={props.doc.id} {...props} />; }

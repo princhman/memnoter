@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { Suspense, useRef, useState, useEffect, type ReactNode } from "react";
+import { Suspense, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { FolioUIProvider } from "@stll/folio-react";
 import { HyperlinkDialog, InsertSymbolDialog, ImagePropertiesDialog } from "@stll/folio-react/dialogs";
 import { setSpaceBefore, setSpaceAfter } from "@stll/folio-core/prosemirror/commands/paragraph";
@@ -49,19 +49,34 @@ export function WordToolbar(props: WordControlsProps) {
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
-  useEffect(() => {
+  const [collapse, setCollapse] = useState(0);
+  useLayoutEffect(() => {
     const element = row.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setWidth(element.clientWidth));
+    const observer = new ResizeObserver(() => {
+      setWidth(element.clientWidth);
+      setCollapse(0);
+    });
     observer.observe(element);
     setWidth(element.clientWidth);
     return () => observer.disconnect();
   }, []);
-  const compactInsert = width < 1040;
-  const compactSpacing = width < 920;
-  const compactFont = width < 800;
-  const compactFormatting = width < 680;
-  const narrow = width < 540;
+  useLayoutEffect(() => {
+    const element = row.current;
+    if (!element) return;
+    const style = getComputedStyle(element);
+    const groups = Array.from(element.children);
+    const occupied = groups.reduce((sum, group) => sum + group.getBoundingClientRect().width, 0)
+      + Math.max(0, groups.length - 1) * parseFloat(style.columnGap)
+      + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    if (occupied > element.clientWidth + 1 && collapse < 6) setCollapse(collapse + 1);
+  }, [width, collapse]);
+  const compactSpacing = collapse >= 1;
+  const compactInsert = collapse >= 4;
+  const compactFont = collapse >= 2;
+  const compactFormatting = collapse >= 3;
+  const compactSize = collapse >= 5;
+  const narrow = collapse >= 6;
   const readonly = disabled || mode === "viewing";
   const run = (command: Command) => {
     if (readonly) return;
@@ -291,7 +306,7 @@ export function WordToolbar(props: WordControlsProps) {
             <div className="word-tool-group">
               <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />
               {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
-              {width >= 620 && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
+              {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
             </div>
             <div className="word-tool-group">
               {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, "Ctrl+B")}
@@ -321,7 +336,7 @@ export function WordToolbar(props: WordControlsProps) {
                 collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={() => imageInput.current?.click()} />
               {compactSpacing && <Menu label="More tools" icon={<MoreHorizontal className="size-4" />} chevron={false} disabled={readonly}>
                 {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
-                {width < 620 && <SubMenu label="Font size" value={String(size)}>{sizeItems}</SubMenu>}
+                {compactSize && <SubMenu label="Font size" value={String(size)}>{sizeItems}</SubMenu>}
                 {narrow && <SubMenu label="More formatting"><div className="flex gap-1 px-1">{colourTools}</div>{formattingItems}</SubMenu>}
                 {narrow && <SubMenu label="Align">{alignmentItems}</SubMenu>}
                 <SubMenu label="Spacing">{spacingItems}</SubMenu>
