@@ -132,7 +132,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   const [, updateHistory] = useState(0);
   const canvasActions = useMemo<CanvasActions>(() => ({
     create(input) { const id = annotations.createMark(input); undo.current.push({ id, input, kind: "create" }); redo.current = []; updateHistory(n => n + 1); return id; },
-    remove(mark) { annotations.removeMark(mark.id); undo.current.push({ id: mark.id, input: mark, kind: "remove" }); redo.current = []; updateHistory(n => n + 1); },
+    remove(mark) { const current = annotations.removeMark(mark.id); undo.current.push({ id: mark.id, input: current ?? mark, kind: "remove" }); redo.current = []; updateHistory(n => n + 1); },
     update(id, patch) {
       annotations.updateTextBox(id, patch);
       for (const entry of undo.current) if (entry.id === id && entry.input.kind === "text") entry.input = { ...entry.input, ...patch };
@@ -143,7 +143,10 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     const to = back ? redo : undo;
     const entry = from.current.pop();
     if (!entry) return;
-    if ((entry.kind === "create") === back) annotations.removeMark(entry.id);
+    if ((entry.kind === "create") === back) {
+      const current = annotations.removeMark(entry.id);
+      if (current) entry.input = current;
+    }
     else {
       const previous = entry.id;
       const id = annotations.createMark(entry.input);
@@ -244,7 +247,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   const requested = useRef(new Set<number>());
   const frame = useRef(0);
   const shownPage = useRef(saved.page);
-  const pageJump = useRef<{ page: number; scrollTop: number } | null>(null);
+  const pageJump = useRef<{ page: number; scrollTop: number; vertical: number } | null>(null);
 
   useEffect(() => {
     restored.current = false; pageJump.current = null; setPdf(null); setPages([]); setError(""); setSelecting(false);
@@ -316,21 +319,27 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       setInput(String(page));
     }
   }
-  function scheduleMeasure() {
+  function saveView() {
     const viewport = container.current;
-    if (viewport && restored.current) writePdfView(doc.id, { page: shownPage.current, zoom: zoomValue.current, horizontal: viewport.scrollLeft });
+    if (!viewport || !restored.current) return;
+    const page = shownPage.current;
+    const top = latestHeights.current.slice(0, page - 1).reduce((sum, height) => sum + height, 0);
+    const height = latestHeights.current[page - 1] - PAGE_GAP;
+    writePdfView(doc.id, { page, zoom: zoomValue.current, horizontal: viewport.scrollLeft, ...(!IS_IOS && height > 0 ? { vertical: Math.max(0, (viewport.scrollTop - top) / height) } : {}) });
+  }
+  function scheduleMeasure() {
     if (frame.current) return;
-    frame.current = requestAnimationFrame(() => { frame.current = 0; measure(); });
+    frame.current = requestAnimationFrame(() => { frame.current = 0; measure(); saveView(); });
   }
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-  function jump(page: number) {
+  function jump(page: number, vertical = 0) {
     const element = container.current;
     if (!element) return;
     const top = latestHeights.current.slice(0, page - 1).reduce((sum, value) => sum + value, 0);
-    element.scrollTop = top;
+    element.scrollTop = top + vertical * (latestHeights.current[page - 1] - PAGE_GAP);
     // Keep the requested page active even when it can't align to the top.
-    pageJump.current = { page, scrollTop: element.scrollTop };
+    pageJump.current = { page, scrollTop: element.scrollTop, vertical };
     measure();
   }
   const find = usePdfFind(pdf, root, fullscreen, jump);
@@ -342,7 +351,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
         toast(`Page ${initialPage} is unavailable in this PDF.`, { duration: 6000 });
         jump(1);
       } else {
-        jump(initialPage ?? Math.min(saved.page, pages.length));
+        jump(initialPage ?? Math.min(saved.page, pages.length), !IS_IOS && initialPage === undefined ? saved.vertical ?? 0 : 0);
       }
     }
     const element = container.current;
@@ -359,11 +368,11 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     const element = container.current;
     if (!target || !element) return;
     const top = Math.min(target.scrollTop, element.scrollHeight - element.clientHeight);
-    if (Math.abs(top - element.scrollTop) < 1) jump(target.page);
+    if (Math.abs(top - element.scrollTop) < 1) jump(target.page, target.vertical);
   }, [heights]);
   useEffect(() => {
     if (!pdf || !restored.current || current !== shownPage.current) return;
-    writePdfView(doc.id, { page: current, zoom, horizontal: container.current?.scrollLeft });
+    saveView();
   }, [doc.id, current, zoom, pdf]);
   function anchorAt(clientX?: number, clientY?: number): ZoomAnchor | null {
     const element = container.current;

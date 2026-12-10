@@ -1,3 +1,4 @@
+import { IS_IOS } from "@/lib/platform";
 import { useId, useRef, useState, type PointerEvent } from "react";
 import { Move, Trash2 } from "lucide-react";
 import { ToolButton } from "./ui/tool-button";
@@ -12,7 +13,7 @@ export type CanvasActions = {
 };
 export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
   const clipId = useId();
-  const gutter = PDF_CANVAS_MARGIN * zoom;
+  const gutter = IS_IOS ? 0 : PDF_CANVAS_MARGIN * zoom;
   const host = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ pointer: number; points: InkPoint[]; erased: Set<string> } | null>(null);
   const [draft, setDraft] = useState<InkPoint[]>([]);
@@ -36,7 +37,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     }
   }
   const path = (points: readonly InkPoint[]) => points.map((p, i) => `${i ? "L" : "M"}${gutter + p.x * width},${p.y * height}`).join(" ") + (points.length === 1 ? "l0.01,0" : "");
-  return <div ref={host} className="absolute top-0 z-10" style={{ left: -gutter, width: width + 2 * gutter, height, pointerEvents: enabled ? "auto" : "none", touchAction: enabled ? "none" : undefined, cursor: tool === "text" ? "text" : "crosshair" }}
+  return <div ref={host} className="absolute top-0 z-10" style={{ overflow: IS_IOS ? "hidden" : undefined, left: -gutter, width: width + 2 * gutter, height, pointerEvents: enabled ? "auto" : "none", touchAction: enabled ? "none" : undefined, cursor: tool === "text" ? "text" : "crosshair" }}
     onPointerDown={event => {
       if (!enabled || event.button !== 0) return;
       event.preventDefault(); event.stopPropagation();

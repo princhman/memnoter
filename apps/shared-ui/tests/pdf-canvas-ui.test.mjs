@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import * as Y from 'yjs';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
 import { textPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
-import { readPdfCanvasMarks } from '../src/lib/pdf-canvas-marks.ts';
+import { readPdfCanvasMarks, createPdfCanvasMark, updatePdfTextBox } from '../src/lib/pdf-canvas-marks.ts';
 
 test('PDF workspace draws across page edges, edits boxes, pans, and reopens without losing marks', async () => {
   const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
@@ -120,4 +120,79 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     assert.equal(readPdfCanvasMarks(disk).length, 0, 'note undo does not change PDF marks');
 
   } finally { await browser?.close(); await server.close(); disk.destroy(); }
+});
+
+async function regression(run, ios = false) {
+  let remoteBody;
+  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  const disk = new Y.Doc();
+  let saves = 0;
+  try {
+    await server.listen();
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, ...(ios ? { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' } : {}) });
+    await page.exposeFunction('annotationBackend', (command, args) => {
+      if (command === 'save_annotation_update') { Y.applyUpdate(disk, new Uint8Array(args.bytes)); saves++; if (remoteBody) { updatePdfTextBox(disk, readPdfCanvasMarks(disk).find(mark => mark.kind === 'text').id, { body: remoteBody }); remoteBody = undefined; } }
+      return { state: Array.from(Y.encodeStateAsUpdate(disk)), revision: saves, generation: 'test' };
+    });
+    await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async (command, args) => {
+      if (command === 'modules') return [{ id: 'note', name: 'Research' }];
+      if (command === 'add_update') return { id: 1, bytes: args.bytes };
+      if (command === 'list_documents') return [{ id: 'workspace', moduleId: 'note', moduleName: 'Research', name: 'Reading.pdf', size: 2000, pageCount: 3, createdAt: 0, available: true }];
+      if (command === 'document_path') return '/reading.pdf';
+      if (command === 'load_annotations' || command === 'save_annotation_update') return window.annotationBackend(command, args);
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      return [];
+    } } });`);
+    await page.route('**/reading.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes() }));
+    const url = `http://localhost:${server.httpServer.address().port}/files/workspace`;
+    await page.goto(url);
+    await page.locator('[data-pdf-page="1"] .textLayer span').first().waitFor();
+    await run({ page, disk, url, remote: body => { remoteBody = body; } });
+  } finally { await browser?.close(); await server.close(); disk.destroy(); }
+}
+test('iOS marks do not enlarge the PDF scroll width', async () => {
+  await regression(async ({ page, disk }) => {
+    const width = () => page.locator('.pdf-viewport').evaluate(el => el.scrollWidth);
+    const original = await page.locator('.pdf-viewport').evaluate(el => Math.max(el.clientWidth, 400));
+    assert.equal(await width(), original);
+    createPdfCanvasMark(disk, { kind: 'text', page: 1, color: '#9333ea', x: 2, y: .2, body: 'Outside' });
+    createPdfCanvasMark(disk, { kind: 'ink', page: 1, color: '#9333ea', width: .004, points: [{ x: .9, y: .2 }, { x: 3, y: .4 }] });
+    await page.reload(); await page.getByRole('textbox', { name: 'PDF text box' }).waitFor();
+    assert.equal(await width(), original);
+  }, true);
+});
+test('PDF reopen restores a vertical fraction across zoom and viewport changes', async () => {
+  await regression(async ({ page }) => {
+    await page.locator('.pdf-viewport').evaluate(el => { el.scrollTop = 500; });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:workspace')).vertical > 0, null, { timeout: 3000 });
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('pdf-view:workspace')));
+    await page.evaluate(() => { const state = JSON.parse(localStorage.getItem('pdf-view:workspace')); state.zoom = 1.5; localStorage.setItem('pdf-view:workspace', JSON.stringify(state)); });
+    await page.setViewportSize({ width: 1100, height: 650 }); await page.reload();
+    await page.waitForFunction(() => document.querySelector('.pdf-viewport')?.scrollTop > 700);
+    const fraction = await page.locator('.pdf-viewport').evaluate(el => { const p = el.querySelector('[data-pdf-page="2"]'); return (el.scrollTop - p.offsetTop) / p.offsetHeight; });
+    assert.ok(Math.abs(fraction - saved.vertical) < .003, JSON.stringify({ fraction, saved }));
+    const picker = page.getByLabel('Page number'); await picker.fill('1'); await picker.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.pdf-viewport').scrollTop === 0);
+  });
+});
+test('PDF undo and redo preserve merged text before removing a box', async () => {
+  await regression(async ({ page, remote }) => {
+    const button = name => page.getByRole('button', { name, exact: true });
+    await button('Text box').click();
+    const box = await page.locator('[data-pdf-page="1"]').boundingBox();
+    await page.mouse.click(box.x + 100, box.y + 150);
+    const text = page.getByRole('textbox', { name: 'PDF text box' });
+    remote('Merged remotely'); await text.fill('Local');
+    await page.waitForFunction(() => document.querySelector('textarea').value === 'Merged remotely');
+    await button('Undo').click(); await button('Redo').click();
+    assert.equal(await text.inputValue(), 'Merged remotely');
+    remote('New remote text'); await text.fill('Next local');
+    await page.waitForFunction(() => document.querySelector('textarea').value === 'New remote text');
+    await button('Delete text box').click(); await button('Undo').click();
+    assert.equal(await text.inputValue(), 'New remote text');
+    await button('Redo').click(); await button('Undo').click();
+    assert.equal(await text.inputValue(), 'New remote text');
+  });
 });

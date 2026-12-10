@@ -174,7 +174,12 @@ export function openPdfAnnotations(documentId: string) {
       doc.transact(() => { id = createPdfCanvasMark(doc, input); }, LOCAL);
       return id;
     },
-    removeMark(id: string) { const doc = writableDoc(); doc.transact(() => removePdfCanvasMark(doc, id), LOCAL); },
+    removeMark(id: string) {
+      const doc = writableDoc();
+      const mark = readPdfCanvasMarks(doc).find(mark => mark.id === id);
+      doc.transact(() => removePdfCanvasMark(doc, id), LOCAL);
+      return mark;
+    },
     updateTextBox(id: string, patch: { x?: number; y?: number; body?: string }) { const doc = writableDoc(); doc.transact(() => updatePdfTextBox(doc, id, patch), LOCAL); },
     create(input: PdfAnnotationInput): string {
       const doc = writableDoc();
