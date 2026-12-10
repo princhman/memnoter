@@ -45,20 +45,23 @@ export class TauriLatexCompiler implements LatexCompiler {
     private readonly onPreview?: (result: CompileResult) => void,
     private readonly onInstallProgress?: (progress: LatexInstallProgress) => void,
   ) {}
-  async install(): Promise<void> {
-    const unlisten = await listen<LatexInstallProgress>("latex-install-progress", event => this.onInstallProgress?.(event.payload));
-    try { await invoke("latex_install"); } finally { unlisten(); }
+  async install(requestId = crypto.randomUUID()): Promise<void> {
+    const unlisten = await listen<LatexInstallProgress & { requestId: string }>("latex-install-progress", event => {
+      if (event.payload.requestId === requestId) this.onInstallProgress?.(event.payload);
+    });
+    try { await invoke("latex_install", { requestId }); } finally { unlisten(); }
   }
   status(): Promise<LatexStatus> { return invoke("latex_status"); }
   async compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> {
     signal.throwIfAborted();
-    const cancel = () => { void invoke("latex_cancel").catch(() => {}); };
+    const requestId = crypto.randomUUID();
+    const cancel = () => { void invoke("latex_cancel", { requestId }).catch(() => {}); };
     signal.addEventListener("abort", cancel, { once: true });
     try {
       let status = await this.status();
       signal.throwIfAborted();
       if (!status.installed) {
-        await this.install();
+        await this.install(requestId);
         signal.throwIfAborted();
         status = await this.status();
       }
@@ -83,7 +86,7 @@ export class TauriLatexCompiler implements LatexCompiler {
       signal.throwIfAborted();
       const onPreview = new Channel<unknown>();
       onPreview.onmessage = value => { if (!signal.aborted) this.onPreview?.(unpack(value)); };
-      const bytes = await invoke<unknown>("latex_compile", { project: { id: this.projectId, mainFile: project.mainFile, files }, onPreview });
+      const bytes = await invoke<unknown>("latex_compile", { requestId, project: { id: this.projectId, mainFile: project.mainFile, files }, onPreview });
       signal.throwIfAborted();
       return unpack(bytes);
     } finally { signal.removeEventListener("abort", cancel); }

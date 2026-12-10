@@ -861,3 +861,90 @@ fn failed_compiles_keep_good_intermediates_and_pdf_map() {
         "no new PDF must preserve its old map"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_request_scopes_shutdown_and_upload_eviction() {
+    let Some((temp, c)) = resources() else {
+        eprintln!(
+            "SKIP request/process lifecycle: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    let p = project(&c, documents::ARTICLE);
+    c.compile_request("window-a", &p, &|_| {}).unwrap();
+    let infinite = "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}";
+    for shutdown in [false, true] {
+        let p = project(&c, infinite);
+        let digest = p.files["main.tex"].clone();
+        let cc = c.clone();
+        let id = if shutdown { "shutdown" } else { "window-b" };
+        let worker = std::thread::spawn(move || cc.compile_request(id, &p, &|_| {}));
+        let pids = wait_for_job(temp.path());
+        if !shutdown {
+            c.cancel_request("window-a");
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                !worker.is_finished(),
+                "another window's abort cancelled this compile"
+            );
+            // Exercise the real 500 MB budget at upload time, without allocating
+            // 500 MB: sparse old cache entries model previous uploads.
+            let blobs = temp.path().join("blobs");
+            let old: Vec<_> = (0..5).map(|n| blobs.join(format!("{n:064x}"))).collect();
+            for path in &old {
+                fs::File::create(path)
+                    .unwrap()
+                    .set_len(100 * 1024 * 1024)
+                    .unwrap();
+            }
+            let bytes = b"new upload while an engine owns its input";
+            let hash = content_hash(bytes);
+            c.put_blob(&hash, bytes).unwrap();
+            assert!(
+                old.iter().any(|path| !path.exists()),
+                "upload did not enforce its cache cap"
+            );
+            let size: u64 = fs::read_dir(&blobs)
+                .unwrap()
+                .map(|entry| entry.unwrap().metadata().unwrap().len())
+                .sum();
+            assert!(size <= 500 * 1024 * 1024);
+            assert!(
+                blobs.join(digest).exists(),
+                "upload evicted an active compile's blob"
+            );
+            assert_eq!(c.missing_blobs(&[hash]).unwrap(), Vec::<String>::new());
+        }
+        let start = Instant::now();
+        if shutdown {
+            c.shutdown();
+        } else {
+            c.cancel_request(id);
+        }
+        let error = worker.join().unwrap().unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error:#}");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_gone(&pids);
+        eprintln!(
+            "macOS {}: {:.3}ms, no engine remains",
+            if shutdown { "shutdown" } else { "cancel" },
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+        if !shutdown {
+            c.cancel_request("aborted-before-ipc");
+            assert!(c
+                .compile_request(
+                    "aborted-before-ipc",
+                    &project(&c, documents::ARTICLE),
+                    &|_| {}
+                )
+                .is_err());
+        }
+    }
+    assert!(
+        c.compile(&project(&c, documents::ARTICLE), &|_| {})
+            .is_err(),
+        "shutdown accepted new work"
+    );
+}

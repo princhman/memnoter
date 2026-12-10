@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -20,6 +20,7 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "macos_tests.rs"]
 mod macos_tests;
+static REQUEST_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const LIMIT: u64 = 100 * 1024 * 1024;
 const BLOB_LIMIT: u64 = 500 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,12 +53,18 @@ struct Workspace<'a> {
     neutral: &'a Path,
     cache: &'a Path,
 }
+#[derive(Default)]
+struct Requests {
+    id: String,
+    cancel: Cancellation,
+    cancelled: VecDeque<String>,
+}
 pub struct Compiler {
     root: PathBuf,
     engine: PathBuf,
     bundle: BundleStore,
     gate: Mutex<()>,
-    current: Mutex<Cancellation>,
+    current: Mutex<Requests>,
     shutting_down: AtomicBool,
     maps: Mutex<BTreeMap<String, SyncTex>>,
     blob_pins: Mutex<BTreeMap<String, usize>>,
@@ -92,7 +99,7 @@ impl Compiler {
             engine,
             bundle,
             gate: Mutex::new(()),
-            current: Mutex::new(Cancellation::default()),
+            current: Mutex::new(Requests::default()),
             shutting_down: AtomicBool::new(false),
             maps: Mutex::new(BTreeMap::new()),
             blob_pins: Mutex::new(BTreeMap::new()),
@@ -117,7 +124,23 @@ impl Compiler {
         }
     }
     pub fn cancel(&self) {
-        self.current.lock().unwrap().cancel();
+        self.current.lock().unwrap().cancel.cancel();
+    }
+    /// Late aborts from another window must not cancel the active request.
+    pub fn cancel_request(&self, id: &str) {
+        if id.is_empty() || id.len() > 256 {
+            return;
+        }
+        let mut current = self.current.lock().unwrap();
+        if current.id == id {
+            current.cancel.cancel();
+        } else if !current.cancelled.iter().any(|old| old == id) {
+            // Remember aborts that race an IPC call before it starts.
+            if current.cancelled.len() == 1024 {
+                current.cancelled.pop_front();
+            }
+            current.cancelled.push_back(id.into());
+        }
     }
     /// Stop accepting work, cancel the active operation and wait until its child is reaped.
     pub fn shutdown(&self) {
@@ -125,15 +148,39 @@ impl Compiler {
         self.cancel();
         let _gate = self.gate.lock().unwrap();
     }
-    fn begin(&self) -> Cancellation {
+    fn begin(&self, id: &str) -> Result<Cancellation> {
+        if id.is_empty() || id.len() > 256 {
+            bail!("Invalid compile request id");
+        }
         let mut current = self.current.lock().unwrap();
-        current.cancel();
-        *current = Cancellation::default();
-        if self.shutting_down.load(Ordering::Acquire) { current.cancel(); }
-        current.clone()
+        if current.cancelled.iter().any(|old| old == id) {
+            bail!("Compilation cancelled");
+        }
+        if current.id != id {
+            current.cancel.cancel();
+            current.id = id.into();
+            current.cancel = Cancellation::default();
+        }
+        if self.shutting_down.load(Ordering::Acquire) {
+            current.cancel.cancel();
+        }
+        Ok(current.cancel.clone())
     }
     pub fn install(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<()> {
-        let cancel = self.begin();
+        self.install_request(
+            &format!(
+                "install-{}",
+                REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ),
+            progress,
+        )
+    }
+    pub fn install_request(
+        &self,
+        request_id: &str,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<()> {
+        let cancel = self.begin(request_id)?;
         let _gate = self.gate.lock().unwrap();
         cancel.check()?;
         crate::install_engine(&self.root, &cancel, progress)?;
@@ -180,7 +227,22 @@ impl Compiler {
         project: &Project,
         preview: &dyn Fn(&CompileOutput),
     ) -> Result<CompileOutput> {
-        let cancel = self.begin();
+        self.compile_request(
+            &format!(
+                "compile-{}",
+                REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ),
+            project,
+            preview,
+        )
+    }
+    pub fn compile_request(
+        &self,
+        request_id: &str,
+        project: &Project,
+        preview: &dyn Fn(&CompileOutput),
+    ) -> Result<CompileOutput> {
+        let cancel = self.begin(request_id)?;
         validate_project(project)?;
         let hashes = project.files.values().cloned().collect::<BTreeSet<_>>();
         {
