@@ -128,6 +128,11 @@ test('switching an untouched BOM/CRLF source and editing a Latin-1 source preser
     await newLatex(page, origin);
     await page.evaluate(async bytes => { const {addDocumentBytes} = await import('/src/lib/documents.ts'); await addDocumentBytes({moduleId:'module',name:'Encodings.tex',bytes}); }, bytes);
     await page.goto(origin+'/files/latex-1'); await page.locator('.cm-content').waitFor();
+    const originalArchive = await page.evaluate(() => window.latexApp.content['latex-1']);
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type('Temporary edit'); await page.keyboard.press('ControlOrMeta+z');
+    await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
+    assert.equal(await page.evaluate(() => window.latexApp.content['latex-1']), originalArchive, 'undo before saving retains the original archive bytes');
     await page.getByRole('button',{name:'chapter.tex',exact:true}).click();
     assert.match(await page.locator('.cm-content').innerText(), /Café/);
     await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');

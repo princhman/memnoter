@@ -1,5 +1,5 @@
 import type { LatexCompiler } from "./project";
-import pdfUrl from "./sample/main.pdf?url";
+import pdfUrl from "../../../tests/fixtures/latex/main.pdf?url";
 export const sampleCompiler: LatexCompiler = {
   async compile(project, signal) {
     const start = performance.now();

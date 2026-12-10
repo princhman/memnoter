@@ -481,7 +481,7 @@ fn hydration_ranges_resume_integrity_and_offline_install() {
 #[test]
 fn sample_fifteen_page_synctex_roundtrip() {
     use std::io::Read;
-    let bytes = include_bytes!("../../../apps/shared-ui/src/lib/latex/sample/main.synctex.gz");
+    let bytes = include_bytes!("../../../apps/shared-ui/tests/fixtures/latex/main.synctex.gz");
     let mut text = String::new();
     flate2::read::GzDecoder::new(&bytes[..])
         .read_to_string(&mut text)

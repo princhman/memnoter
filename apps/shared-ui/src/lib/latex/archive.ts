@@ -18,8 +18,24 @@ export function validateProject(project: LatexProject) {
   if (total > limit) throw new Error("LaTeX project exceeds 50 MB");
   if (!project.mainFile.toLowerCase().endsWith(".tex") || !project.files.has(project.mainFile)) throw new Error("Choose an existing .tex main file");
 }
-export async function packProject(project: LatexProject): Promise<ArrayBuffer> {
+type OriginalProject = { bytes: ArrayBuffer | Uint8Array; files: ReadonlyMap<string, string | Uint8Array>; main: string };
+function unchanged(project: LatexProject, original: OriginalProject) {
+  if (project.mainFile !== original.main || project.files.size !== original.files.size) return false;
+  for (const [path, value] of project.files) {
+    const before = original.files.get(path);
+    if (before === undefined) return false;
+    if (before === value) continue;
+    const left = typeof value === "string" ? new TextEncoder().encode(value) : value;
+    const right = typeof before === "string" ? new TextEncoder().encode(before) : before;
+    if (left.byteLength !== right.byteLength) return false;
+    for (let i = 0; i < left.byteLength; i++) if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+export async function packProject(project: LatexProject, original?: OriginalProject): Promise<ArrayBuffer> {
   validateProject(project);
+  // Imported ZIP metadata is not an edit. Return a copy because worker replies transfer it.
+  if (original && unchanged(project, original)) return original.bytes instanceof Uint8Array ? original.bytes.slice().buffer : original.bytes.slice(0);
   const archive = new JSZip();
   const files = new Map(project.files); files.set(markerName, JSON.stringify({ version: 1, main: project.mainFile }));
   for (const name of [...files.keys()].sort()) archive.file(name, files.get(name) ?? "", { date: new Date("1980-01-01T00:00:00Z"), createFolders: false, compression: "STORE" });

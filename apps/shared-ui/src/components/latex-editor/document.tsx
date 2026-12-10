@@ -28,7 +28,7 @@ function viewModel(loaded: Loaded, session: Session) {
     } catch {
       // Keep a lossless canonical capture when the worker is unavailable.
       worker?.dispose(); worker = undefined;
-      const promise = packProject(project); captured = changes; return promise;
+      const promise = packProject(project, { bytes, ...initial }); captured = changes; return promise;
     }
   };
   const change = () => { changes++; session.change(save); };
