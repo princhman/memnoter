@@ -334,3 +334,145 @@
    addRelationship(batch, notesName, REL.slide, ref.partName);
    addOverride(batch, notesName, CONTENT_TYPE.notesSlide);
    addRelationship(batch, ref.partName, REL.notesSlide, notesName);
+--- a/dist/chunk-ZWEKMUYV.js
++++ b/dist/chunk-ZWEKMUYV.js
+@@ -3914,6 +3914,11 @@
+   if (!metafileFormat(bytes) || bytes.length > DEFAULT_IMAGE_RESOURCE_LIMITS.maxEncodedBytes)
+     return null;
+   try {
++    const renderer = drawingRenderers().metafile;
++    if (renderer) {
++      try { return await renderer(bytes, fonts, signal); }
++      catch { /* Preserve conversion where a host cannot create a worker. */ }
++    }
+     const { convertMetafileToDataUrl } = await import("emf-converter");
+     const url = await convertMetafileToDataUrl(bytes.slice(), {
+       maxWidth: MAX_METAFILE_RASTER_EDGE,
+--- a/dist/drawing-renderers-C_uiyfI0.d.ts
++++ b/dist/drawing-renderers-C_uiyfI0.d.ts
+@@ -164,6 +164,7 @@
+  * @internal
+  */
+ interface DrawingRenderers {
++    readonly metafile?: (bytes: Uint8Array, fonts: readonly Uint8Array[], signal?: AbortSignal) => Promise<Uint8Array | null | undefined>;
+     /** Host raster decoder. Display-only; original media bytes remain in the package. */
+     readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
+     /** Glow, inner shadow, reflection, and soft edge. */
+--- a/dist/chunk-BC6577EK.js
++++ b/dist/chunk-BC6577EK.js
+@@ -3143,6 +3143,16 @@
+   if (!bytes) { bytes = new TextEncoder().encode(serializeXmlPart(xml)); savedXmlBytes.set(xml.root, bytes); }
+   return bytes;
+ }
++function saveXmlOf(pkg, part, main) {
++  return part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml;
++}
++function* warmPptxSave(pkg) {
++  const main = mainPresentationPart(pkg);
++  for (const part of pkg.parts.values()) {
++    if (part.kind === "xml" && !isDeferredPending(part) && !holdsStandIn(part)) serializedSavePart(saveXmlOf(pkg, part, main));
++    yield;
++  }
++}
+ function writePptx(pkg, entriesOnly = false) {
+   for (const part of pkg.parts.values()) {
+     if (isDeferredPending(part) && part.kind === "xml") void part.xml;
+@@ -3158,7 +3168,7 @@
+     entries.set(
+       part.partName,
+       part.kind === "xml" ? serializedSavePart(
+-          part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml
++          saveXmlOf(pkg, part, main)
+       ) : part.bytes
+     );
+   if (entriesOnly) return entries;
+@@ -7955,6 +7965,7 @@
+   PPTX_ZIP_LIMITS,
+   readPptx,
+   readPptxDeferred,
++  warmPptxSave,
+   writePptx,
+   repairedPresentationRoot,
+   contentTypeOf,
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -481,6 +481,7 @@
+   templateIndexOf,
+   templateRefs,
+   textOf,
++  warmPptxSave,
+   writePptx,
+   writeZip,
+   xmlPartOf
+@@ -30570,6 +30571,11 @@
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
+     commitComposition: () => surface?.commitComposition(),
+     hasPendingComposition: () => surface?.hasPendingComposition() ?? false,
++    warmSaveCache: function* () {
++      const owner = session;
++      if (!owner || owner.damage || (owner.opening && !owner.opening.settled)) return;
++      yield* warmPptxSave(packageForSave(owner.store.package));
++    },
+     prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
+     save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1404,6 +1404,8 @@
+     hasPendingComposition(): boolean;
+     /** Host save seam: serialized OPC bytes using the engine's own repair rules. Copy buffers before transfer. */
+     prepareSave(): ReadonlyMap<string, Uint8Array> | null;
++    /** Prime immutable XML roots one part per step; never captures an edit or mutates the package. */
++    warmSaveCache(): IterableIterator<void>;
+     /**
+      * Replace host font resources without replacing the document or its edit history, as DOCX
+      * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1742,6 +1742,8 @@
+   /** The URL name that each part that shows a picture part draws it with (`url`). */
+   #viewing = /* @__PURE__ */ new Map();
+   #disposed = false;
++  #rasterGeneration = 0;
++  #rasterChanged = () => { this.#rasterGeneration++; this.#changed(); };
+   #fonts;
+   #changed;
+   #convert;
+@@ -1787,7 +1789,7 @@
+     if (mime) return { bytes, mime };
+     if (!metafileFormat(bytes)) {
+       // Hosts may decode additional raster formats for display without replacing stored parts.
+-      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#changed); }
++      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#rasterChanged); }
+       catch { return void 0; }
+     }
+     if (!this.#done.has(bytes)) void this.convert(bytes);
+@@ -1916,7 +1918,7 @@
+       return png ? this.#serials.get(png) : "-";
+     });
+     const scaled = (shown2?.sources ?? []).map((s) => this.scaled.serialOf(s)).filter(Boolean);
+-    return scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",");
++    return `${this.#rasterGeneration}:${scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",")}`;
+   }
+   /** The fonts changed: each metafile converts again with them. The last PNGs draw until then. */
+   fontsChanged() {
+@@ -2658,7 +2660,7 @@
+   }
+   /** Changes when slide part `slide` paints differently: new faces, or its pictures. @internal */
+   paintKey(slide) {
+-    return `${this.#generation}.${this.#pictureGeneration}.${this.pictures.stateOf(this.store.package, slide)}`;
++    return `${this.#generation}.${this.pictures.stateOf(this.store.package, slide)}`;
+   }
+   get fontReport() {
+     return {
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -29193,6 +29193,8 @@
+    * and no observer watches it.
+    */
+   release(container) {
++    this.#painted.delete(container);
++    this.#painters.delete(container);
+     this.#shown.delete(container);
+     this.#pending.delete(container);
+     this.#queue.drop(container);
