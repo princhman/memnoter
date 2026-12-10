@@ -87,19 +87,41 @@ test('a converted picture invalidates its slide without invalidating unrelated t
       const { installDrawingRenderers } = await import('/node_modules/@pptx-editor.dev/core/dist/layout.js');
       const { convertMetafileToDataUrl } = await import('/node_modules/emf-converter/dist/browser.mjs');
       const url = await convertMetafileToDataUrl(Uint8Array.from(emf)); if (!url) throw Error('Bitmap failed');
-      const png = new Uint8Array(await (await fetch(url)).arrayBuffer());
+      // Converted metafiles can dwarf the rail; their display copy must stay small.
+      const canvas = document.createElement('canvas'); canvas.width = 2400; canvas.height = 1600;
+      const context = canvas.getContext('2d'); context.fillStyle = '#ff0000'; context.fillRect(0, 0, 2400, 1600);
+      const png = new Uint8Array(await (await fetch(canvas.toDataURL())).arrayBuffer());
+      const { scalePictureInWorker } = await import('/src/lib/presentation/scale-picture.ts');
       let complete;
-      installDrawingRenderers({ metafile: () => new Promise(resolve => { complete = resolve; }) });
+      installDrawingRenderers({ metafile: () => new Promise(resolve => { complete = resolve; }), scalePicture: scalePictureInWorker });
       const editor = createPptxEditor({ fixedMeasurer: true }); if (!(await editor.load(Uint8Array.from(source))).ok) throw Error('Open failed');
       const host = document.createElement('div'); document.body.append(host); const dispose = editor.renderThumbnail(1, host);
       const before = editor.snapshot().slides.map(slide => slide.key);
       if (!complete) throw Error('Picture conversion did not start'); complete(png);
       const deadline = performance.now() + 3000;
       while (editor.snapshot().slides[1].key === before[1] && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-      const after = editor.snapshot().slides.map(slide => slide.key); dispose(); editor.destroy(); host.remove();
-      return { unrelatedUnchanged: before[0] === after[0], pictureChanged: before[1] !== after[1] };
+      const after = editor.snapshot().slides.map(slide => slide.key);
+      let thumbnailSize, thumbnailPixel;
+      const scaledDeadline = performance.now() + 5000;
+      while (performance.now() < scaledDeadline) {
+        editor.renderThumbnail(1, host, { managed: true });
+        const href = host.querySelector('image')?.getAttribute('href');
+        if (href) {
+          const image = await createImageBitmap(await (await fetch(href)).blob());
+          thumbnailSize = { width: image.width, height: image.height };
+          const sample = document.createElement('canvas'); sample.width = image.width; sample.height = image.height;
+          const context = sample.getContext('2d'); context.drawImage(image, 0, 0);
+          thumbnailPixel = [...context.getImageData(100, 100, 1, 1).data]; image.close(); break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      dispose(); editor.destroy(); host.remove();
+      return { unrelatedUnchanged: before[0] === after[0], pictureChanged: before[1] !== after[1], thumbnailSize, thumbnailPixel };
+
     }, { source: [...source], emf: [...emf] });
     assert.equal(result.pictureChanged, true); assert.equal(result.unrelatedUnchanged, true);
+    assert.deepEqual(result.thumbnailSize, { width: 560, height: 373 });
+    assert.deepEqual(result.thumbnailPixel, [255, 0, 0, 255]);
   } finally { await browser?.close(); await server.close(); }
 });
 
@@ -118,5 +140,35 @@ test('a released thumbnail paints again when its scrolled container is reused', 
       return { before, after };
     }, [...source]);
     assert.ok(result.before.length > 0); assert.equal(result.after, result.before);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+
+test('rail paints wait for pointer and key bursts, then fill one per frame', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' }); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage();
+    await page.goto(`http://localhost:${server.httpServer.address().port}`);
+    await page.evaluate(async () => {
+      const { thumbnailQueue } = await import('/src/lib/presentation/thumbnail-queue.ts');
+      window.railQueue = thumbnailQueue(); window.railQueue.activate(); window.railPaints = []; window.railFrame = 0;
+      const tick = () => { window.railFrame++; requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+    });
+    await page.mouse.move(300, 300); await page.mouse.down();
+    await page.evaluate(() => {
+      for (let i = 0; i < 8; i++) window.railQueue.enqueue({}, () => window.railPaints.push({ frame: window.railFrame, at: performance.now() }), i);
+    });
+    await page.evaluate(() => new Promise(resolve => {
+      let frames = 0; const tick = () => ++frames >= 20 ? resolve() : requestAnimationFrame(tick); requestAnimationFrame(tick);
+    }));
+    assert.equal(await page.evaluate(() => window.railPaints.length), 0, 'held pointer pauses pending work');
+    await page.mouse.up(); await page.keyboard.type('typing burst', { delay: 40 });
+    assert.equal(await page.evaluate(() => window.railPaints.length), 0, 'keys keep work queued');
+    const releasedAt = await page.evaluate(() => performance.now());
+    await page.waitForFunction(() => window.railPaints.length === 8);
+    const paints = await page.evaluate(() => { window.railQueue.dispose(); return window.railPaints; });
+    assert.ok(paints[0].at - releasedAt >= 90, 'work waits for the final key quiet period');
+    assert.equal(new Set(paints.map(paint => paint.frame)).size, 8, 'one paint per animation frame');
   } finally { await browser?.close(); await server.close(); }
 });

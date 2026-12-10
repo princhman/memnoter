@@ -476,3 +476,194 @@
      this.#shown.delete(container);
      this.#pending.delete(container);
      this.#queue.drop(container);
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1435,10 +1435,11 @@
+ var REPAINT_INTERVAL_MS = 250;
+ var STEADY = 1.25;
+ var scaleByPackage = /* @__PURE__ */ new WeakMap();
+-function partPictureScale(pkg, part) {
++function partPictureScale(pkg, part, budget = PART_PIXEL_BUDGET) {
++  const cacheKey = `${part}#${budget}`;
+   let byPart = scaleByPackage.get(pkg);
+   if (!byPart) scaleByPackage.set(pkg, byPart = /* @__PURE__ */ new Map());
+-  const hit = byPart.get(part);
++  const hit = byPart.get(cacheKey);
+   if (hit !== void 0) return hit;
+   const seen = /* @__PURE__ */ new Set();
+   let pixels = 0;
+@@ -1449,8 +1450,8 @@
+     const size = bytes && drawableImageMime(bytes, void 0) ? imageSize(bytes) : null;
+     if (size) pixels += size.width * size.height;
+   }
+-  const scale = pixels > PART_PIXEL_BUDGET ? Math.sqrt(PART_PIXEL_BUDGET / pixels) : 1;
+-  byPart.set(part, scale);
++  const scale = pixels > budget ? Math.sqrt(budget / pixels) : 1;
++  byPart.set(cacheKey, scale);
+   return scale;
+ }
+ function withStoredOrientation(bytes) {
+@@ -1498,7 +1499,12 @@
+ }
+ var canScale = () => typeof createImageBitmap === "function" && typeof OffscreenCanvas === "function";
+ async function scalePicture(bytes, mime, width, height) {
+-  const blob = new Blob([withStoredOrientation(bytes).slice().buffer], { type: mime });
++  const oriented = withStoredOrientation(bytes);
++  const scale = memnoterDrawingRenderers().scalePicture;
++  if (scale) {
++    try { const scaled = await scale(oriented, mime, width, height); if (scaled) return scaled; } catch { /* Native fallback. */ }
++  }
++  const blob = new Blob([oriented.slice().buffer], { type: mime });
+   const bitmap = await createImageBitmap(blob, {
+     resizeWidth: width,
+     resizeHeight: height,
+@@ -1583,7 +1589,11 @@
+       return { picture: { bytes: done, mime: picture.mime }, key };
+     }
+     if (done === null || this.#disposed) return void 0;
+-    const fallback = [use.drawn, this.#latest.get(picture.bytes)].find((k) => k && sizes2?.get(k));
++    const fallback = [use.drawn, this.#latest.get(picture.bytes)].find((k) => {
++      if (!k || !sizes2?.get(k)) return false;
++      const [w, h] = k.split("x").map(Number);
++      return w <= width && h <= height;
++    });
+     const before2 = fallback ? { picture: { bytes: sizes2.get(fallback), mime: picture.mime }, key: fallback } : void 0;
+     if (before2) use.drawn = before2.key;
+     let pending = this.#pending.get(picture.bytes);
+@@ -1917,7 +1927,7 @@
+       const png = this.#done.get(b) ?? this.#last.get(b);
+       return png ? this.#serials.get(png) : "-";
+     });
+-    const scaled = (shown2?.sources ?? []).map((s) => this.scaled.serialOf(s)).filter(Boolean);
++    const scaled = (shown2?.sources ?? []).map((s) => [this.scaled.serialOf(s), this.scaled.serialOf(`${s}#rail`), this.scaled.serialOf(`${s}#screen`)].join(":" )).filter(Boolean);
+     return `${this.#rasterGeneration}:${scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",")}`;
+   }
+   /** The fonts changed: each metafile converts again with them. The last PNGs draw until then. */
+@@ -2857,6 +2867,20 @@
+     const shown2 = bytes && this.pictures.shown(bytes, imageMime(target), pkg, sourcePart);
+     return shown2 ? this.pictures.url(target, shown2.picture, shown2.key, sourcePart) : void 0;
+   };
++  previewImageUrl = (sourcePart, rId, edge, seat) => {
++    const pkg = this.store.package;
++    const target = relTarget(pkg, sourcePart, rId);
++    const bytes = target ? binaryPartOf(pkg, target) : void 0;
++    const picture = bytes && this.pictures.drawable(bytes, imageMime(target));
++    if (!picture) return void 0;
++    const size = imageSize(picture.bytes);
++    const factor = size ? Math.min(1, edge / Math.max(size.width, size.height), partPictureScale(pkg, sourcePart, seat === "rail" ? 560 * 560 : PART_PIXEL_BUDGET)) : 1;
++    const viewer = `${sourcePart}#${seat}`;
++    const shown = this.pictures.scaled.shown(picture, factor, viewer);
++    return shown ? this.pictures.url(target, shown.picture, shown.key, viewer) : void 0;
++  };
++  thumbnailImageUrl = (part, id) => this.previewImageUrl(part, id, 560, "rail");
++  screenImageUrl = (part, id) => this.previewImageUrl(part, id, Math.max(2048, Math.ceil(Math.max(globalThis.innerWidth || 0, globalThis.innerHeight || 0) * (globalThis.devicePixelRatio || 1))), "screen");
+   /** The bytes of the picture part `target` as they draw (`MetafilePictures.drawable`). @internal */
+   picture(target) {
+     const bytes = binaryPartOf(this.store.package, target);
+@@ -27783,7 +27807,7 @@
+     paintLayout: (l) => edited(s.prompts.paint(s.session(), l, s.selection(), s.viewing()) ?? l, s.selection()),
+     selection: () => s.selection(),
+     readOnly: () => s.viewing(),
+-    imageUrl: (p, id) => s.session()?.imageUrl(p, id),
++    imageUrl: (p, id) => s.session()?.screenImageUrl(p, id),
+     paintKey: () => s.session()?.paintKey(s.part()),
+     fillableType: (id) => {
+       const pkg = s.session()?.store.package;
+@@ -29055,6 +29079,7 @@
+ var MAX_WAIT_MS = 1e3;
+ var ThumbnailPainter = class {
+   #host;
++  #managedPending = new Set();
+   #painted = /* @__PURE__ */ new WeakMap();
+   #layouts = /* @__PURE__ */ new WeakMap();
+   /** The layout of each gallery container, to repaint it when its pictures convert. */
+@@ -29098,10 +29123,18 @@
+    * the file comment). Returns a disposer that forgets the container (`release`), unless a later
+    * call asked for it again.
+    */
+-  render(index, container, defer = false) {
++  render(index, container, defer = false, managed = false) {
+     const ask = (this.#asks.get(container) ?? 0) + 1;
+     this.#asks.set(container, ask);
+-    this.#render(index, container, defer);
++    if (managed) {
++      if (defer) this.#managedPending.add(container);
++      else {
++        const session = this.#host.session();
++        if (session && !session.slidePending(index)) this.#paint(session, index, container);
++        this.#managedPending.delete(container);
++        this.#settle();
++      }
++    } else this.#render(index, container, defer);
+     return () => {
+       if (this.#asks.get(container) === ask) this.release(container);
+     };
+@@ -29193,6 +29226,7 @@
+    * and no observer watches it.
+    */
+   release(container) {
++    this.#managedPending.delete(container);
+     this.#painted.delete(container);
+     this.#painters.delete(container);
+     this.#shown.delete(container);
+@@ -29206,11 +29240,11 @@
+    * repaints late never draws with a fallback face.
+    */
+   repainted() {
+-    if (this.#pending.size === 0) return Promise.resolve();
++    if (this.#pending.size === 0 && this.#managedPending.size === 0) return Promise.resolve();
+     return new Promise((resolve) => this.#repaintWaits.push(resolve));
+   }
+   #settle() {
+-    if (this.#pending.size > 0 || this.#repaintWaits.length === 0) return;
++    if (this.#pending.size > 0 || this.#managedPending.size > 0 || this.#repaintWaits.length === 0) return;
+     const waits = this.#repaintWaits;
+     this.#repaintWaits = [];
+     for (const resolve of waits) resolve();
+@@ -29221,6 +29255,7 @@
+   }
+   /** Drop waiting repaints (the editor is destroyed or loads another document). */
+   clear() {
++    this.#managedPending.clear();
+     this.#cancel();
+     this.#pending.clear();
+     this.#layoutBoxes.clear();
+@@ -29275,7 +29310,7 @@
+     const lay = session.layout(index);
+     if (!key || !part || !lay) return true;
+     const opts = {
+-      images: session.imageUrl,
++      images: session.thumbnailImageUrl,
+       imageSize: session.imageSize,
+       hitTargets: false,
+       frameLabel: this.#frameLabel
+@@ -30664,7 +30699,7 @@
+     },
+     setFonts: (next) => hostFonts.setFonts(next),
+     setFontFamilies: (next) => void (familySource.set(next) && emit()),
+-    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true),
++    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true, opts?.managed === true),
+     renderLayoutThumbnail: (layoutId, container) => thumbnails.renderLayout(layoutId, container),
+     finishOpening: () => !session || !session.damage && opening.finish() && !session?.damage,
+     reject: refuse2,
+--- a/dist/contracts.d.ts
++++ b/dist/contracts.d.ts
+@@ -57,6 +57,8 @@
+      * until then. A container that is not on the page paints at once.
+      */
+     readonly defer?: boolean;
++    /** Host owns visibility and quiet-time scheduling. */
++    readonly managed?: boolean;
+ }
+ /** The editor contract adapters render. @public */
+ interface Editor {
+--- a/dist/drawing-renderers-C_uiyfI0.d.ts
++++ b/dist/drawing-renderers-C_uiyfI0.d.ts
+@@ -164,6 +164,7 @@
+  * @internal
+  */
+ interface DrawingRenderers {
++    readonly scalePicture?: (bytes: Uint8Array, mime: string, width: number, height: number) => Promise<Uint8Array | null>;
+     readonly metafile?: (bytes: Uint8Array, fonts: readonly Uint8Array[], signal?: AbortSignal) => Promise<Uint8Array | null | undefined>;
+     /** Host raster decoder. Display-only; original media bytes remain in the package. */
+     readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;

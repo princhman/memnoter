@@ -12,17 +12,17 @@ type TextMenuProps = { editor: PptxEditorInstance };
 
 export function PresentationTextColour({ editor, disabled, colour }: TextMenuProps & { disabled: boolean; colour?: string }) {
   const [highlight, setHighlight] = useState(false);
-  return <ColourPicker label="Text colour" icon={<Baseline className="size-4" />} disabled={disabled} colour={colour} highlight={highlight} none={highlight ? "No highlight" : "Automatic"}
+  return <ColourPicker className="presentation-text-colour" label="Text colour" icon={<Baseline className="size-4" />} disabled={disabled} colour={colour} highlight={highlight} none={highlight ? "No highlight" : "Automatic"}
     onOpenChange={open => { if (!open) setHighlight(false); }}
     onChange={color => { editor.exec(highlight ? { type: "setHighlight", color } : { type: "setTextColor", color }); editor.focus(); }}
-    beforePalette={close => highlight ? <Button variant="ghost" size="sm" className="mb-2 w-full justify-start" onClick={() => setHighlight(false)}>Text colour</Button> : <>
+    beforePalette={close => highlight ? <Button variant="ghost" size="sm" className="mb-2 w-full justify-start px-0" onClick={() => setHighlight(false)}>Text colour</Button> : <>
       <p className="mb-2 text-xs text-muted-foreground">Theme colours</p>
       <div className="mb-2 grid grid-cols-10 gap-1">{editor.snapshot().themeColors.flat().map(swatch => {
         const label = `${themeNames[swatch.slot] ?? swatch.slot}${swatch.shift ? `, ${swatch.shift > 0 ? "lighter" : "darker"} ${Math.abs(swatch.shift)}%` : ""}`;
         return <IconTooltip key={`${swatch.slot}-${swatch.shift}`} label={label}><button type="button" aria-label={label} className="size-5 rounded-sm shadow-sm outline-none hover:ring-2 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" style={{ background: swatch.color }} onClick={() => { editor.exec({ type: "setTextColor", color: { theme: swatch.slot, shift: swatch.shift } }); close(); editor.focus(); }} /></IconTooltip>;
       })}</div>
     </>}
-    afterPalette={() => !highlight && <Button variant="ghost" size="sm" className="mt-2 w-full justify-start" onClick={() => setHighlight(true)}>Highlight</Button>}
+    afterPalette={() => !highlight && <Button variant="ghost" size="sm" className="mt-2 w-full justify-start px-0" onClick={() => setHighlight(true)}>Highlight</Button>}
   />;
 }
 

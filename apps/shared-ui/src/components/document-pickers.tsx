@@ -123,6 +123,7 @@ const highlights = [
 ];
 export function ColourPicker({
   label,
+  className,
   icon,
   colour,
   disabled,
@@ -135,6 +136,7 @@ export function ColourPicker({
   onOpenChange,
 }: {
   label: string;
+  className?: string;
   icon: ReactNode;
   colour?: string;
   disabled: boolean;
@@ -148,7 +150,7 @@ export function ColourPicker({
 }) {
   const [open, setOpen] = useState(false);
   const content = (close: () => void) => (
-        <div className="w-60">
+        <div className={`w-60 ${className ?? ""}`}>
           {beforePalette?.(close)}
           <Button
             variant="ghost"
