@@ -380,21 +380,54 @@ index 2a941e7b708471c9a73752a3fa6678418b16e041..0a10de45f4dc946a073b0961a9fddf0f
  		applyCanonicalOperations: (ops) => deps.canonicalOperations?.applyCanonicalOperations(ops) ?? false,
  		getCanonicalStorySelection: (story) => deps.canonicalOperations?.getCanonicalStorySelection(story) ?? null,
  		getCanonicalStoryProjection: (story) => deps.canonicalOperations?.getCanonicalStoryProjection(story) ?? null,
+diff --git a/dist/controller/hiddenEditorManager.d.ts b/dist/controller/hiddenEditorManager.d.ts
+index 66dd49f60db2e64d411e2137e2f46e8c9c1fca9f..470a66778154ce6f1ff5bc03368cfd5fa473ed66 100644
+--- a/dist/controller/hiddenEditorManager.d.ts
++++ b/dist/controller/hiddenEditorManager.d.ts
+@@ -134,6 +134,7 @@ export type HiddenEditorManager = {
+   /** Re-attempt a previously-requested-but-deferred creation (no-op otherwise). */
+   retryViewCreation: () => void;
+   isViewRequested: () => boolean;
++  readInitialLayoutState: () => EditorState | null;
+   destroyView: () => void;
+   syncExternalDocument: () => void;
+   syncEditable: () => void;
 diff --git a/dist/controller/hiddenEditorManager.js b/dist/controller/hiddenEditorManager.js
-index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2c0e05730 100644
+index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee0920604e 100644
 --- a/dist/controller/hiddenEditorManager.js
 +++ b/dist/controller/hiddenEditorManager.js
-@@ -796,13 +796,23 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -208,6 +208,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		room = void 0;
+ 	};
+ 	const seedSession = (document) => {
++        initialLayoutState = null;
+ 		autocomplete.clear();
+ 		offAutocompleteEdits();
+ 		offAutocompleteEdits = () => {};
+@@ -796,15 +797,40 @@ const createHiddenEditorManager = (hostDeps) => {
  	let isInitialized = false;
  	let lastDocumentId = null;
  	let lastCanonicalRoom = null;
 +	let initialViewTimer = null;
 +	let initialSeed = null;
++    let initialLayoutState = null;
 +	const clearInitialViewTimer = () => {
 +		if (initialViewTimer !== null) clearTimeout(initialViewTimer);
 +		initialViewTimer = null;
 +	};
 +	const sameInitialSeed = (document) => initialSeed?.document === document && initialSeed.identity === deps.getDocumentIdentity() && initialSeed.room === (deps.getCanonicalRoom?.() ?? null) && editorSession.type === "canonical";
++    // Initial painting and native input consume the same canonical projection.
++    // Creating its EditorState does not construct any native editor DOM.
++    const readInitialLayoutState = () => {
++        if (view) return view.state;
++        const document = deps.getDocument();
++        if (!document) return null;
++        if (!sameInitialSeed(document)) {
++            if (!seedSession(document) || editorSession.type !== "canonical") return null;
++            initialSeed = { document, identity: deps.getDocumentIdentity(), room: deps.getCanonicalRoom?.() ?? null };
++        }
++        return initialLayoutState ??= canonicalState(editorSession.session);
++    };
  	const tryCreate = () => {
  		if (!requested || view !== null || isDestroying) return;
  		const host = deps.getHost();
@@ -406,10 +439,15 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
 +		const seeded = sameInitialSeed(document) || seedSession(document);
 +		initialSeed = null;
 +		if (!seeded || editorSession.type !== "canonical") return;
++        const state = initialLayoutState ?? canonicalState(editorSession.session);
++        initialLayoutState = null;
  		const editorProps = {
- 			state: canonicalState(editorSession.session),
+-			state: canonicalState(editorSession.session),
++			state,
  			attributes: HIDDEN_EDITOR_ATTRIBUTES,
-@@ -1001,11 +1011,31 @@ const createHiddenEditorManager = (hostDeps) => {
+ 			markViews: editingMarkViews(document),
+ 			editable: () => !deps.getReadOnly() && editorSession.type !== "refused",
+@@ -1001,11 +1027,32 @@ const createHiddenEditorManager = (hostDeps) => {
  		requested = true;
  		tryCreate();
  	};
@@ -431,6 +469,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  	};
  	const isViewRequested = () => requested;
  	const destroyView = () => {
++        initialLayoutState = null;
 +		clearInitialViewTimer();
 +		if (initialSeed && !view) {
 +			offHistoryDrop();
@@ -442,7 +481,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  		if (view && !isDestroying) {
  			isDestroying = true;
  			autocomplete.clear();
-@@ -1024,7 +1054,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1024,7 +1071,7 @@ const createHiddenEditorManager = (hostDeps) => {
  	const syncExternalDocument = () => {
  		if (isDestroying) return;
  		if (!view) {
@@ -451,7 +490,15 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  			return;
  		}
  		const document = deps.getDocument();
-@@ -1190,6 +1220,14 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1163,6 +1210,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		ensureView,
+ 		retryViewCreation,
+ 		isViewRequested,
++        readInitialLayoutState,
+ 		destroyView,
+ 		syncExternalDocument,
+ 		syncEditable,
+@@ -1190,6 +1238,14 @@ const createHiddenEditorManager = (hostDeps) => {
  				return canonicalSaved?.session !== session || session.version !== canonicalSaved.version;
  			},
  			captureCanonicalSave: () => editorSession.type === "canonical" ? editorSession.session.captureSaveSnapshot() : null,
@@ -466,7 +513,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  			getCanonicalDocument: () => editorSession.type === "canonical" ? editorSession.session.document : null,
  			autocomplete: autocompleteApi,
  			insertField,
-@@ -1242,7 +1280,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1242,7 +1298,7 @@ const createHiddenEditorManager = (hostDeps) => {
  				canRedo: () => editorSession.type === "canonical" && editorSession.session.canRedo
  			} : null,
  			canonicalOperations: {
@@ -475,7 +522,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  					ensureView();
  					const fail = (message, ground) => {
  						refuse(message, ground);
-@@ -1256,7 +1294,12 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1256,7 +1312,12 @@ const createHiddenEditorManager = (hostDeps) => {
  					if (!view || deps.getReadOnly() || isDestroying) return fail("The document is not editable.", { condition: CANONICAL_CONDITION.notEditable });
  					const session = editorSession.session;
  					if (session.isComposing) return fail("Section properties cannot change during composition.", { condition: CANONICAL_CONDITION.composing });
@@ -501,7 +548,7 @@ index 022c584231bbd26c8c71c4263ac2d84401676d25..0498a774284ecae5402e702c117f50be
  export {};
 \ No newline at end of file
 diff --git a/dist/controller/layoutPipelineExecution.js b/dist/controller/layoutPipelineExecution.js
-index 7d390e0e953f46a09571034fad9d705b1c06894f..976cc6bee1c5cb72b4d6e050a2529fecd6944f2e 100644
+index 7d390e0e953f46a09571034fad9d705b1c06894f..fdbb19b6f3bbdedf9d99582612fbbeded2ead0f5 100644
 --- a/dist/controller/layoutPipelineExecution.js
 +++ b/dist/controller/layoutPipelineExecution.js
 @@ -20,6 +20,7 @@ import "../layout-bridge/convert/wordFontSize.js";
@@ -609,7 +656,7 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..976cc6bee1c5cb72b4d6e050a2529fec
 +        // A sealed first page with no fields, notes, floating content or section
 +        // transitions is independent of the remaining pages. Paint it while the
 +        // complete, authoritative measure/layout continues cooperatively.
-+        const firstBreak = newBlocks.findIndex((block, index) => index > 0 && (block.kind === "pageBreak" || hasPageBreakBefore(block)));
++        const firstBreak = options.cooperative && !layout ? newBlocks.findIndex((block, index) => index > 0 && (block.kind === "pageBreak" || hasPageBreakBefore(block))) : -1;
 +        const previewEnd = firstBreak > 0 && firstBreak < 128 ? firstBreak + 1 : 0;
 +        let previewPending = !!(options.cooperative && !layout && pagesContainer && painter && !displayListPagePainter
 +            && previewEnd && !headerContentForRender && !footerContentForRender && !firstPageHeaderForRender && !firstPageFooterForRender
@@ -1033,6 +1080,15 @@ index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6af
  			lineEl.prepend(marker);
  		}
  		fragmentEl.append(lineEl);
+diff --git a/dist/paged-layout/incrementalMeasure.d.ts b/dist/paged-layout/incrementalMeasure.d.ts
+index 21a3061c30b6d3c4b602b656d4a5aeb53a832e1f..05b218e55b75d034c894a56920657349d146017e 100644
+--- a/dist/paged-layout/incrementalMeasure.d.ts
++++ b/dist/paged-layout/incrementalMeasure.d.ts
+@@ -18,3 +18,4 @@ export type IncrementalMeasureResult = {
+ };
+ export declare function findDirtyBlockIndexes(blocks: FlowBlock[], dirtyRange: DirtyRange): number[];
+ export declare function tryBuildIncrementalMeasures({ previousBlocks, previousMeasures, previousBlockWidths, nextBlocks, nextBlockWidths, dirtyRange, measureBlock }: IncrementalMeasureInput): IncrementalMeasureResult | null;
++export declare function hasIndependentMeasures(block: FlowBlock): boolean;
 diff --git a/dist/paged-layout/incrementalMeasure.js b/dist/paged-layout/incrementalMeasure.js
 index 9a451064c51e5c3ebf28adb281ce10a05b272b21..8ed2ce86bbd4e29930c42a8701acf520e3316e89 100644
 --- a/dist/paged-layout/incrementalMeasure.js
@@ -1083,12 +1139,30 @@ index 9a451064c51e5c3ebf28adb281ce10a05b272b21..8ed2ce86bbd4e29930c42a8701acf520
  }
 -export { findDirtyBlockIndexes, tryBuildIncrementalMeasures };
 +export { findDirtyBlockIndexes, hasIndependentMeasures, tryBuildIncrementalMeasures };
+diff --git a/dist/paged-layout/reusePagination.d.ts b/dist/paged-layout/reusePagination.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c1c7f105ddd9d907be54c326debe5e682df906f
+--- /dev/null
++++ b/dist/paged-layout/reusePagination.d.ts
+@@ -0,0 +1,12 @@
++import { Node } from "prosemirror-model";
++import { FlowBlock, Layout, Measure } from "../layout-engine/types.js";
++export declare function reusePagination(input: {
++  layout: Layout | null;
++  previousBlocks: FlowBlock[];
++  previousMeasures: Measure[];
++  blocks: FlowBlock[];
++  measures: Measure[];
++  measuredBlockIndexes: number[];
++  beforeDoc: Node | null;
++  doc: Node;
++}): Layout | null;
 diff --git a/dist/paged-layout/reusePagination.js b/dist/paged-layout/reusePagination.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..d45c36306004ce947ec7a3554071aed39515cafc
+index 0000000000000000000000000000000000000000..92dfc564cab48004c175adcc3c59f87f6a19842b
 --- /dev/null
 +++ b/dist/paged-layout/reusePagination.js
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,89 @@
 +import { getParagraphFragmentPmRange } from "../layout-engine/paragraphFragmentRange.js";
 +
 +// An independent text edit whose measured line advances did not change cannot
@@ -1160,10 +1234,11 @@ index 0000000000000000000000000000000000000000..d45c36306004ce947ec7a3554071aed3
 +    });
 +}
 +function reusePagination({ layout, previousBlocks, previousMeasures, blocks, measures, measuredBlockIndexes, beforeDoc, doc }) {
-+  if (!layout || measuredBlockIndexes.length !== 1 || !beforeDoc.sameMarkup(doc)) return null;
++  if (!layout || measuredBlockIndexes.length !== 1 || !beforeDoc || !doc || !beforeDoc.sameMarkup(doc)) return null;
 +  const index = measuredBlockIndexes[0], before = previousBlocks[index], block = blocks[index];
 +  if ((before?.kind !== "paragraph" && before?.kind !== "table") || block?.kind !== before.kind || before.id !== block.id
 +    || !sameLineAdvances(previousMeasures[index], measures[index])) return null;
++  if (typeof before.pmStart !== "number" || typeof before.pmEnd !== "number" || typeof block.pmStart !== "number" || typeof block.pmEnd !== "number") return null;
 +  if (!textOnly(beforeDoc.nodeAt(before.pmStart), doc.nodeAt(block.pmStart))) return null;
 +  const delta = doc.content.size - beforeDoc.content.size;
 +  return { ...layout, pages: layout.pages.map(page => {
