@@ -1,0 +1,48 @@
+export interface LatexProject {
+  readonly files: ReadonlyMap<string, string | Uint8Array>;
+  readonly mainFile: string;
+  read(path: string): string | Uint8Array | undefined;
+  write(path: string, content: string | Uint8Array): void;
+}
+export function memoryProject(files: Iterable<readonly [string, string | Uint8Array]>, mainFile = "main.tex"): LatexProject {
+  const data = new Map(files);
+  return { files: data, mainFile, read: path => data.get(path), write: (path, content) => { data.set(path, content); } };
+}
+export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string }
+export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnostics: LatexDiagnostic[]; ms: number }
+export interface LatexCompiler { compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> }
+export type CompileState = { compiling: boolean; result: CompileResult };
+
+// Snapshot project files at the compile boundary; late results cannot replace a newer edit.
+export class LatexSession {
+  private abort: AbortController | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private epoch = 0;
+  state: CompileState = { compiling: false, result: { diagnostics: [], ms: 0 } };
+  readonly project: LatexProject;
+  private compiler: LatexCompiler;
+  private changed: (state: CompileState) => void;
+  constructor(project: LatexProject, compiler: LatexCompiler, changed: (state: CompileState) => void) {
+    this.project = project; this.compiler = compiler; this.changed = changed;
+  }
+  schedule(delay = 450) {
+    this.abort?.abort(); clearTimeout(this.timer);
+    const epoch = ++this.epoch;
+    this.timer = setTimeout(() => { void this.run(epoch); }, delay);
+  }
+  private publish(state: CompileState) { this.state = state; this.changed(state); }
+  private async run(epoch: number) {
+    const abort = new AbortController(); this.abort = abort;
+    this.publish({ ...this.state, compiling: true });
+    try {
+      const snapshot = memoryProject([...this.project.files].map(([path, value]) => [path, typeof value === "string" ? value : value.slice()]), this.project.mainFile);
+      const result = await this.compiler.compile(snapshot, abort.signal);
+      if (epoch !== this.epoch || abort.signal.aborted) return;
+      this.publish({ compiling: false, result: { ...result, pdf: result.pdf ?? this.state.result.pdf } });
+    } catch (error) {
+      if (epoch !== this.epoch || abort.signal.aborted) return;
+      this.publish({ compiling: false, result: { ...this.state.result, diagnostics: [{ severity: "error", file: this.project.mainFile, line: 1, message: error instanceof Error ? error.message : String(error) }] } });
+    }
+  }
+  dispose() { ++this.epoch; this.abort?.abort(); clearTimeout(this.timer); }
+}

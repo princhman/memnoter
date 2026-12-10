@@ -1,0 +1,20 @@
+\clearpage
+\section{Document structure}
+\label{sec:8}
+A project contains a main source file, included chapters, bibliographic records, and binary figures. Paths are relative to the project root. Export packages preserve these relationships.
+
+The outline is derived from section commands rather than from the rendered page. This keeps navigation available while the compiler reports an error and the preview still shows the last good document.
+
+\subsection{Relative paths and dependencies}
+An included chapter refers to figures and bibliography by relative path. Packaging the project as one archive preserves these relationships when the notebook moves between machines.
+
+\begin{equation}
+F=\{(p_i,b_i)\}_{i=1}^{m}, \quad p_i\in\mathrm{Paths}
+ \label{eq:retention8}
+\end{equation}
+Each path identifies exactly one byte sequence in the snapshot. Text decoding belongs at the editor boundary.
+
+\subsection{Navigating incomplete documents}
+The source outline remains available during an invalid compile. Included files retain their independent buffers and undo history while the main document stays selected for compilation.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
