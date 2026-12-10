@@ -164,12 +164,17 @@ test('iOS marks do not enlarge the PDF scroll width', async () => {
   }, true);
 });
 test('PDF reopen restores a vertical fraction across zoom and viewport changes', async () => {
-  await regression(async ({ page }) => {
+  await regression(async ({ page, url }) => {
     await page.locator('.pdf-viewport').evaluate(el => { el.scrollTop = 500; });
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:workspace')).vertical > 0, null, { timeout: 3000 });
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('pdf-view:workspace')));
+    // Unmount the viewer before editing its saved state so a resize cannot
+    // persist the live zoom over the next open's test setup.
+    await page.goto(new URL('/files', url).href);
+    await page.setViewportSize({ width: 1100, height: 650 });
     await page.evaluate(() => { const state = JSON.parse(localStorage.getItem('pdf-view:workspace')); state.zoom = 1.5; localStorage.setItem('pdf-view:workspace', JSON.stringify(state)); });
-    await page.setViewportSize({ width: 1100, height: 650 }); await page.reload();
+    await page.goto(url);
+    await page.getByLabel('Zoom level').filter({ hasText: '150%' }).waitFor();
     await page.waitForFunction(() => document.querySelector('.pdf-viewport')?.scrollTop > 700);
     const fraction = await page.locator('.pdf-viewport').evaluate(el => { const p = el.querySelector('[data-pdf-page="2"]'); return (el.scrollTop - p.offsetTop) / p.offsetHeight; });
     assert.ok(Math.abs(fraction - saved.vertical) < .003, JSON.stringify({ fraction, saved }));
