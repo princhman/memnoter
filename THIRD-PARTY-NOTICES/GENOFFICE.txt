@@ -1,4 +1,4 @@
-GenOffice packages/ppt2pptx (Apache-2.0), commit 347d901.
+GenOffice packages/ppt2pptx (Apache-2.0), commit 53229edaa999aae5662b0546eec4bf4cd8b595ea.
 https://github.com/genspark-ai/genoffice
 See GENOFFICE-LICENSE.txt. Source and local adaptations are recorded in
 apps/shared-ui/src/lib/ppt-import/vendor/UPSTREAM.

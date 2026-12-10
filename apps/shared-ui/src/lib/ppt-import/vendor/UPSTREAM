@@ -1,4 +1,4 @@
-GenOffice 347d901 (Apache-2.0), https://github.com/genspark-ai/genoffice.
+GenOffice 53229edaa999aae5662b0546eec4bf4cd8b595ea (Apache-2.0), https://github.com/genspark-ai/genoffice.
 Vendored packages/ppt2pptx/src. Compound-file is shared with doc-import.
 Local adaptations: relative compound-file import, TextDecoder in place of
 Node Buffer, fflate in place of Node zlib, 50 MB input and stream limits,
