@@ -14,3 +14,7 @@
 .latex-source .cm-matchingEnvironment { border-radius: 2px; outline: 1px solid color-mix(in srgb, var(--foreground) 20%, transparent); }
 .latex-editor .latex-source .cm-lint-marker-error { content: normal; background-image: none; }
 .latex-editor .latex-source .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--font-sans); font-size: 13px; line-height: 24px; }
+.latex-setup-progress { appearance: none; border: 0; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.latex-setup-progress::-webkit-progress-bar { background: var(--muted); }
+.latex-setup-progress::-webkit-progress-value { background: var(--primary); }
+.latex-setup-progress::-moz-progress-bar { background: var(--primary); }
