@@ -32,14 +32,15 @@ test('PDF refreshes reuse bitmap surfaces while retaining ink, scroll and zoom',
     }, modules[0]);
     await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
     for(let edit=0;edit<8;edit++) {
-      const previous = await page.evaluate(() => pdfRefresh.draws);
+      const previous = await page.evaluate(() => pdfRefresh.documents.length);
       await page.keyboard.press('a');
-      await page.waitForFunction(previous => pdfRefresh.draws > previous, previous);
+      await page.waitForFunction(previous => pdfRefresh.documents.length > previous, previous);
     }
     await page.requestGC(); await page.waitForTimeout(1000); await page.requestGC();
-    const result = await page.evaluate(() => {pdfRefresh.running=false;return {documents:pdfRefresh.documents.filter(ref=>ref.deref()).length,surfaces:pdfRefresh.surfaces.size,blankFrames:pdfRefresh.blankFrames,scroll:document.querySelector('.latex-preview .pdf-viewport').scrollTop-pdfRefresh.scrollTop,width:document.querySelector('.pdf-page canvas').width,expectedWidth:pdfRefresh.width};});
+    const result = await page.evaluate(() => {pdfRefresh.running=false;return {draws:pdfRefresh.draws,documents:pdfRefresh.documents.filter(ref=>ref.deref()).length,surfaces:pdfRefresh.surfaces.size,blankFrames:pdfRefresh.blankFrames,scroll:document.querySelector('.latex-preview .pdf-viewport').scrollTop-pdfRefresh.scrollTop,width:document.querySelector('.pdf-page canvas').width,expectedWidth:pdfRefresh.width};});
     assert.ok(result.documents<=3,`retired PDFs remain collectible across refreshes: ${result.documents} retained`);
-    assert.equal(result.surfaces,1,'refreshes retain one staging bitmap per visible page');
+    assert.ok(result.surfaces<=1,'refreshes retain at most one staging bitmap per visible page');
+    assert.equal(result.draws,0,'unchanged page content retains the displayed bitmap');
     assert.equal(result.blankFrames,0,'the previous PDF stays painted until its replacement is ready');
     assert.equal(result.scroll,0);assert.equal(result.width,result.expectedWidth);assert.deepEqual(errors,[]);
   } finally {await browser?.close();await server.close();}
@@ -316,5 +317,58 @@ test('an import claims its unique filename after reading without replacing inter
     const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
     assert.equal(await saved.file('chapter.tex').async('string'), 'Created meanwhile');
     assert.equal(await saved.file('chapter-1.tex').async('string'), 'Imported source');
+  } finally {await browser?.close();await server.close();}
+});
+
+test('refresh work before the visible page paints stays bounded after visiting a long PDF', {timeout:120000}, async () => {
+  const {textPdfBytes} = await import('./browser/pdf-text-selection-pdf.mjs');
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  const receipts=[];
+  const packet = pdf => {
+    const json=new TextEncoder().encode(JSON.stringify({diagnostics:[],ms:1})), bytes=new Uint8Array(12+json.length+pdf.length), view=new DataView(bytes.buffer);
+    view.setUint32(0,json.length,true);view.setUint32(4,pdf.length,true);bytes.set(json,12);bytes.set(pdf,12+json.length);return [...bytes];
+  };
+  try {
+    await server.listen();browser=await harness.webkit.launch();
+    for(const count of [15,78]){
+      const page=await browser.newPage({viewport:{width:1440,height:900}});
+      await page.addInitScript(({app,bytes})=>{
+        (0,eval)(`(${app})()`);
+        window.pdfTestPacket=bytes;window.pdfPaintReceipts=[];
+        const invoke=window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke=async(command,args,options)=>command==='latex_compile'?new Uint8Array(pdfTestPacket).buffer:invoke(command,args,options);
+        const post=Worker.prototype.postMessage,documents=new Map();let current;
+        Worker.prototype.postMessage=function(message,...args){
+          if(message?.action==='GetPage'){
+            current=documents.get(message.sourceName);
+            if(!current){current={loaded:0,painted:false};documents.set(message.sourceName,current);}
+            current.loaded++;
+          }
+          return post.call(this,message,...args);
+        };
+        const draw=CanvasRenderingContext2D.prototype.drawImage;
+        CanvasRenderingContext2D.prototype.drawImage=function(...args){const result=draw.apply(this,args);if(this.canvas.closest('.pdf-page')&&current&&!current.painted){current.painted=true;pdfPaintReceipts.push(current.loaded);}return result;};
+      },{app:latexApp.toString(),bytes:packet(textPdfBytes(count))});
+      await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
+      await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+      await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.height>200);
+      const viewport=page.locator('.latex-preview .pdf-viewport'),step=await page.locator('.pdf-page').first().evaluate(page=>page.offsetHeight+16);
+      await viewport.hover();
+      for(let number=2;number<=count;number++){
+        const target=await viewport.evaluate((element,step)=>Math.min(element.scrollTop+step,element.scrollHeight-element.clientHeight),step);
+        await page.mouse.wheel(0,step);
+        await page.waitForFunction(target=>Math.abs(document.querySelector('.pdf-viewport').scrollTop-target)<2,target);
+        await page.waitForFunction(number=>document.querySelector(`[data-pdf-page="${number}"] canvas`)?.height>200,number);
+      }
+      await page.mouse.wheel(0,-step*count);await page.waitForFunction(()=>document.querySelector('.pdf-viewport').scrollTop===0);await page.waitForFunction(()=>document.querySelector('[data-pdf-page="1"] canvas')?.height>200);
+      const before=await page.evaluate(()=>pdfPaintReceipts.length);
+      await page.evaluate(bytes=>window.pdfTestPacket=bytes,packet(Buffer.from(textPdfBytes(count).toString().replaceAll('first line','other line'))));
+      await page.locator('.cm-content').click();await page.keyboard.press('a');
+      await page.waitForFunction(before=>pdfPaintReceipts.length>before,before);
+      receipts.push(await page.evaluate(()=>pdfPaintReceipts.at(-1)));
+      await page.close();
+    }
+    assert.ok(receipts.every(count=>count<=3),`loaded before first visible paint: ${receipts.join(', ')}`);
+    assert.equal(receipts[1],receipts[0],'document length must not add work ahead of the visible page');
   } finally {await browser?.close();await server.close();}
 });

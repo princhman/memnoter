@@ -36,7 +36,7 @@ patchedDependencies:
     hash: 515f01ac3054c77bb1e010e19a0519895d12f3985d46dbdc4a02769520788287
     path: patches/@tiptap__y-tiptap@3.0.6.patch
   pdfjs-dist@5.4.624:
-    hash: 2392b50e37c8f98a6360e268a631d27aeede802cdea0afd1c038d59432a80531
+    hash: 172a3fa138719b040442e39292b8080403e8416b72b6153e8941e2a309f879fc
     path: patches/pdfjs-dist@5.4.624.patch
   prosemirror-view@1.41.9:
     hash: c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778
@@ -227,7 +227,7 @@ importers:
         version: 15.0.3
       pdfjs-dist:
         specifier: 5.4.624
-        version: 5.4.624(patch_hash=2392b50e37c8f98a6360e268a631d27aeede802cdea0afd1c038d59432a80531)
+        version: 5.4.624(patch_hash=172a3fa138719b040442e39292b8080403e8416b72b6153e8941e2a309f879fc)
       pele:
         specifier: ^1.13.0
         version: 1.13.0
@@ -6918,7 +6918,7 @@ snapshots:
 
   pathe@2.0.3: {}
 
-  pdfjs-dist@5.4.624(patch_hash=2392b50e37c8f98a6360e268a631d27aeede802cdea0afd1c038d59432a80531):
+  pdfjs-dist@5.4.624(patch_hash=172a3fa138719b040442e39292b8080403e8416b72b6153e8941e2a309f879fc):
     optionalDependencies:
       '@napi-rs/canvas': 0.1.100
       node-readable-to-web-readable-stream: 0.4.2

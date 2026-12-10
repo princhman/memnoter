@@ -1,3 +1,4 @@
+import { notePreviewInput } from "@/lib/latex/preview-work";
 import { isWriteAdmitted, watchWriteAdmission } from "@/lib/write-lifecycle";
 import { toast } from "sonner";
 import { wrappedIndent } from "./wrapped-indent";
@@ -49,7 +50,7 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
         const indent = begin[1] + "  ";
         view.dispatch({ changes: { from: head, insert: `\n${indent}\n${begin[1]}\\end{${begin[2]}}` }, selection: { anchor: head + 1 + indent.length }, userEvent: "input" }); return true;
       } }, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, ...searchKeymap, indentWithTab]),
-      EditorView.updateListener.of(update => { if (update.selectionSet || update.docChanged) onSelection(update.state.doc.lineAt(update.state.selection.main.head).number); if (update.docChanged) { edited = true; onChange(); } }),
+      EditorView.updateListener.of(update => { if (update.selectionSet || update.docChanged) onSelection(update.state.doc.lineAt(update.state.selection.main.head).number); if (update.docChanged) { notePreviewInput(); edited = true; onChange(); } }),
     ];
     const cached = states.get(path);
     const view = new EditorView({ state: cached?.sliceDoc() === content ? cached.update({effects:StateEffect.reconfigure.of(extensions)}).state : EditorState.create({ doc: content, extensions }), parent: host.current });

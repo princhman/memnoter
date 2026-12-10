@@ -1,4 +1,6 @@
-import { schedulePreviewWork } from "@/lib/latex/preview-work";
+import { acquirePreviewWorker } from "@/lib/latex/preview-worker";
+import { previewPageFingerprint } from "@/lib/latex/page-fingerprint";
+import { previewTextChunkSize, schedulePreviewWork } from "@/lib/latex/preview-work";
 import { toast } from "sonner";
 import { useBankGate, type CropDraft } from "@/lib/question-bank";
 import { QuestionCropDialog } from "./question-crop-dialog";
@@ -18,7 +20,7 @@ import { PdfQuoteRegions } from "./pdf-quote-regions";
 import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { TextLayer, PDFWorker, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
+import { TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
 import { loadPdf, loadPdfBytes, type PdfByteSource } from "@/lib/pdf-loading";
 import "pdfjs-dist/web/pdf_viewer.css";
 import { ArrowUpRight, ZoomIn, ZoomOut, PanelRight, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
@@ -49,14 +51,18 @@ type PreviewLoading = ReturnType<typeof loadPdfBytes>;
 // Keep this callback outside the viewer's render scope. Its PDF changes after
 // the source changes; sharing a closure scope with source-keyed callbacks can
 // retain a chain of previous render scopes and their documents in WebKit.
-function usePreviewRendered(pdf: PDFDocumentProxy | null, current: { current: PreviewLoading | null }, displayed: { current: PreviewLoading | null }) {
+function usePreviewRendered(pdf: PDFDocumentProxy | null, current: { current: PreviewLoading | null }, displayed: { current: PreviewLoading | null }, presented: (loading: PreviewLoading) => void) {
   return useCallback(() => {
     const loading = pdf?.loadingTask;
     if (!loading || loading !== current.current) return;
     const previous = displayed.current;
+    if (previous === loading) return;
     displayed.current = loading;
-    if (previous && previous !== loading) void previous.destroy();
-  }, [pdf, current, displayed]);
+    requestAnimationFrame(() => setTimeout(() => {
+      if (previous) void previous.destroy();
+      if (current.current === loading) presented(loading);
+    }, 0));
+  }, [pdf, current, displayed, presented]);
 }
 
 // Memoized: scrolling re-renders the viewer, but a page only redraws when it
@@ -64,10 +70,12 @@ function usePreviewRendered(pdf: PDFDocumentProxy | null, current: { current: Pr
 const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, active, selecting, annotations, onAnnotationOpen, quoteRegions, quoteNavigationDisabled, onQuoteNavigate, onSelect, onCancel, find, highlight, background = false, onRendered }: { onRendered?: () => void; background?: boolean; highlight?: { x: number; y: number; width: number; height: number }; find: ReturnType<typeof usePdfFind>; page?: PDFPageProxy; pageNumber: number; width: number; height: number; zoom: number; active: boolean; selecting: boolean; annotations: readonly PdfAnnotation[]; onAnnotationOpen: (id: string, bounds: DOMRect, page: number) => void; quoteRegions?: readonly PdfQuoteRegion[]; quoteNavigationDisabled: boolean; onQuoteNavigate: (quoteId: string) => void; onSelect: (canvas: HTMLCanvasElement, region: PdfRegion, pageNumber: number, rotation: number) => void; onCancel: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const staging = useRef<HTMLCanvasElement | null>(null);
+  const painted = useRef<{ fingerprint: string; zoom: number } | null>(null);
   const text = useRef<HTMLDivElement>(null);
+  const textVersion = useRef<{ fingerprint: string; zoom: number } | null>(null);
   const [error, setError] = useState("");
   const [ready, setReady] = useState<{ page: PDFPageProxy; zoom: number } | null>(null);
-  const live = active && !!page;
+  const live = active && (background || !!page);
   const findMatches = useMemo(() => find.matches.filter(match => match.page === pageNumber), [find.matches, pageNumber]);
   useLayoutEffect(() => {
     const target = canvas.current;
@@ -75,51 +83,89 @@ const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, a
     if (!live || !page || !target || !layer) return;
     let disposed = false;
     setReady(null); setError("");
-    const ratio = window.devicePixelRatio || 1;
-    const viewport = page.getViewport({ scale: zoom });
-    // Keep the displayed bitmap while PDF.js draws the new resolution. Resizing
-    // the visible canvas here would clear it for one or more animation frames.
-    const bitmap = background ? staging.current ??= document.createElement("canvas") : document.createElement("canvas");
-    const bitmapWidth = Math.ceil(viewport.width * ratio), bitmapHeight = Math.ceil(viewport.height * ratio);
-    if (bitmap.width !== bitmapWidth) bitmap.width = bitmapWidth;
-    if (bitmap.height !== bitmapHeight) bitmap.height = bitmapHeight;
-    if (background) bitmap.getContext("2d", { alpha: false, willReadFrequently: true })?.clearRect(0, 0, bitmap.width, bitmap.height);
-    const nextText = document.createElement("div");
-    const render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
-    const source = page.streamTextContent();
-    const textSource = background ? source.pipeThrough(new TransformStream({
-      async transform(chunk: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>, controller) {
-        for (let index = 0; index < chunk.items.length; index += 32) {
-          await new Promise<void>(resolve => schedulePreviewWork(resolve));
-          if (disposed) return;
-          controller.enqueue({ ...chunk, items: chunk.items.slice(index, index + 32) });
-        }
-      },
-    })) : source;
-    if (background) render.onContinue = (resume: () => void) => schedulePreviewWork(() => { if (!disposed) resume(); });
-    const textLayer = new TextLayer({ textContentSource: textSource, container: nextText, viewport });
-    void Promise.all([render.promise, textLayer.render()]).then(() => {
+    let render: ReturnType<PDFPageProxy["render"]> | undefined;
+    let textLayer: TextLayer | undefined;
+    let bitmap: HTMLCanvasElement | undefined;
+    const draw = async () => {
+      const fingerprint = background ? await previewPageFingerprint(page) : null;
       if (disposed) return;
-      if (!background || target.width !== bitmap.width) target.width = bitmap.width;
-      if (!background || target.height !== bitmap.height) target.height = bitmap.height;
-      const context = target.getContext("2d");
-      if (!context) throw new Error("PDF canvas is unavailable");
-      if (background) context.globalCompositeOperation = "copy";
-      context.drawImage(bitmap, 0, 0);
-      if (background) context.globalCompositeOperation = "source-over";
-      layer.style.cssText = nextText.style.cssText;
-      layer.replaceChildren(...nextText.childNodes);
-      setReady({ page, zoom });
-      onRendered?.();
-    }).catch(error => { if (!disposed) setError(String(error)); })
-    // WebKit can defer drawImage until compositing. Keep the preview's staging
-    // surface intact and reuse it on the next refresh instead of allocating a
-    // new backing store (or clearing this one before the copy is presented).
-    .finally(() => { if (!background) { bitmap.width = 0; bitmap.height = 0; } });
-    return () => { disposed = true; render.cancel(); textLayer.cancel(); };
+      const reuse = !!fingerprint && painted.current?.fingerprint === fingerprint && painted.current.zoom === zoom && target.width > 0;
+      if (reuse) {
+        onRendered?.();
+        if (textVersion.current?.fingerprint === fingerprint && textVersion.current.zoom === zoom) {
+          setReady({ page, zoom });
+          return;
+        }
+      }
+      const ratio = window.devicePixelRatio || 1;
+      const viewport = page.getViewport({ scale: zoom });
+      // Keep displayed pixels until the replacement is complete, including zoom.
+      if (!reuse) {
+        bitmap = background ? staging.current ??= document.createElement("canvas") : document.createElement("canvas");
+        const bitmapWidth = Math.ceil(viewport.width * ratio), bitmapHeight = Math.ceil(viewport.height * ratio);
+        if (bitmap.width !== bitmapWidth) bitmap.width = bitmapWidth;
+        if (bitmap.height !== bitmapHeight) bitmap.height = bitmapHeight;
+        if (background) bitmap.getContext("2d", { alpha: false, willReadFrequently: true })?.clearRect(0, 0, bitmap.width, bitmap.height);
+        render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
+      }
+      const nextText = background ? layer : document.createElement("div");
+      const renderText = () => {
+        if (background) layer.replaceChildren();
+        const source = page.streamTextContent();
+        const textSource = background ? source.pipeThrough(new TransformStream({
+          async transform(chunk: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>, controller) {
+            for (let index = 0; index < chunk.items.length;) {
+              const length = previewTextChunkSize();
+              await new Promise<void>(resolve => schedulePreviewWork(resolve));
+              if (disposed) return;
+              controller.enqueue({ ...chunk, items: chunk.items.slice(index, index + length) });
+              index += length;
+            }
+          },
+        })) : source;
+        textLayer = new TextLayer({ textContentSource: textSource, container: nextText, viewport });
+        return textLayer.render().then(() => {
+          if (disposed) return;
+          if (!background) {
+            layer.style.cssText = nextText.style.cssText;
+            layer.replaceChildren(...nextText.childNodes);
+          }
+          textVersion.current = fingerprint ? { fingerprint, zoom } : null;
+          setReady({ page, zoom });
+        });
+      };
+      // PDF.js already yields canvas work between frames. Text selection must
+      // neither delay its continuations nor hold back completed pixels.
+      const textPromise = background ? undefined : renderText();
+      if (background) await render?.promise;
+      else await Promise.all([render?.promise, textPromise]);
+      if (disposed) return;
+      if (!reuse && bitmap) {
+        if (!background || target.width !== bitmap.width) target.width = bitmap.width;
+        if (!background || target.height !== bitmap.height) target.height = bitmap.height;
+        const context = target.getContext("2d", background ? { alpha: false, willReadFrequently: true } : undefined);
+        if (!context) throw new Error("PDF canvas is unavailable");
+        if (background) context.globalCompositeOperation = "copy";
+        context.drawImage(bitmap, 0, 0);
+        if (background) context.globalCompositeOperation = "source-over";
+        painted.current = fingerprint ? { fingerprint, zoom } : null;
+        onRendered?.();
+      }
+      if (background) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        if (!disposed) await renderText();
+      }
+    };
+    void draw().catch(error => { if (!disposed) setError(String(error)); }).finally(() => {
+      // WebKit can defer drawImage until compositing. Keep the preview staging
+      // surface intact and reuse it instead of allocating another backing store.
+      if (!background && bitmap) { bitmap.width = 0; bitmap.height = 0; }
+    });
+    return () => { disposed = true; render?.cancel(); textLayer?.cancel(); };
   }, [page, zoom, live, background, onRendered]);
   useLayoutEffect(() => {
     if (live) return;
+    painted.current = null; textVersion.current = null;
     const bitmap = staging.current;
     if (bitmap) { bitmap.width = 0; bitmap.height = 0; staging.current = null; }
   }, [live]);
@@ -261,7 +307,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   const shownPage = useRef(saved.page);
   const pageJump = useRef<{ page: number; scrollTop: number } | null>(null);
 
-  const byteWorker = useRef<PDFWorker | null>(null);
+  const byteWorker = useRef<ReturnType<typeof acquirePreviewWorker> | null>(null);
   const previewLoading = useRef<ReturnType<typeof loadPdfBytes> | null>(null);
   const displayedPreview = useRef<ReturnType<typeof loadPdfBytes> | null>(null);
   useEffect(() => () => {
@@ -270,30 +316,36 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     byteWorker.current = null; previewLoading.current = null; displayedPreview.current = null;
     // PDF.js must receive the document termination acknowledgements before its
     // shared worker is stopped; terminating the worker first strands destroy().
-    void Promise.allSettled([...tasks].map(task => task?.destroy())).finally(() => worker?.destroy());
+    void Promise.allSettled([...tasks].map(task => task?.destroy())).finally(() => worker?.release());
   }, []);
-  const previewRendered = usePreviewRendered(pdf, previewLoading, displayedPreview);
+  const previewEnabled = !!preview;
+  const [presentedPreview, setPresentedPreview] = useState<PreviewLoading | null>(null);
+  const previewRendered = usePreviewRendered(pdf, previewLoading, displayedPreview, setPresentedPreview);
   useEffect(() => {
-    if (!preview) { restored.current = false; pageJump.current = null; setPdf(null); setPages([]); }
+    if (!preview) { restored.current = false; pageJump.current = null; loadedPdf.current = null; setPdf(null); setPages([]); }
     setError(""); setSelecting(false);
     if (!preview && !doc.available) { requestSyncedFile(doc.id); return; }
     let disposed = false;
     const abort = new AbortController();
     let loading: Awaited<ReturnType<typeof loadPdf>> | undefined;
     void (async () => {
-      if (preview && !byteWorker.current) byteWorker.current = new PDFWorker();
-      loading = preview ? loadPdfBytes(preview.source.read(), byteWorker.current ?? undefined) : await loadPdf(doc.id, abort.signal);
+      if (preview && !byteWorker.current) byteWorker.current = acquirePreviewWorker();
+      loading = preview ? loadPdfBytes(preview.source.read(), byteWorker.current?.worker) : await loadPdf(doc.id, abort.signal);
       if (disposed) { void loading.destroy(); return; }
       const loaded = await loading.promise;
-      const first = await loaded.getPage(1);
-      const retained = preview ? await Promise.all([...requested.current].filter(index => index < loaded.numPages && index !== 0).map(async index => [index, await loaded.getPage(index + 1)] as const)) : [];
+      if (disposed) { void loading.destroy(); return; }
+      // A refresh must not reload the entire history of pages visited. Start
+      // with the reading position; all other page proxies remain lazy.
+      const firstIndex = preview ? Math.min(shownPage.current - 1, loaded.numPages - 1) : 0;
+      const first = await loaded.getPage(firstIndex + 1);
       const previousLoading = previewLoading.current;
       if (disposed) { void loading.destroy(); return; }
       if (preview) previewLoading.current = loading;
       const viewport = first.getViewport({ scale: 1 });
-      requested.current = new Set([0, ...retained.map(([index]) => index)]);
-      setBase({ width: viewport.width, height: viewport.height });
-      setPages(Array.from({ length: loaded.numPages }, (_, index) => index === 0 ? first : retained.find(([n]) => n === index)?.[1]));
+      requested.current = new Set([firstIndex]);
+      if (!preview || !restored.current) setBase({ width: viewport.width, height: viewport.height });
+      setPages(Array.from({ length: loaded.numPages }, (_, index) => index === firstIndex ? first : undefined));
+      loadedPdf.current = loaded;
       setPdf(loaded);
       // A displayed document survives until the replacement bitmap is ready.
       // Superseded loads that never reached the screen can retire immediately.
@@ -309,7 +361,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
 
   // Fetch the pages about to be drawn.
   useEffect(() => {
-    if (!pdf) return;
+    if (!pdf || preview && presentedPreview !== pdf.loadingTask) return;
     for (const index of active) {
       if (requested.current.has(index)) continue;
       requested.current.add(index);
@@ -318,18 +370,39 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
         const next = previous.slice();
         next[index] = page;
         return next;
-      })).catch(() => requested.current.delete(index));
+      })).catch(() => { if (loadedPdf.current === pdf) requested.current.delete(index); });
     }
-  }, [pdf, active]);
+  }, [pdf, active, previewEnabled, presentedPreview]);
 
-  const sizes = useMemo(() => pages.map(page => {
-    if (!page) return { width: base.width * zoom, height: base.height * zoom };
-    const viewport = page.getViewport({ scale: zoom });
-    return { width: viewport.width, height: viewport.height };
-  }), [pages, zoom, base]);
+  const knownSizes = useRef<Size[]>([]);
+  const previewModeForSizes = !!preview;
+  const sizes = useMemo(() => pages.map((page, index) => {
+    if (page) {
+      const viewport = page.getViewport({ scale: 1 });
+      knownSizes.current[index] = { width: viewport.width, height: viewport.height };
+    }
+    const size = page || previewModeForSizes ? knownSizes.current[index] ?? base : base;
+    return { width: size.width * zoom, height: size.height * zoom };
+  }), [pages, zoom, base, previewModeForSizes]);
   const heights = useMemo(() => sizes.map(size => size.height + PAGE_GAP), [sizes]);
   const latestHeights = useRef(heights);
   latestHeights.current = heights;
+
+  const priorHeights = useRef(heights);
+  useLayoutEffect(() => {
+    const old = priorHeights.current;
+    priorHeights.current = heights;
+    const element = container.current;
+    if (!preview || !element || !old.length || zoomAnchor.current) return;
+    let top = 0, nextTop = 0;
+    for (let index = 0; index < Math.min(old.length, heights.length); index++) {
+      if (top + old[index] > element.scrollTop) {
+        element.scrollTop = nextTop + (element.scrollTop - top) * heights[index] / old[index];
+        break;
+      }
+      top += old[index]; nextTop += heights[index];
+    }
+  }, [heights]);
 
   // Reads the scroll position at most once a frame, and only sets state when
   // the render window or the page number actually changes.
@@ -338,7 +411,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     if (!element || pinchActive.current) return;
     const rows = latestHeights.current;
     if (!rows.length) return;
-    const next = visiblePages(rows, element.scrollTop, element.clientHeight);
+    const next = visiblePages(rows, element.scrollTop, element.clientHeight, preview ? 0 : 1);
     setActive(previous => sameList(previous, next) ? previous : next);
     let offset = 0; let page = 1;
     for (let i = 0; i < rows.length; i++) { if (offset > element.scrollTop + 1) break; page = i + 1; offset += rows[i]; }
@@ -355,7 +428,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => { frame.current = 0; measure(); });
   }
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  useEffect(() => () => { cancelAnimationFrame(frame.current); frame.current = 0; }, []);
 
   function jump(page: number) {
     const element = container.current;

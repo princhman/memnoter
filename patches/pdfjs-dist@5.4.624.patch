@@ -1,8 +1,44 @@
 diff --git a/build/pdf.mjs b/build/pdf.mjs
-index 82a98011c349feee946c55394b7554cb25ae27c8..03d7169eabee35b4ddd28ca4d3e22883a98a84ac 100644
+index 82a98011c349feee946c55394b7554cb25ae27c8..68496d54e1f51a11a8959ebc50b7bc3c134efa5e 100644
 --- a/build/pdf.mjs
 +++ b/build/pdf.mjs
-@@ -15391,6 +15391,7 @@ class WorkerTransport {
+@@ -7290,9 +7290,14 @@ class FontLoader {
+ }
+ class FontFaceObject {
+   #fontData;
+-  constructor(translatedData, inspectFont = null, extra, charProcOperatorList) {
++  constructor(translatedData, inspectFont = null, extra, charProcOperatorList, fingerprint = false) {
+     this.compiledGlyphs = Object.create(null);
+     this.#fontData = translatedData;
++    // Keep only a digest when the font program is released. Preview pages can
++    // compare their drawing instructions without retaining embedded font bytes.
++    this.renderFingerprint = fingerprint && translatedData.data && !translatedData.isType3Font
++      ? crypto.subtle.digest("SHA-256", translatedData.data).then(bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join(""))
++      : null;
+     this._inspectFont = inspectFont;
+     if (extra) {
+       Object.assign(this, extra);
+@@ -14916,7 +14921,8 @@ class PDFPageProxy {
+     intent = "display",
+     annotationMode = AnnotationMode.ENABLE,
+     printAnnotationStorage = null,
+-    isEditing = false
++    isEditing = false,
++    renderable = false
+   } = {}) {
+     function operatorListChanged() {
+       if (intentState.operatorList.lastChunk) {
+@@ -14924,7 +14930,8 @@ class PDFPageProxy {
+         intentState.renderTasks.delete(opListTask);
+       }
+     }
+-    const intentArgs = this._transport.getRenderingIntent(intent, annotationMode, printAnnotationStorage, isEditing, true);
++    if (renderable) this._transport.fingerprintFonts = true;
++    const intentArgs = this._transport.getRenderingIntent(intent, annotationMode, printAnnotationStorage, isEditing, !renderable);
+     let intentState = this._intentStates.get(intentArgs.cacheKey);
+     if (!intentState) {
+       intentState = Object.create(null);
+@@ -15391,6 +15398,7 @@ class WorkerTransport {
    #pageRefCache = new Map();
    #passwordCapability = null;
    #pagesMapper = PagesMapper.instance;
@@ -10,7 +46,7 @@ index 82a98011c349feee946c55394b7554cb25ae27c8..03d7169eabee35b4ddd28ca4d3e22883
    constructor(messageHandler, loadingTask, networkStream, params, factory) {
      this.messageHandler = messageHandler;
      this.loadingTask = loadingTask;
-@@ -15411,7 +15412,7 @@ class WorkerTransport {
+@@ -15411,7 +15419,7 @@ class WorkerTransport {
      this.destroyed = false;
      this.destroyCapability = null;
      this.setupMessageHandler();
@@ -19,7 +55,7 @@ index 82a98011c349feee946c55394b7554cb25ae27c8..03d7169eabee35b4ddd28ca4d3e22883
    }
    #updateCaches() {
      const newPageCache = new Map();
-@@ -15507,6 +15508,7 @@ class WorkerTransport {
+@@ -15507,6 +15515,7 @@ class WorkerTransport {
        return this.destroyCapability.promise;
      }
      this.destroyed = true;
@@ -27,3 +63,34 @@ index 82a98011c349feee946c55394b7554cb25ae27c8..03d7169eabee35b4ddd28ca4d3e22883
      this.destroyCapability = Promise.withResolvers();
      this.#passwordCapability?.reject(new Error("Worker was destroyed during onPassword callback"));
      const waitOn = [];
+@@ -15680,7 +15689,7 @@ class WorkerTransport {
+           }
+           const fontData = new FontInfo(exportedData);
+           const inspectFont = this._params.pdfBug && globalThis.FontInspector?.enabled ? (font, url) => globalThis.FontInspector.fontAdded(font, url) : null;
+-          const font = new FontFaceObject(fontData, inspectFont, exportedData.extra, exportedData.charProcOperatorList);
++          const font = new FontFaceObject(fontData, inspectFont, exportedData.extra, exportedData.charProcOperatorList, this.fingerprintFonts);
+           this.fontLoader.bind(font).catch(() => messageHandler.sendWithPromise("FontFallback", {
+             id
+           })).finally(() => {
+diff --git a/types/src/display/api.d.ts b/types/src/display/api.d.ts
+index 245d86d17e1b4ed03d4db3bee0861316d48ebb36..8ca11daccae4ab04d0e3cb67e8d9208676616f89 100644
+--- a/types/src/display/api.d.ts
++++ b/types/src/display/api.d.ts
+@@ -513,6 +513,8 @@ export type OperationsFilter = (index: number) => boolean;
+  * Page getOperatorList parameters.
+  */
+ export type GetOperatorListParameters = {
++    /** Reuse these instructions for a subsequent canvas render. */
++    renderable?: boolean;
+     /**
+      * - Rendering intent, can be 'display', 'print',
+      * or 'any'. The default value is 'display'.
+@@ -1457,7 +1459,7 @@ export class PDFPageProxy {
+      * @returns {Promise<PDFOperatorList>} A promise resolved with an
+      *   {@link PDFOperatorList} object that represents the page's operator list.
+      */
+-    getOperatorList({ intent, annotationMode, printAnnotationStorage, isEditing, }?: GetOperatorListParameters): Promise<PDFOperatorList>;
++    getOperatorList({ intent, annotationMode, printAnnotationStorage, isEditing, renderable, }?: GetOperatorListParameters): Promise<PDFOperatorList>;
+     /**
+      * NOTE: All occurrences of whitespace will be replaced by
+      * standard spaces (0x20).
