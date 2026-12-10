@@ -21,13 +21,13 @@ export function PresentationHistory({ editor }: { editor: PptxEditorInstance }) 
   return <div className="flex items-center gap-0.5"><ToolButton label="Undo" disabled={!state.undo || state.mode === "view"} onClick={() => editor.exec({ type: "undo" })}><Undo2 /></ToolButton><ToolButton label="Redo" disabled={!state.redo || state.mode === "view"} onClick={() => editor.exec({ type: "redo" })}><Redo2 /></ToolButton></div>;
 }
 const zoomValue = (s: EditorSnapshot) => ({ zoom: s.zoom, fit: s.fitZoom, ready: s.status === "ready" });
-export function PresentationControls({ editor, doc, flush, present, beside }: { editor: PptxEditorInstance; doc: DocumentRecord; flush: () => Promise<boolean>; present: () => void; beside: ReactNode }) {
+export function PresentationControls({ editor, doc, flush, present, beside }: { editor: PptxEditorInstance; doc: DocumentRecord; flush: () => Promise<boolean>; present: (from: "start" | "current") => void; beside: ReactNode }) {
   const state = usePresentationValue(editor, zoomValue);
   const [footer, setFooter] = useState(false);
   return <div className="ml-auto flex shrink-0 items-center gap-1">
     <Menu label={state.fit ? "Fit" : `${Math.round(state.zoom * 100)}%`} ariaLabel="Zoom"><DropdownMenuItem onClick={() => editor.setZoom("fit")}>Fit</DropdownMenuItem>{[50, 75, 100, 125, 150, 200].map(value => <DropdownMenuItem key={value} onClick={() => editor.setZoom(value / 100)}>{value}%</DropdownMenuItem>)}</Menu>
-    <Button variant="ghost" size="sm" disabled={!state.ready} onClick={present}><Play className="size-3.5" />Present</Button>{beside}
-    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => { void printPresentation(editor); }}>Print</DropdownMenuItem><DropdownMenuItem disabled={editor.snapshot().mode === "view"} onClick={() => setFooter(true)}>Slide numbers and footer</DropdownMenuItem></Menu>
+    <Button variant="ghost" size="sm" disabled={!state.ready} onClick={() => present("current")}><Play className="size-3.5" />Present</Button>{beside}
+    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => present("start")}>Present from beginning</DropdownMenuItem><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => { void printPresentation(editor); }}>Print</DropdownMenuItem><DropdownMenuItem disabled={editor.snapshot().mode === "view"} onClick={() => setFooter(true)}>Slide numbers and footer</DropdownMenuItem></Menu>
     {footer && <PresentationFooter editor={editor} close={() => setFooter(false)} />}
   </div>;
 }

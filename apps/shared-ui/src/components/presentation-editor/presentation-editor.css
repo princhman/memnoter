@@ -90,3 +90,6 @@
 
 .presentation-canvas-wrap { position:relative; }
 .presentation-editor .pptx-surface__table-insert, .presentation-editor .pptx-surface__table-handle { display:none; }
+
+.presentation-laser { position:fixed; left:-5px; top:-5px; width:10px; height:10px; border-radius:50%; background:#ef4444; box-shadow:0 0 6px #ef4444; pointer-events:none; }
+.presentation-show-list { position:absolute; bottom:64px; left:50%; max-height:60vh; overflow:auto; min-width:180px; padding:8px; border-radius:12px; background:#202020; color:white; transform:translateX(-50%); }

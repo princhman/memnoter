@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { createPptxEditor } from "@pptx-editor.dev/core/editor";
+import { createPptxEditor, slideshowShortcut } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight, PanelRight } from "lucide-react";
@@ -48,7 +48,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const activity = useRef(performance.now());
   const interacting = useRef(false);
   const plainPaste = useRef(false);
-  const [presenting, setPresenting] = useState(false);
+  const [presenting, setPresenting] = useState<"start" | "current" | null>(null);
   const [header, setHeader] = useState<HTMLElement | null>(null);
   const [history, setHistory] = useState<HTMLElement | null>(null);
   const savedRevision = useRef(0);
@@ -133,9 +133,10 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     element.addEventListener("wheel", onWheel, { capture: true, passive: false }); element.addEventListener("touchstart", start, { passive: true }); element.addEventListener("touchend", end, { passive: true });
     return () => { element.removeEventListener("wheel", onWheel, true); element.removeEventListener("touchstart", start); element.removeEventListener("touchend", end); };
   }, [editor]);
-  const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={() => setPresenting(true)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
+  const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={from => setPresenting(from)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
   return <div className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
       activity.current = performance.now();
+      const from = slideshowShortcut(event); if (from) { event.preventDefault(); event.stopPropagation(); setPresenting(from); return; }
       plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v";
       if (plainPaste.current && event.target instanceof Element && event.target.closest(".presentation-canvas")) event.stopPropagation();
     }} onPasteCapture={event => {
@@ -164,6 +165,6 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       <PresentationFind editor={editor} /><PresentationTableControls editor={editor} />
       <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} />} />
     </div></div>
-    {presenting && <PresentationShow editor={editor} close={() => setPresenting(false)} />}
+    {presenting && <PresentationShow editor={editor} from={presenting} close={() => setPresenting(null)} />}
   </div>;
 }
