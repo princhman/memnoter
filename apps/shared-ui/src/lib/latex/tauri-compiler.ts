@@ -33,7 +33,7 @@ function unpack(value: unknown): CompileResult {
   return { ...result, pdf: pdfLength ? bytes.subarray(pdfStart, syncStart) : undefined, synctex: syncLength ? bytes.subarray(syncStart) : undefined };
 }
 async function hash(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  const digest = await crypto.subtle.digest("SHA-256", bytes.buffer instanceof ArrayBuffer ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -43,6 +43,7 @@ async function hash(bytes: Uint8Array): Promise<string> {
  */
 export class TauriLatexCompiler implements LatexCompiler {
   private ready = false;
+  private hashes = new Map<string, { value: string | Uint8Array; digest: string }>();
   readonly projectId = crypto.randomUUID();
   constructor(
     private readonly onPreview?: (result: CompileResult) => void,
@@ -77,10 +78,13 @@ export class TauriLatexCompiler implements LatexCompiler {
       for (const [name, value] of project.files) {
         signal.throwIfAborted();
         const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
-        const digest = await hash(bytes);
+        const cached = this.hashes.get(name);
+        const digest = cached?.value === value ? cached.digest : await hash(bytes);
+        this.hashes.set(name, { value, digest });
         blobs.set(digest, bytes);
         files[name] = digest;
       }
+      for (const name of this.hashes.keys()) if (!project.files.has(name)) this.hashes.delete(name);
       signal.throwIfAborted();
       const missing = await invoke<string[]>("latex_missing_blobs", { hashes: [...blobs.keys()] });
       for (const digest of missing) {

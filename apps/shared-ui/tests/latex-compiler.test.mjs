@@ -102,3 +102,23 @@ test("install progress reaches only the compiler that owns its request", async t
   for (const call of calls) call.result.resolve();
   await Promise.all([first, second]);
 });
+
+test('unchanged project assets are neither rehashed nor uploaded on an edit', async t => {
+  t.after(clearMocks);
+  const known=new Set(),uploads=[],digest=crypto.subtle.digest.bind(crypto.subtle);
+  let hashes=0;
+  t.mock.method(crypto.subtle,'digest',(...args)=>{hashes++;return digest(...args);});
+  mockIPC(async(command,args)=>{
+    if(command==='latex_status')return {installed:true,sandboxed:true,reason:null};
+    if(command==='latex_missing_blobs')return args.hashes.filter(hash=>!known.has(hash));
+    if(command==='latex_put_blob'){const hash=await digest('SHA-256',args);known.add(Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join(''));uploads.push(args.byteLength);return;}
+    if(command==='latex_compile')return frame([1]);
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const compiler=new TauriLatexCompiler(),files=new Map([['main.tex','First'],['figure.png',new Uint8Array(1024*1024)]]),project={mainFile:'main.tex',files};
+  await compiler.compile(project,new AbortController().signal);
+  files.set('main.tex','Second');
+  await compiler.compile(project,new AbortController().signal);
+  assert.equal(hashes,3,'hash the changed source, retaining the unchanged asset digest');
+  assert.deepEqual(uploads,[5,1024*1024,6]);
+});

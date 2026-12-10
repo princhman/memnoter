@@ -70,8 +70,9 @@ export type CompileState = { compiling: boolean; result: CompileResult };
 export class LatexSession {
   private abort: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private epoch = 0;
   private pendingSince: number | undefined;
+  private queued = false;
+  private lastCompileMs = 750;
   state: CompileState = { compiling: false, result: { diagnostics: [], ms: 0 } };
   readonly project: LatexProject;
   private compiler: LatexCompiler;
@@ -79,28 +80,38 @@ export class LatexSession {
   constructor(project: LatexProject, compiler: LatexCompiler, changed: (state: CompileState) => void) {
     this.project = project; this.compiler = compiler; this.changed = changed;
   }
-  schedule(delay = 300) {
+  schedule(delay = Math.max(50, Math.min(300, this.lastCompileMs / 10))) {
     if (delay === 0) this.abort?.abort();
     clearTimeout(this.timer);
     this.pendingSince ??= Date.now();
-    const epoch = ++this.epoch;
-    this.timer = setTimeout(() => { void this.run(epoch); }, Math.min(delay, Math.max(0, 2000 - (Date.now() - this.pendingSince))));
+    this.timer = setTimeout(() => { void this.run(); }, Math.min(delay, Math.max(0, 2000 - (Date.now() - this.pendingSince))));
   }
   private publish(state: CompileState) { this.state = state; this.changed(state); }
-  private async run(epoch: number) {
+  private async run() {
+    // Let the current engine run produce a usable preview. Restarting it on
+    // every short pause can starve the preview indefinitely during typing.
+    if (this.state.compiling && this.abort && !this.abort.signal.aborted) {
+      this.queued = true;
+      return;
+    }
+    this.queued = false;
+    clearTimeout(this.timer);
     this.pendingSince = undefined;
     this.abort?.abort();
     const abort = new AbortController(); this.abort = abort;
     this.publish({ ...this.state, compiling: true });
     try {
-      const snapshot = memoryProject([...this.project.files].map(([path, value]) => [path, typeof value === "string" ? value : value.slice()]), this.project.mainFile);
+      const snapshot = memoryProject(this.project.files, this.project.mainFile);
       const result = await this.compiler.compile(snapshot, abort.signal);
-      if (epoch !== this.epoch || abort.signal.aborted) return;
+      if (abort.signal.aborted) return;
+      this.lastCompileMs = result.ms;
       this.publish({ compiling: false, result: { ...result, pdf: result.pdf ?? this.state.result.pdf } });
     } catch (error) {
-      if (epoch !== this.epoch || abort.signal.aborted) return;
+      if (abort.signal.aborted) return;
       this.publish({ compiling: false, result: { ...this.state.result, diagnostics: [{ severity: "error", file: this.project.mainFile, line: 1, message: error instanceof Error ? error.message : String(error) }] } });
+    } finally {
+      if (this.abort === abort && !abort.signal.aborted && this.queued) void this.run();
     }
   }
-  dispose() { ++this.epoch; this.abort?.abort(); clearTimeout(this.timer); }
+  dispose() { this.abort?.abort(); clearTimeout(this.timer); }
 }

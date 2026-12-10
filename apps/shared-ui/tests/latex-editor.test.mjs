@@ -55,17 +55,22 @@ test('saving refuses a missing source reader while its editor is mounted', async
   assert.ok((await packProject(project)).byteLength > 0);
 });
 
-test('continuous typing compiles within two seconds and a pause compiles after 300 ms', async t => {
+test('compile debounce follows engine cost and continuous typing still makes progress', async t => {
   t.mock.timers.enable({apis:['setTimeout','Date']});
-  const captured = [], project = memoryProject([['main.tex','Before']]);
-  const session = new LatexSession(project, {async compile(snapshot) {captured.push(snapshot.read('main.tex'));return {diagnostics:[],ms:0};}}, () => {});
+  const jobs = [], project = memoryProject([['main.tex','Before']]);
+  const session = new LatexSession(project, {compile(snapshot, signal) {return new Promise(resolve => jobs.push({source:snapshot.read('main.tex'),signal,resolve}));}}, () => {});
+  const settle = async () => {for(let i=0;i<5;i++)await Promise.resolve();};
   try {
-    for (let i=0;i<20;i++) {
-      project.write('main.tex', `Edit ${i}`);session.schedule();t.mock.timers.tick(100);await Promise.resolve();
-    }
-    assert.deepEqual(captured, ['Edit 19']);
-    project.write('main.tex','Paused');session.schedule();t.mock.timers.tick(299);await Promise.resolve();
-    assert.equal(captured.length,1);
-    t.mock.timers.tick(1);await Promise.resolve();assert.deepEqual(captured,['Edit 19','Paused']);
+    session.schedule(0);t.mock.timers.tick(0);await settle();
+    for(let i=0;i<20;i++){project.write('main.tex',`Edit ${i}`);session.schedule();t.mock.timers.tick(100);await settle();}
+    assert.equal(jobs.length,1);assert.equal(jobs[0].signal.aborted,false);
+    jobs[0].resolve({pdf:new Uint8Array([1]),diagnostics:[],ms:400});await settle();
+    assert.deepEqual([...session.state.result.pdf],[1]);assert.equal(jobs.length,2);assert.equal(jobs[1].source,'Edit 19');
+    jobs[1].resolve({diagnostics:[],ms:400});await settle();
+    project.write('main.tex','Fast');session.schedule();t.mock.timers.tick(49);await settle();assert.equal(jobs.length,2);
+    t.mock.timers.tick(1);await settle();assert.equal(jobs[2].source,'Fast');
+    jobs[2].resolve({diagnostics:[],ms:5000});await settle();
+    project.write('main.tex','Slow');session.schedule();t.mock.timers.tick(299);await settle();assert.equal(jobs.length,3);
+    t.mock.timers.tick(1);await settle();assert.equal(jobs[3].source,'Slow');
   } finally {session.dispose();}
 });
