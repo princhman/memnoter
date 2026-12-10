@@ -3302,7 +3302,22 @@ mod tests {
     }
 
     #[test]
-    fn identical_concurrent_word_saves_keep_a_durable_original_receipt() {
+    fn identical_concurrent_word_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("docx"); }
+
+    #[test]
+    fn identical_concurrent_latex_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("latex"); }
+
+    #[test]
+    fn identical_concurrent_powerpoint_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("pptx"); }
+
+    fn identical_concurrent_saves(kind: &str) {
+        let project_bytes = |text: &str| {
+            if kind == "latex" { return crate::latex_archive::import("main.tex",text.as_bytes().to_vec()).unwrap(); }
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file(crate::documents::editable_kind(kind).unwrap().zip_entry,zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap(); zip.finish().unwrap().into_inner()
+        };
         let dir = std::env::temp_dir().join(format!("word-identical-{}", uuid::Uuid::new_v4()));
         let core = crate::Core::open(&dir).unwrap();
         let module = crate::create_module(&core.db, "Words".into()).unwrap();
@@ -3310,11 +3325,11 @@ mod tests {
             &dir,
             &core.db,
             module,
-            "Essay.docx".into(),
-            word_bytes("base"),
+            format!("Essay.{}",crate::documents::editable_kind(kind).unwrap().extension),
+            project_bytes("base"),
         )
         .unwrap();
-        let bytes = crate::encode_document_content(&word_bytes("same edit"));
+        let bytes = crate::encode_document_content(&project_bytes("same edit"));
         let first = crate::save_document_content(
             &dir,
             &core.db,
@@ -3328,7 +3343,7 @@ mod tests {
             &core.db,
             doc.id.clone(),
             bytes.clone(),
-            doc.content_id,
+            doc.content_id.clone(),
         )
         .unwrap();
         assert_eq!(
@@ -3349,7 +3364,7 @@ mod tests {
             &dir,
             &core.db,
             second.id,
-            crate::encode_document_content(&word_bytes("next edit")),
+            crate::encode_document_content(&project_bytes("next edit")),
             second.content_id,
         )
         .unwrap();
@@ -3358,6 +3373,9 @@ mod tests {
             crate::list_documents(&dir, &core.db, None).unwrap().len(),
             1
         );
+        let stale = crate::resolve_document_conflict(&dir,&core.db,doc.id.clone(),crate::encode_document_content(&project_bytes("base")),doc.content_id.clone()).unwrap();
+        assert_eq!(crate::read_document_content(&dir,&core.db,stale.id.clone()).unwrap().base64,crate::encode_document_content(&project_bytes("base")),"a recovery receipt must name a committed copy");
+        crate::save_document_content(&dir,&core.db,stale.id,crate::encode_document_content(&project_bytes("recovered edit")),stale.content_id).unwrap();
         drop(core);
         std::fs::remove_dir_all(dir).unwrap();
     }
