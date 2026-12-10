@@ -164,8 +164,17 @@ test('PDF touch pinch/pan preserves the reading point and cancels a captured cro
   } finally { await browser?.close(); await server.close(); }
 });
 
-test('desktop PDF pinch keeps the pointer anchored without growing the scroll area mid-gesture', async () => {
+for (const marginMarks of [false, true]) test(`desktop PDF pinch keeps the pointer anchored without growing the scroll area mid-gesture${marginMarks ? ' with margin ink and text boxes' : ''}`, async () => {
   const { textPdfBytes } = await import('./browser/pdf-text-selection-pdf.mjs');
+  const Y = await import('yjs');
+  const { createPdfCanvasMark } = await import('../src/lib/pdf-canvas-marks.ts');
+  const annotations = new Y.Doc();
+  if (marginMarks) {
+    createPdfCanvasMark(annotations, { kind: 'ink', page: 1, color: '#9333ea', width: .004, points: [{ x: -.3, y: .2 }, { x: 1.3, y: .3 }] });
+    createPdfCanvasMark(annotations, { kind: 'text', page: 1, color: '#9333ea', x: 1.1, y: .4, body: 'Margin note' });
+  }
+  const annotationState = Array.from(Y.encodeStateAsUpdate(annotations));
+  annotations.destroy();
   const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
@@ -175,7 +184,7 @@ test('desktop PDF pinch keeps the pointer anchored without growing the scroll ar
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
       if (command === 'list_documents') return [{ id: 'pinch', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';
-      if (command === 'load_annotations') return { state: null, revision: 0, generation: 'reading-test' };
+      if (command === 'load_annotations') return { state: ${JSON.stringify(annotationState)}, revision: 0, generation: 'reading-test' };
       return [];
     } } });`);
     await page.route('**/reading.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes() }));
@@ -192,24 +201,49 @@ test('desktop PDF pinch keeps the pointer anchored without growing the scroll ar
       return { x: (x - box.left) / box.width, y: (y - box.top) / box.height,
         width: box.width, scrollWidth: viewport.scrollWidth, layoutWidth: sheet.offsetWidth };
     }, point);
+    const markGeometry = () => sheet.evaluate(sheet => {
+      const page = sheet.getBoundingClientRect();
+      return [...sheet.querySelectorAll('.pdf-off-page-ink, textarea[aria-label="PDF text box"]')].map(mark => {
+        const box = mark.getBoundingClientRect();
+        return { x: (box.left - page.left) / page.width, y: (box.top - page.top) / page.height,
+          width: box.width / page.width, height: box.height / page.height };
+      });
+    });
+    const initialMarks = await markGeometry();
+    assert.equal(initialMarks.length, marginMarks ? 2 : 0);
+    const alignedMarks = async () => {
+      const actual = await markGeometry();
+      assert.equal(actual.length, initialMarks.length);
+      actual.forEach((mark, index) => {
+        for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(mark[key] - initialMarks[index][key]) < .004,
+          `margin mark stays aligned: ${JSON.stringify({ before: initialMarks[index], actual: mark })}`);
+      });
+    };
     const before = await geometry();
     const samePoint = actual => assert.ok(Math.abs(actual.x - before.x) < .004 && Math.abs(actual.y - before.y) < .004,
       JSON.stringify({ before, actual }));
     await page.mouse.move(x, y);
     if (process.env.PROOF_DIR) await page.waitForTimeout(850);
+    // Keep the wheel idle deadline frozen across browser round trips. Advance
+    // frames and timers explicitly so each sample is still mid-gesture.
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
     await page.keyboard.down('Control');
     for (let step = 0; step < 16; step++) {
       await page.mouse.wheel(0, -6);
-      await page.waitForTimeout(65);
+      await page.clock.runFor(65);
       const preview = await geometry();
       samePoint(preview);
       assert.equal(preview.scrollWidth, before.scrollWidth, 'preview does not expand the scrollable area');
       assert.equal(preview.layoutWidth, before.layoutWidth, 'preview leaves page layout alone');
+      await alignedMarks();
     }
     await page.keyboard.up('Control');
+    await page.clock.resume();
     await page.waitForFunction(() => document.querySelector('[data-pdf-page="1"]').offsetWidth > 900);
     const committed = await geometry();
     samePoint(committed);
+    await alignedMarks();
     assert.ok(committed.width > 900);
     assert.equal(await page.evaluate(() => window.visualViewport.scale), 1);
     if (process.env.PROOF_DIR) await page.waitForTimeout(1000);
@@ -227,6 +261,7 @@ test('desktop PDF pinch keeps the pointer anchored without growing the scroll ar
       return sheet.getBoundingClientRect().width > sheet.offsetWidth * 1.09;
     });
     samePoint(await geometry(moved));
+    await alignedMarks();
     assert.equal((await geometry(moved)).layoutWidth, committed.layoutWidth);
     const endPoint = { x: x + 40, y: y - 20 };
     assert.ok(await gesture('gestureend', 1.06, endPoint));
@@ -234,6 +269,7 @@ test('desktop PDF pinch keeps the pointer anchored without growing the scroll ar
     const final = await geometry(endPoint);
     assert.ok(Math.abs(final.width / committed.width - 1.06) < .005, JSON.stringify(final));
     samePoint(final);
+    await alignedMarks();
     await page.close();
   } finally { await browser?.close(); await server.close(); }
 });

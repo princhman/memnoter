@@ -22,6 +22,8 @@ test('persisted view tolerates corrupt state and clamps zoom', () => {
   assert.deepEqual(parsePdfView({ page: -1, zoom: Infinity }), { page: 1, zoom: 1 });
   assert.deepEqual(parsePdfView({ page: 12, zoom: 1.5 }), { page: 12, zoom: 1.5 });
   assert.deepEqual(parsePdfView({ page: 3.2, zoom: 10 }), { page: 1, zoom: 3 });
+  assert.deepEqual(parsePdfView({ page: 2, zoom: 1.2, horizontal: 743 }), { page: 2, zoom: 1.2, horizontal: 743 });
+  assert.deepEqual(parsePdfView({ horizontal: -20 }), { page: 1, zoom: 1 });
 });
 
 test('pane state restores each field independently and bounds its width', () => {
