@@ -16,6 +16,7 @@ export function PresentationImageTools({ editor }: { editor: PptxEditorInstance 
         try {
           const frame = editor.snapshot().geometry;
           if (!frame || JSON.stringify(selection.current) !== JSON.stringify(editor.snapshot().selection)) return;
+          const wasCropping = editor.snapshot().image?.cropping ?? false;
           const revision = editor.snapshot().revision;
           const historyGroup = editor.beginHistoryGroup();
           let applied = false;
@@ -26,6 +27,7 @@ export function PresentationImageTools({ editor }: { editor: PptxEditorInstance 
             if (applied && Math.abs(bitmap.width / bitmap.height - frame.cx / frame.cy) > 1e-6) applied = editor.exec({ type: "cropImage", crop: { kind: "fill" } }, { historyGroup }).ok;
           } catch { applied = false; }
           finally { historyGroup.end(); }
+          if (!wasCropping && editor.snapshot().image?.cropping) editor.exec({ type: "toggleCrop" });
           if (!applied) {
             if (editor.snapshot().revision !== revision) editor.exec({ type: "undo" });
             toast.error("This picture could not be replaced in its frame.");
