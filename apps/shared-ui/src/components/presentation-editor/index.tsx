@@ -27,7 +27,7 @@ import "@pptx-editor.dev/core/styles/editor.css";
 import "./presentation-editor.css";
 
 type Props = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
-export default function PresentationEditor(props: Props) { return <ShapeDrawing><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
+export default function PresentationEditor(props: Props) { return <ShapeDrawing key={props.doc.id}><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
 function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const navigate = useNavigate();
   const session = useMemo(() => openWordDocument(doc), [doc.id]);
