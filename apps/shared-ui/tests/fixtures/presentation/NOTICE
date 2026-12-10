@@ -1,0 +1,3 @@
+SampleShow.pptx is from the Apache POI test-data/slideshow corpus.
+https://github.com/apache/poi/blob/trunk/test-data/slideshow/SampleShow.pptx
+Apache License 2.0. The fixture retains the original slide parts and masters.

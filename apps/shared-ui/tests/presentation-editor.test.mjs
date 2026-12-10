@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, mkdir } from 'node:fs/promises';
+import JSZip from 'jszip';
+import { browserHarness } from './support/browser.mjs';
+
+// The real entry page owns navigation and close capture. Only the native byte
+// store is substituted; all editing, pointer movement and ZIP writes are real.
+test('presentation edits, slide operations and immediate close preserve the deck', async () => {
+  const source = await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(30000);
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(({ base64 }) => {
+      const record = { id: 'deck', moduleId: 'module', moduleName: 'Notes', name: 'Lecture.pptx', kind: 'pptx', size: 39083, pageCount: null, createdAt: 0, available: true, contentId: 'v1' };
+      const state = JSON.parse(localStorage.getItem('presentation-fixture') ?? 'null') ?? { record, base64, saves: 0 };
+      const persist = () => localStorage.setItem('presentation-fixture', JSON.stringify(state));
+      window.presentationFixture = state;
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+        if (command === 'get_content') return { state: [0, 0], updates: [] };
+        if (command === 'list_documents') return [{ ...state.record }];
+        if (command === 'read_document_content') return { contentId: state.record.contentId, base64: state.base64 };
+        if (command === 'save_document_content') { assertReceipt(args.expectedContentId); state.base64 = args.bytesBase64; state.record.contentId = 'save-' + ++state.saves; persist(); return { ...state.record }; }
+        if (command === 'publish_document') return { ...state.record };
+        return [];
+      } } });
+      function assertReceipt(expected) { if (expected !== state.record.contentId) throw new Error('STALE_DOCUMENT_CONTENT'); }
+    }, { base64: source.toString('base64') });
+    const url = `http://localhost:${server.httpServer.address().port}/files/deck`;
+    await page.goto(url);
+    await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
+    await page.getByRole('button', { name: 'Text box', exact: true }).waitFor({ state: 'visible' });
+    await page.waitForFunction(() => !document.querySelector('button[aria-label="Text box"]')?.disabled);
+    const title = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
+    await title.dblclick();
+    await page.keyboard.press('Home'); await page.keyboard.type('Edited ', { delay: 25 });
+    await page.waitForFunction(() => document.querySelector('.presentation-canvas')?.textContent.includes('Edited'));
+    await mkdir('/tmp/pptx-spike/proof', { recursive: true });
+    await page.screenshot({ path: `/tmp/pptx-spike/proof/text-selected-${process.env.BROWSER ?? 'webkit'}-light.png` });
+    await page.evaluate(() => document.documentElement.classList.add('dark'));
+    await page.screenshot({ path: `/tmp/pptx-spike/proof/text-selected-${process.env.BROWSER ?? 'webkit'}-dark.png` });
+    await page.evaluate(() => document.documentElement.classList.remove('dark'));
+    await page.getByRole('button', { name: 'Text box', exact: true }).click();
+    await page.keyboard.type('New text box', { delay: 20 });
+    await page.waitForFunction(() => document.querySelector('.presentation-canvas')?.textContent.includes('New text box'));
+    await page.keyboard.press('Escape');
+    const outline = page.locator('.presentation-canvas .pptx-surface__outline').last();
+    const bounds = await outline.boundingBox(); assert.ok(bounds);
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down(); await page.mouse.move(bounds.x + bounds.width / 2 + 70, bounds.y + bounds.height / 2 + 40, { steps: 10 }); await page.mouse.up();
+    await page.getByRole('button', { name: 'Slide 1', exact: true }).click();
+    await page.keyboard.press('Control+d');
+    await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 3);
+    const third = page.getByRole('button', { name: 'Slide 3', exact: true });
+    await third.dragTo(page.getByRole('button', { name: 'Slide 1', exact: true }));
+    await page.keyboard.press('Delete');
+    await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 2);
+    // Undo deletion, reorder and duplication, plus the text box and its move.
+    for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.getByRole('button', { name: 'Slide 1', exact: true }).click();
+    const text = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
+    await text.dblclick(); await page.keyboard.press('Home'); await page.keyboard.type('Before close ', { delay: 0 });
+    await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+    await page.waitForFunction(() => !document.querySelector('.presentation-editor'));
+    await page.waitForFunction(() => window.presentationFixture.saves > 0);
+    const saved = await JSZip.loadAsync(await page.evaluate(() => window.presentationFixture.base64), { base64: true });
+    assert.match(await saved.file('ppt/slides/slide1.xml').async('string'), /Before close/);
+    const original = await JSZip.loadAsync(source);
+    const changed = [];
+    for (const name of Object.keys(original.files).filter(name => !original.files[name].dir)) {
+      if (!saved.file(name) || !Buffer.from(await original.file(name).async('uint8array')).equals(Buffer.from(await saved.file(name).async('uint8array')))) changed.push(name);
+    }
+    assert.deepEqual(changed, ['ppt/slides/slide1.xml']);
+    await page.goto(url);
+    await page.locator('.presentation-canvas svg text').filter({ hasText: 'Before close' }).first().waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await browser?.close(); await server.close(); }
+});
