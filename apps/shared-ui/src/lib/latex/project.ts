@@ -6,7 +6,7 @@ export interface LatexProject {
   isText(path: string): boolean;
   textIssue(path: string): string | null;
   canInsertText(path: string, text: string): boolean;
-  trackText(path: string, read: () => string): void;
+  trackText(path: string, read: () => string): () => void;
   read(path: string): string | Uint8Array | undefined;
   write(path: string, content: string | Uint8Array): void;
 }
@@ -15,14 +15,26 @@ export function memoryProject(files: Iterable<readonly [string, string | Uint8Ar
   const textFiles = new Map<string, TextFile>();
   for (const [path, value] of data) if (value instanceof Uint8Array && textPath(path)) textFiles.set(path, decodeText(value));
   const sources = new Map<string, () => string>();
+  const mounted = new Map<string, () => string>();
+  const assertReaders = () => {
+    for (const [path, reader] of mounted) if (sources.get(path) !== reader) throw new Error(`The mounted source reader for ${path} is missing`);
+  };
+  const write = (path: string, content: string | Uint8Array) => {
+    if (sources.has(path)) throw new Error(`Cannot replace the live source ${path}`);
+    data.set(path, content);
+    const file = textFiles.get(path);
+    if (typeof content === "string" && file) file.text = content;
+    else if (content instanceof Uint8Array && textPath(path)) textFiles.set(path, decodeText(content));
+    else textFiles.delete(path);
+  };
   const read = (path: string) => sources.get(path)?.() ?? textFiles.get(path)?.text ?? data.get(path);
   const serialized = (path: string) => { const value = read(path), file = textFiles.get(path); return file && typeof value === "string" ? textBytes(file, value) : value; };
   // Names and sizes stay cheap. Text is captured only at save, compile or navigation boundaries.
   const exposed: ReadonlyMap<string, string | Uint8Array> = {
     get size() { return data.size; },
     has: path => data.has(path), get: serialized, keys: () => data.keys(),
-    *values() { for (const path of data.keys()) { const value = serialized(path); if (value !== undefined) yield value; } return undefined; },
-    *entries() { for (const path of data.keys()) { const value = serialized(path); if (value !== undefined) yield [path, value]; } return undefined; },
+    *values() { assertReaders(); for (const path of data.keys()) { const value = serialized(path); if (value !== undefined) yield value; } return undefined; },
+    *entries() { assertReaders(); for (const path of data.keys()) { const value = serialized(path); if (value !== undefined) yield [path, value]; } return undefined; },
     [Symbol.iterator]() { return this.entries(); },
     forEach(callback, thisArg) { for (const [path, value] of this) callback.call(thisArg, value, path, this); },
   };
@@ -35,14 +47,18 @@ export function memoryProject(files: Iterable<readonly [string, string | Uint8Ar
       return true;
     },
     remove: path => { sources.delete(path); textFiles.delete(path); data.delete(path); },
-    trackText: (path, read) => { sources.set(path, read); },
-    write: (path, content) => {
-      sources.delete(path); data.set(path, content);
-      const file = textFiles.get(path);
-      if (typeof content === "string" && file) file.text = content;
-      else if (content instanceof Uint8Array && textPath(path)) textFiles.set(path, decodeText(content));
-      else textFiles.delete(path);
+    trackText: (path, read) => {
+      if (mounted.has(path)) throw new Error(`A source editor is already mounted for ${path}`);
+      sources.set(path, read); mounted.set(path, read);
+      return () => {
+        if (mounted.get(path) !== read) return;
+        mounted.delete(path);
+        if (sources.get(path) !== read) return;
+        const content = read(); sources.delete(path);
+        if (data.has(path)) write(path, content);
+      };
     },
+    write,
   };
 }
 export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string }

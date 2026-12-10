@@ -119,6 +119,7 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   function available(path: string) { return validPath(path) && path.toLowerCase() !== markerName && ![...project.files.keys()].some(other => other !== fileAction?.path && other.toLowerCase() === path.toLowerCase()); }
   function applyFileAction() {
     if (!fileAction || !isWriteAdmitted() || readOnly) return;
+    if (fileAction.kind === "rename" && fileName === fileAction.path) { setFileAction(null); return; }
     if (fileAction.kind === "delete") {
       if (fileAction.path === project.mainFile) { toast.error("Set another main file before deleting this file"); return; }
       editorStates.current.delete(fileAction.path); project.remove(fileAction.path); if (path === fileAction.path) setPath(project.mainFile);
@@ -143,11 +144,11 @@ export default function LatexEditor({ project, initialName = "Untitled article",
     if (!isWriteAdmitted() || readOnly) return;
     const work = (async () => {
       for (const file of files) {
+        if (file.size > 50 * 1024 * 1024 || project.files.size >= 500) throw new Error("Project file limit exceeded");
+        const value = new Uint8Array(await file.arrayBuffer());
         let target = file.name, index = 1;
         while (project.files.has(target)) target = file.name.replace(/(\.[^.]+)?$/, `-${index++}$1`);
         if (!validPath(target) || target.toLowerCase() === markerName) throw new Error("Invalid project file name");
-        if (file.size > 50 * 1024 * 1024 || project.files.size >= 500) throw new Error("Project file limit exceeded");
-        const value = new Uint8Array(await file.arrayBuffer());
         validateProject(memoryProject([...project.files, [target, value]], project.mainFile));
         project.write(target, value);
         if (insertImages && file.type.startsWith("image/")) insert(`\\includegraphics[width=\\linewidth]{${target}}`);

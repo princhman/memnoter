@@ -30,8 +30,18 @@ test('Files creates a LaTeX project; worker autosave, close and reload preserve 
     await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type('\n\\section{Persistence}\n\\[ E = mc^2 \\]\n', {delay:35});
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
+    await projectAction(page, 'New file');
+    await page.getByRole('dialog').getByRole('textbox').fill('spare.txt');
+    await page.getByRole('button',{name:'Apply',exact:true}).click();
+    await page.getByRole('button',{name:'main.tex',exact:true}).click();
+    await page.getByRole('button',{name:'Actions for main.tex',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Rename',exact:true}).click();
+    await page.getByRole('dialog').getByRole('button',{name:'Apply',exact:true}).click();
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type('After unchanged rename');
+    await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
     const firstSave = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
-    assert.match(await firstSave.file('main.tex').async('string'), /Persistence/);
+    assert.match(await firstSave.file('main.tex').async('string'), /After unchanged rename/);
     await page.waitForFunction(() => window.latexApp.saves > 0);
     await projectAction(page, 'New file');
     await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex'); await page.getByRole('button', {name:'Apply',exact:true}).click();
@@ -171,7 +181,7 @@ test('a size-refused archive retains its editable draft across leaving, reopenin
     const original = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
     const source = await original.file('main.tex').async('uint8array');
     const chooser = page.waitForEvent('filechooser'); await projectAction(page, 'Add images or files');
-    await (await chooser).setFiles({name:'large.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(50*1024*1024-source.byteLength)});
+    await (await chooser).setFiles({name:'large.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(50*1024*1024-29-source.byteLength)});
     await page.getByRole('button',{name:'large.bin',exact:true}).waitFor();
     const savedBeforeRemoval = await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); try { await flushAll(); return true; } catch { return false; } });
     assert.equal(savedBeforeRemoval, false, 'the storage size limit refuses this archive');
@@ -198,4 +208,30 @@ test('an unsupported compiler keeps source editing available with a visible note
     const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
     assert.match(await saved.file('main.tex').async('string'),/Source editing works here/);
   } finally { await browser?.close(); await server.close(); }
+});
+
+test('an import claims its unique filename after reading without replacing intervening edits', {timeout:60000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = async function() {
+        if (this.name === 'chapter.tex') await new Promise(resolve => {window.releaseImport = resolve;});
+        return read.call(this);
+      };
+    });
+    await page.locator('input[type=file]').setInputFiles({name:'chapter.tex',mimeType:'text/plain',buffer:Buffer.from('Imported source')});
+    await page.waitForFunction(() => !!window.releaseImport);
+    await projectAction(page, 'New file');
+    await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');await page.getByRole('button',{name:'Apply',exact:true}).click();
+    await page.locator('.cm-content').click();await page.keyboard.type('Created meanwhile');
+    await page.evaluate(() => releaseImport());
+    await page.getByRole('button',{name:'chapter-1.tex',exact:true}).waitFor();
+    await page.evaluate(async () => {const {flushAll} = await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
+    assert.equal(await saved.file('chapter.tex').async('string'), 'Created meanwhile');
+    assert.equal(await saved.file('chapter-1.tex').async('string'), 'Imported source');
+  } finally {await browser?.close();await server.close();}
 });

@@ -40,9 +40,6 @@ function viewModel(loaded: Loaded, session: Session) {
     trackImport: (work: Promise<void>) => { imports.add(work); change(); void work.finally(() => imports.delete(work)).catch(() => {}); },
     freeze: () => {
       if (source?.composing) source.contentDOM.blur();
-      for (const path of project.files.keys()) if (project.isText(path)) {
-        const text = project.read(path); if (typeof text === "string") project.write(path, text);
-      }
     },
     dispose: () => { worker?.dispose(); worker = undefined; },
   };

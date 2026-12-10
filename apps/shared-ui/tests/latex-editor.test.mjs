@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { memoryProject, LatexSession } from '../src/lib/latex/project.ts';
+import { packProject } from '../src/lib/latex/archive.ts';
 import { outline } from '../src/lib/latex/source.ts';
 import { latexCompletions } from '../src/components/latex-editor/language.ts';
 test('completion resolves project references, bibliography, environments, files and symbols', () => {
@@ -32,3 +33,25 @@ test('newest snapshot wins despite ignored cancellation; errors retain last good
     assert.deepEqual([...session.state.result.pdf],[2]); assert.equal(session.state.compiling,false); assert.equal(session.state.result.diagnostics[0].message,'Missing brace'); assert.ok(states.some(state => state.compiling));
   } finally { session.dispose(); }
 });
+
+test('writes cannot silently detach a live editor', () => {
+  const project = memoryProject([['main.tex','Before']]);
+  let text = 'Live edit';
+  const release = project.trackText('main.tex', () => text);
+  try {
+    assert.throws(() => project.write('main.tex', 'Replacement'), /live source/);
+    text = 'Later typing';
+    assert.equal(project.read('main.tex'), 'Later typing');
+  } finally {release?.();}
+});
+
+test('saving refuses a missing source reader while its editor is mounted', async () => {
+  const project = memoryProject([['main.tex','Before'],['chapter.tex','Chapter']]);
+  const release = project.trackText('main.tex', () => 'Live edit');
+  try {
+    project.remove('main.tex');project.mainFile = 'chapter.tex';
+    await assert.rejects(packProject(project, {draft:true}), /source reader/);
+  } finally {release?.();}
+  assert.ok((await packProject(project)).byteLength > 0);
+});
+

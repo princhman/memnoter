@@ -56,14 +56,14 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
     const unwatch = watchWriteAdmission(blocked => view.dispatch({effects:admission.reconfigure(permission(blocked))}));
     const originalText = view.state.sliceDoc();
     const capture = () => { if (!edited) return content; const text = view.state.sliceDoc(); return text === originalText ? content : text; };
-    project.trackText(path, capture);
+    const releaseSource = project.trackText(path, capture);
     if (selectPlaceholder && path === project.mainFile && !cached) {
       const placeholder = "Write your article here.", from = view.state.doc.toString().indexOf(placeholder);
       if (from >= 0) view.dispatch({selection:{anchor:from,head:from+placeholder.length}});
       onOpened?.();
     }
     onView(view); view.focus();
-    return () => { unwatch(); if (project.files.has(path)) project.write(path, capture()); states.set(path, view.state); onView(null); view.destroy(); };
+    return () => { unwatch(); releaseSource(); states.set(path, view.state); onView(null); view.destroy(); };
   }, [project, path, onChange, onView, openFind, states, onSelection, readOnly]);
   return <div ref={host} className="latex-source h-full min-h-0 min-w-0" />;
 });
