@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPptxEditor } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
@@ -137,7 +138,17 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
     {opened && !owned && state.bytes && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="presentation-body"><SlideRail editor={editor} close={() => setRailOpen(false)} /><div className="presentation-main">
-      <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" /></PresentationContextMenu>
+      <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
+        const image = [...event.dataTransfer.files].find(file => file.type.startsWith("image/"));
+        if (!image || editor.snapshot().mode === "view") return;
+        event.preventDefault(); event.stopPropagation();
+        const handle = JSON.stringify(editor.getDocumentHandle()); const slide = editor.snapshot().currentSlide;
+        try {
+          const bytes = new Uint8Array(await image.arrayBuffer()); const bitmap = await createImageBitmap(image);
+          try { if (handle === JSON.stringify(editor.getDocumentHandle()) && slide === editor.snapshot().currentSlide) { editor.exec({ type: "insertImage", bytes, mime: image.type, width: bitmap.width, height: bitmap.height }); editor.focus(); } }
+          finally { bitmap.close(); }
+        } catch { toast.error("This picture could not be opened."); }
+      }} /></PresentationContextMenu>
       <PresentationFind editor={editor} />
       <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} />} />
     </div></div>
