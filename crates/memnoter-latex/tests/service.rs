@@ -549,3 +549,68 @@ fn job_pids(root: &std::path::Path) -> Vec<u32> {
     }
     pids
 }
+
+#[test]
+fn cancelling_stalled_headers_and_body_returns_within_a_second() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+    };
+    for send_headers in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                request.push(byte[0]);
+            }
+            if send_headers {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n")
+                    .unwrap();
+            }
+            ready_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(3));
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = BundleStore::new(
+            temp.path().join("bundle"),
+            format!("http://{address}/bundle"),
+        );
+        let cancel = Cancellation::default();
+        let token = cancel.clone();
+        let worker = std::thread::spawn(move || store.install(&token, &|_| {}));
+        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let start = Instant::now();
+        cancel.cancel();
+        while !worker.is_finished() && start.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let elapsed = start.elapsed();
+        release_tx.send(()).unwrap();
+        let error = worker.join().unwrap().unwrap_err();
+        server.join().unwrap();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "stalled download cancellation took {elapsed:?}"
+        );
+        assert!(error.to_string().contains("cancelled"), "{error:#}");
+        eprintln!(
+            "stalled {} cancellation: {:.3}ms",
+            if send_headers { "body" } else { "headers" },
+            elapsed.as_secs_f64() * 1000.0
+        );
+        assert!(!temp.path().join("bundle/support.zip").exists());
+    }
+}

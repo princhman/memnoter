@@ -1,7 +1,6 @@
 use crate::{content_hash, validate_name, Cancellation};
 use anyhow::{bail, Context, Result};
 use flate2::read::GzDecoder;
-use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -9,7 +8,6 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
 };
 
 pub const BUNDLE_URL: &str = "https://relay.fullyjustified.net/default_bundle_v33.tar";
@@ -46,21 +44,19 @@ impl BundleStore {
     pub fn path(&self) -> PathBuf {
         self.root.join("support.zip")
     }
-    fn client(&self) -> Result<Client> {
-        Ok(Client::builder().timeout(Duration::from_secs(15)).build()?)
-    }
     fn index(&self, cancel: &Cancellation) -> Result<Vec<Entry>> {
         let path = self.root.join("index");
         if !path.exists() {
             cancel.check()?;
-            let response = self
-                .client()?
-                .get(format!("{}.index.gz", self.url))
-                .timeout(cancel.timeout(Duration::from_secs(15)))
-                .send()?
-                .error_for_status()?;
+            let data = crate::download::download(
+                &format!("{}.index.gz", self.url),
+                None,
+                32 * 1024 * 1024,
+                cancel,
+                &|_, _| {},
+            )?;
             let mut bytes = Vec::new();
-            GzDecoder::new(response)
+            GzDecoder::new(&data[..])
                 .take(32 * 1024 * 1024)
                 .read_to_end(&mut bytes)?;
             if bytes.len() >= 32 * 1024 * 1024 {
@@ -190,7 +186,6 @@ impl BundleStore {
             .sum();
         let bytes = Mutex::new(0u64);
         let queue = Mutex::new(groups.into_iter());
-        let client = self.client()?;
         std::thread::scope(|scope| -> Result<()> {
             let handles: Vec<_> = (0..16)
                 .map(|_| {
@@ -202,46 +197,21 @@ impl BundleStore {
                             };
                             let start = g[0].offset;
                             let end = g.last().unwrap().offset + g.last().unwrap().length;
-                            let mut response = client
-                                .get(&self.url)
-                                .timeout(cancel.timeout(Duration::from_secs(15)))
-                                .header("Range", format!("bytes={start}-{}", end - 1))
-                                .send()?
-                                .error_for_status()?;
-                            if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
-                                || response
-                                    .headers()
-                                    .get("content-range")
-                                    .and_then(|v| v.to_str().ok())
-                                    .is_none_or(|v| {
-                                        !v.starts_with(&format!("bytes {start}-{}/", end - 1))
-                                    })
-                            {
-                                bail!("Bundle server did not honor byte range");
-                            }
-                            let mut data = Vec::new();
-                            let mut buf = [0; 32768];
-                            loop {
-                                cancel.check()?;
-                                let n = response.read(&mut buf)?;
-                                if n == 0 {
-                                    break;
-                                }
-                                data.extend_from_slice(&buf[..n]);
-                                if data.len() as u64 > end - start {
-                                    bail!("Oversized range response");
-                                }
-                                let mut count = bytes.lock().unwrap();
-                                *count += n as u64;
-                                progress(Progress {
-                                    phase: "support".into(),
-                                    bytes: *count,
-                                    total,
-                                });
-                            }
-                            if data.len() as u64 != end - start {
-                                bail!("Truncated range response");
-                            }
+                            let data = crate::download::download(
+                                &self.url,
+                                Some((start, end)),
+                                end - start,
+                                cancel,
+                                &|n, _| {
+                                    let mut count = bytes.lock().unwrap();
+                                    *count += n;
+                                    progress(Progress {
+                                        phase: "support".into(),
+                                        bytes: *count,
+                                        total,
+                                    });
+                                },
+                            )?;
                             for e in g {
                                 let file = &data[(e.offset - start) as usize
                                     ..(e.offset - start + e.length) as usize];
