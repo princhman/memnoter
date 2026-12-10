@@ -288,6 +288,33 @@ async function pictureDeck(external = false) {
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
+test('printing waits for an EMF on an unvisited slide before invoking the system print path', async () => {
+  const page = await open(await pictureDeck());
+  try {
+    await page.evaluate(async () => { await (await import('/src/components/presentation-editor/print.ts')).printPresentation(window.safetyEditor); });
+    assert.deepEqual(await page.evaluate(() => window.safetyFixture.print), { images: 1, pending: 0 });
+  } finally { await page.close(); }
+});
+
+test('print pictures use source pixels and release their private URLs after printing', async () => {
+  const page = await open();
+  try {
+    const result = await page.evaluate(async () => {
+      const canvas = document.createElement('canvas'); canvas.width = 3000; canvas.height = 3000;
+      const ctx = canvas.getContext('2d'); ctx.fillStyle = 'red'; ctx.fillRect(0, 0, 3000, 3000);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      window.safetyEditor.exec({ type: 'insertImage', bytes: new Uint8Array(await blob.arrayBuffer()), mime: 'image/png', width: 3000, height: 3000 });
+      await (await import('/src/components/presentation-editor/print.ts')).printPresentation(window.safetyEditor);
+      const url = document.querySelector('#presentation-print image').getAttribute('href');
+      const bitmap = await createImageBitmap(await (await fetch(url)).blob());
+      const dimensions = [bitmap.width, bitmap.height]; bitmap.close();
+      window.dispatchEvent(new Event('afterprint'));
+      return { dimensions, released: !window.safetyUrls.has(url), removed: !document.querySelector('#presentation-print') };
+    });
+    assert.deepEqual(result, { dimensions: [3000, 3000], released: true, removed: true });
+  } finally { await page.close(); }
+});
+
 test('closing repeatedly releases picture URLs and font faces after capturing an unsaved edit', async () => {
   const page = await open(await pictureDeck());
   try {
