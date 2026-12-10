@@ -5,7 +5,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight, PanelRight } from "lucide-react";
 import { installPresentationEngine } from "@/lib/presentation";
 import { backgroundPresentationSave } from "@/lib/presentation/background-save";
-import { openDocument } from "@/lib/word-document-session";
+import { openWordDocument } from "@/lib/word-document-session";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
 import { openPdfPane } from "@/lib/pdf-pane";
@@ -25,7 +25,7 @@ type Props = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; t
 export default function PresentationEditor(props: Props) { return <PresentationSession key={props.doc.id} {...props} />; }
 function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const navigate = useNavigate();
-  const session = useMemo(() => openDocument(doc), [doc.id]);
+  const session = useMemo(() => openWordDocument(doc), [doc.id]);
   const read = useMemo(() => {
     let previous = session.getSnapshot();
     return () => {

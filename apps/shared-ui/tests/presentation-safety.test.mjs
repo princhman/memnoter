@@ -33,8 +33,10 @@ async function open(bytes = sample, search = '') {
       if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
       if (command === 'get_content') return { state: [], updates: [], files: [] };
       if (command === 'list_documents') return [{ ...state.record }];
-      if (command === 'read_document_content') return { contentId: state.record.contentId, base64: state.base64 };
+      if (command === 'read_document_content') { if (state.holdRead) await new Promise(resolve => { state.releaseRead = resolve; }); return { contentId: state.record.contentId, base64: state.base64 }; }
       if (command === 'save_document_content') {
+        if (state.holdSave) await new Promise(resolve => { state.releaseSave = resolve; });
+        if (state.failSaves) throw new Error('Disk full');
         if (args.expectedContentId !== state.record.contentId) throw new Error('STALE_DOCUMENT_CONTENT');
         state.base64 = args.bytesBase64; state.record.contentId = `saved-${++state.saves}`;
         localStorage.setItem('safety-fixture', JSON.stringify(state)); return { ...state.record };
@@ -46,8 +48,8 @@ async function open(bytes = sample, search = '') {
   await page.goto(`http://localhost:${server.httpServer.address().port}/files/safety${search}`);
   await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().mode === 'edit'));
   await page.evaluate(async () => {
-    const { openDocument } = await import('/src/lib/word-document-session.ts');
-    window.safetySession = openDocument(window.safetyFixture.record);
+    const { openWordDocument } = await import('/src/lib/word-document-session.ts');
+    window.safetySession = openWordDocument(window.safetyFixture.record);
     window.safetyEditor = [...window.safetyEditors].find(editor => editor.snapshot().mode === 'edit');
   });
   return page;
@@ -72,20 +74,29 @@ test('a second view loads the latest saved bytes before taking ownership', async
 });
 
 test('active composition is pending and survives flush, leave and reload', async () => {
-  for (const exit of ['flush', 'leave', 'reload']) {
+  for (const exit of ['flush', 'leave', 'reload', ...(process.env.BROWSER === 'chromium' ? ['native quit'] : [])]) {
     const page = await open();
     try {
       const title = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
       const box = await title.boundingBox(); await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2); await page.keyboard.press('Home');
-      const pending = await page.evaluate(() => {
-        const field = document.activeElement;
-        field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
-        field.value += '未確定'; field.setSelectionRange(field.value.length, field.value.length);
-        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: '未確定', isComposing: true }));
-        return window.safetySession.getSnapshot().pending;
-      });
+      let pending;
+      if (exit === 'native quit') {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Input.imeSetComposition', { text: '未確定', selectionStart: 3, selectionEnd: 3 });
+        await page.waitForFunction(() => document.querySelector('.presentation-canvas')?.textContent.includes('未確定'));
+        pending = await page.evaluate(() => window.safetySession.getSnapshot().pending);
+      } else {
+        pending = await page.evaluate(() => {
+          const field = document.activeElement;
+          field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+          field.value += '未確定'; field.setSelectionRange(field.value.length, field.value.length);
+          field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: '未確定', isComposing: true }));
+          return window.safetySession.getSnapshot().pending;
+        });
+      }
       assert.equal(pending, true, `${exit}: composition must count as unsaved`);
       if (exit === 'leave') await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+      else if (exit === 'native quit') await page.evaluate(async () => { await (await import('/src/lib/write-lifecycle.ts')).exclusiveWrite(async () => {}, { kind: 'close' }); });
       else await page.evaluate(() => window.safetySession.flush(true));
       await page.waitForFunction(() => window.safetyFixture.saves > 0);
       const zip = await savedZip(page);
@@ -179,5 +190,68 @@ test('the first speaker note creates a complete notes master package', async () 
     await page.evaluate(async () => { window.safetyEditor.exec({ type: 'redo' }); await window.safetySession.flush(true); });
     await page.reload();
     await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().notes === 'Keep the first note'));
+  } finally { await page.close(); }
+});
+
+test('failed persistence keeps the latest presentation visible on reopen and retry', async () => {
+  const page = await open();
+  try {
+    const flushed = await page.evaluate(async () => {
+      window.safetyFixture.failSaves = true;
+      window.safetyEditor.exec({ type: 'insertTextBox' }); window.safetyEditor.input('text', 'Retained draft');
+      return window.safetySession.flush(true);
+    });
+    assert.equal(flushed, false);
+    await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+    await page.locator('.presentation-editor').waitFor({ state: 'detached' });
+    await page.getByRole('link', { name: /Safety/ }).click();
+    await page.locator('.presentation-canvas svg text').filter({ hasText: 'Retained draft' }).first().waitFor();
+    await page.evaluate(async () => { window.safetyFixture.failSaves = false; await window.safetySession.flush(true); });
+    const zip = await savedZip(page); assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /Retained draft/);
+  } finally { await page.close(); }
+});
+
+test('a failed quit freezes input during drain and restores editing without losing drafts', async () => {
+  const page = await open();
+  try {
+    await page.getByRole('button', { name: 'Text box', exact: true }).click(); await page.keyboard.type('Before quit ');
+    await page.evaluate(async () => {
+      window.safetyFixture.holdSave = true; window.safetyFixture.failSaves = true;
+      window.safetyQuit = (await import('/src/lib/write-lifecycle.ts')).exclusiveWrite(async () => { window.safetyExited = true; }, { kind: 'close' }).catch(error => { window.safetyQuitError = error.message; });
+    });
+    await page.waitForFunction(() => !!window.safetyFixture.releaseSave);
+    await page.keyboard.type('MUST NOT APPEAR');
+    assert.doesNotMatch(await page.locator('.presentation-canvas').textContent(), /MUST NOT APPEAR/);
+    await page.evaluate(async () => { window.safetyFixture.releaseSave(); await window.safetyQuit; });
+    assert.equal(await page.evaluate(() => !!window.safetyExited), false);
+    await page.waitForFunction(() => window.safetyEditor.snapshot().mode === 'edit');
+    await page.evaluate(() => window.safetyEditor.focus()); await page.keyboard.type('After denied close');
+    await page.evaluate(async () => {
+      window.safetyFixture.holdSave = false; window.safetyFixture.failSaves = false;
+      await (await import('/src/lib/write-lifecycle.ts')).exclusiveWrite(async () => { window.safetyExited = true; }, { kind: 'close' });
+    });
+    const zip = await savedZip(page); const xml = await zip.file('ppt/slides/slide1.xml').async('string');
+    assert.match(xml, /Before quit /); assert.match(xml, /After denied close/);
+    assert.equal(await page.evaluate(() => window.safetyExited), true);
+  } finally { await page.close(); }
+});
+
+test('typing is refused throughout the remote byte fetch as well as engine loading', async () => {
+  const page = await open();
+  try {
+    const title = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
+    const box = await title.boundingBox(); await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await page.evaluate(() => {
+      window.safetyFixture.holdRead = true; window.safetyFixture.record.contentId = 'remote-version';
+      window.safetyRemote = window.safetySession.refresh({ ...window.safetyFixture.record });
+    });
+    await page.waitForFunction(() => !!window.safetyFixture.releaseRead);
+    await page.keyboard.type('MUST NOT APPEAR');
+    assert.doesNotMatch(await page.locator('.presentation-canvas').textContent(), /MUST NOT APPEAR/);
+    await page.evaluate(async () => { window.safetyFixture.holdRead = false; window.safetyFixture.releaseRead(); await window.safetyRemote; });
+    await page.waitForFunction(() => window.safetyEditor.snapshot().status === 'ready' && window.safetyEditor.snapshot().mode === 'edit');
+    await page.getByRole('button', { name: 'Text box', exact: true }).click(); await page.keyboard.type('After fetching');
+    await page.evaluate(() => window.safetySession.flush(true));
+    const zip = await savedZip(page); assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /After fetching/);
   } finally { await page.close(); }
 });
