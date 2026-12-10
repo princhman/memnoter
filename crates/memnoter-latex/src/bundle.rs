@@ -208,6 +208,9 @@ impl BundleStore {
         progress: &(dyn Fn(u64) + Sync),
     ) -> Result<Vec<u8>> {
         let package = &MANIFEST.packages[name];
+        if package.size > 100 * 1024 * 1024 {
+            bail!("TeX Live package {name} exceeds the 100 MB download limit");
+        }
         let mirrors = if self.url == BUNDLE_URL {
             MANIFEST.mirrors.clone()
         } else {
