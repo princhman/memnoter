@@ -81,7 +81,7 @@ fn rejects_paths_and_collisions() {
 }
 #[test]
 fn diagnostics_are_relative_sorted_and_deduplicated() {
-    let log="warning: /project/chapter.tex:5: Overfull \\hbox\nerror: /project/chapter.tex:3: Undefined control sequence\nerror: /project/chapter.tex:3: Undefined control sequence\nwarning: main.tex:8: Rerun for references";
+    let log="warning: /project/chapter.tex:5: Overfull \\hbox\nerror: /project/chapter.tex:3: Undefined control sequence\nerror: /project/chapter.tex:3: Undefined control sequence\nwarning: main.tex:8: Rerun for references\nwarning: errors were issued by the TeX engine, but were ignored; use --print for details";
     let d = parse_diagnostics(log, "main.tex", &["main.tex".into(), "chapter.tex".into()]);
     assert_eq!(d.len(), 3);
     assert_eq!(d[0].severity, Severity::Error);
@@ -160,7 +160,11 @@ fn real_engine_offline_security_cancel_and_synctex() {
         );
     }
     for (preamble, body, expected) in [
-        ("", "\\undefinedcommand", "Undefined control sequence"),
+        (
+            "",
+            "\\undefinedcommand",
+            "Undefined command \\undefinedcommand",
+        ),
         (
             "\\usepackage{nonexistent-memnoter-package}",
             "x",
@@ -183,11 +187,12 @@ fn real_engine_offline_security_cancel_and_synctex() {
             "{expected}: {:?}",
             result.diagnostics
         );
-        if expected == "Undefined control sequence" {
+        if expected == "Undefined command \\undefinedcommand" {
             assert!(
                 result.pdf.is_some(),
                 "Recoverable errors must preserve a PDF"
             );
+            assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
         }
     }
     let p=project(&c,"\\documentclass{article}\n\\begin{document}\n\\hbox to 1pt{A deliberately overfull box}\n\\end{document}");
@@ -1145,4 +1150,76 @@ int answer() { return 42; }
         result.diagnostics
     );
     eprintln!("offline package families: {}ms", result.ms);
+}
+
+#[test]
+fn edits_keep_resolved_references_and_reopen_uses_content_cache() {
+    let Some((temp, c)) = resources() else {
+        return;
+    };
+    let source = r"\documentclass{article}
+\begin{document}
+\section{Target}\label{target}
+Reference \ref{target}. Citation \cite{known}.
+\begin{thebibliography}{1}\bibitem{known} Known item.\end{thebibliography}
+\end{document}";
+    let p = project(&c, source);
+    let good = c
+        .compile(&p, &|_| {
+            panic!("Unresolved first pass must wait for the final PDF")
+        })
+        .unwrap();
+    assert!(good.pdf.is_some());
+    let p = project(&c, &source.replace("Reference", "Edited reference"));
+    let mut previews = Vec::new();
+    let previews = std::sync::Mutex::new(&mut previews);
+    let edited = c
+        .compile(&p, &|r| previews.lock().unwrap().push(r.clone()))
+        .unwrap();
+    assert!(
+        !edited
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("undefined")),
+        "{:?}",
+        edited.diagnostics
+    );
+    assert!(
+        !previews.lock().unwrap().is_empty(),
+        "Warm first pass should retain resolved references"
+    );
+    assert!(previews.lock().unwrap().iter().all(|r| !r
+        .diagnostics
+        .iter()
+        .any(|d| d.message.contains("undefined"))));
+    let mut reopened = p.clone();
+    reopened.id = "new-window".into();
+    // A cache hit is independent of engine availability and the window id.
+    let offline = Compiler::with_resources(
+        temp.path().into(),
+        PathBuf::from("/missing-engine"),
+        BundleStore::new(temp.path().join("bundle"), BUNDLE_URL.into()),
+    );
+    let result = offline
+        .compile(&reopened, &|_| panic!("Cache hit compiled again"))
+        .unwrap();
+    assert_eq!(result.pdf, edited.pdf);
+    assert!(offline.forward(&reopened.id, "main.tex", 3).is_some());
+    let next_source = source.replace("Reference", "Edit after reopening");
+    let hash = content_hash(next_source.as_bytes());
+    c.put_blob(&hash, next_source.as_bytes()).unwrap();
+    reopened.files.insert("main.tex".into(), hash);
+    let previews = std::sync::Mutex::new(Vec::new());
+    c.compile(&reopened, &|r| previews.lock().unwrap().push(r.clone()))
+        .unwrap();
+    assert!(
+        !previews.lock().unwrap().is_empty(),
+        "Reopening lost the last good reference intermediates"
+    );
+    let mut changed = reopened.clone();
+    changed.main_file = "other.tex".into();
+    assert!(
+        offline.compile(&changed, &|_| {}).is_err(),
+        "Changed project reused stale PDF"
+    );
 }

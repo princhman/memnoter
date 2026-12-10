@@ -36,7 +36,7 @@ pub struct Status {
     pub sandboxed: bool,
     pub reason: Option<String>,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CompileOutput {
     #[serde(skip)]
     pub pdf: Option<Vec<u8>>,
@@ -259,6 +259,38 @@ impl Compiler {
         cancel.check()?;
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
+        let content_key =
+            crate::content_hash(&serde_json::to_vec(&(&project.main_file, &project.files))?);
+        let pdf_cache = self
+            .root
+            .join("projects")
+            .join(format!("pdf-{content_key}"));
+        if let Ok(bytes) = fs::read(pdf_cache.join("result.json")) {
+            if let Ok(mut result) = serde_json::from_slice::<CompileOutput>(&bytes) {
+                result.pdf = read_limited(&pdf_cache.join("preview.pdf"))?;
+                result.synctex = read_limited(&pdf_cache.join("preview.synctex.gz"))?;
+                if result.pdf.is_some() {
+                    let cache = self
+                        .root
+                        .join("projects")
+                        .join(crate::content_hash(project.id.as_bytes()));
+                    fs::create_dir_all(&cache)?;
+                    for entry in fs::read_dir(&pdf_cache)? {
+                        let entry = entry?;
+                        if entry.file_type()?.is_file() && intermediate(&entry.path()) {
+                            fs::copy(entry.path(), cache.join(entry.file_name()))?;
+                        }
+                    }
+                    let input = fs::read_to_string(pdf_cache.join("input")).unwrap_or_default();
+                    self.update_map(project, &result, Path::new(&input))?;
+                    fs::write(cache.join("used"), [])?;
+                    fs::write(pdf_cache.join("used"), [])?;
+                    prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
+                    result.ms = start.elapsed().as_millis() as u64;
+                    return Ok(result);
+                }
+            }
+        }
         if !self.status().sandboxed {
             bail!("A working OS sandbox is required. This document was not compiled.");
         }
@@ -351,6 +383,13 @@ impl Compiler {
             let entry = entry?;
             if entry.file_type()?.is_file() && intermediate(&entry.path()) {
                 fs::copy(entry.path(), out.join(entry.file_name()))?;
+                // Tectonic reads previous runs from the input tree, even with --outdir.
+                if !project
+                    .files
+                    .contains_key(&entry.file_name().to_string_lossy().into_owned())
+                {
+                    fs::copy(entry.path(), input.join(entry.file_name()))?;
+                }
             }
         }
         let resources = cache.join("engine-cache");
@@ -390,8 +429,18 @@ impl Compiler {
             first.diagnostics.sort();
             first.diagnostics.dedup();
             cancel.check()?;
-            self.update_map(project, &first, &input)?;
-            preview(&first);
+            let unresolved = console.contains("undefined references")
+                || console.contains("undefined citations")
+                || console.contains("Citation") && console.contains("undefined")
+                || first.diagnostics.iter().any(|d| {
+                    let message = d.message.to_ascii_lowercase();
+                    message.contains("undefined")
+                        && (message.contains("reference") || message.contains("citation"))
+                });
+            if !unresolved {
+                self.update_map(project, &first, &input)?;
+                preview(&first);
+            }
             let needs_full = first.pdf.is_some()
                 && !first
                     .diagnostics
@@ -400,6 +449,7 @@ impl Compiler {
                 && (console.contains("Rerun")
                     || console.contains("rerun")
                     || console.contains("undefined references")
+                    || unresolved
                     || project.files.keys().any(|n| n.ends_with(".bib"))
                     || references_changed(&cache, &out)?);
             if needs_full {
@@ -431,6 +481,30 @@ impl Compiler {
                     fs::copy(entry.path(), cache.join(entry.file_name()))?;
                 }
             }
+        }
+        if let Some(pdf) = result.pdf.as_ref().filter(|_| {
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error)
+        }) {
+            fs::create_dir_all(&pdf_cache)?;
+            atomic_write(&pdf_cache.join("preview.pdf"), pdf)?;
+            for entry in fs::read_dir(&out)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() && intermediate(&entry.path()) {
+                    fs::copy(entry.path(), pdf_cache.join(entry.file_name()))?;
+                }
+            }
+            if let Some(sync) = &result.synctex {
+                atomic_write(&pdf_cache.join("preview.synctex.gz"), sync)?;
+            }
+            atomic_write(&pdf_cache.join("input"), input.to_string_lossy().as_bytes())?;
+            atomic_write(
+                &pdf_cache.join("result.json"),
+                &serde_json::to_vec(&result)?,
+            )?;
+            fs::write(pdf_cache.join("used"), [])?;
         }
         fs::write(cache.join("used"), [])?;
         prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
@@ -499,6 +573,24 @@ impl Compiler {
             .to_string_lossy();
         let files = project.files.keys().cloned().collect::<Vec<_>>();
         let mut diagnostics = parse_diagnostics(console, &project.main_file, &files);
+        let log = fs::read_to_string(out.join(format!("{stem}.log"))).unwrap_or_default();
+        let undefined =
+            regex::Regex::new(r"(?s)! Undefined control sequence.*?l\.(\d+) ([^\r\n]*)").unwrap();
+        for capture in undefined.captures_iter(&log) {
+            let line = capture[1].parse::<u32>().unwrap_or(1);
+            if let Some(command) = regex::Regex::new(r"\\[a-zA-Z]+")
+                .unwrap()
+                .find_iter(&capture[2])
+                .last()
+            {
+                if let Some(d) = diagnostics
+                    .iter_mut()
+                    .find(|d| d.line == line && d.message.contains("Undefined control sequence"))
+                {
+                    d.message = format!("Undefined command {}", command.as_str());
+                }
+            }
+        }
         if console.contains("MEMNOTER_ENGINE_CRASH") {
             diagnostics.push(Diagnostic{severity:Severity::Error,file:project.main_file.clone(),line:1,message:"The LaTeX engine crashed. A system font or font package (e.g. fontawesome5) is the usual cause.".into()});
         } else if !success && !diagnostics.iter().any(|d| d.severity == Severity::Error) {

@@ -45,6 +45,11 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
         } else {
             continue;
         };
+        if message.starts_with("errors were issued by the TeX engine")
+            || message.starts_with("warnings were issued by the TeX engine")
+        {
+            continue;
+        }
         let file = file
             .trim_start_matches("/project/")
             .trim_start_matches("./");
