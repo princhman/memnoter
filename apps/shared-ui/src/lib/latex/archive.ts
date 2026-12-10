@@ -3,7 +3,7 @@ import { memoryProject, type LatexProject } from "./project";
 // JSZip exposes this bounded streaming API but omits it from JSZipObject typings.
 declare module "jszip" { interface JSZipObject { internalStream(type: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array>; } }
 export const markerName = "memnoter-latex.json";
-const limit = 50 * 1024 * 1024;
+const limit = 50 * 1024 * 1024 - 29;
 export function validPath(path: string) {
   return !!path && !/[\\:\x00-\x1f]/.test(path) && !path.startsWith("/") && path.split("/").every(part => !!part && part !== "." && part !== "..");
 }
