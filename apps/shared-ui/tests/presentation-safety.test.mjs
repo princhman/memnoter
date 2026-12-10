@@ -425,3 +425,45 @@ test('ten quick and paced close/reopens always release the editing lease, clean 
   }
 });
 
+test('editor and presenter open only web, email and slide links through the app path', async () => {
+  for (const href of ['https://example.com/path', 'http://example.com/', 'mailto:test@example.com', '#slide-2', 'ftp://example.com/file', 'tel:123', 'javascript:alert(1)', 'file:///tmp/private']) {
+    const zip = await JSZip.loadAsync(sample);
+    const internal = href.startsWith('#');
+    zip.file('ppt/slides/slide1.xml', (await zip.file('ppt/slides/slide1.xml').async('string')).replace('<a:rPr lang="en-GB" dirty="0"/>', `<a:rPr lang="en-GB" dirty="0"><a:hlinkClick r:id="testLink"${internal ? ' action="ppaction://hlinksldjump"' : ''}/></a:rPr>`));
+    zip.file('ppt/slides/_rels/slide1.xml.rels', (await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')).replace('</Relationships>', `<Relationship Id="testLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${internal ? 'slide' : 'hyperlink'}" Target="${internal ? 'slide2.xml' : href}"${internal ? '' : ' TargetMode="External"'}/></Relationships>`));
+    const page = await open(await zip.generateAsync({ type: 'nodebuffer' }));
+    try {
+      const allowed = /^(https?:|mailto:)/.test(href);
+      const title = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
+      const bounds = await title.boundingBox();
+      await page.mouse.dblclick(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      // The engine withholds dangerous imported targets before offering a preview.
+      if (allowed || internal || /^(ftp:|tel:)/.test(href)) await page.getByRole('button', { name: 'Open link', exact: true }).waitFor();
+      if (await page.getByRole('button', { name: 'Open link', exact: true }).count()) await page.getByRole('button', { name: 'Open link', exact: true }).click();
+      if (internal) await page.waitForFunction(() => window.safetyEditor.snapshot().currentSlide === 1);
+      if (allowed) await page.waitForFunction(() => window.safetyFixture.links?.length === 1);
+      assert.deepEqual(await page.evaluate(() => window.safetyFixture.links ?? []), allowed ? [href] : [], `editor ${href}`);
+      await page.evaluate(() => window.safetyEditor.goToSlide(0));
+      await page.keyboard.press('Escape');
+      await page.locator('.presentation-canvas').click({ position: { x: 5, y: 5 } });
+      await page.keyboard.press('F5');
+      const show = page.getByRole('dialog', { name: 'Presentation', exact: true }); await show.waitFor();
+      await show.locator('svg text').filter({ hasText: 'Title of the first slide' }).first().waitFor();
+      const point = await page.evaluate(() => {
+        const editor = window.safetyEditor;
+        const item = editor.session.layout(0).items[0];
+        const line = item.text.lines[0], run = line.runs[0];
+        const x = (run.x[0] + run.x.at(-1)) / 2, y = line.top + line.height / 2;
+        const [a, b, c, d, e, f] = item.textMatrix;
+        const box = document.querySelector('.presentation-show-slide').getBoundingClientRect();
+        return { x: box.left + (a * x + c * y + e) * box.width / editor.snapshot().slideWidth,
+          y: box.top + (b * x + d * y + f) * box.height / editor.snapshot().slideHeight };
+      });
+      await page.mouse.click(point.x, point.y);
+      if (internal) await show.locator('svg text').filter({ hasText: 'This is the second slide' }).first().waitFor();
+      if (allowed) await page.waitForFunction(() => window.safetyFixture.links?.length === 2);
+      assert.deepEqual(await page.evaluate(() => window.safetyFixture.links ?? []), allowed ? [href, href] : [], `presenter ${href}`);
+    } finally { await page.close(); }
+  }
+});

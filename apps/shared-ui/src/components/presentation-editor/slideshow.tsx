@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } 
 import { createPortal } from "react-dom";
 import { enterSlideshowScreen, startSlideshowController, listenSlideshowKeys, paintSlideshowSlide, fitSlideToScreen, observeSlideshowScreen, slideshowLinkUnder, followSlideshowLink, type PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import { ChevronLeft, ChevronRight, X, List, MousePointer2 } from "lucide-react";
+import { openPresentationLink } from "@/lib/presentation/links";
 import { ToolButton } from "../ui/tool-button";
 export function PresentationShow({ editor, from = "current", close }: { editor: PptxEditorInstance; from?: "start" | "current"; close: () => void }) {
   const [controller] = useState(() => startSlideshowController(editor, from));
@@ -24,9 +25,9 @@ function Screen({ editor, controller, close }: { editor: PptxEditorInstance; con
   const fit = fitSlideToScreen(size.w, size.h, snapshot.slideWidth, snapshot.slideHeight, size.dpr);
   return <div ref={root} role="dialog" aria-modal="true" aria-label="Presentation" className="presentation-show" tabIndex={-1} style={{ background: state.screen === "white" ? "white" : "black" }} onPointerMove={event => { if (laser.current) laser.current.style.transform = `translate(${event.clientX}px, ${event.clientY}px)`; }} onClick={event => {
     const href = slideshowLinkUnder(editor.session, state, slide.current, snapshot.slideWidth, snapshot.slideHeight, event.clientX, event.clientY);
-    if (href) followSlideshowLink(controller, document, href); else controller.next();
+    if (href) openPresentationLink(href, target => followSlideshowLink(controller, document, target)); else controller.next();
   }}><div ref={slide} className="presentation-show-slide" style={{ left: fit.left, top: fit.top, width: fit.width, height: fit.height, visibility: state.screen === "slide" ? "visible" : "hidden" }} />{state.screen === "end" && <p>End of presentation</p>}{pointer && state.screen === "slide" && <div ref={laser} className="presentation-laser" />}{list && <div className="presentation-show-list" onClick={event => event.stopPropagation()}>{snapshot.slides.map((slide, index) => <button key={slide.id} type="button" className="block w-full rounded px-3 py-1 text-left text-sm hover:bg-white/15" aria-current={index === state.index ? "true" : undefined} onClick={() => { controller.goTo(index); setList(false); }}>Slide {index + 1}{slide.hidden ? " (hidden)" : ""}</button>)}</div>}<div className="presentation-show-controls" onClick={e => e.stopPropagation()}><ToolButton label="Previous slide" onClick={() => controller.previous()}><ChevronLeft /></ToolButton><ToolButton label="Next slide" style={{ background: state.screen === "white" ? "white" : "black" }} onPointerMove={event => { if (laser.current) laser.current.style.transform = `translate(${event.clientX}px, ${event.clientY}px)`; }} onClick={event => {
     const href = slideshowLinkUnder(editor.session, state, slide.current, snapshot.slideWidth, snapshot.slideHeight, event.clientX, event.clientY);
-    if (href) followSlideshowLink(controller, document, href); else controller.next();
+    if (href) openPresentationLink(href, target => followSlideshowLink(controller, document, target)); else controller.next();
   }}><ChevronRight /></ToolButton><ToolButton label="Slides" pressed={list} onClick={() => setList(!list)}><List /></ToolButton><ToolButton label="Pointer" pressed={pointer} onClick={() => setPointer(!pointer)}><MousePointer2 /></ToolButton><ToolButton label="Exit presentation" onClick={() => controller.exit()}><X /></ToolButton></div></div>;
 }

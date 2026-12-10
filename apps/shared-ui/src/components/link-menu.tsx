@@ -200,10 +200,10 @@ function IconButton({
   return (<ToolButton label={label} hint={hint} type={type} onClick={onClick}>{children}</ToolButton>);
 }
 
-export function LinkPreview({ href, onEdit, onRemove }: { href: string; onEdit: () => void; onRemove: () => void }) {
+export function LinkPreview({ href, onEdit, onRemove, onOpen = openLink }: { href: string; onEdit: () => void; onRemove: () => void; onOpen?: (href: string) => void }) {
   return <div className="flex items-center gap-0.5" onMouseDown={event => event.preventDefault()}>
     <span className="max-w-60 truncate px-1.5 text-xs text-muted-foreground">{href}</span>
-    <IconButton label="Open link" hint={formatKeys(action("link.open").keys)} onClick={() => openLink(href)}><ExternalLink /></IconButton>
+    <IconButton label="Open link" hint={formatKeys(action("link.open").keys)} onClick={() => onOpen(href)}><ExternalLink /></IconButton>
     <IconButton label="Edit link" hint={formatKeys(action("link.edit").keys)} onClick={onEdit}><Pencil /></IconButton>
     <IconButton label="Remove link" onClick={onRemove}><Unlink /></IconButton>
   </div>;
