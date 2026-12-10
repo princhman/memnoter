@@ -298,7 +298,12 @@ test('pending Word saves stay quiet and failed saves show a retry', async () => 
     await setStatus({ pending: 1, failing: false, lastError: null });
     await page.clock.fastForward(16_000);
     assert.equal(await page.getByText('Saving document…', { exact: true }).count(), 0);
-    await setStatus({ pending: 1, failing: true, lastError: 'Disk is full' });
+    await setStatus({ pending: 1, failing: false, lastError: null, attemptStartedAt: await page.evaluate(() => Date.now()) });
+    await page.clock.fastForward(14_999);
+    assert.equal(await page.getByText('Saving document…', { exact: true }).count(), 0);
+    await page.clock.fastForward(1);
+    await page.getByText('Saving document…', { exact: true }).waitFor();
+    await setStatus({ pending: 1, failing: true, lastError: 'Disk is full', attemptStartedAt: null });
     await page.getByText('Document not saved', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
     await setStatus({ pending: 0, failing: false, lastError: null });

@@ -88,11 +88,16 @@ const SaveStatus = () => {
 
   useEffect(() => {
     const id = "word-document-saves";
-    if (!wordDocuments.failing) { toast.dismiss(id); return; }
-    toast("Document not saved", {
-      id, duration: Infinity, description: wordDocuments.lastError ?? undefined,
-      action: { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } },
-    });
+    if (wordDocuments.failing) {
+      toast("Document not saved", {
+        id, duration: Infinity, description: wordDocuments.lastError ?? undefined,
+        action: { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } },
+      });
+      return;
+    }
+    if (wordDocuments.attemptStartedAt == null) { toast.dismiss(id); return; }
+    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity }), Math.max(0, 15_000 - (Date.now() - wordDocuments.attemptStartedAt)));
+    return () => clearTimeout(timer);
   }, [wordDocuments, blocked]);
 
   // Both messages stay for as long as the problem does. Their actions keep

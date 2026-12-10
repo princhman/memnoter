@@ -18,19 +18,19 @@ export function backgroundWordSave(instance: DocxEditorRef, source: Uint8Array, 
   let opened = false;
   let stopObserving = () => {};
   const commits: WordSaveRequest[] = [];
-  const pending = new Map<number, { resolve: (bytes: ArrayBuffer) => void; reject: (error: Error) => void }>();
+  const pending = new Map<number, { resolve: (bytes: ArrayBuffer) => void; reject: (error: Error) => void; timeout: ReturnType<typeof setTimeout> }>();
   const send = (request: WordSaveRequest, transfer: Transferable[] = []) => worker.postMessage(request, transfer);
   const fail = (error: Error) => {
     failure = error; stopObserving(); commits.length = 0;
-    for (const request of pending.values()) request.reject(error);
+    for (const request of pending.values()) { clearTimeout(request.timeout); request.reject(error); }
     pending.clear(); worker.terminate();
   };
   worker.onerror = event => { event.preventDefault(); fail(new Error(event.message || "Background save failed.")); };
   worker.onmessage = (event: MessageEvent<WordSaveResponse>) => {
     const response = event.data;
     if (response.type === "failed") { fail(new Error(response.message)); return; }
-    pending.get(response.id)?.resolve(response.bytes);
-    pending.delete(response.id);
+    const request = pending.get(response.id);
+    if (request) { clearTimeout(request.timeout); request.resolve(response.bytes); pending.delete(response.id); }
     if (disposed && pending.size === 0) worker.terminate();
   };
   const observer = editor.observeCanonicalSaves(batch => {
@@ -64,7 +64,10 @@ export function backgroundWordSave(instance: DocxEditorRef, source: Uint8Array, 
       if (disposed) throw new Error("The document was closed.");
       const capturedVersion = version;
       const id = ++nextId;
-      const result = new Promise<ArrayBuffer>((resolve, reject) => pending.set(id, { resolve, reject }));
+      const result = new Promise<ArrayBuffer>((resolve, reject) => {
+        const timeout = setTimeout(() => fail(new Error("Background save timed out.")), 15_000);
+        pending.set(id, { resolve, reject, timeout });
+      });
       try { send({ type: "save", id, version: capturedVersion }); }
       catch (error) { fail(error instanceof Error ? error : new Error(String(error))); }
       const bytes = await result;

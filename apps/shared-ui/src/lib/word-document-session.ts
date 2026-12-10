@@ -8,8 +8,8 @@ type Snapshot = { bytes: Uint8Array | null; revision: number; downloading: boole
 type SaveMode = "background" | "immediate";
 type Serializer = (mode: SaveMode) => Promise<ArrayBuffer | null>;
 const sessions = new Map<string, WordDocumentSession>();
-export const wordDocumentSaveStatusStore = createStore<{ pending: number; failing: boolean; lastError: string | null }>({ pending: 0, failing: false, lastError: null });
-function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null })); }
+export const wordDocumentSaveStatusStore = createStore<{ pending: number; failing: boolean; lastError: string | null; attemptStartedAt: number | null }>({ pending: 0, failing: false, lastError: null, attemptStartedAt: null });
+function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null, attemptStartedAt: [...sessions.values()].reduce<number | null>((first, session) => session.attemptStartedAt === null ? first : first === null ? session.attemptStartedAt : Math.min(first, session.attemptStartedAt), null) })); }
 export async function retryWordDocumentSaves() { await Promise.all([...sessions.values()].map(session => session.flush(true))); }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const decodeWordBytes = (base64: string) => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
@@ -37,6 +37,7 @@ class WordDocumentSession {
   unpublished = false;
   serialized: { generation: number; bytes: ArrayBuffer } | null = null;
   saving: Promise<boolean> | null = null;
+  attemptStartedAt: number | null = null;
   loading: Promise<void> | null = null;
   timer: ReturnType<typeof setTimeout> | undefined;
   idle: ReturnType<typeof setTimeout> | undefined;
@@ -165,6 +166,7 @@ class WordDocumentSession {
     this.detachedCapture = null;
     const generation = detached?.generation ?? this.generation;
     const capture = this.serializer;
+    this.attemptStartedAt = Date.now(); status();
     this.saving = (async () => {
       try {
         const captured = detached?.promise ?? (generation > this.savedGeneration && capture ? this.serialize(capture, mode) : null);
@@ -232,6 +234,7 @@ class WordDocumentSession {
       }
     })().finally(() => {
       this.saving = null;
+      this.attemptStartedAt = null; status();
       if (!this.snapshot.pending && this.deferredRecord) {
         const record = this.deferredRecord; this.deferredRecord = null;
         void this.refresh(record);
@@ -240,7 +243,7 @@ class WordDocumentSession {
     });
     return this.saving;
   }
-  discard() { this.epoch++; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.hasPendingChanges = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
+  discard() { this.epoch++; this.attemptStartedAt = null; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.hasPendingChanges = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
 }
 const persist = registerWriteParticipant({
   flush: async () => (await Promise.all([...sessions.values()].map(session => session.flush(true)))).every(Boolean),

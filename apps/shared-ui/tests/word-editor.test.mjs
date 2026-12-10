@@ -135,13 +135,14 @@ test('zero-delay typing survives navigation, document switch, and pane to fullsc
   } finally { await browser?.close(); await server.close(); }
 });
 
-test('a worker save cannot overwrite typing captured while leaving the document', async () => {
+for (const completion of ['navigation', 'timeout']) test(`a worker save cannot overwrite typing captured while leaving the document (${completion})`, async () => {
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
     await server.listen(); browser = await harness.webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    if (completion === 'timeout') await page.clock.install();
     await page.addInitScript(({ base64 }) => {
       const record = { id: 'background', moduleId: 'module', moduleName: 'Notes', name: 'Background.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
       const persisted = JSON.parse(localStorage.getItem('background-fixture') ?? 'null');
@@ -188,6 +189,10 @@ test('a worker save cannot overwrite typing captured while leaving the document'
     await page.waitForFunction(() => window.backgroundFixture.captured || window.backgroundFixture.failures.length > 0);
     assert.deepEqual(await page.evaluate(() => window.backgroundFixture.failures), []);
     await page.keyboard.type('Newer typing ');
+    if (completion === 'timeout') {
+      await page.clock.fastForward(15_100);
+      await page.waitForFunction(() => window.backgroundFixture.saves > 0);
+    }
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
     await page.locator('.word-editor').waitFor({ state: 'detached' });
     await page.evaluate(() => window.releaseBackgroundSave());

@@ -97,6 +97,7 @@ test('Word objects save and undo through table and image controls', async () => 
     const a = await firstCell.boundingBox(), b = await fourthCell.boundingBox();
     await page.mouse.move(a.x + 10, a.y + 10); await page.mouse.down();
     await page.mouse.move(b.x + b.width - 20, b.y + 12, { steps: 15 }); await page.mouse.up();
+    await tableTools.locator('button[aria-label="Merge cells"]:enabled').waitFor();
     assert.equal(await tableTools.getByRole('button', { name: 'Merge cells', exact: true }).isEnabled(), true, '2x2 drag selects cells');
     assert.match(await change(() => tableTools.getByRole('button', { name: 'Merge cells', exact: true }).click()), /w:gridSpan w:val="2"/);
     await change(() => tableTools.getByRole('button', { name: 'Split cell', exact: true }).click());
