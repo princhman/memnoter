@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, type ReactNode, type KeyboardEvent, type RefOb
 import { ClipboardPaste, Copy, Scissors } from "lucide-react";
 import { surfaceClass } from "./ui/surface";
 
+export const editorContextListClass = "min-h-0 max-h-[min(18rem,var(--suggestion-max-height,18rem))] overflow-y-auto pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin]";
+
 export function EditorContextSurface({ x, y, query, setQuery, input, hasSelection, clipboard, onKeyDown, before, children }: {
   x: number; y: number; query: string; setQuery: (value: string) => void;
   input: RefObject<HTMLInputElement | null>; hasSelection: boolean;

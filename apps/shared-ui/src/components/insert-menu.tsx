@@ -1,3 +1,4 @@
+import { editorContextListClass } from "./editor-context-surface";
 import { Kbd } from "@/components/ui/kbd";
 import { IMAGE_TYPES } from "@/lib/editor-schema/images";
 import { surfaceClass } from "./ui/surface";
@@ -294,7 +295,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
           aria-label="Insert"
           // A stable gutter keeps the rows the same width whether or not
           // filtering leaves enough items to scroll.
-          className="min-h-0 max-h-[min(18rem,var(--suggestion-max-height,18rem))] overflow-y-auto pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin]"
+          className={editorContextListClass}
         >
         {items.map((item, index) => (
           <Fragment key={item.id ?? item.title}>
