@@ -815,3 +815,49 @@ fn job_pids(root: &std::path::Path) -> Vec<u32> {
         })
         .collect()
 }
+
+#[test]
+fn failed_compiles_keep_good_intermediates_and_pdf_map() {
+    let Some((temp, c)) = resources() else {
+        eprintln!(
+            "SKIP intermediate/map lifecycle: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    let good =
+        "\\documentclass{article}\n\\begin{document}\nGood text.\\label{good}\n\\end{document}";
+    let p = project(&c, good);
+    let r = c.compile(&p, &|_| {}).unwrap();
+    assert!(r.pdf.is_some());
+    assert!(c.forward(&p.id, "main.tex", 3).is_some());
+    let aux = temp
+        .path()
+        .join("projects")
+        .join(content_hash(p.id.as_bytes()))
+        .join("main.aux");
+    let kept = fs::read(&aux).unwrap();
+    let broken = project(
+        &c,
+        &good.replace(
+            "Good text.",
+            "\\undefinedcommand Broken text.\\label{broken}",
+        ),
+    );
+    let result = c.compile(&broken, &|_| {}).unwrap();
+    assert!(result
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error));
+    assert_eq!(
+        fs::read(&aux).unwrap(),
+        kept,
+        "error pass replaced the last good auxiliary files"
+    );
+    let no_pdf = project(&c, "\\endinput");
+    let result = c.compile(&no_pdf, &|_| {}).unwrap();
+    assert!(result.pdf.is_none());
+    assert!(
+        c.forward(&p.id, "main.tex", 3).is_some(),
+        "no new PDF must preserve its old map"
+    );
+}

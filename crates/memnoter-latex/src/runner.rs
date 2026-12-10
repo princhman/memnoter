@@ -10,7 +10,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{atomic::{AtomicBool, Ordering}, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use unicode_normalization::UnicodeNormalization;
@@ -18,6 +21,7 @@ use unicode_normalization::UnicodeNormalization;
 #[path = "macos_tests.rs"]
 mod macos_tests;
 const LIMIT: u64 = 100 * 1024 * 1024;
+const BLOB_LIMIT: u64 = 500 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -56,6 +60,24 @@ pub struct Compiler {
     current: Mutex<Cancellation>,
     shutting_down: AtomicBool,
     maps: Mutex<BTreeMap<String, SyncTex>>,
+    blob_pins: Mutex<BTreeMap<String, usize>>,
+}
+struct BlobLease<'a> {
+    pins: &'a Mutex<BTreeMap<String, usize>>,
+    hashes: BTreeSet<String>,
+}
+impl Drop for BlobLease<'_> {
+    fn drop(&mut self) {
+        let mut pins = self.pins.lock().unwrap();
+        for hash in &self.hashes {
+            if let Some(count) = pins.get_mut(hash) {
+                *count -= 1;
+                if *count == 0 {
+                    pins.remove(hash);
+                }
+            }
+        }
+    }
 }
 impl Compiler {
     pub fn new(root: PathBuf) -> Self {
@@ -73,6 +95,7 @@ impl Compiler {
             current: Mutex::new(Cancellation::default()),
             shutting_down: AtomicBool::new(false),
             maps: Mutex::new(BTreeMap::new()),
+            blob_pins: Mutex::new(BTreeMap::new()),
         }
     }
     pub fn status(&self) -> Status {
@@ -135,8 +158,22 @@ impl Compiler {
             bail!("Invalid project blob");
         }
         let dir = self.root.join("blobs");
+        let pins = self.blob_pins.lock().unwrap();
         fs::create_dir_all(&dir)?;
-        atomic_write(&dir.join(hash), bytes)
+        let path = dir.join(hash);
+        atomic_write(&path, bytes)?;
+        let protected = pins
+            .keys()
+            .cloned()
+            .chain(std::iter::once(hash.to_owned()))
+            .collect();
+        if let Err(error) = prune_except(&dir, BLOB_LIMIT, &protected) {
+            if !pins.contains_key(hash) {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+        Ok(())
     }
     pub fn compile(
         &self,
@@ -144,11 +181,22 @@ impl Compiler {
         preview: &dyn Fn(&CompileOutput),
     ) -> Result<CompileOutput> {
         let cancel = self.begin();
+        validate_project(project)?;
+        let hashes = project.files.values().cloned().collect::<BTreeSet<_>>();
+        {
+            let mut pins = self.blob_pins.lock().unwrap();
+            for hash in &hashes {
+                *pins.entry(hash.clone()).or_default() += 1;
+            }
+        }
+        let _lease = BlobLease {
+            pins: &self.blob_pins,
+            hashes,
+        };
         let _gate = self.gate.lock().unwrap();
         cancel.check()?;
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
-        validate_project(project)?;
         if !self.status().sandboxed {
             bail!("A working OS sandbox is required. This document was not compiled.");
         }
@@ -253,35 +301,48 @@ impl Compiler {
         cancel.check()?;
         let result = result.context("No compilation result")?;
         self.update_map(project, &result, &input)?;
-        for entry in fs::read_dir(&cache)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                fs::remove_file(entry.path())?;
+        if !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        {
+            for entry in fs::read_dir(&cache)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    fs::remove_file(entry.path())?;
+                }
             }
-        }
-        for entry in fs::read_dir(&out)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() && intermediate(&entry.path()) {
-                fs::copy(entry.path(), cache.join(entry.file_name()))?;
+            for entry in fs::read_dir(&out)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() && intermediate(&entry.path()) {
+                    fs::copy(entry.path(), cache.join(entry.file_name()))?;
+                }
             }
         }
         fs::write(cache.join("used"), [])?;
         prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
-        prune(&self.root.join("blobs"), 500 * 1024 * 1024)?;
         Ok(result)
     }
     fn update_map(&self, project: &Project, result: &CompileOutput, input: &Path) -> Result<()> {
-        if let Some(bytes) = &result.synctex {
-            let files = project.files.keys().cloned().collect::<Vec<_>>();
-            if let Ok(map) =
-                SyncTex::parse_gzip_with_root(bytes, &files, Some(input))
-            {
-                let mut maps = self.maps.lock().unwrap();
-                if maps.len() >= 32 {
-                    maps.clear();
-                }
-                maps.insert(project.id.clone(), map);
+        // A failed compile keeps the displayed PDF and its map. Every new PDF
+        // replaces both together, even when its SyncTeX is absent or unusable.
+        if result.pdf.is_none() {
+            return Ok(());
+        }
+        let files = project.files.keys().cloned().collect::<Vec<_>>();
+        let map = result
+            .synctex
+            .as_ref()
+            .and_then(|bytes| SyncTex::parse_gzip_with_root(bytes, &files, Some(input)).ok())
+            .filter(|map| files.iter().any(|file| map.forward(file, 1).is_some()));
+        let mut maps = self.maps.lock().unwrap();
+        if let Some(map) = map {
+            if maps.len() >= 32 && !maps.contains_key(&project.id) {
+                maps.clear();
             }
+            maps.insert(project.id.clone(), map);
+        } else {
+            maps.remove(&project.id);
         }
         Ok(())
     }
@@ -602,6 +663,8 @@ impl Compiler {
                 )
                 .unwrap()
             };
+            // dyld opens the root directory while locating its shared cache on macOS 27.
+            // Grant that directory alone, never its descendants.
             let profile = format!(
                 r#"(version 1)
                 (deny default)
@@ -642,6 +705,7 @@ impl Compiler {
         }
     }
 }
+
 #[cfg(target_os = "macos")]
 fn supervisor(command: &Command) -> Command {
     // The supervisor stays outside Seatbelt; only the engine receives the
@@ -800,6 +864,9 @@ fn dir_size(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 fn prune(root: &Path, cap: u64) -> Result<()> {
+    prune_except(root, cap, &BTreeSet::new())
+}
+fn prune_except(root: &Path, cap: u64, protected: &BTreeSet<String>) -> Result<()> {
     if !root.exists() {
         return Ok(());
     }
@@ -824,12 +891,21 @@ fn prune(root: &Path, cap: u64) -> Result<()> {
         if total <= cap {
             break;
         }
+        if path
+            .file_name()
+            .is_some_and(|name| protected.contains(&name.to_string_lossy().into_owned()))
+        {
+            continue;
+        }
         if path.is_dir() {
             fs::remove_dir_all(path)?
         } else {
             fs::remove_file(path)?
         }
         total -= size;
+    }
+    if total > cap {
+        bail!("Cache is full of blobs used by active compiles");
     }
     Ok(())
 }

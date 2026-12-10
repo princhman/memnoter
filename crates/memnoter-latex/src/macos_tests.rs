@@ -3,6 +3,59 @@ use super::*;
 use std::net::TcpListener;
 
 #[test]
+fn a_new_pdf_replaces_or_clears_its_synctex_map() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let c = Compiler::new(temp.path().into());
+    let p = Project {
+        id: "map-lifecycle".into(),
+        main_file: "main.tex".into(),
+        files: BTreeMap::from([("main.tex".into(), crate::content_hash(b"source"))]),
+    };
+    let gzip = |text: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(text).unwrap();
+        encoder.finish().unwrap()
+    };
+    let good = gzip(b"SyncTeX Version:1\nInput:1:/project/main.tex\n{1\n(1,3:100,200:100,20,0\n}1");
+    let mut output = CompileOutput {
+        pdf: Some(b"%PDF".to_vec()),
+        synctex: Some(good.clone()),
+        diagnostics: vec![],
+        ms: 1,
+        sandboxed: true,
+        final_pass: true,
+    };
+    for unusable in [
+        None,
+        Some(b"invalid gzip".to_vec()),
+        Some(gzip(
+            b"SyncTeX Version:1\nInput:1:/not-a-project.tex\n{1\n(1,3:100,200:100,20,0\n}1",
+        )),
+    ] {
+        output.pdf = Some(b"%PDF".to_vec());
+        output.synctex = Some(good.clone());
+        c.update_map(&p, &output, temp.path()).unwrap();
+        assert!(c.forward(&p.id, "main.tex", 3).is_some());
+        output.pdf = None;
+        output.synctex = None;
+        c.update_map(&p, &output, temp.path()).unwrap();
+        assert!(
+            c.forward(&p.id, "main.tex", 3).is_some(),
+            "failed compile lost the displayed PDF's map"
+        );
+        output.pdf = Some(b"%PDF new".to_vec());
+        output.synctex = unusable;
+        c.update_map(&p, &output, temp.path()).unwrap();
+        assert!(
+            c.forward(&p.id, "main.tex", 3).is_none(),
+            "new PDF retained a stale map"
+        );
+        assert!(c.inverse(&p.id, 1, 0.0, 0.0).is_none());
+    }
+}
+
+#[test]
 fn macos_profile_confines_files_network_and_executables() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("probe.c");
