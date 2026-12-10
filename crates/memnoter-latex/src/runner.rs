@@ -10,7 +10,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{atomic::{AtomicBool, Ordering}, Mutex},
     time::{Duration, Instant},
 };
 use unicode_normalization::UnicodeNormalization;
@@ -54,6 +54,7 @@ pub struct Compiler {
     bundle: BundleStore,
     gate: Mutex<()>,
     current: Mutex<Cancellation>,
+    shutting_down: AtomicBool,
     maps: Mutex<BTreeMap<String, SyncTex>>,
 }
 impl Compiler {
@@ -70,6 +71,7 @@ impl Compiler {
             bundle,
             gate: Mutex::new(()),
             current: Mutex::new(Cancellation::default()),
+            shutting_down: AtomicBool::new(false),
             maps: Mutex::new(BTreeMap::new()),
         }
     }
@@ -94,10 +96,17 @@ impl Compiler {
     pub fn cancel(&self) {
         self.current.lock().unwrap().cancel();
     }
+    /// Stop accepting work, cancel the active operation and wait until its child is reaped.
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.cancel();
+        let _gate = self.gate.lock().unwrap();
+    }
     fn begin(&self) -> Cancellation {
         let mut current = self.current.lock().unwrap();
         current.cancel();
         *current = Cancellation::default();
+        if self.shutting_down.load(Ordering::Acquire) { current.cancel(); }
         current.clone()
     }
     pub fn install(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<()> {
@@ -409,7 +418,10 @@ impl Compiler {
         if single {
             cmd.args(["-r", "0"]);
         }
-        cmd.arg(input_path)
+        cmd.arg(input_path);
+        #[cfg(target_os = "macos")]
+        let mut cmd = supervisor(&cmd);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
@@ -445,6 +457,10 @@ impl Compiler {
         }
         // Never return before reaping: a new request holds the same gate and cannot race writers.
         let mut child = cmd.spawn().context("Start sandboxed Tectonic")?;
+        // The writer lives only in the app. EOF also reaches the supervisor if
+        // the app is SIGKILLed, so no in-sandbox fork or parent-death API is needed.
+        let mut lifeline = child.stdin.take();
+        #[cfg(not(target_os = "macos"))]
         let pid = child.id();
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -457,10 +473,13 @@ impl Compiler {
             if cancel.is_cancelled() || start.elapsed() > Duration::from_secs(60) || oversized {
                 #[cfg(target_os = "linux")]
                 let descendants = descendant_pids(pid);
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
+                drop(lifeline.take());
+                #[cfg(all(unix, not(target_os = "macos")))]
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
+                #[cfg(not(target_os = "macos"))]
                 let _ = child.kill();
                 stopped = Some(if oversized {
                     "LaTeX intermediate files exceed 500 MB"
@@ -490,6 +509,7 @@ impl Compiler {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        drop(lifeline.take());
         let stdout = a.join().unwrap_or_default();
         let stderr = b.join().unwrap_or_default();
         if let Some(reason) = stopped {
@@ -621,6 +641,38 @@ impl Compiler {
             bail!("No working sandbox on this platform");
         }
     }
+}
+#[cfg(target_os = "macos")]
+fn supervisor(command: &Command) -> Command {
+    // The supervisor stays outside Seatbelt; only the engine receives the
+    // profile, which denies fork. It waits for and reaps that sole child.
+    const SCRIPT: &str = r#"
+exec 3<&0
+"$@" </dev/null 3<&- &
+engine=$!
+(read ignored <&3; kill -KILL "$engine" 2>/dev/null) <&3 >/dev/null 2>&1 &
+watchdog=$!
+exec 3<&-
+wait "$engine"
+result=$?
+kill "$watchdog" 2>/dev/null
+wait "$watchdog" 2>/dev/null
+exit "$result"
+"#;
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", SCRIPT, "memnoter-latex-supervisor"])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .env_clear();
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        }
+    }
+    if let Some(dir) = command.get_current_dir() {
+        cmd.current_dir(dir);
+    }
+    cmd
 }
 fn check_hash(hash: &str) -> Result<()> {
     if hash.len() != 64

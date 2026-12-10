@@ -692,3 +692,126 @@ fn macos_real_documents_and_plain_font_crash_diagnostic() {
     );
     eprintln!("Helvetica: {:?}", result.diagnostics);
 }
+
+#[cfg(target_os = "macos")]
+fn wait_for_job(root: &std::path::Path) -> Vec<u32> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pids = job_pids(root);
+        if !pids.is_empty() {
+            return pids;
+        }
+        assert!(Instant::now() < deadline, "engine did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn assert_gone(pids: &[u32]) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pids
+        .iter()
+        .any(|pid| unsafe { libc::kill(*pid as i32, 0) == 0 })
+    {
+        if Instant::now() >= deadline {
+            for pid in pids {
+                unsafe {
+                    libc::kill(*pid as i32, libc::SIGKILL);
+                }
+            }
+            panic!("engine survived: {pids:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_killed_owner_worker() {
+    let Some(root) = std::env::var_os("MEMNOTER_LATEX_OWNER_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let c = Compiler::new(root.clone());
+    c.compile(&project(&c, documents::ARTICLE), &|_| {})
+        .unwrap();
+    fs::write(root.join("owner-ready"), []).unwrap();
+    let p = project(
+        &c,
+        "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}",
+    );
+    let _ = c.compile(&p, &|_| {});
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_engine_dies_when_app_is_killed() {
+    use std::process::{Command, Stdio};
+    let Some((temp, _c)) = resources() else {
+        eprintln!(
+            "SKIP killed-owner lifecycle: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    fs::copy(
+        std::env::var_os("MEMNOTER_LATEX_ENGINE").unwrap(),
+        temp.path().join("tectonic-0.16.0"),
+    )
+    .unwrap();
+    let owner = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "macos_killed_owner_worker", "--nocapture"])
+        .env("MEMNOTER_LATEX_OWNER_ROOT", temp.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    struct Owner(std::process::Child);
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut owner = Owner(owner);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !temp.path().join("owner-ready").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "worker did not warm its engine cache"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pids = wait_for_job(temp.path());
+    // Let the warmed engine reach the quiet infinite TeX loop. Killing during
+    // startup can instead stop an orphan through a broken stdout pipe (SIGPIPE).
+    std::thread::sleep(Duration::from_millis(250));
+    owner.0.kill().unwrap();
+    owner.0.wait().unwrap();
+    let start = Instant::now();
+    assert_gone(&pids);
+    eprintln!(
+        "macOS killed owner: engine gone after {:.3}ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn job_pids(root: &std::path::Path) -> Vec<u32> {
+    let marker = root.join("jobs").to_string_lossy().into_owned();
+    let ps = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,args="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let pid = columns.next()?.parse().ok()?;
+            let command = columns.next()?;
+            (command.ends_with("tectonic-0.16.0")
+                && line.contains(&marker)
+                && line.contains("--untrusted"))
+            .then_some(pid)
+        })
+        .collect()
+}

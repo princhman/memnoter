@@ -22,6 +22,7 @@ fn confirm_exit(window: tauri::WebviewWindow) -> Result<(), String> {
     if !windows::exit_ready(&window, false) { return Err("Other windows are still saving.".into()); }
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
+    app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
     app.exit(0);
     Ok(())
 }
@@ -33,6 +34,7 @@ fn confirm_restart(window: tauri::WebviewWindow) -> Result<(), String> {
     if !windows::exit_ready(&window, true) { return Err("Other windows are still saving.".into()); }
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
+    app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
     app.restart();
 }
 
@@ -216,6 +218,9 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
                 if let Some(main) = app.get_webview_window("main") {
