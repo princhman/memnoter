@@ -314,6 +314,11 @@ try {
     if (process.env.WORD_REQUIRE_WORKER === '1' && side === 'after') {
       assert.deepEqual(result.workerErrors, []);
       assert.ok(result.workerSaves > 0, 'the measured autosave really ran in the worker');
+      assert.equal(result.workerStarts, 1, 'autosave and resizing keep the current editing view');
+    }
+    if (process.env.WORD_EXTENDED === '1') {
+      assert.deepEqual(interactions.scrolling.blankPages, [], 'normal scrolling keeps every visible page painted');
+      assert.equal(interactions.resize.visible, true, 'resizing keeps the reading position visible');
     }
     results.push(result); console.log(JSON.stringify(result));
     await writeFile(`${output}/results.json`, JSON.stringify(results, null, 2));

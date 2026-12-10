@@ -89,14 +89,14 @@ class WordDocumentSession {
     if (this.snapshot.pending || this.conflict) { this.deferredRecord = record; return; }
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
-    this.record = record;
-    this.update({ downloading: true });
+    if (!this.snapshot.bytes || !record.available) { this.record = record; this.update({ downloading: true }); }
     if (!record.available) return;
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
         const content = await readDocumentContent({ id: record.id });
-        if (epoch !== this.epoch || this.snapshot.pending) return;
+        if (epoch !== this.epoch) return;
+        if (this.snapshot.pending) { this.deferredRecord = { ...record, contentId: content.contentId }; return; }
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
         this.bytesContentId = content.contentId;

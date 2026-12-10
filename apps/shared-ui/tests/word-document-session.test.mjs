@@ -96,16 +96,27 @@ test('read receipt differing from query clears downloading', async t => {
   assert.ok(session.getSnapshot().bytes);
 });
 test('a stale query after autosave does not reopen the current editing snapshot', async t => {
-  const { session, record } = setup(t);
+  const gate = deferred(); let reads = 0;
+  const { session, record, writes } = setup(t, async command => { if (command === 'read_document_content' && ++reads === 3) await gate.promise; });
   await session.refresh(record);
   const revision = session.getSnapshot().revision;
-  session.attach(() => Promise.resolve(bytes('latest typing'))); session.change();
+  let text = 'latest typing';
+  session.attach(() => Promise.resolve(bytes(text))); session.change();
   await session.refresh(record);
   await session.flush();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(session.getSnapshot().revision, revision, 'the live editor keeps its input and reading position');
   assert.equal(session.getSnapshot().downloading, false);
   assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'latest typing');
+  const reading = session.refresh(record);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(session.getSnapshot().downloading, false, 'validating a receipt leaves the current editor writable');
+  text = 'edit during receipt check'; session.change();
+  gate.resolve(); await reading;
+  await session.flush(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'edit during receipt check');
+  assert.equal(writes.at(-1).expectedContentId, 'saved-1');
+  assert.equal(session.getSnapshot().revision, revision);
 });
 test('close during a save captures the newest generation before destroying the editor', async t => {
   const gate = deferred(); let first = true;
