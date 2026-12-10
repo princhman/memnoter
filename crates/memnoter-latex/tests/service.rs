@@ -970,12 +970,26 @@ fn project_search_paths_and_local_resources_win_offline() {
 \cite{research}
 \bibliographystyle{plain}\bibliography{refs}
 \end{document}";
-    for main in ["main.tex", "nested/main.tex"] {
-        let mut p = project(&c, source);
+    for main in ["main.tex", "nested/main.tex", "nested/main % {x}.tex"] {
+        let text = if main == "main.tex" {
+            source.into()
+        } else {
+            source.replace(
+                "\\end{document}",
+                "\\input{MAIN.tex}\\RootAlternateMain\n\\end{document}",
+            )
+        };
+        let mut p = project(&c, &text);
         p.id = main.into();
         let hash = p.files.remove("main.tex").unwrap();
         p.main_file = main.into();
         p.files.insert(main.into(), hash);
+        if main != "main.tex" {
+            let bytes = br"\newcommand{\RootAlternateMain}{An existing root main is preserved.}";
+            let hash = content_hash(bytes);
+            c.put_blob(&hash, bytes).unwrap();
+            p.files.insert("MAIN.tex".into(), hash);
+        }
         for (name, bytes) in [
             ("chapter.tex", b"Included chapter.\n".as_slice()),
             ("parts/a.tex", b"Included part.\n".as_slice()),
@@ -999,6 +1013,10 @@ EXECUTE {end.bib}
         let result = c.compile(&p, &|_| {}).unwrap();
         assert!(result.pdf.is_some(), "{main}: {:?}", result.diagnostics);
         assert!(
+            c.forward(&p.id, main, 4).is_some(),
+            "{main}: source mapping was lost"
+        );
+        assert!(
             !result
                 .diagnostics
                 .iter()
@@ -1006,13 +1024,16 @@ EXECUTE {end.bib}
             "{main}: {:?}",
             result.diagnostics
         );
-        let bbl = fs::read_to_string(
-            temp.path()
-                .join("projects")
-                .join(content_hash(p.id.as_bytes()))
-                .join("main.bbl"),
-        )
-        .unwrap();
+        let cache = temp
+            .path()
+            .join("projects")
+            .join(content_hash(p.id.as_bytes()));
+        let bbl = fs::read_dir(cache)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "bbl"))
+            .map(|entry| fs::read_to_string(entry.path()).unwrap())
+            .unwrap();
         assert!(
             bbl.contains("LOCAL BST"),
             "support .bst won over the project file: {bbl}"
@@ -1083,4 +1104,45 @@ def answer():
             eprintln!("offline fonts {class}/{size}pt: {}ms", result.ms);
         }
     }
+}
+
+#[test]
+fn bootstrap_koma_babel_tikz_siunitx_and_biblatex_work_offline() {
+    let Some((_temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+        eprintln!(
+            "SKIP offline package families: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    let text = r"\documentclass[12pt]{scrartcl}
+\usepackage[T1]{fontenc}\usepackage{lmodern}
+\usepackage[english,ngerman,french]{babel}
+\usepackage{amsmath,amssymb,siunitx,tikz,listings}
+\usetikzlibrary{arrows.meta,calc,decorations.pathmorphing,intersections,matrix,patterns,positioning,shapes.geometric}
+\usepackage[backend=bibtex,style=authoryear]{biblatex}
+\addbibresource{refs.bib}
+\begin{document}
+\selectlanguage{ngerman}Grüße.\selectlanguage{french}Français.\selectlanguage{english}English.
+\qty{1.5}{\metre\per\second}, $\mathbb R$, \textbf{bold}, \textit{italic}.
+\begin{tikzpicture}\node[draw,ellipse] (a) {A};\node[draw,right=of a] (b) {B};\draw[-{Stealth}] (a)--(b);\end{tikzpicture}
+\begin{lstlisting}[language=C++]
+int answer() { return 42; }
+\end{lstlisting}
+\cite{research}\printbibliography
+\end{document}";
+    let mut p = project(&c, text);
+    let digest = content_hash(documents::REFERENCES);
+    c.put_blob(&digest, documents::REFERENCES).unwrap();
+    p.files.insert("refs.bib".into(), digest);
+    let result = c.compile(&p, &|_| {}).unwrap();
+    assert!(result.pdf.is_some(), "{:?}", result.diagnostics);
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error || d.message.contains("undefined")),
+        "{:?}",
+        result.diagnostics
+    );
+    eprintln!("offline package families: {}ms", result.ms);
 }

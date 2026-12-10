@@ -92,8 +92,7 @@ pub(crate) fn missing_files(text: &str) -> Vec<String> {
     }
     let files = Regex::new(r"(?i)([a-z0-9_+./-]+\.(?:tfm|pfb|otf|ttf|ttc|vf|enc|map|fd|clo|cfg|bst|lbx|sty|tex|def|ldf|bbx|cbx|dbx|pat|ini))").unwrap();
     let quoted =
-        Regex::new(r#"(?i)(?:file|font|encoding|fontmap|mapping)\s+[`'\"]([^`'\"]+)[`'\"]"#)
-            .unwrap();
+        Regex::new(r#"(?i)(file|font|encoding|fontmap|mapping)\s+[`'\"]([^`'\"]+)[`'\"]"#).unwrap();
     let location = Regex::new(r"^(?:error|warning): .*?:\d+:\s*").unwrap();
     for line in text.lines() {
         let clean = location.replace(line, "");
@@ -121,9 +120,16 @@ pub(crate) fn missing_files(text: &str) -> Vec<String> {
                 missing.insert(c[1].to_owned());
             }
             for c in quoted.captures_iter(message) {
-                let name = c[1].to_owned();
-                if !name.contains('.') {
+                let name = c[2].to_owned();
+                if name == "nullfont" {
+                    continue;
+                }
+                if !name.contains('.') && c[1].eq_ignore_ascii_case("file") {
                     missing.insert(format!("{name}.tex"));
+                } else if !name.contains('.') {
+                    // A host font name or XeTeX's internal null font is not an
+                    // input filename. Actual metric misses are handled above.
+                    continue;
                 }
                 missing.insert(name);
             }
@@ -156,5 +162,9 @@ mod tests {
         ] {
             assert!(missing_files(log).iter().any(|name| name == expected), "{expected}: {log}");
         }
+        assert!(
+            missing_files("warning: could not represent character \"5\" in font \"nullfont\"")
+                .is_empty()
+        );
     }
 }
