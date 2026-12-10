@@ -11,17 +11,20 @@ export function Picker({
   disabled,
   children,
   anchor,
+  onOpenChange,
 }: {
   label: string;
   anchor?: HTMLElement | null;
   icon: ReactNode;
   disabled: boolean;
   children: (close: () => void) => ReactNode;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const focus = useContext(WordFocus);
+  const changeOpen = (value: boolean) => { setOpen(value); onOpenChange?.(value); };
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={changeOpen}>
       <Popover.Trigger
         disabled={disabled}
         render={<ToolButton label={label} className="size-7 shrink-0" />}
@@ -31,7 +34,7 @@ export function Picker({
       <Popover.Portal>
         <Popover.Positioner sideOffset={4} align="start" anchor={anchor ?? undefined} className="z-50">
           <Popover.Popup finalFocus={focus} className="floating-surface rounded-lg p-2 shadow-md outline-none">
-            {children(() => setOpen(false))}
+            {children(() => changeOpen(false))}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -127,6 +130,9 @@ export function ColourPicker({
   none,
   highlight = false,
   submenu = false,
+  beforePalette,
+  afterPalette,
+  onOpenChange,
 }: {
   label: string;
   icon: ReactNode;
@@ -136,10 +142,14 @@ export function ColourPicker({
   none: string;
   highlight?: boolean;
   submenu?: boolean;
+  beforePalette?: (close: () => void) => ReactNode;
+  afterPalette?: (close: () => void) => ReactNode;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const content = (close: () => void) => (
         <div className="w-60">
+          {beforePalette?.(close)}
           <Button
             variant="ghost"
             size="sm"
@@ -180,10 +190,11 @@ export function ColourPicker({
               />
             </label>
           )}
+          {afterPalette?.(close)}
         </div>
   );
   if (submenu) return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger disabled={disabled}>{icon}{label}</DropdownMenuSubTrigger><DropdownMenuSubContent>{content(() => setOpen(false))}</DropdownMenuSubContent></DropdownMenuSub>;
-  return <Picker label={label} disabled={disabled} icon={<span className="relative flex size-5 items-center justify-center">{icon}<span className="absolute inset-x-0 bottom-0 h-0.5 rounded" style={{ background: colour ? `#${colour}` : "currentColor" }} /></span>}>{content}</Picker>;
+  return <Picker label={label} disabled={disabled} onOpenChange={onOpenChange} icon={<span className="relative flex size-5 items-center justify-center">{icon}<span className="absolute inset-x-0 bottom-0 h-0.5 rounded" style={{ background: colour ? `#${colour}` : "currentColor" }} /></span>}>{content}</Picker>;
 }
 export function TablePicker({
   disabled,
