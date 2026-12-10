@@ -427,3 +427,41 @@
      /**
       * Replace host font resources without replacing the document or its edit history, as DOCX
       * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1742,6 +1742,8 @@
+   /** The URL name that each part that shows a picture part draws it with (`url`). */
+   #viewing = /* @__PURE__ */ new Map();
+   #disposed = false;
++  #rasterGeneration = 0;
++  #rasterChanged = () => { this.#rasterGeneration++; this.#changed(); };
+   #fonts;
+   #changed;
+   #convert;
+@@ -1787,7 +1789,7 @@
+     if (mime) return { bytes, mime };
+     if (!metafileFormat(bytes)) {
+       // Hosts may decode additional raster formats for display without replacing stored parts.
+-      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#changed); }
++      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#rasterChanged); }
+       catch { return void 0; }
+     }
+     if (!this.#done.has(bytes)) void this.convert(bytes);
+@@ -1916,7 +1918,7 @@
+       return png ? this.#serials.get(png) : "-";
+     });
+     const scaled = (shown2?.sources ?? []).map((s) => this.scaled.serialOf(s)).filter(Boolean);
+-    return scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",");
++    return `${this.#rasterGeneration}:${scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",")}`;
+   }
+   /** The fonts changed: each metafile converts again with them. The last PNGs draw until then. */
+   fontsChanged() {
+@@ -2658,7 +2660,7 @@
+   }
+   /** Changes when slide part `slide` paints differently: new faces, or its pictures. @internal */
+   paintKey(slide) {
+-    return `${this.#generation}.${this.#pictureGeneration}.${this.pictures.stateOf(this.store.package, slide)}`;
++    return `${this.#generation}.${this.pictures.stateOf(this.store.package, slide)}`;
+   }
+   get fontReport() {
+     return {

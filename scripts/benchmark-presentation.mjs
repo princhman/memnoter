@@ -134,14 +134,14 @@ try{
     if(!process.env.RAIL_ONLY){await selectSlide(page,1);await page.getByRole('button',{name:'Slide 1',exact:true}).focus();
     for(let i=0;i<20;i++)measurements.push(await timed(page,'switch',()=>page.keyboard.press('ArrowDown'),()=>page.waitForFunction(n=>document.querySelector(`button[aria-label="Slide ${n}"]`)?.getAttribute('aria-current')==='true',i+2)));
     for(const action of ['Undo','Redo'])measurements.push(await timed(page,action.toLowerCase(),()=>page.getByRole('button',{name:action,exact:true}).click()));
-    await selectSlide(page,3);await page.getByRole('button',{name:'Slide 3',exact:true}).locator('svg text').first().waitFor();const expectedReorder=await page.getByRole('button',{name:'Slide 3',exact:true}).locator('.presentation-thumbnail').textContent();
+    await selectSlide(page,3);await page.getByRole('button',{name:'Slide 3',exact:true}).locator('svg text').first().waitFor();const expectedReorder=await page.getByRole('button',{name:'Slide 3',exact:true}).locator('svg text').first().textContent();
     measurements.push(await timed(page,'reorder',()=>page.getByRole('button',{name:'Slide 3',exact:true}).dragTo(page.getByRole('button',{name:'Slide 1',exact:true}))));
-    await page.waitForFunction(expected=>document.querySelector('button[aria-label="Slide 1"] .presentation-thumbnail')?.textContent===expected,expectedReorder);}
+    await page.waitForFunction(expected=>document.querySelector('button[aria-label="Slide 1"] .presentation-thumbnail svg text')?.textContent===expected,expectedReorder);}
    }
    if(errors.length)throw Error(errors.join(';'));
    if(run>=0)results.push({deck:variant==='current'?deck:deck+' '+variant,run,measurements,railProof,errors,wasm,metafiles:await page.evaluate(()=>window.bench.metafiles),phases:await page.evaluate(()=>window.bench.phases),freezes:await page.evaluate(()=>window.bench.frames.filter(f=>f.gap>50))});
    console.error(`${deck} ${variant} run ${run<0?'warmup':run+1} complete`);
-  }catch(e){failures.push({deck,variant,run,error:String(e),pageErrors:errors});await page.screenshot({path:join(root,'failure-'+deck+'.png')});console.error(failures.at(-1));break;}
+  }catch(e){failures.push({deck,variant,run,error:String(e),stack:e.stack,pageErrors:errors});await page.screenshot({path:join(root,'failure-'+deck+'.png')});console.error(failures.at(-1));break;}
   finally{if(profile){const p=await profile.send('Profiler.stop');const {metrics}=await profile.send('Performance.getMetrics');p.profile.navigationStart=metrics.find(m=>m.name==='NavigationStart')?.value*1000000;p.profile.measurements=measurements;await writeFile(join(root,`profile-${deck}-${run}.json`),JSON.stringify(p.profile));}await page.close();}
  }
 }finally{await browser.close();server.close();}
