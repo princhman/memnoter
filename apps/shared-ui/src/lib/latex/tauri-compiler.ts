@@ -37,6 +37,24 @@ async function hash(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// One last preview, bounded by its owned IPC packet. Reopening can paint it
+// while the backend restores the source-navigation map for the new window.
+let lastPreview: { key: string; result: CompileResult } | undefined;
+function rememberPreview(key: string, result: CompileResult) {
+  let pdf = result.pdf;
+  if (!pdf) return result;
+  const before = lastPreview?.key === key ? lastPreview.result.pdf : undefined;
+  if (before && before.byteLength === pdf.byteLength && before.byteLength <= 1024 * 1024) {
+    let identical = true;
+    for (let index = 0; index < before.byteLength; index++) if (before[index] !== pdf[index]) { identical = false; break; }
+    // An identical native cache response must not restart a warm preview load.
+    if (identical) { pdf = before; result = { ...result, pdf }; }
+  }
+  const retainedBytes = pdf.buffer.byteLength + (result.synctex && result.synctex.buffer !== pdf.buffer ? result.synctex.buffer.byteLength : 0);
+  lastPreview = retainedBytes <= 16 * 1024 * 1024 ? { key, result } : undefined;
+  return result;
+}
+
 /** Desktop compiler; images are raw IPC blobs and unchanged hashes are reused.
  * onPreview delivers the first pass while compile resolves with the final pass.
  * Imported projects are never run when the backend reports no OS sandbox.
@@ -86,6 +104,8 @@ export class TauriLatexCompiler implements LatexCompiler {
       }
       for (const name of this.hashes.keys()) if (!project.files.has(name)) this.hashes.delete(name);
       signal.throwIfAborted();
+      const cacheKey = JSON.stringify([project.mainFile, Object.entries(files).sort(([a], [b]) => a.localeCompare(b))]);
+      if (lastPreview?.key === cacheKey) this.onPreview?.(lastPreview.result);
       const missing = await invoke<string[]>("latex_missing_blobs", { hashes: [...blobs.keys()] });
       for (const digest of missing) {
         signal.throwIfAborted();
@@ -95,10 +115,10 @@ export class TauriLatexCompiler implements LatexCompiler {
       }
       signal.throwIfAborted();
       const onPreview = new Channel<unknown>();
-      onPreview.onmessage = value => { if (!signal.aborted) this.onPreview?.(unpack(value)); };
+      onPreview.onmessage = value => { if (!signal.aborted) { const result = rememberPreview(cacheKey, unpack(value)); this.onPreview?.(result); } };
       const bytes = await invoke<unknown>("latex_compile", { requestId, project: { id: this.projectId, mainFile: project.mainFile, files }, onPreview });
       signal.throwIfAborted();
-      return unpack(bytes);
+      return rememberPreview(cacheKey, unpack(bytes));
     } finally { signal.removeEventListener("abort", cancel); }
   }
   forward(file: string, line: number): Promise<SyncPoint | null> { return invoke("latex_sync_forward", { id: this.projectId, file, line }); }

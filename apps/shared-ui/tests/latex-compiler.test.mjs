@@ -122,3 +122,21 @@ test('unchanged project assets are neither rehashed nor uploaded on an edit', as
   assert.equal(hashes,3,'hash the changed source, retaining the unchanged asset digest');
   assert.deepEqual(uploads,[5,1024*1024,6]);
 });
+
+test('reopening the same source presents cached bytes while native navigation is restored', async t => {
+  t.after(clearMocks);
+  const pending=deferred(),entered=deferred(),previews=[];let calls=0;
+  mockIPC((command)=>{
+    if(command==='latex_status')return {installed:true,sandboxed:true,reason:null};
+    if(command==='latex_missing_blobs')return [];
+    if(command==='latex_compile'){if(++calls===1)return frame([7,8,9]);entered.resolve();return pending.promise;}
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const project={mainFile:'main.tex',files:new Map([['main.tex','Cached reopen source']])};
+  await new TauriLatexCompiler().compile(project,new AbortController().signal);
+  const reopening=new TauriLatexCompiler(result=>previews.push(result)).compile(project,new AbortController().signal);
+  await entered.promise;
+  assert.deepEqual(previews.map(result=>[...result.pdf]),[[7,8,9]],'paint cached bytes before waiting for the native response');
+  pending.resolve(frame([7,8,9]));const result=await reopening;
+  assert.equal(result.pdf,previews[0].pdf,'an identical final packet preserves the active PDF source');
+});

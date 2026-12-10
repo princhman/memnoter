@@ -66,13 +66,14 @@ export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnos
 export interface LatexCompiler { compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> }
 export type CompileState = { compiling: boolean; result: CompileResult };
 
-// Snapshot project files at the compile boundary; late results cannot replace a newer edit.
+// Snapshot source at the compile boundary. Queued edits follow a useful result;
+// an explicitly superseded engine run can never replace its successor.
 export class LatexSession {
   private abort: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingSince: number | undefined;
   private queued = false;
-  private lastCompileMs = 750;
+  private lastCompileMs = 1500;
   state: CompileState = { compiling: false, result: { diagnostics: [], ms: 0 } };
   readonly project: LatexProject;
   private compiler: LatexCompiler;
@@ -80,7 +81,7 @@ export class LatexSession {
   constructor(project: LatexProject, compiler: LatexCompiler, changed: (state: CompileState) => void) {
     this.project = project; this.compiler = compiler; this.changed = changed;
   }
-  schedule(delay = Math.max(50, Math.min(300, this.lastCompileMs / 10))) {
+  schedule(delay = Math.max(50, Math.min(300, this.lastCompileMs / 20))) {
     if (delay === 0) this.abort?.abort();
     clearTimeout(this.timer);
     this.pendingSince ??= Date.now();

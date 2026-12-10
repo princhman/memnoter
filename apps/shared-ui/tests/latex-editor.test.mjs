@@ -69,7 +69,7 @@ test('compile debounce follows engine cost and continuous typing still makes pro
     jobs[1].resolve({diagnostics:[],ms:400});await settle();
     project.write('main.tex','Fast');session.schedule();t.mock.timers.tick(49);await settle();assert.equal(jobs.length,2);
     t.mock.timers.tick(1);await settle();assert.equal(jobs[2].source,'Fast');
-    jobs[2].resolve({diagnostics:[],ms:5000});await settle();
+    jobs[2].resolve({diagnostics:[],ms:8000});await settle();
     project.write('main.tex','Slow');session.schedule();t.mock.timers.tick(299);await settle();assert.equal(jobs.length,3);
     t.mock.timers.tick(1);await settle();assert.equal(jobs[3].source,'Slow');
   } finally {session.dispose();}
