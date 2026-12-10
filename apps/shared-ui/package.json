@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "test:ci": "node tests/support/run-ci.mjs",
     "bench:latex": "node --experimental-strip-types --import ./tests/support/register.mjs --test tests/latex-editor.bench.mjs",
-    "bench:large-note": "node --experimental-strip-types --import ./tests/support/register.mjs --test tests/large-note.bench.mjs"
+    "bench:large-note": "node --experimental-strip-types --import ./tests/support/register.mjs --test tests/large-note.bench.mjs",
+    "bench:latex-preview": "node --experimental-strip-types --import ./tests/support/register.mjs tests/latex-preview.bench.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
