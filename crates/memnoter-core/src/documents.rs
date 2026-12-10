@@ -732,8 +732,6 @@ fn save_content(
     if detect_kind(&bytes, &record.name)? != record.kind {
         return Err("Saved content must match the document kind".into());
     }
-    let current = std::fs::read(files::assets::path(data_dir, &record.content_id)?).map_err(db_err)?;
-    if current == bytes { return Ok(record); }
     let asset = Uuid::new_v4().to_string();
     let path = files::assets::write(data_dir, &asset, &bytes)?;
     let result = (|| {
