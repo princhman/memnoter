@@ -69,6 +69,7 @@ pub struct Compiler {
     maps: Mutex<BTreeMap<String, SyncTex>>,
     blob_pins: Mutex<BTreeMap<String, usize>>,
     background: Mutex<Option<(Cancellation, std::thread::JoinHandle<()>)>>,
+    low_priority: bool,
 }
 struct BlobLease<'a> {
     pins: &'a Mutex<BTreeMap<String, usize>>,
@@ -105,6 +106,7 @@ impl Compiler {
             maps: Mutex::new(BTreeMap::new()),
             blob_pins: Mutex::new(BTreeMap::new()),
             background: Mutex::new(None),
+            low_priority: false,
         }
     }
     pub fn status(&self) -> Status {
@@ -150,6 +152,7 @@ impl Compiler {
         self.cancel();
         self.stop_background();
         let _gate = self.gate.lock().unwrap();
+        self.stop_background();
     }
     fn stop_background(&self) {
         if let Some((cancel, thread)) = self.background.lock().unwrap().take() {
@@ -158,7 +161,6 @@ impl Compiler {
         }
     }
     fn begin(&self, id: &str) -> Result<Cancellation> {
-        self.stop_background();
         if id.is_empty() || id.len() > 256 {
             bail!("Invalid compile request id");
         }
@@ -174,7 +176,10 @@ impl Compiler {
         if self.shutting_down.load(Ordering::Acquire) {
             current.cancel.cancel();
         }
-        Ok(current.cancel.clone())
+        let cancel = current.cancel.clone();
+        drop(current);
+        self.stop_background();
+        Ok(cancel)
     }
     pub fn install(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<()> {
         self.install_request(
@@ -194,7 +199,23 @@ impl Compiler {
         let _gate = self.gate.lock().unwrap();
         cancel.check()?;
         self.bundle.install(&cancel, progress)?;
-        self.initialize_formats(&cancel)
+        self.initialize_formats(&cancel)?;
+        for path in [
+            self.root.join("tectonic-0.16.0"),
+            self.root.join("tectonic-0.16.0.exe"),
+            self.root.join("engine.sha256"),
+            self.bundle.path().parent().unwrap().join("support.zip"),
+            self.bundle.path().parent().unwrap().join("index"),
+        ] {
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
+        let legacy = self.bundle.path().parent().unwrap().join("files");
+        if legacy.exists() {
+            fs::remove_dir_all(legacy)?;
+        }
+        Ok(())
     }
     fn initialize_formats(&self, cancel: &Cancellation) -> Result<()> {
         let temp = tempfile::tempdir_in(&self.root)?;
@@ -222,6 +243,7 @@ impl Compiler {
                 "-ini".into(),
                 "-etex".into(),
                 "-no-shell-escape".into(),
+                "-no-parse-first-line".into(),
                 "-interaction=nonstopmode".into(),
                 "-halt-on-error".into(),
                 format!("-jobname={format}"),
@@ -340,10 +362,18 @@ impl Compiler {
                 result.pdf = read_limited(&pdf_cache.join("preview.pdf"))?;
                 result.synctex = read_limited(&pdf_cache.join("preview.synctex.gz"))?;
                 if result.pdf.is_some() {
-                    let cache = self
+                    let project_cache = self
                         .root
                         .join("projects")
                         .join(crate::content_hash(project.id.as_bytes()));
+                    let cached_engine = fs::read_to_string(pdf_cache.join("engine"))
+                        .unwrap_or_else(|_| "pdftex".into());
+                    fs::create_dir_all(&project_cache)?;
+                    fs::write(project_cache.join("used"), [])?;
+                    let cache = project_cache.join(format!(
+                        "{cached_engine}-{}",
+                        crate::content_hash(project.main_file.as_bytes())
+                    ));
                     fs::create_dir_all(&cache)?;
                     for entry in fs::read_dir(&pdf_cache)? {
                         let entry = entry?;
@@ -443,30 +473,43 @@ impl Compiler {
         } else {
             project.main_file.clone()
         };
-        fs::write(
-            neutral.join("engine"),
-            select_engine(&fs::read_to_string(input.join(&project.main_file))?)?,
-        )?;
+        let primary_source = fs::read_to_string(input.join(&project.main_file))?;
+        let mut chosen_engine = select_engine(&primary_source)?;
+        if chosen_engine == "pdftex"
+            && !primary_source.to_ascii_lowercase().contains("!tex program")
+        {
+            for name in project.files.keys().filter(|name| {
+                matches!(
+                    Path::new(name).extension().and_then(|e| e.to_str()),
+                    Some("tex" | "sty" | "cls")
+                )
+            }) {
+                let source = fs::read_to_string(input.join(name)).unwrap_or_default();
+                if select_engine(&source).ok() == Some("xetex") {
+                    chosen_engine = "xetex";
+                    break;
+                }
+            }
+        }
+        fs::write(neutral.join("engine"), chosen_engine)?;
         for name in project.files.keys() {
             if let Some(parent) = Path::new(name).parent() {
                 fs::create_dir_all(out.join(parent))?;
             }
         }
         let key = crate::content_hash(project.id.as_bytes());
-        let cache = self.root.join("projects").join(&key);
+        let project_cache = self.root.join("projects").join(&key);
+        let cache = project_cache.join(format!(
+            "{chosen_engine}-{}",
+            crate::content_hash(project.main_file.as_bytes())
+        ));
         fs::create_dir_all(&cache)?;
+        fs::write(project_cache.join("used"), [])?;
         // Copy only known intermediates. Project content is always a fresh byte-only snapshot.
         for entry in fs::read_dir(&cache)? {
             let entry = entry?;
             if entry.file_type()?.is_file() && intermediate(&entry.path()) {
                 fs::copy(entry.path(), out.join(entry.file_name()))?;
-                // Keep project-relative lookup of retained auxiliaries available.
-                if !project
-                    .files
-                    .contains_key(&entry.file_name().to_string_lossy().into_owned())
-                {
-                    fs::copy(entry.path(), input.join(entry.file_name()))?;
-                }
             }
         }
         let resources = cache.join("engine-cache");
@@ -481,6 +524,13 @@ impl Compiler {
         for attempt in 0..=8 {
             cancel.check()?;
             let (console, success) = self.run(&workspace, &main, true, &cancel, start)?;
+            if fs::read_to_string(neutral.join("engine"))? == "pdftex"
+                && (console.contains("requires either XeTeX or LuaTeX")
+                    || console.contains("requires either XeLaTeX or LuaLaTeX"))
+            {
+                fs::write(neutral.join("engine"), "xetex")?;
+                continue;
+            }
             let missing = missing_files(&console);
             if attempt < 8 && !missing.is_empty() {
                 cancel.check()?;
@@ -493,16 +543,30 @@ impl Compiler {
                     .bundle
                     .hydrate_many_with_progress(&wanted, &cancel, progress)
                     .unwrap_or(false);
-                if hydrated {
+                let generated = self.generate_lh_metrics(&wanted, &cancel, start)?;
+                if hydrated || generated {
                     continue;
                 }
             }
-            let mut first = self.output(&out, project, &main, &console, success, start, false)?;
+            let mut first = self.output(&out, project, &main, &console, success, start)?;
+            if !missing.is_empty() {
+                first.diagnostics.retain(|d| d.severity != Severity::Error);
+            }
             for file in missing {
+                let stem = Path::new(&file)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let line = primary_source
+                    .lines()
+                    .position(|line| {
+                        line.contains(&file) || (!stem.is_empty() && line.contains(stem.as_ref()))
+                    })
+                    .map_or(1, |line| line as u32 + 1);
                 first.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     file: project.main_file.clone(),
-                    line: 1,
+                    line,
                     message: format!("Package {file} isn't available"),
                 });
             }
@@ -537,26 +601,59 @@ impl Compiler {
                 let aux_path = out.join(format!("{stem}.aux"));
                 let aux = fs::read_to_string(&aux_path).unwrap_or_default();
                 if aux.contains("\\bibdata") {
-                    let (biblog, ok) = self.execute(
-                        &workspace,
-                        &crate::engine::binary(&self.bundle.path(), "bibtex"),
-                        &[stem.to_string()],
-                        &cancel,
-                        start,
-                    )?;
-                    if !ok {
-                        first.diagnostics.push(Diagnostic {
-                            severity: Severity::Error,
-                            file: project.main_file.clone(),
-                            line: 1,
-                            message: format!(
-                                "Bibliography could not be built: {}",
-                                biblog
-                                    .lines()
-                                    .find(|l| l.contains("couldn't") || l.contains("error"))
-                                    .unwrap_or("check your bibliography files")
-                            ),
-                        });
+                    let signature = bibliography_signature(project, &out)?;
+                    let bbl_path = out.join(format!("{stem}.bbl"));
+                    let previous = fs::read(resources.join("bibliography.json"))
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<(String, String)>(&b).ok());
+                    let unchanged = previous.is_some_and(|(key, digest)| {
+                        key == signature
+                            && fs::read(&bbl_path).is_ok_and(|b| crate::content_hash(&b) == digest)
+                    });
+                    if !unchanged {
+                        let (biblog, ok) = self.execute(
+                            &workspace,
+                            &crate::engine::binary(&self.bundle.path(), "bibtex"),
+                            &[stem.to_string()],
+                            &cancel,
+                            start,
+                        )?;
+                        if ok {
+                            if let Ok(bbl) = fs::read(&bbl_path) {
+                                atomic_write(
+                                    &resources.join("bibliography.json"),
+                                    &serde_json::to_vec(&(
+                                        signature.clone(),
+                                        crate::content_hash(&bbl),
+                                    ))?,
+                                )?;
+                            }
+                        }
+                        if !ok && attempt < 8 {
+                            let missing = missing_files(&biblog);
+                            if !missing.is_empty()
+                                && self
+                                    .bundle
+                                    .hydrate_many_with_progress(&missing, &cancel, progress)
+                                    .unwrap_or(false)
+                            {
+                                continue;
+                            }
+                        }
+                        if !ok {
+                            first.diagnostics.push(Diagnostic {
+                                severity: Severity::Error,
+                                file: project.main_file.clone(),
+                                line: 1,
+                                message: format!(
+                                    "Bibliography could not be built: {}",
+                                    biblog
+                                        .lines()
+                                        .find(|l| l.contains("couldn't") || l.contains("error"))
+                                        .unwrap_or("check your bibliography files")
+                                ),
+                            });
+                        }
                     }
                 } else if out.join(format!("{stem}.bcf")).exists() {
                     first.diagnostics.push(Diagnostic {
@@ -580,12 +677,12 @@ impl Compiler {
                         let previous = auxiliary_signature(&out)?;
                         let (console, success) =
                             self.run(&workspace, &main, false, &cancel, start)?;
-                        settled =
-                            self.output(&out, project, &main, &console, success, start, true)?;
+                        settled = self.output(&out, project, &main, &console, success, start)?;
                         if !success || previous == auxiliary_signature(&out)? {
                             break;
                         }
                     }
+                    settled.final_pass = true;
                     result = Some(settled);
                 }
             } else {
@@ -622,6 +719,10 @@ impl Compiler {
                 .any(|d| d.severity == Severity::Error)
         }) {
             fs::create_dir_all(&pdf_cache)?;
+            atomic_write(
+                &pdf_cache.join("engine"),
+                fs::read(neutral.join("engine"))?.as_slice(),
+            )?;
             atomic_write(&pdf_cache.join("preview.pdf"), pdf)?;
             for entry in fs::read_dir(&out)? {
                 let entry = entry?;
@@ -696,16 +797,14 @@ impl Compiler {
         let Ok(Some(signature)) = crate::preamble::signature(&input, main, &engine) else {
             return;
         };
-        if fs::read_to_string(resources.join("preamble.failed"))
-            .ok()
-            .as_deref()
-            == Some(&signature)
+        if crate::preamble::failed(&resources, &input, &self.bundle.path(), main, &engine)
+            .unwrap_or(false)
             || crate::preamble::valid(&resources, &input, &self.bundle.path(), main, &engine)
                 .unwrap_or(false)
         {
             return;
         }
-        let compiler = Compiler::with_resources(
+        let mut compiler = Compiler::with_resources(
             self.root.clone(),
             self.engine.clone(),
             BundleStore::new(
@@ -713,6 +812,7 @@ impl Compiler {
                 crate::BUNDLE_URL.into(),
             ),
         );
+        compiler.low_priority = true;
         let main = main.to_string();
         let token = cancel.clone();
         let worker = std::thread::spawn(move || {
@@ -735,6 +835,7 @@ impl Compiler {
                 let args = vec![
                     "-ini".into(),
                     "-no-shell-escape".into(),
+                    "-no-parse-first-line".into(),
                     "-interaction=nonstopmode".into(),
                     "-halt-on-error".into(),
                     "-file-line-error".into(),
@@ -743,17 +844,27 @@ impl Compiler {
                     format!("-jobname={stem}"),
                     format!("-output-directory={}", sandbox_out(&out)),
                     format!("&{format}"),
-                    "mylatexformat.ltx".into(),
-                    format!("./{main}"),
+                    format!(
+                        r"\let\memnoterDump\dump\def\dump{{\immediate\write16{{MEMNOTER_DUMP_LINE:\the\inputlineno}}\memnoterDump}}\csname @@input\endcsname mylatexformat.ltx ./{}",
+                        main
+                    ),
                 ];
-                let (_, success) = compiler.execute(
+                let (dump_log, success) = compiler.execute(
                     &workspace,
                     &crate::engine::binary(&compiler.bundle.path(), &engine),
                     &args,
                     &token,
                     Instant::now(),
                 )?;
-                if !success {
+                let expected = crate::preamble::dump_line(&fs::read_to_string(input.join(&main))?);
+                let actual = dump_log.lines().find_map(|line| {
+                    line.strip_prefix("MEMNOTER_DUMP_LINE:")?
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                });
+                if !success || expected != actual {
+                    atomic_write(&resources.join("preamble.log"), dump_log.as_bytes())?;
                     bail!("Preamble cache unavailable");
                 }
                 let state = crate::preamble::record(
@@ -776,10 +887,87 @@ impl Compiler {
                 Ok(())
             })();
             if result.is_err() && !token.is_cancelled() {
-                let _ = atomic_write(&resources.join("preamble.failed"), signature.as_bytes());
+                if let Ok(state) = crate::preamble::failure_state(
+                    &input,
+                    &compiler.bundle.path(),
+                    &temp.path().join("dump"),
+                    &main,
+                    signature,
+                    &token,
+                ) {
+                    if let Ok(bytes) = serde_json::to_vec(&state) {
+                        let _ = atomic_write(&resources.join("preamble.failed"), &bytes);
+                    }
+                }
             }
         });
         *self.background.lock().unwrap() = Some((cancel, worker));
+    }
+    fn generate_lh_metrics(
+        &self,
+        names: &[String],
+        cancel: &Cancellation,
+        start: Instant,
+    ) -> Result<bool> {
+        let lh = regex::Regex::new(r"^l[abcdhl][bcdfiorstuvx][a-z]*[0-9]+\.tfm$").unwrap();
+        let executable = crate::engine::binary(
+            &self.bundle.path(),
+            if cfg!(windows) { "mf" } else { "mf-nowin" },
+        );
+        if !executable.is_file() {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for name in names.iter().filter(|name| lh.is_match(name)) {
+            let target = self
+                .bundle
+                .path()
+                .join("texmf-var/fonts/tfm/public/lh")
+                .join(name);
+            if target.exists() {
+                continue;
+            }
+            cancel.check()?;
+            let temp = tempfile::tempdir_in(&self.root)?;
+            let input = temp.path().join("input");
+            let out = temp.path().join("output");
+            let cache = temp.path().join("cache");
+            for p in [&input, &out, &cache] {
+                fs::create_dir(p)?;
+            }
+            let stem = Path::new(name).file_stem().unwrap().to_string_lossy();
+            fs::write(input.join(format!("{stem}.mf")), "input fikparm;\n")?;
+            let workspace = Workspace {
+                input: &input,
+                out: &out,
+                neutral: &input,
+                cache: &cache,
+            };
+            let args = vec![
+                "-ini".into(),
+                "-interaction=nonstopmode".into(),
+                "-halt-on-error".into(),
+                "-no-parse-first-line".into(),
+                format!("-jobname={stem}"),
+                format!("-output-directory={}", sandbox_out(&out)),
+                format!(
+                    r"\input plain; input modes; mode:=ljfour; mode_setup; nonstopmode; input {stem};"
+                ),
+            ];
+            let (log, success) = self.execute(&workspace, &executable, &args, cancel, start)?;
+            if !success {
+                atomic_write(&self.root.join("font-generation.log"), log.as_bytes())?;
+            }
+            if success && out.join(name).is_file() {
+                fs::create_dir_all(target.parent().unwrap())?;
+                atomic_write(&target, &fs::read(out.join(name))?)?;
+                changed = true;
+            }
+        }
+        if changed {
+            self.bundle.refresh_generated_database()?;
+        }
+        Ok(changed)
     }
     fn output(
         &self,
@@ -789,7 +977,6 @@ impl Compiler {
         console: &str,
         success: bool,
         start: Instant,
-        final_pass: bool,
     ) -> Result<CompileOutput> {
         let crash_line = project
             .files
@@ -818,13 +1005,10 @@ impl Compiler {
         let log = fs::read_to_string(out.join(format!("{stem}.log"))).unwrap_or_default();
         let undefined =
             regex::Regex::new(r"(?s)Undefined control sequence.*?l\.(\d+)\s*([^\r\n]*)").unwrap();
+        let commands = regex::Regex::new(r"\\[a-zA-Z]+").unwrap();
         for capture in undefined.captures_iter(&log) {
             let line = capture[1].parse::<u32>().unwrap_or(1);
-            if let Some(command) = regex::Regex::new(r"\\[a-zA-Z]+")
-                .unwrap()
-                .find_iter(&capture[2])
-                .last()
-            {
+            if let Some(command) = commands.find_iter(&capture[2]).last() {
                 if let Some(d) = diagnostics
                     .iter_mut()
                     .find(|d| d.line == line && d.message.contains("Undefined control sequence"))
@@ -863,7 +1047,7 @@ impl Compiler {
             diagnostics,
             ms: start.elapsed().as_millis() as u64,
             sandboxed: true,
-            final_pass,
+            final_pass: false,
         })
     }
     fn sandbox_probe(&self) -> Result<bool> {
@@ -910,6 +1094,7 @@ impl Compiler {
             format!("-progname={format}"),
             format!("-fmt={format}"),
             "-no-shell-escape".into(),
+            "-no-parse-first-line".into(),
             "-interaction=nonstopmode".into(),
             "-file-line-error".into(),
             "-synctex=1".into(),
@@ -933,11 +1118,8 @@ impl Compiler {
         args.push(format!("./{main}"));
         let (mut log, mut success) = self.execute(workspace, &executable, &args, cancel, start)?;
         if cached && !success {
-            if let Some(signature) = crate::preamble::signature(workspace.input, main, engine)? {
-                atomic_write(
-                    &workspace.cache.join("preamble.failed"),
-                    signature.as_bytes(),
-                )?;
+            if let Ok(state) = fs::read(workspace.cache.join("preamble.json")) {
+                atomic_write(&workspace.cache.join("preamble.failed"), &state)?;
             }
             let _ = fs::remove_file(workspace.cache.join("preamble.json"));
             args[1] = format!("-fmt={format}");
@@ -979,15 +1161,21 @@ impl Compiler {
         cmd.args(args);
         #[cfg(target_os = "macos")]
         let mut cmd = supervisor(&cmd);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        #[cfg(target_os = "macos")]
+        cmd.stdin(Stdio::piped());
+        #[cfg(not(target_os = "macos"))]
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
             unsafe {
-                cmd.pre_exec(|| {
+                let low_priority = self.low_priority;
+                cmd.pre_exec(move || {
+                    if low_priority {
+                        libc::nice(10);
+                    }
                     let core = libc::rlimit {
                         rlim_cur: 0,
                         rlim_max: 0,
@@ -1142,7 +1330,7 @@ impl Compiler {
                 "/toolchain",
                 "--setenv",
                 "TEXINPUTS",
-                ".:/output:",
+                "/toolchain/texmf-dist/tex/latex/mylatexformat:.:/output:",
                 "--setenv",
                 "BIBINPUTS",
                 "/project:/output:",
@@ -1155,6 +1343,9 @@ impl Compiler {
                 "--setenv",
                 "TEXMFOUTPUT",
                 "/output",
+                "--setenv",
+                "max_print_line",
+                "1000",
                 "--setenv",
                 "openout_any",
                 "p",
@@ -1169,6 +1360,9 @@ impl Compiler {
                 "0",
                 "--setenv",
                 "MKTEXTFM",
+                "0",
+                "--setenv",
+                "MKTEXMF",
                 "0",
                 "--setenv",
                 "PATH",
@@ -1241,7 +1435,14 @@ impl Compiler {
                     ),
                 )
                 .env("TEXMFROOT", self.bundle.path())
-                .env("TEXINPUTS", format!(".:{}:", out.display()))
+                .env(
+                    "TEXINPUTS",
+                    format!(
+                        "{}/texmf-dist/tex/latex/mylatexformat:.:{}:",
+                        self.bundle.path().display(),
+                        out.display()
+                    ),
+                )
                 .env(
                     "BIBINPUTS",
                     format!("{}:{}:", input.display(), out.display()),
@@ -1256,11 +1457,13 @@ impl Compiler {
                     ),
                 )
                 .env("TEXMFOUTPUT", out)
+                .env("max_print_line", "1000")
                 .env("openout_any", "p")
                 .env("openin_any", "p")
                 .env("MKTEXFMT", "0")
                 .env("MKTEXPK", "0")
                 .env("MKTEXTFM", "0")
+                .env("MKTEXMF", "0")
                 .current_dir(if executable.file_stem().is_some_and(|p| p == "bibtex") {
                     out
                 } else {
@@ -1519,9 +1722,28 @@ fn select_engine(source: &str) -> Result<&'static str> {
             _ => bail!("This TeX engine is not supported. Use pdfLaTeX or XeLaTeX."),
         };
     }
+    let source = source
+        .lines()
+        .map(|line| {
+            let mut escaped = false;
+            let end = line
+                .char_indices()
+                .find_map(|(index, c)| {
+                    if c == '%' && !escaped {
+                        return Some(index);
+                    };
+                    escaped = c == '\\' && !escaped;
+                    None
+                })
+                .unwrap_or(line.len());
+            &line[..end]
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let packages =
-        regex::Regex::new(r"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]+)\}").unwrap();
-    if packages.captures_iter(source).any(|c| {
+        regex::Regex::new(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
+            .unwrap();
+    if packages.captures_iter(&source).any(|c| {
         c[1].split(',').any(|p| {
             matches!(
                 p.trim(),
@@ -1559,4 +1781,39 @@ impl Drop for Compiler {
     fn drop(&mut self) {
         self.stop_background();
     }
+}
+
+fn bibliography_signature(project: &Project, out: &Path) -> Result<String> {
+    let mut data = project
+        .files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".bib") || name.ends_with(".bst"))
+        .map(|(name, hash)| (name.clone(), hash.clone()))
+        .collect::<BTreeMap<_, _>>();
+    fn visit(dir: &Path, data: &mut BTreeMap<String, String>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                visit(&entry.path(), data)?;
+            } else if entry.path().extension().is_some_and(|e| e == "aux") {
+                let text = fs::read_to_string(entry.path())?;
+                let relevant = text
+                    .lines()
+                    .filter(|line| {
+                        ["\\citation", "\\bibdata", "\\bibstyle", "\\abx@aux"]
+                            .iter()
+                            .any(|prefix| line.starts_with(prefix))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                data.insert(
+                    entry.file_name().to_string_lossy().into_owned(),
+                    crate::content_hash(relevant.as_bytes()),
+                );
+            }
+        }
+        Ok(())
+    }
+    visit(out, &mut data)?;
+    Ok(crate::content_hash(&serde_json::to_vec(&data)?))
 }

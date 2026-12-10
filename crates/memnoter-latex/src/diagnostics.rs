@@ -40,6 +40,17 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
                 c[2].parse().unwrap_or(1),
                 c[3].to_owned(),
             )
+        } else if let Some(message) = line.strip_prefix("LaTeX Warning: ") {
+            let (message, line) =
+                message
+                    .rsplit_once(" on input line ")
+                    .map_or((message, 1), |(message, line)| {
+                        (
+                            message,
+                            line.trim_end_matches('.').parse::<u32>().unwrap_or(1),
+                        )
+                    });
+            (Severity::Warning, main.into(), line, message.to_owned())
         } else if let Some(c) = boxes.captures(line) {
             (
                 Severity::Info,
@@ -61,6 +72,9 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
         } else {
             continue;
         };
+        if message.starts_with("Emergency stop") || message.starts_with("==> Fatal error") {
+            continue;
+        }
         if message.starts_with("errors were issued by the TeX engine")
             || message.starts_with("warnings were issued by the TeX engine")
         {
@@ -102,6 +116,11 @@ pub(crate) fn missing_files(text: &str) -> Vec<String> {
     let ec =
         Regex::new(r"(?i)(?:font|mktexpk[^\r\n]*) (ec[a-z]+[0-9]+)(?: at| not found|$)").unwrap();
     for c in ec.captures_iter(text) {
+        missing.insert(format!("{}.tfm", &c[1]));
+    }
+    let file_font =
+        Regex::new(r"\(file ((?:ec[a-z]+|l[abcdhl][bcdfiorstuvx][a-z]*)[0-9]+)\)").unwrap();
+    for c in file_font.captures_iter(text) {
         missing.insert(format!("{}.tfm", &c[1]));
     }
     // XeTeX reports missing font metrics and OpenType faces differently from

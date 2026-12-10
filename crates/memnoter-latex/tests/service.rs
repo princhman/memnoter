@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 #[path = "fixtures/documents.rs"]
+#[allow(dead_code)]
 mod documents;
 fn resources() -> Option<(tempfile::TempDir, Arc<Compiler>)> {
     resources_at(BUNDLE_URL)
@@ -330,7 +331,7 @@ fn real_engine_offline_security_cancel_and_synctex() {
 }
 
 #[test]
-fn hydration_ranges_resume_integrity_and_offline_install() {
+fn package_archives_resume_integrity_and_offline_install() {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -410,7 +411,9 @@ fn hydration_ranges_resume_integrity_and_offline_install() {
     assert!(store
         .install(&cancel, &|p| {
             *progress.lock().unwrap() = p.bytes;
-            cancel.cancel();
+            if p.bytes > 0 {
+                cancel.cancel();
+            }
         })
         .is_err());
     assert!(!store.path().exists());
@@ -429,10 +432,53 @@ fn hydration_ranges_resume_integrity_and_offline_install() {
         .join("texmf-dist/tex/latex/base/article.cls")
         .is_file());
     assert!(requests.load(Ordering::Relaxed) > 1);
+    let arch = if cfg!(target_os = "macos") {
+        "universal-darwin"
+    } else {
+        "x86_64-linux"
+    };
+    let engine = store.path().join("bin").join(arch).join("pdftex");
+    let store_root = store.path().parent().unwrap().to_path_buf();
+    let compiler = Compiler::with_resources(temp.path().into(), engine.clone(), store);
+    compiler.install(&|_| {}).unwrap();
+    let p=project(&compiler,"\\documentclass{article}\n\\usepackage[T1]{fontenc}\n\\begin{document}\nGrüße.\n\\end{document}");
+    let offline = Compiler::with_resources(
+        temp.path().into(),
+        engine,
+        BundleStore::new(store_root, "http://127.0.0.1:1/offline".into()),
+    );
+    let result = offline.compile(&p, &|_| {}).unwrap();
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("isn't available")),
+        "{:?}",
+        result.diagnostics
+    );
+    let progress = Mutex::new(0u64);
+    let result = compiler
+        .compile_request_with_progress("auto-font-package", &p, &|_| {}, &|p| {
+            *progress.lock().unwrap() = p.bytes;
+        })
+        .unwrap();
+    assert!(result.pdf.is_some(), "{:?}", result.diagnostics);
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
+        "{:?}",
+        result.diagnostics
+    );
+    assert!(
+        *progress.lock().unwrap() > 60 * 1024 * 1024,
+        "missing font download progress"
+    );
     let before = requests.load(Ordering::Relaxed);
     stop.store(true, Ordering::Release);
     server.join().unwrap();
-    store.install(&Cancellation::default(), &|_| {}).unwrap();
+    compiler.install(&|_| {}).unwrap();
     assert_eq!(requests.load(Ordering::Relaxed), before);
 }
 
@@ -773,6 +819,7 @@ fn failed_compiles_keep_good_intermediates_and_pdf_map() {
         .path()
         .join("projects")
         .join(content_hash(p.id.as_bytes()))
+        .join(format!("pdftex-{}", content_hash(p.main_file.as_bytes())))
         .join("main.aux");
     let kept = fs::read(&aux).unwrap();
     let broken = project(
@@ -961,7 +1008,8 @@ EXECUTE {end.bib}
         let cache = temp
             .path()
             .join("projects")
-            .join(content_hash(p.id.as_bytes()));
+            .join(content_hash(p.id.as_bytes()))
+            .join(format!("pdftex-{}", content_hash(p.main_file.as_bytes())));
         let bbl = fs::read_dir(cache)
             .unwrap()
             .filter_map(Result::ok)
@@ -1166,6 +1214,7 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
         .path()
         .join("projects")
         .join(content_hash(p.id.as_bytes()))
+        .join(format!("pdftex-{}", content_hash(p.main_file.as_bytes())))
         .join("engine-cache");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !cache.join("preamble.json").exists() && !cache.join("preamble.failed").exists() {
@@ -1175,7 +1224,7 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
     assert!(
         cache.join("preamble.json").exists(),
         "preamble failed: {:?}",
-        fs::read_to_string(cache.join("preamble.failed"))
+        fs::read_to_string(cache.join("preamble.log"))
     );
     let state = fs::read(cache.join("preamble.json")).unwrap();
     let edited = source.replace("First body.", "Second body.");
@@ -1218,11 +1267,44 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
         Some(state),
         "failed cached pass was reused"
     );
+    let source="\\documentclass{article}\n\\ifdefined\\memnoterDump \\UndefinedDuringDump \\fi\n\\begin{document}\nNormal body.\n\\end{document}\n";
+    let mut failing = project(&c, source);
+    failing.id = "failed-cache".into();
+    let result = c.compile(&failing, &|_| {}).unwrap();
+    assert!(result.pdf.is_some());
+    let cache = temp
+        .path()
+        .join("projects")
+        .join(content_hash(failing.id.as_bytes()))
+        .join(format!("pdftex-{}", content_hash(b"main.tex")))
+        .join("engine-cache");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cache.join("preamble.failed").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let failed_at = fs::metadata(cache.join("preamble.failed"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let changed = source.replace("Normal body.", "Edited body.");
+    let hash = content_hash(changed.as_bytes());
+    c.put_blob(&hash, changed.as_bytes()).unwrap();
+    failing.files.insert("main.tex".into(), hash);
+    assert!(c.compile(&failing, &|_| {}).unwrap().pdf.is_some());
+    assert_eq!(
+        failed_at,
+        fs::metadata(cache.join("preamble.failed"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        "failed signature was retried"
+    );
 }
 
 #[test]
 fn native_engine_selection_unicode_and_project_font() {
-    let Some((_temp, c)) = resources() else {
+    let Some((temp, c)) = resources() else {
         return;
     };
     let p=project(&c,"\\documentclass{article}\n\\usepackage[T1]{fontenc}\\usepackage{lmodern}\n\\begin{document}\nGrüße, français, español — café.\n\\end{document}");
@@ -1232,6 +1314,23 @@ fn native_engine_selection_unicode_and_project_font() {
         !r.diagnostics.iter().any(|d| d.severity == Severity::Error),
         "{:?}",
         r.diagnostics
+    );
+    let metrics = temp
+        .path()
+        .join("bundle/tree/texmf-var/fonts/tfm/public/lh");
+    if metrics.exists() {
+        fs::remove_dir_all(metrics).unwrap();
+    }
+    let p=project(&c,"\\documentclass{article}\n\\usepackage[T2A]{fontenc}\n\\usepackage[english,russian,ukrainian]{babel}\n\\begin{document}\n\\selectlanguage{russian}Русский текст.\n\\selectlanguage{ukrainian}Український текст.\n\\end{document}");
+    let result = c.compile(&p, &|_| {}).unwrap();
+    assert!(result.pdf.is_some());
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
+        "{:?}",
+        result.diagnostics
     );
     let tree = PathBuf::from(std::env::var_os("MEMNOTER_LATEX_TREE").unwrap());
     let font =

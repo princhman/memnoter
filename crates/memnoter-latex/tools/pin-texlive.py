@@ -28,7 +28,10 @@ for block in args.database.read_text().split('\n\n'):
     if not name.startswith('00'): packages[name] = package
 manifest = dict(snapshot='TeX Live 2025 frozen final', mirrors=['https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final','https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/2025/tlnet-final'], starter=previous['starter'], packages=packages)
 assert all(n in packages for n in manifest['starter'])
-(root/'manifest.json').write_text(json.dumps(manifest, separators=(',', ':'))+'\n')
+header = {key: value for key, value in manifest.items() if key != 'packages'}
+lines = [json.dumps(header, indent=2)[:-2] + ',\n  "packages": {']
+lines += ['    '+json.dumps(name)+':'+json.dumps(value, separators=(',', ':')) for name, value in packages.items()]
+(root/'manifest.json').write_text(lines[0]+'\n'+',\n'.join(lines[1:])+'\n  }\n}\n')
 with (root/'file-index.json.gz').open('wb') as out:
     with gzip.GzipFile(fileobj=out, mode='wb', mtime=0) as stream:
         stream.write(json.dumps(files, separators=(',', ':')).encode())

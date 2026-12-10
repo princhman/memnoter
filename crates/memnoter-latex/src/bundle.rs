@@ -125,12 +125,19 @@ impl BundleStore {
     ) -> Result<bool> {
         let _lock = self.gate.lock().unwrap();
         let mut roots = BTreeSet::new();
+        let lh = regex::Regex::new(r"^l[abcdhl][bcdfiorstuvx][a-z]*[0-9]+\.tfm$").unwrap();
+        let ec = regex::Regex::new(r"^ec[a-z]+[0-9]+\.(?:tfm|pfb)$").unwrap();
         for name in names {
             validate_name(name)?;
-            if regex::Regex::new(r"^ec[a-z]+[0-9]+\.(?:tfm|pfb)$")
-                .unwrap()
-                .is_match(name)
-            {
+            if lh.is_match(name) {
+                roots.extend([
+                    "lh".into(),
+                    "cyrillic".into(),
+                    "cm-super".into(),
+                    "metafont".into(),
+                ]);
+            }
+            if ec.is_match(name) {
                 roots.insert("cm-super".to_string());
             }
             if let Some(packages) = INDEX.get(name) {
@@ -149,6 +156,50 @@ impl BundleStore {
         }
         self.fetch(&roots.into_iter().collect::<Vec<_>>(), cancel, progress)
     }
+    pub(crate) fn refresh_generated_database(&self) -> Result<()> {
+        write_database(&self.path().join("texmf-var"))
+    }
+
+    fn download_package(
+        &self,
+        name: &str,
+        cancel: &Cancellation,
+        progress: &(dyn Fn(u64) + Sync),
+    ) -> Result<Vec<u8>> {
+        let package = &MANIFEST.packages[name];
+        let mirrors = if self.url == BUNDLE_URL {
+            MANIFEST.mirrors.clone()
+        } else {
+            vec![self.url.clone()]
+        };
+        let mut last = String::new();
+        let best = Mutex::new(0u64);
+        for mirror in mirrors {
+            cancel.check()?;
+            let url = format!("{mirror}/archive/{name}.r{}.tar.xz", package.revision);
+            let received = Mutex::new(0u64);
+            match crate::download::download(&url, None, package.size, cancel, &|n, _| {
+                let mut received = received.lock().unwrap();
+                *received += n;
+                let mut best = best.lock().unwrap();
+                if *received > *best {
+                    progress(*received - *best);
+                    *best = *received;
+                }
+            }) {
+                Ok(bytes)
+                    if bytes.len() as u64 == package.size
+                        && format!("{:x}", Sha512::digest(&bytes)) == package.sha512 =>
+                {
+                    return Ok(bytes)
+                }
+                Ok(_) => last = "archive integrity mismatch".into(),
+                Err(error) => last = error.to_string(),
+            }
+        }
+        cancel.check()?;
+        bail!("Pinned TeX Live package {name} r{} is unavailable. Check your connection and retry. The publisher may need to restore this snapshot. {last}", package.revision)
+    }
     fn fetch(
         &self,
         roots: &[String],
@@ -159,7 +210,12 @@ impl BundleStore {
         let mut installed = self.installed();
         let desired = self.closure(roots)?;
         let needed: Vec<_> = desired.difference(&installed).cloned().collect();
-        if needed.is_empty() {
+        if needed.is_empty()
+            && fs::read_to_string(self.path().join("setup-version"))
+                .ok()
+                .as_deref()
+                == Some("2")
+        {
             return Ok(false);
         }
         let downloads: Vec<_> = needed
@@ -176,21 +232,29 @@ impl BundleStore {
             total,
         });
         std::thread::scope(|s| -> Result<()> {
-            let handles:Vec<_>=(0..8).map(|_| s.spawn(|| -> Result<()> {
-                loop { cancel.check()?; let Some(name)=queue.lock().unwrap().next() else {return Ok(())}; let p=&MANIFEST.packages[&name];
-                    let mirrors=if self.url==BUNDLE_URL {MANIFEST.mirrors.clone()} else {vec![self.url.clone()]};
-                    let mut last=None; let mut data=None;
-                    for mirror in mirrors { cancel.check()?; let url=format!("{mirror}/archive/{name}.r{}.tar.xz",p.revision);
-                        match crate::download::download(&url,None,p.size,cancel,&|_,_|{}) {
-                            Ok(b) if b.len() as u64==p.size && format!("{:x}",Sha512::digest(&b))==p.sha512 => {data=Some(b);break;},
-                            Ok(_) => last=Some("archive integrity mismatch".to_string()), Err(e)=>last=Some(e.to_string()),
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| -> Result<()> {
+                        loop {
+                            cancel.check()?;
+                            let Some(name) = queue.lock().unwrap().next() else {
+                                return Ok(());
+                            };
+                            let data = self.download_package(&name, cancel, &|delta| {
+                                let mut count = bytes.lock().unwrap();
+                                *count += delta;
+                                progress(Progress {
+                                    phase: "support".into(),
+                                    bytes: *count,
+                                    total,
+                                });
+                            })?;
+                            cancel.check()?;
+                            atomic_write(&self.archive(&name), &data)?;
                         }
-                    }
-                    let data=data.with_context(||format!("Pinned TeX Live package {name} r{} is unavailable. Check your connection and retry. The publisher may need to restore this snapshot. {}",p.revision,last.unwrap_or_default()))?;
-                    cancel.check()?;atomic_write(&self.archive(&name),&data)?;
-                    let mut b=bytes.lock().unwrap();*b+=data.len() as u64;progress(Progress{phase:"support".into(),bytes:*b,total});
-                }
-            })).collect();
+                    })
+                })
+                .collect();
             let mut error = None;
             for h in handles {
                 if let Err(e) = h
@@ -266,6 +330,9 @@ fn extract(archive: &Path, root: &Path, relocate: bool, cancel: &Cancellation) -
         }
         let name = path.to_str().context("Invalid archive path")?;
         validate_name(name)?;
+        if path.extension().is_some_and(|extension| extension == "fmt") {
+            bail!("Prebuilt TeX formats are not allowed");
+        }
         let ty = e.header().entry_type();
         if ty.is_dir() {
             fs::create_dir_all(root.join(path))?;
@@ -352,12 +419,20 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
     fs::write(maps.join("pdftex.map"), &map)?;
     fs::write(maps.join("psfonts.map"), &map)?;
     // Recursive kpathsea search works without external Perl/tlmgr scripts.
-    let mut database = String::from("% ls-R -- generated by Memnoter\n");
-    fn walk(root: &Path, dir: &Path, text: &mut String) -> Result<()> {
-        text.push_str(&format!(
-            "\n./{}:\n",
-            dir.strip_prefix(root)?.to_string_lossy()
-        ));
+    for tree in [
+        root.to_path_buf(),
+        root.join("texmf-dist"),
+        root.join("texmf-var"),
+    ] {
+        write_database(&tree)?;
+    }
+    fs::write(root.join("setup-version"), "2")?;
+    Ok(())
+}
+fn write_database(root: &Path) -> Result<()> {
+    let mut text = String::from("% ls-R -- generated by Memnoter\n");
+    fn visit(root: &Path, dir: &Path, text: &mut String) -> Result<()> {
+        text.push_str(&format!("\n./{}:\n", dir.strip_prefix(root)?.display()));
         let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());
         for e in &entries {
@@ -366,15 +441,15 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
         }
         for e in entries {
             if e.file_type()?.is_dir() {
-                walk(root, &e.path(), text)?;
+                visit(root, &e.path(), text)?;
             }
         }
         Ok(())
     }
-    walk(root, root, &mut database)?;
-    fs::write(root.join("ls-R"), database)?;
-    Ok(())
+    visit(root, root, &mut text)?;
+    atomic_write(&root.join("ls-R"), text.as_bytes())
 }
+
 fn collect(dir: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
     for e in fs::read_dir(dir)? {
         let e = e?;

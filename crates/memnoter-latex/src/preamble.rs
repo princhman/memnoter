@@ -13,19 +13,45 @@ pub(crate) fn signature(input: &Path, main: &str, engine: &str) -> Result<Option
     if source.contains("acmart") || source.contains("hyperxmp") {
         return Ok(None);
     }
-    // Only admit a literal begin-document on its own source line. No generated wrapper.
+    // A candidate boundary is checked against the engine's dump line before publication.
     let Some(end) = source
-        .lines()
+        .split_inclusive('\n')
         .scan(0usize, |offset, line| {
             let start = *offset;
-            *offset += line.len() + 1;
+            *offset += line.len();
             Some((start, line))
         })
         .find_map(|(pos, line)| (line.trim() == "\\begin{document}").then_some(pos))
     else {
         return Ok(None);
     };
+    let mut topology = Vec::new();
+    fn collect(root: &Path, dir: &Path, names: &mut Vec<String>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                collect(root, &entry.path(), names)?;
+            } else if entry.file_type()?.is_file()
+                && !matches!(
+                    entry.path().extension().and_then(|s| s.to_str()),
+                    Some("aux" | "toc" | "out" | "bbl" | "bcf" | "nav" | "snm" | "vrb")
+                )
+            {
+                names.push(
+                    entry
+                        .path()
+                        .strip_prefix(root)?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        Ok(())
+    }
+    collect(input, input, &mut topology)?;
+    topology.sort();
     Ok(Some(content_hash(&serde_json::to_vec(&(
+        topology,
         engine,
         main,
         &bytes[..end],
@@ -40,16 +66,36 @@ pub(crate) fn valid(
     main: &str,
     engine: &str,
 ) -> Result<bool> {
+    Ok(cache.join("preamble.fmt").is_file()
+        && matches_state(cache, "preamble.json", input, tree, main, engine)?)
+}
+pub(crate) fn failed(
+    cache: &Path,
+    input: &Path,
+    tree: &Path,
+    main: &str,
+    engine: &str,
+) -> Result<bool> {
+    matches_state(cache, "preamble.failed", input, tree, main, engine)
+}
+fn matches_state(
+    cache: &Path,
+    name: &str,
+    input: &Path,
+    tree: &Path,
+    main: &str,
+    engine: &str,
+) -> Result<bool> {
     let Some(signature) = signature(input, main, engine)? else {
         return Ok(false);
     };
-    let Some(state) = fs::read(cache.join("preamble.json"))
+    let Some(state) = fs::read(cache.join(name))
         .ok()
         .and_then(|b| serde_json::from_slice::<State>(&b).ok())
     else {
         return Ok(false);
     };
-    if state.signature != signature || !cache.join("preamble.fmt").is_file() {
+    if state.signature != signature {
         return Ok(false);
     }
     for (name, digest) in state.dependencies {
@@ -65,6 +111,49 @@ pub(crate) fn valid(
         }
     }
     Ok(true)
+}
+pub(crate) fn failure_state(
+    input: &Path,
+    tree: &Path,
+    out: &Path,
+    main: &str,
+    signature: String,
+    cancel: &Cancellation,
+) -> Result<State> {
+    if let Ok(state) = record(input, tree, out, main, signature.clone(), cancel) {
+        return Ok(state);
+    }
+    let mut dependencies = BTreeMap::new();
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        main: &str,
+        dependencies: &mut BTreeMap<String, String>,
+        cancel: &Cancellation,
+    ) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            cancel.check()?;
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                walk(root, &entry.path(), main, dependencies, cancel)?;
+            } else if entry.file_type()?.is_file() {
+                let path = entry.path();
+                let name = path.strip_prefix(root)?.to_string_lossy();
+                if name != main {
+                    dependencies.insert(format!("project/{name}"), content_hash(&fs::read(path)?));
+                }
+            }
+        }
+        Ok(())
+    }
+    walk(input, input, main, &mut dependencies, cancel)?;
+    if let Ok(bytes) = fs::read(tree.join("packages.json")) {
+        dependencies.insert("toolchain/packages.json".into(), content_hash(&bytes));
+    }
+    Ok(State {
+        signature,
+        dependencies,
+    })
 }
 pub(crate) fn record(
     input: &Path,
@@ -90,8 +179,10 @@ pub(crate) fn record(
             (format!("project/{n}"), input.join(n))
         } else if let Ok(n) = Path::new(line).strip_prefix(input) {
             (format!("project/{}", n.display()), input.join(n))
-        } else {
+        } else if line == "/dev/null" {
             continue;
+        } else {
+            anyhow::bail!("Preamble reads a dependency outside the stable project and toolchain");
         };
         let name = Path::new(&name)
             .components()
@@ -101,6 +192,9 @@ pub(crate) fn record(
         if name == format!("project/{main}") {
             continue;
         }
+        if name.contains("/acmart.") || name.contains("/hyperxmp.") {
+            anyhow::bail!("This package does not support preamble caching");
+        }
         let bytes = fs::read(&path).with_context(|| format!("Read preamble dependency {name}"))?;
         dependencies.insert(name, content_hash(&bytes));
     }
@@ -108,4 +202,11 @@ pub(crate) fn record(
         signature,
         dependencies,
     })
+}
+
+pub(crate) fn dump_line(source: &str) -> Option<usize> {
+    source
+        .lines()
+        .position(|line| line.trim() == "\\begin{document}")
+        .map(|line| line + 1)
 }
