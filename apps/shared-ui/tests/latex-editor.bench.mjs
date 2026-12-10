@@ -17,6 +17,8 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
       page.on('request', request => { if(request.url().includes('codemirror')) modules.push(request.url()); });
       page.on('pageerror', error => errors.push(error.message));
       await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+      // Match the document area of the original editor benchmark and demo.
+      await page.getByRole('button',{name:'Toggle sidebar',exact:true}).click();
       await projectAction(page, 'New file');
       await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');
       await page.getByRole('button', {name:'Apply',exact:true}).click();
@@ -79,13 +81,13 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
         const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
         let ink=0; for(let i=0;i<pixels.length;i+=64) if(pixels[i]<180 && pixels[i+1]<180 && pixels[i+2]<180 && pixels[i+3]>200) ink++;
         const sorted=typing.toSorted((a,b)=>a-b);
-        return {ink,p95:sorted[Math.ceil(sorted.length*.95)-1],maxGap:Math.max(...frameGaps),samples:typing.length,lines:latexView.state.doc.lines,typed:latexView.state.doc.line(1).text.startsWith('a'.repeat(60)+'b'.repeat(60)),pdfDraws,frames:frameGaps.length};
+        return {sourceWidth:document.querySelector('[aria-label="LaTeX source"]').clientWidth,previewWidth:document.querySelector('[aria-label="Compiled PDF"]').clientWidth,renderedPages:[...document.querySelectorAll('.pdf-page canvas')].filter(canvas=>canvas.width>0).length,ink,p95:sorted[Math.ceil(sorted.length*.95)-1],maxGap:Math.max(...frameGaps),samples:typing.length,lines:latexView.state.doc.lines,typed:latexView.state.doc.line(1).text.startsWith('a'.repeat(60)+'b'.repeat(60)),pdfDraws,frames:frameGaps.length};
       });
       const report={run:run+1,browser:process.env.BROWSER === 'chromium' ? 'Chromium' : 'WebKit',opening,reopening,...result,drawsDuringTyping,errors};
       reports.push(report); console.log(JSON.stringify(report)); await page.close();
     }
     await mkdir('/home/princhman/latex-proof',{recursive:true});
-    await writeFile('/home/princhman/latex-proof/benchmark.json',JSON.stringify({mode:'Vite development',timing:'keydown to first task after the animation frame (paint proxy)',reports},null,2));
+    await writeFile('/home/princhman/latex-proof/benchmark.json',JSON.stringify({mode:'Vite development',document:'Files-created, worker-saved ZIP; explicit fixture compiler',sidebar:'collapsed to match baseline document area',timing:'keydown to first task after the animation frame (paint proxy)',reports},null,2));
     for (const result of reports) {
       assert.ok(result.ink>20,`run ${result.run}: blank PDF canvas`); assert.equal(result.errors.length,0); assert.equal(result.lines,3000); assert.equal(result.typed,true); assert.ok(result.drawsDuringTyping>0); assert.ok(result.samples>=120);
       assert.ok(result.reopening<=200,`run ${result.run}: file reopen ${result.reopening} ms`);
