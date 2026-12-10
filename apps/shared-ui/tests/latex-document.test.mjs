@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { mkdir } from 'node:fs/promises';
 import { browserHarness } from './support/browser.mjs';
 import { newLatex, leaveLatex, projectAction } from './support/latex-app.mjs';
 import { blankProject, importProject, packProject, unpackProject } from '../src/lib/latex/archive.ts';
@@ -51,10 +50,7 @@ test('Files creates a LaTeX project; worker autosave, close and reload preserve 
     assert.match(await page.locator('.cm-content').innerText(), /Last instant edit/);
     const zip = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
     assert.match(await zip.file('main.tex').async('string'), /\\section\{Persistence\}/); assert.equal(await zip.file('chapter.tex').async('string'), 'Chapter text'); assert.ok(zip.file('figure.png'));
-    await mkdir('/home/princhman/latex-proof',{recursive:true});
     await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
-    await page.screenshot({path:'/home/princhman/latex-proof/files-light.png'});
-    await page.evaluate(() => { document.documentElement.classList.add('dark'); document.documentElement.style.colorScheme = 'dark'; }); await page.waitForTimeout(300); await page.screenshot({path:'/home/princhman/latex-proof/files-dark.png'});
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); }
 });
