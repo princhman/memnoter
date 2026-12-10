@@ -39,7 +39,14 @@ impl SyncTex {
             bail!("SyncTeX exceeds limit");
         }
         let text = if let Some(root) = root {
-            text.replace(&format!("{}/", root.display()), "/project/")
+            // macOS temp paths can use /var while realpath uses /private/var.
+            // Tectonic records the spelling passed to it, including included files.
+            let text = text.replace(&format!("{}/", root.display()), "/project/");
+            if let Ok(canonical) = std::fs::canonicalize(root) {
+                text.replace(&format!("{}/", canonical.display()), "/project/")
+            } else {
+                text
+            }
         } else {
             text
         };

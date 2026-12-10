@@ -5,7 +5,6 @@ use std::{
     fs,
     io::{Cursor, Read},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 fn release() -> Result<(&'static str, &'static str)> {
@@ -54,30 +53,16 @@ pub fn install_engine(
     }
     let (asset, pin) = release()?;
     let url=format!("https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.16.0/tectonic-0.16.0-{asset}");
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    let mut response = client.get(url).send()?.error_for_status()?;
-    let total = response.content_length().unwrap_or(0);
-    let mut data = Vec::new();
-    let mut buf = [0; 32768];
-    loop {
-        cancel.check()?;
-        let n = response.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        data.extend_from_slice(&buf[..n]);
-        if data.len() > 64 * 1024 * 1024 {
-            bail!("Engine archive too large");
-        }
+    let downloaded = std::sync::Mutex::new(0);
+    let data = crate::download::download(&url, None, 64 * 1024 * 1024, cancel, &|bytes, total| {
+        let mut downloaded = downloaded.lock().unwrap();
+        *downloaded += bytes;
         progress(Progress {
             phase: "engine".into(),
-            bytes: data.len() as u64,
+            bytes: *downloaded,
             total,
         });
-    }
+    })?;
     if content_hash(&data) != pin {
         bail!("Tectonic release SHA-256 mismatch");
     }

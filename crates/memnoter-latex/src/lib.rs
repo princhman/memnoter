@@ -1,6 +1,7 @@
 //! Runs the official Tectonic executable across a file/CLI boundary; never links it.
 mod bundle;
 mod diagnostics;
+mod download;
 mod engine;
 mod runner;
 mod synctex;

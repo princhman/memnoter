@@ -6,13 +6,26 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[path = "fixtures/documents.rs"]
+mod documents;
 fn resources() -> Option<(tempfile::TempDir, Arc<Compiler>)> {
+    resources_at(BUNDLE_URL)
+}
+fn resources_at(url: &str) -> Option<(tempfile::TempDir, Arc<Compiler>)> {
     let engine = std::env::var_os("MEMNOTER_LATEX_ENGINE")?;
     let bundle = std::env::var_os("MEMNOTER_LATEX_BUNDLE")?;
     let temp = tempfile::tempdir().unwrap();
-    let store = BundleStore::new(temp.path().join("bundle"), BUNDLE_URL.into());
+    let store = BundleStore::new(temp.path().join("bundle"), url.into());
     fs::create_dir_all(store.path().parent().unwrap()).unwrap();
     fs::copy(bundle, store.path()).unwrap();
+    // Mirror an installed store, including its unpacked files, so hydration
+    // repacks the bootstrap alongside newly downloaded packages.
+    let files = store.path().parent().unwrap().join("files");
+    zip::ZipArchive::new(fs::File::open(store.path()).unwrap())
+        .unwrap()
+        .extract(&files)
+        .unwrap();
+    fs::remove_file(files.join("SHA256SUM")).unwrap();
     let compiler = Arc::new(Compiler::with_resources(
         temp.path().to_path_buf(),
         PathBuf::from(engine),
@@ -357,6 +370,8 @@ fn hydration_ranges_resume_integrity_and_offline_install() {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             };
+            // BSD sockets inherit O_NONBLOCK from the listener.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
@@ -538,4 +553,534 @@ fn job_pids(root: &std::path::Path) -> Vec<u32> {
         i += 1;
     }
     pids
+}
+
+#[test]
+fn cancelling_stalled_headers_and_body_returns_within_a_second() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+    };
+    for send_headers in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                request.push(byte[0]);
+            }
+            if send_headers {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n")
+                    .unwrap();
+            }
+            ready_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(3));
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = BundleStore::new(
+            temp.path().join("bundle"),
+            format!("http://{address}/bundle"),
+        );
+        let cancel = Cancellation::default();
+        let token = cancel.clone();
+        let worker = std::thread::spawn(move || store.install(&token, &|_| {}));
+        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let start = Instant::now();
+        cancel.cancel();
+        while !worker.is_finished() && start.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let elapsed = start.elapsed();
+        release_tx.send(()).unwrap();
+        let error = worker.join().unwrap().unwrap_err();
+        server.join().unwrap();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "stalled download cancellation took {elapsed:?}"
+        );
+        assert!(error.to_string().contains("cancelled"), "{error:#}");
+        eprintln!(
+            "stalled {} cancellation: {:.3}ms",
+            if send_headers { "body" } else { "headers" },
+            elapsed.as_secs_f64() * 1000.0
+        );
+        assert!(!temp.path().join("bundle/support.zip").exists());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_real_documents_and_plain_font_crash_diagnostic() {
+    use std::io::Read;
+    let Some((_temp, c)) = resources() else {
+        eprintln!("SKIP macOS documents: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE");
+        return;
+    };
+    for (id, text, pages, extra) in [
+        ("article", documents::ARTICLE.to_string(), 1, false),
+        ("paper", documents::paper(), 30, true),
+        ("beamer", documents::BEAMER.to_string(), 3, true),
+        ("sample", documents::SAMPLE.to_string(), 15, false),
+    ] {
+        let mut p = project(&c, &text);
+        p.id = id.into();
+        let files: Vec<(&str, &[u8])> = if extra {
+            vec![
+                ("figure.png", documents::IMAGE),
+                ("refs.bib", documents::REFERENCES),
+            ]
+        } else if id == "sample" {
+            vec![("chapter.tex", documents::CHAPTER.as_bytes())]
+        } else {
+            vec![]
+        };
+        for (name, bytes) in files {
+            let digest = content_hash(bytes);
+            c.put_blob(&digest, bytes).unwrap();
+            p.files.insert(name.into(), digest);
+        }
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(
+            result.pdf.as_ref().is_some_and(|b| b.starts_with(b"%PDF")),
+            "{id}: {:?}",
+            result.diagnostics
+        );
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error || d.message.contains("undefined")),
+            "{id}: {:?}",
+            result.diagnostics
+        );
+        let mut sync = String::new();
+        flate2::read::GzDecoder::new(&result.synctex.unwrap()[..])
+            .read_to_string(&mut sync)
+            .unwrap();
+        let rendered = sync
+            .lines()
+            .filter_map(|l| l.strip_prefix('{')?.parse::<u32>().ok())
+            .max()
+            .unwrap();
+        assert_eq!(rendered, pages, "{id}");
+        assert!(
+            c.forward(&p.id, "main.tex", 4).is_some(),
+            "{id}: no live SyncTeX map"
+        );
+        eprintln!("macOS {id}: {pages} pages, {}ms", result.ms);
+    }
+    let p = project(&c, "\\documentclass{article}\n\\usepackage{fontspec}\n\\setmainfont{Helvetica}\n\\begin{document}System font\\end{document}");
+    let result = c.compile(&p, &|_| {}).unwrap();
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.file == "main.tex"
+                && d.message.contains("engine crashed")),
+        "{:?}",
+        result.diagnostics
+    );
+    eprintln!("Helvetica: {:?}", result.diagnostics);
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_job(root: &std::path::Path) -> Vec<u32> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pids = job_pids(root);
+        if !pids.is_empty() {
+            return pids;
+        }
+        assert!(Instant::now() < deadline, "engine did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn assert_gone(pids: &[u32]) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pids
+        .iter()
+        .any(|pid| unsafe { libc::kill(*pid as i32, 0) == 0 })
+    {
+        if Instant::now() >= deadline {
+            for pid in pids {
+                unsafe {
+                    libc::kill(*pid as i32, libc::SIGKILL);
+                }
+            }
+            panic!("engine survived: {pids:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_killed_owner_worker() {
+    let Some(root) = std::env::var_os("MEMNOTER_LATEX_OWNER_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let c = Compiler::new(root.clone());
+    c.compile(&project(&c, documents::ARTICLE), &|_| {})
+        .unwrap();
+    fs::write(root.join("owner-ready"), []).unwrap();
+    let p = project(
+        &c,
+        "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}",
+    );
+    let _ = c.compile(&p, &|_| {});
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_engine_dies_when_app_is_killed() {
+    use std::process::{Command, Stdio};
+    let Some((temp, _c)) = resources() else {
+        eprintln!(
+            "SKIP killed-owner lifecycle: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    fs::copy(
+        std::env::var_os("MEMNOTER_LATEX_ENGINE").unwrap(),
+        temp.path().join("tectonic-0.16.0"),
+    )
+    .unwrap();
+    let owner = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "macos_killed_owner_worker", "--nocapture"])
+        .env("MEMNOTER_LATEX_OWNER_ROOT", temp.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    struct Owner(std::process::Child);
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut owner = Owner(owner);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !temp.path().join("owner-ready").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "worker did not warm its engine cache"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pids = wait_for_job(temp.path());
+    // Let the warmed engine reach the quiet infinite TeX loop. Killing during
+    // startup can instead stop an orphan through a broken stdout pipe (SIGPIPE).
+    std::thread::sleep(Duration::from_millis(250));
+    owner.0.kill().unwrap();
+    owner.0.wait().unwrap();
+    let start = Instant::now();
+    assert_gone(&pids);
+    eprintln!(
+        "macOS killed owner: engine gone after {:.3}ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn job_pids(root: &std::path::Path) -> Vec<u32> {
+    let marker = root.join("jobs").to_string_lossy().into_owned();
+    let ps = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,args="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let pid = columns.next()?.parse().ok()?;
+            let command = columns.next()?;
+            (command.ends_with("tectonic-0.16.0")
+                && line.contains(&marker)
+                && line.contains("--untrusted"))
+            .then_some(pid)
+        })
+        .collect()
+}
+
+#[test]
+fn failed_compiles_keep_good_intermediates_and_pdf_map() {
+    let Some((temp, c)) = resources() else {
+        eprintln!(
+            "SKIP intermediate/map lifecycle: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    let good =
+        "\\documentclass{article}\n\\begin{document}\nGood text.\\label{good}\n\\end{document}";
+    let p = project(&c, good);
+    let r = c.compile(&p, &|_| {}).unwrap();
+    assert!(r.pdf.is_some());
+    assert!(c.forward(&p.id, "main.tex", 3).is_some());
+    let aux = temp
+        .path()
+        .join("projects")
+        .join(content_hash(p.id.as_bytes()))
+        .join("main.aux");
+    let kept = fs::read(&aux).unwrap();
+    let broken = project(
+        &c,
+        &good.replace(
+            "Good text.",
+            "\\undefinedcommand Broken text.\\label{broken}",
+        ),
+    );
+    let result = c.compile(&broken, &|_| {}).unwrap();
+    assert!(result
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error));
+    assert_eq!(
+        fs::read(&aux).unwrap(),
+        kept,
+        "error pass replaced the last good auxiliary files"
+    );
+    let no_pdf = project(&c, "\\endinput");
+    let result = c.compile(&no_pdf, &|_| {}).unwrap();
+    assert!(result.pdf.is_none());
+    assert!(
+        c.forward(&p.id, "main.tex", 3).is_some(),
+        "no new PDF must preserve its old map"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_request_scopes_shutdown_and_upload_eviction() {
+    let Some((temp, c)) = resources() else {
+        eprintln!(
+            "SKIP request/process lifecycle: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    let p = project(&c, documents::ARTICLE);
+    c.compile_request("window-a", &p, &|_| {}).unwrap();
+    let infinite = "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}";
+    for shutdown in [false, true] {
+        let p = project(&c, infinite);
+        let digest = p.files["main.tex"].clone();
+        let cc = c.clone();
+        let id = if shutdown { "shutdown" } else { "window-b" };
+        let worker = std::thread::spawn(move || cc.compile_request(id, &p, &|_| {}));
+        let pids = wait_for_job(temp.path());
+        if !shutdown {
+            c.cancel_request("window-a");
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                !worker.is_finished(),
+                "another window's abort cancelled this compile"
+            );
+            // Exercise the real 500 MB budget at upload time, without allocating
+            // 500 MB: sparse old cache entries model previous uploads.
+            let blobs = temp.path().join("blobs");
+            let old: Vec<_> = (0..5).map(|n| blobs.join(format!("{n:064x}"))).collect();
+            for path in &old {
+                fs::File::create(path)
+                    .unwrap()
+                    .set_len(100 * 1024 * 1024)
+                    .unwrap();
+            }
+            let bytes = b"new upload while an engine owns its input";
+            let hash = content_hash(bytes);
+            c.put_blob(&hash, bytes).unwrap();
+            assert!(
+                old.iter().any(|path| !path.exists()),
+                "upload did not enforce its cache cap"
+            );
+            let size: u64 = fs::read_dir(&blobs)
+                .unwrap()
+                .map(|entry| entry.unwrap().metadata().unwrap().len())
+                .sum();
+            assert!(size <= 500 * 1024 * 1024);
+            assert!(
+                blobs.join(digest).exists(),
+                "upload evicted an active compile's blob"
+            );
+            assert_eq!(c.missing_blobs(&[hash]).unwrap(), Vec::<String>::new());
+        }
+        let start = Instant::now();
+        if shutdown {
+            c.shutdown();
+        } else {
+            c.cancel_request(id);
+        }
+        let error = worker.join().unwrap().unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error:#}");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_gone(&pids);
+        eprintln!(
+            "macOS {}: {:.3}ms, no engine remains",
+            if shutdown { "shutdown" } else { "cancel" },
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+        if !shutdown {
+            c.cancel_request("aborted-before-ipc");
+            assert!(c
+                .compile_request(
+                    "aborted-before-ipc",
+                    &project(&c, documents::ARTICLE),
+                    &|_| {}
+                )
+                .is_err());
+        }
+    }
+    assert!(
+        c.compile(&project(&c, documents::ARTICLE), &|_| {})
+            .is_err(),
+        "shutdown accepted new work"
+    );
+}
+
+#[test]
+fn project_search_paths_and_local_resources_win_offline() {
+    let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+        eprintln!("SKIP project search paths: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE");
+        return;
+    };
+    let source = r"\documentclass{article}
+\usepackage{color,graphicx}
+\begin{document}
+\FromLocalClass\FromLocalPackage
+\input{chapter}
+\input{chapter.tex}
+\input{parts/a}
+\include{parts/a}
+\includegraphics[width=1cm]{figs/x}
+\cite{research}
+\bibliographystyle{plain}\bibliography{refs}
+\end{document}";
+    for main in ["main.tex", "nested/main.tex"] {
+        let mut p = project(&c, source);
+        p.id = main.into();
+        let hash = p.files.remove("main.tex").unwrap();
+        p.main_file = main.into();
+        p.files.insert(main.into(), hash);
+        for (name, bytes) in [
+            ("chapter.tex", b"Included chapter.\n".as_slice()),
+            ("parts/a.tex", b"Included part.\n".as_slice()),
+            ("figs/x.png", documents::IMAGE),
+            ("refs.bib", documents::REFERENCES),
+            ("article.cls", br"\NeedsTeXFormat{LaTeX2e}\ProvidesClass{article}\LoadClass{report}\newcommand{\FromLocalClass}{Local class.}".as_slice()),
+            ("color.sty", br"\ProvidesPackage{color}\newcommand{\FromLocalPackage}{Local package.}".as_slice()),
+            ("plain.bst", br#"ENTRY {author title year} {} {}
+FUNCTION {begin.bib} { "\begin{thebibliography}{1}" write$ newline$ }
+FUNCTION {article} { "\bibitem{research} LOCAL BST" write$ newline$ }
+FUNCTION {default.type} { article }
+FUNCTION {end.bib} { "\end{thebibliography}" write$ newline$ }
+READ
+EXECUTE {begin.bib}
+ITERATE {call.type$}
+EXECUTE {end.bib}
+"#.as_slice()),
+        ] {
+            let digest = content_hash(bytes); c.put_blob(&digest, bytes).unwrap(); p.files.insert(name.into(), digest);
+        }
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(result.pdf.is_some(), "{main}: {:?}", result.diagnostics);
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{main}: {:?}",
+            result.diagnostics
+        );
+        let bbl = fs::read_to_string(
+            temp.path()
+                .join("projects")
+                .join(content_hash(p.id.as_bytes()))
+                .join("main.bbl"),
+        )
+        .unwrap();
+        assert!(
+            bbl.contains("LOCAL BST"),
+            "support .bst won over the project file: {bbl}"
+        );
+        eprintln!("offline project lookup {main}: {}ms", result.ms);
+    }
+}
+
+#[test]
+fn fresh_bootstrap_font_and_class_matrix_offline() {
+    let Some((_temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+        eprintln!(
+            "SKIP offline font/class matrix: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE"
+        );
+        return;
+    };
+    let text = r"\usepackage{amsmath,amssymb,mathrsfs,booktabs,listings}
+\begin{document}
+{\tiny Tiny $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\scriptsize Scriptsize $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\footnotesize Footnotesize $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\small Small $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\normalsize Normal $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\large Large $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\Large Larger $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\LARGE Largest $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\huge Huge $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+{\Huge Hugest $\frac12+\sum_i x_i+\mathcal A+\mathbb R+\mathfrak g+\mathscr L$}
+\textbf{Bold} \textit{Italic} \textsf{Sans} \texttt{Mono} \textsc{Small caps}.
+A footnote\footnote{Footnote with $\frac{a}{b}$ and \textbf{bold}.}
+\begin{tabular}{lr}\toprule Name & Value\\\midrule Row & 42\\\bottomrule\end{tabular}
+\begin{lstlisting}[language=Python]
+def answer():
+    return 42
+\end{lstlisting}
+\end{document}";
+    for class in ["article", "report", "book", "letter", "beamer"] {
+        for size in [10, 11, 12] {
+            let body = if class == "beamer" {
+                text.replace(
+                    "\\begin{document}",
+                    "\\begin{document}\\begin{frame}[allowframebreaks]",
+                )
+                .replace("\\end{document}", "\n\\end{frame}\n\\end{document}")
+            } else {
+                text.into()
+            };
+            let body = if class == "beamer" {
+                body.replace("[allowframebreaks]", "[fragile,allowframebreaks]")
+            } else {
+                body
+            };
+            let p = project(&c, &format!("\\documentclass[{size}pt]{{{class}}}\n{body}"));
+            let result = c.compile(&p, &|_| {}).unwrap();
+            assert!(
+                result.pdf.is_some(),
+                "{class}/{size}: {:?}",
+                result.diagnostics
+            );
+            assert!(
+                !result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error),
+                "{class}/{size}: {:?}",
+                result.diagnostics
+            );
+            eprintln!("offline fonts {class}/{size}pt: {}ms", result.ms);
+        }
+    }
 }
