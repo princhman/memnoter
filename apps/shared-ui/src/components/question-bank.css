@@ -111,6 +111,8 @@
 @media (hover: hover) and (pointer: fine) {
   /* The crop menu sits just outside the sheet's right edge, so it never covers the question text. */
   .question-bank-page:not(.native-questions *) .question-sheet-body .bank-crop-actions { right: -3rem; top: 0; }
+  /* A narrow pane keeps room for that menu. */
+  .note-with-pdfs .question-bank-page:not(.native-questions *) { max-width: min(48rem, 100% - 4rem); }
   .question-bank-page:not(.bank-reorder-outline, .native-questions *) .bank-disclosure { opacity: 0; }
   .question-bank-page:not(.bank-reorder-outline, .native-questions *) :is(.bank-drag-row, .worksheet-question-heading):is(:hover, :focus-within) .bank-disclosure { opacity: 1; }
 }

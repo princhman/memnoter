@@ -25,7 +25,19 @@ export function readOpenWorksheet(moduleId: string) {
   try { return windowViewStorage().getItem(`worksheet-open:${moduleId}`); }
   catch { return null; }
 }
+// Where the reader was in a module's open worksheet, until it closes.
+type WorksheetView = { attemptId: string; index: number; folded: Set<string>; scroll: Map<number, number> };
+const worksheetViews = new Map<string, WorksheetView>();
+export function worksheetView(moduleId: string, attemptId: string) {
+  let view = worksheetViews.get(moduleId);
+  if (view?.attemptId !== attemptId) {
+    view = { attemptId, index: 0, folded: new Set(), scroll: new Map() };
+    worksheetViews.set(moduleId, view);
+  }
+  return view;
+}
 export function rememberWorksheet(moduleId: string, id: string | null) {
+  if (!id) worksheetViews.delete(moduleId);
   try {
     const storage = windowViewStorage();
     const key = `worksheet-open:${moduleId}`;

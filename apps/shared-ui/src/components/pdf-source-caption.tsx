@@ -46,7 +46,7 @@ function MacPdfSourceCaption({ source, router }: { source: PdfSource; router: Re
   const primary = sameModule && handlers.beside ? "beside" : "fullscreen";
   return <span className="block py-1 text-xs text-muted-foreground" contentEditable={false}>
     <ContextMenu>
-      <ContextMenuTrigger render={<button type="button" title={destinationLabels[primary]}
+      <ContextMenuTrigger render={<button type="button" data-pdf-destination title={destinationLabels[primary]}
         className="text-left select-text underline-offset-2 hover:text-foreground hover:underline focus-visible:underline focus-visible:outline-none"
         onClick={handlers[primary]}
         onKeyDown={event => { runPdfDestinationShortcut(event.nativeEvent, handlers); }} />}>

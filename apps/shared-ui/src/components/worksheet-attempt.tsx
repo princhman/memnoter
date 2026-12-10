@@ -15,7 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { WorksheetAnswerEditor } from "./worksheet-answer-editor";
 import { ownPartLabel, questionCropClass, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { cn } from "@/lib/utils";
-import { WORKSHEET_ACTIONS_SLOT, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
+import { WORKSHEET_ACTIONS_SLOT, WORKSHEET_CRUMB_SLOT, worksheetView } from "@/lib/pdf-pane";
 
 // Validate before walking: missing or cyclic historical content must not crash
 // the whole bank, and must never silently fall back to the latest revision.
@@ -64,8 +64,12 @@ function WorksheetCropImage({ assetId, label, seam }: { assetId: string; label: 
 }
 export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onBack }: { moduleId: string; attemptId: string; bank: Bank; nativeToolbar: boolean; onBack: () => void }) {
   const answers = useWorksheetAnswers(moduleId, attemptId);
-  const [index, setIndex] = useState(0);
-  const [folded, setFolded] = useState<Set<string>>(() => new Set());
+  // Leaving for a full-screen PDF and coming back keeps the place.
+  const [view] = useState(() => worksheetView(moduleId, attemptId));
+  const [index, setIndex] = useState(view.index);
+  const [folded, setFolded] = useState(view.folded);
+  view.index = index;
+  view.folded = folded;
   const attempt = bank.attempts[attemptId];
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [replacement, setReplacement] = useState<{ revisionId: string; partId: string; expected: string } | null>(null);
@@ -115,7 +119,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
     return title ? `Question ${position + 1}: ${title}` : `Question ${position + 1}`;
   };
   const page = useRef<HTMLElement>(null);
-  const questionScroll = useRef(new Map<number, number>());
+  const questionScroll = useRef(view.scroll);
   const pendingScroll = useRef<number | null>(null);
   const goToQuestion = (next: number) => {
     if (!Number.isInteger(next) || next < 0 || next >= questionCount || next === currentIndex) return;
@@ -149,6 +153,12 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
       for (const event of input) scroller.removeEventListener(event, stop);
     };
   }, [currentIndex]);
+  const lastScroll = useRef(() => {});
+  lastScroll.current = () => {
+    const scroller = page.current && editorHost.scrollContainer(page.current);
+    if (scroller) questionScroll.current.set(currentIndex, pendingScroll.current ?? scroller.scrollTop);
+  };
+  useLayoutEffect(() => () => lastScroll.current(), []);
   const actions = useRef({ close, goToQuestion, finish: () => setConfirmFinish(true), retry: () => { void answers.flush(); } });
   actions.current = { close, goToQuestion, finish: () => { if (!finished) setConfirmFinish(true); }, retry: () => { void answers.flush(); } };
   useEffect(() => {
@@ -180,7 +190,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   const revision = pin && bank.revisions[pin.revisionId];
   const label = pin ? questionLabels[currentIndex] : "";
   const outline = pinnedOutline(revision, label);
-  const seams = revision && outline ? questionCropSeams(revision, outline) : null;
+  const seams = revision && outline ? questionCropSeams(revision, outline, id => folded.has(JSON.stringify([moduleId, answerKey(attemptId, pin!.revisionId, id)]))) : null;
   const answerEditor = (partId: string, partLabel: string) => {
     const key = answerKey(attemptId, pin!.revisionId, partId);
     return <WorksheetAnswerEditor readOnly={finished || finishing} moduleId={moduleId} attemptId={attemptId} revisionId={pin!.revisionId} leafPartId={partId} answer={bank.answers[key]}

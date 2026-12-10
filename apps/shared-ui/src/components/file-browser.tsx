@@ -148,7 +148,7 @@ const FileRowView = memo(function FileRowView({
 type FolderRowProps = {
   folder: FileFolder; scope?: string | null; open: boolean; indent: number; disabled: boolean; draggingFolder: boolean;
   onOpen: (id: string, open: boolean) => void;
-  onNew: () => void; onRename: () => void; onMove?: () => void;
+  onNew?: () => void; onRename: () => void; onMove?: () => void;
   onDelete: () => void; onDeleteContents?: () => void; children: ReactNode;
 };
 
@@ -179,7 +179,7 @@ const FolderRowView = memo(function FolderRowView({
 }) {
   const RowTrigger = isNativeHost() ? "div" : ContextMenuTrigger;
   const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) => <>
-    <Item onClick={onNew}><FolderPlus />New folder</Item>
+    {onNew && <Item onClick={onNew}><FolderPlus />New folder</Item>}
     <Item onClick={onRename}><Pencil />Rename</Item>
     {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
     <DropdownMenuSeparator />
@@ -256,11 +256,12 @@ type FileBrowserProps = {
   renderActions?: (newFolderButton: ReactNode) => ReactNode;
   listClassName?: string;
   compact?: boolean;
+  canCreate?: boolean;
 };
 
 export function FileBrowser({
   moduleId, onOpen, onUnassigned, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
-  listClassName, compact = false,
+  listClassName, compact = false, canCreate = true,
 }: FileBrowserProps) {
   const native = isNativeHost();
   const canChangeOwner = useDocumentOwnershipMoves();
@@ -689,7 +690,7 @@ export function FileBrowser({
       {parent === null && scope !== undefined && <FileRootIndicator scope={scope} position="first-folder" />}
       {visibleFolders(parent, scope).map(folder => <FolderRow key={folder.id} folder={folder} scope={scope} indent={indent}
         open={!collapsed.has(folder.id)} onOpen={setFolderOpen} disabled={busy} draggingFolder={dragged?.kind === "folder"}
-        onNew={() => createFolder(folder.id, scope)}
+        onNew={canCreate ? () => createFolder(folder.id, scope) : undefined}
         onRename={() => openDialog({ kind: "rename", folder })}
         onMove={folderMove(folder, scope)}
         onDeleteContents={!native && !loadingDocs && !error
@@ -708,7 +709,7 @@ export function FileBrowser({
           onSelect={event => selectFile(event, doc.id)}
           onOpen={onOpen} alternateOpen={alternateOpen}
           indent={fileIndent}
-          onNewFolder={!native && !createDisabled ? () => createFolder(parent, scope) : undefined}
+          onNewFolder={canCreate && !native && !createDisabled ? () => createFolder(parent, scope) : undefined}
           onMove={!busy && (canChangeOwner || folders.length) ? () => openDialog({ kind: "move", sources: documentSources(doc.id), scope }) : undefined} />)}
     </>;
   };
@@ -756,7 +757,7 @@ export function FileBrowser({
     setDraggedDocuments([]);
   };
 
-  const ListTrigger = native ? "div" : ContextMenuTrigger;
+  const ListTrigger = native || !canCreate ? "div" : ContextMenuTrigger;
   return <ContextMenu disabled={native}>
     {renderActions?.(<ToolButton label="New folder" disabled={createDisabled}
       onClick={() => createFolder(null)}><FolderPlus /></ToolButton>)}
@@ -897,10 +898,10 @@ export function FileBrowser({
         </div>
       </DndContext>
     </ListTrigger>
-    <ContextMenuContent>
+    {canCreate && <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
       {isTauri() && <ContextMenuItem onClick={() => pickPdfs(moduleId)}><FilePlus />Add file</ContextMenuItem>}
-    </ContextMenuContent>
+    </ContextMenuContent>}
     <FolderNameDialog open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={dialog?.kind === "rename"}
       name={name} onNameChange={setName} onClose={() => setDialog(null)} pending={folderMutation.isPending} error={folderMutation.error?.message}
       onSave={() => {

@@ -1,6 +1,5 @@
 import { useBankGate } from "@/lib/question-bank";
-import { IS_MAC } from "@/lib/platform";
-import { setModulePage, setOpenedModule, useModulePage } from "@/lib/store";
+import { setOpenedModule, useModulePage } from "@/lib/store";
 import { QuestionBank } from "./question-bank";
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ChevronLeft } from "lucide-react";
@@ -23,9 +22,6 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
   const showingQuestions = bankEnabled && (!showModulePage || modulePage === "questions");
-  useEffect(() => {
-    if (IS_MAC && !showModulePage && showingQuestions) setModulePage(moduleId, "questions");
-  }, [moduleId, showModulePage, showingQuestions]);
   const worksheetOpen = useWorksheetOpen(moduleId);
   const root = useRef<HTMLDivElement>(null);
   const setPaneWidth = useCallback((width: number) => updatePdfPane(moduleId, { width }), [moduleId]);
@@ -68,7 +64,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
         leading={<>
           <ToolButton label="All files" onClick={() => updatePdfPane(moduleId, { active: null })}><ChevronLeft /></ToolButton>
           <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>
-        </>} /></div> : <PdfFileList moduleId={moduleId} />}
+        </>} /></div> : <PdfFileList moduleId={moduleId} originPane={{ moduleId, modulePage: showingQuestions ? "questions" : "notes" }} />}
     </ResizablePdfPane>}
   </div></div>;
 }

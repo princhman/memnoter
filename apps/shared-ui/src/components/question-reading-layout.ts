@@ -22,10 +22,14 @@ export function questionReadingLayout(depth: number, folded: boolean, hasContent
 
 // Manually selected regions can overlap at the seam. Suppress a shallow,
 // mostly shared top edge in reading mode while keeping the saved PNG intact.
-export function questionCropSeams(revision: WorksheetRevision, outline: readonly { id: string }[]) {
+export function questionCropSeams(revision: WorksheetRevision, outline: readonly { id: string; depth: number }[], folded: (id: string) => boolean) {
   const seams = new Map<string, string>();
   let previous: WorksheetCrop | undefined;
+  let foldedDepth = Infinity;
   for (const part of outline) {
+    if (part.depth > foldedDepth) continue;
+    foldedDepth = folded(part.id) ? part.depth : Infinity;
+    if (foldedDepth !== Infinity) { previous = undefined; continue; }
     for (const id of revision.parts[part.id].cropIds) {
       const crop = revision.crops[id];
       if (crop && previous && previous.partId !== crop.partId && previous.sourcePdfFileId === crop.sourcePdfFileId &&

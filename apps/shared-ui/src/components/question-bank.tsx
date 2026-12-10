@@ -622,7 +622,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
       if (fileFolded) return header ? <Fragment key={qid}>{header}</Fragment> : null;
       const label = questionLabel(question.title, index + 1);
       const outline = partOutline(revision, label);
-      const seams = reordering ? null : questionCropSeams(revision, outline);
+      const seams = reordering ? null : questionCropSeams(revision, outline, id => !!visibleFolds[`${moduleId}:${qid}:${id}`]);
       return <Fragment key={qid}>{header}<article data-question-id={qid} aria-label={`Question ${label}`} className={cn("group/question last:pb-0", !reordering && !visibleFolds[`${moduleId}:${qid}:${revision.rootPartId}`] && "pb-4")}>
         {outline.map((part, position) => {
           const ancestors: typeof outline = [];

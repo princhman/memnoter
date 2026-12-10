@@ -151,7 +151,7 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
     <ActiveEditorProvider><PdfViewer key={active.id} doc={active} worksheetReference
       leading={<ReferenceBack label="All files" title={documentName(active.name)} onBack={showFiles} />} /></ActiveEditorProvider>
   </div>;
-  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} showCreateButtons={false}
+  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false}
     onOpen={doc => onChoose({ kind: "pdf", documentId: doc.id })}
     headerActions={<Button variant="ghost" size="sm" onClick={() => onChoose({ kind: "note" })}>Notes</Button>} />;
   const title = modules.find(module => module.id === moduleId)?.name || "Untitled note";
