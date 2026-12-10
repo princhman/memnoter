@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Editor } from '@tiptap/core';
+import * as Y from 'yjs';
+import { noteExtensions } from '../src/lib/editor-schema.ts';
 import { editorExtensions } from './support/editor.mjs';
 import { getFocusedSectionRange } from '../src/lib/section-focus.ts';
 import { getFoldedIds } from '../src/lib/heading-fold.ts';
@@ -166,6 +168,24 @@ for (const [key, pos] of [['Enter', 6]]) {
 }
 
 const heading = (title, level = 2) => ({ type: 'heading', attrs: { level, 'data-toc-id': title }, content: [text(title)] });
+test('reduced editor: Cmd/Ctrl-Enter in a heading inserts a paragraph below', () => {
+  const document = new Y.Doc();
+  const editor = new Editor({ element: null, extensions: noteExtensions({ document, reduced: true }), content: { type: 'doc', content: [heading('Title'), p('Following')] } });
+  editor.view.updateState(editor.state.reconfigure({ plugins: editor.extensionManager.plugins }));
+  try {
+    editor.commands.setTextSelection(3);
+    assert.equal(press(editor, 'Mod-Enter'), true);
+    assert.equal(editor.state.doc.firstChild.type.name, 'heading');
+    assert.equal(editor.state.doc.firstChild.textContent, 'Title');
+    assert.equal(editor.state.doc.child(1).type.name, 'paragraph');
+    assert.equal(editor.state.doc.child(1).content.size, 0);
+    assert.equal(editor.state.selection.$head.parent.type.name, 'paragraph');
+    assert.equal(editor.state.selection.$head.index(0), 1);
+    assert.equal(editor.state.doc.child(2).textContent, 'Following');
+    editor.state.doc.check();
+  } finally { editor.destroy(); document.destroy(); }
+});
+
 function makeEditor(content, sidebar = false) {
   const extensions = editorExtensions({ collaborative: false }).map(extension => extension.name === 'sections'
     ? extension.configure({ sidebarSectionsEnabled: () => sidebar }) : extension);

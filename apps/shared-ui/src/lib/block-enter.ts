@@ -75,7 +75,8 @@ export const BlockEnter = Extension.create({
     const handleKeyDown = keydownHandler({
       "Mod-Enter": () => {
         const { $head, empty } = this.editor.state.selection;
-        if (empty && $head.depth === 1 && $head.parent.type.name === "heading") {
+        if (empty && $head.depth === 1 && $head.parent.type.name === "heading" &&
+            typeof this.editor.commands.insertSection === "function") {
           return this.editor.commands.insertSection("sibling");
         }
         const depth = blockDepth() || ($head.parent.type.name === "heading" ? $head.depth : 0);
