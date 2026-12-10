@@ -154,7 +154,6 @@ test('the first speaker note creates a complete notes master package', async () 
     if (/^ppt\/(notesSlides|notesMasters)\//.test(name)) source.remove(name);
     else if (name.endsWith('.rels')) source.file(name, (await source.file(name).async('string')).replace(/<Relationship\b[^>]*Type="[^"]*\/notes(?:Master|Slide)"[^>]*\/>/g, ''));
   }
-  source.file('ppt/presentation.xml', (await source.file('ppt/presentation.xml').async('string')).replace(/<p:notesMasterIdLst>.*?<\/p:notesMasterIdLst>/s, ''));
   source.file('[Content_Types].xml', (await source.file('[Content_Types].xml').async('string')).replace(/<Override\b[^>]*PartName="\/ppt\/notes(?:Slides|Masters)\/[^"]*"[^>]*\/>/g, ''));
   const page = await open(await source.generateAsync({ type: 'nodebuffer' }));
   try {

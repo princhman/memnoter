@@ -294,3 +294,43 @@
    const notesName = freePartName(batch, "/ppt/notesSlides/notesSlide", ".xml");
    batch.push({
      op: "addPart",
+--- a/dist/chunk-W6ABTHTZ.js
++++ b/dist/chunk-W6ABTHTZ.js
+@@ -14450,7 +14450,10 @@
+   let root = xmlPartOf(batch.pkg, info.presentationPart).root;
+   const list = child(root, "p:notesMasterIdLst");
+   const entry = `<p:notesMasterId r:id="${xmlAttr(rId, 'relationship')}"/>`;
+-  if (list) batch.insert({ op: "insertNode", part: info.presentationPart, parent: list.id, index: list.children.length, spec: specFromXml(entry) });
++  if (list) {
++    for (const old of elements(list)) batch.push({ op: "removeNode", part: info.presentationPart, node: old.id });
++    batch.insert({ op: "insertNode", part: info.presentationPart, parent: list.id, index: 0, spec: specFromXml(entry) });
++  }
+   else {
+     const index = root.children.findIndex(node => node.type === 'element' && node.local === 'sldMasterIdLst') + 1;
+     batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index, spec: specFromXml(`<p:notesMasterIdLst>${entry}</p:notesMasterIdLst>`) });
+@@ -14461,6 +14464,7 @@
+     const index = root.children.findIndex(node => node.type === 'element' && late.has(node.local));
+     batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index: index < 0 ? root.children.length : index, spec: specFromXml('<p:notesSz cx="6858000" cy="9144000"/>') });
+   }
++  return masterName;
+ }
+ 
+ function setNotes(batch, index, raw, shown2) {
+@@ -14475,7 +14479,7 @@
+   }
+   if (!text3) return;
+   const info = presentationInfo(batch.pkg);
+-  if (!info.notesMasterPart) { createNotesMaster(batch, info); return setNotes(batch, index, raw, shown2); }
++  const notesMasterPart = info.notesMasterPart ?? createNotesMaster(batch, info);
+   const notesName = freePartName(batch, "/ppt/notesSlides/notesSlide", ".xml");
+   batch.push({
+     op: "addPart",
+@@ -14483,7 +14487,7 @@
+     xml: `${XML_DECL}<p:notes ${NS_DECL}><p:cSld><p:spTree>${SP_TREE_HEAD}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US" dirty="0"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`
+   });
+   editBody(batch, notesName, notesBody(batch.pkg, notesName).id, "", text3);
+-  addRelationship(batch, notesName, REL.notesMaster, info.notesMasterPart);
++  addRelationship(batch, notesName, REL.notesMaster, notesMasterPart);
+   addRelationship(batch, notesName, REL.slide, ref.partName);
+   addOverride(batch, notesName, CONTENT_TYPE.notesSlide);
+   addRelationship(batch, ref.partName, REL.notesSlide, notesName);
