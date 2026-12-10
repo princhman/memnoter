@@ -445,11 +445,6 @@ body {
     border-radius: 0.75rem;
     background: var(--secondary);
     color: var(--secondary-foreground);
-    --code-keyword: #7b267b;
-    --code-literal: #226140;
-    --code-number: #8d3a17;
-    --code-name: #1f558b;
-    --code-comment: #53636f;
 }
 
 .tiptap .note-code-block pre {
@@ -530,11 +525,6 @@ body {
 
 .dark .tiptap .note-code-block {
     background: oklch(0.25 0 0);
-    --code-keyword: #e5a1e7;
-    --code-literal: #9ed4a9;
-    --code-number: #edb294;
-    --code-name: #9cc9f5;
-    --code-comment: #a6b3be;
 }
 
 .note-code-block :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: var(--code-keyword); }
@@ -2428,4 +2418,19 @@ body {
   #worksheet-actions-slot .worksheet-beside-open {
     height: 32px;
   }
+}
+
+:root {
+    --code-keyword: #7b267b;
+    --code-literal: #226140;
+    --code-number: #8d3a17;
+    --code-name: #1f558b;
+    --code-comment: #53636f;
+}
+.dark {
+    --code-keyword: #e5a1e7;
+    --code-literal: #9ed4a9;
+    --code-number: #edb294;
+    --code-name: #9cc9f5;
+    --code-comment: #a6b3be;
 }

@@ -10,6 +10,7 @@
     "build:marketing-demo": "vite build --config vite.marketing-demo.config.ts",
     "preview": "vite preview",
     "test:ci": "node tests/support/run-ci.mjs",
+    "bench:latex": "node --experimental-strip-types --import ./tests/support/register.mjs --test tests/latex-editor.bench.mjs",
     "bench:large-note": "node --experimental-strip-types --import ./tests/support/register.mjs --test tests/large-note.bench.mjs"
   },
   "dependencies": {

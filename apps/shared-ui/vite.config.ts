@@ -90,6 +90,7 @@ export default defineConfig(async ({ mode }) => ({
   worker: { format: "es" },
   optimizeDeps: {
     include: [
+      "@codemirror/state", "@codemirror/view", "@codemirror/language", "@codemirror/commands", "@codemirror/search", "@codemirror/autocomplete", "@codemirror/lint", "@codemirror/legacy-modes/mode/stex", "@lezer/highlight",
       "@stll/folio-react", "@stll/folio-react/dialogs", "@stll/folio-core/prosemirror", "use-intl", "jszip", "cfb",
       "@stll/folio-core/canonical/canonicalSession", "@stll/folio-core/docx/parser", "@stll/folio-core/docx/canonicalSessionInput",
       "@stll/folio-core/docx/canonicalSave", "@tiptap/pm/state",

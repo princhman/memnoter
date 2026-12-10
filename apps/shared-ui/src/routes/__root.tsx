@@ -1,3 +1,5 @@
+import { lazy, Suspense } from "react";
+const LatexEditor = lazy(() => import("@/components/latex-editor"));
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
 import { isShowingModule } from "@/lib/open-module";
@@ -42,6 +44,10 @@ import { useCommand } from "@/lib/commands";
 import { OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
 const RootLayout = () => {
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has("latex")) return <Suspense><ActiveEditorProvider><SidebarProvider><div className="h-dvh w-full"><LatexEditor /></div></SidebarProvider></ActiveEditorProvider></Suspense>;
+  return <NormalRootLayout />;
+};
+const NormalRootLayout = () => {
   useSectionNavigationShortcuts();
   useLocalBackup(notifyOfBackupEdits);
   const isFullscreen = useIsFullscreen();
