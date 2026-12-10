@@ -35,7 +35,8 @@
       "@tiptap/extension-details@3.29.2": "patches/@tiptap__extension-details@3.29.2.patch",
       "prosemirror-view@1.41.9": "patches/prosemirror-view@1.41.9.patch",
       "@stll/folio-react@0.45.0": "patches/@stll__folio-react@0.45.0.patch",
-      "@stll/folio-core@0.94.0": "patches/@stll__folio-core@0.94.0.patch"
+      "@stll/folio-core@0.94.0": "patches/@stll__folio-core@0.94.0.patch",
+      "pdfjs-dist@5.4.624": "patches/pdfjs-dist@5.4.624.patch"
     },
     "overrides": {
       "prosemirror-changeset": "2.4.1",

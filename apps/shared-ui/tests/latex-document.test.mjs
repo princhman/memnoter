@@ -4,6 +4,27 @@ import JSZip from 'jszip';
 import { browserHarness } from './support/browser.mjs';
 import { latexApp, newLatex, leaveLatex, projectAction } from './support/latex-app.mjs';
 import { blankProject, importProject, packProject, unpackProject } from '../src/lib/latex/archive.ts';
+test('destroyed PDF documents release their global page-map listeners', {timeout:60000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}}), modules = [];
+    page.on('request', request => {if(request.url().includes('/pdfjs-dist.js')) modules.push(request.url());});
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
+    const active = await page.evaluate(async url => {
+      const {PagesMapper} = await import(url), {loadPdfBytes} = await import('/src/lib/pdf-loading.ts');
+      const mapper = PagesMapper.instance, listeners = new Set(), add = mapper.addListener.bind(mapper), remove = mapper.removeListener.bind(mapper);
+      mapper.addListener = listener => {listeners.add(listener);add(listener);};
+      mapper.removeListener = listener => {listeners.delete(listener);remove(listener);};
+      const bytes = new Uint8Array(await (await fetch('/tests/fixtures/latex/main.pdf')).arrayBuffer());
+      try {
+        for(let refresh=0;refresh<12;refresh++) {const task=loadPdfBytes(bytes);await (await task.promise).getPage(1);await task.destroy();}
+        return listeners.size;
+      } finally {mapper.addListener=add;mapper.removeListener=remove;}
+    }, modules[0]);
+    assert.equal(active,0,'a destroyed PDF must not remain rooted by the shared page mapper');
+  } finally {await browser?.close();await server.close();}
+});
 test('portable project import preserves assets, picks main and produces deterministic archives', async () => {
   const project = blankProject(); project.write('figures/image.png', new Uint8Array([1,2,3]));
   const one = await packProject(project);

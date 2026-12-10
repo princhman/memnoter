@@ -1,0 +1,29 @@
+diff --git a/build/pdf.mjs b/build/pdf.mjs
+index 82a98011c349feee946c55394b7554cb25ae27c8..03d7169eabee35b4ddd28ca4d3e22883a98a84ac 100644
+--- a/build/pdf.mjs
++++ b/build/pdf.mjs
+@@ -15391,6 +15391,7 @@ class WorkerTransport {
+   #pageRefCache = new Map();
+   #passwordCapability = null;
+   #pagesMapper = PagesMapper.instance;
++  #onPageMapping = this.#updateCaches.bind(this);
+   constructor(messageHandler, loadingTask, networkStream, params, factory) {
+     this.messageHandler = messageHandler;
+     this.loadingTask = loadingTask;
+@@ -15411,7 +15412,7 @@ class WorkerTransport {
+     this.destroyed = false;
+     this.destroyCapability = null;
+     this.setupMessageHandler();
+-    this.#pagesMapper.addListener(this.#updateCaches.bind(this));
++    this.#pagesMapper.addListener(this.#onPageMapping);
+   }
+   #updateCaches() {
+     const newPageCache = new Map();
+@@ -15507,6 +15508,7 @@ class WorkerTransport {
+       return this.destroyCapability.promise;
+     }
+     this.destroyed = true;
++    this.#pagesMapper.removeListener(this.#onPageMapping);
+     this.destroyCapability = Promise.withResolvers();
+     this.#passwordCapability?.reject(new Error("Worker was destroyed during onPassword callback"));
+     const waitOn = [];
