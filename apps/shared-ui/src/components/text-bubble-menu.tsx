@@ -3,7 +3,7 @@ import { ToolButton } from "./ui/tool-button";
 import { surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { isImageNode } from "../lib/cards.ts";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { posToDOMRect, type Command } from "@tiptap/core";
 import { BubbleMenu } from "@tiptap/react/menus";
@@ -108,7 +108,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
   const [menuContainer] = useState(() => document.createElement("div"));
   useEffect(() => {
     // TipTap uses the menu parent's containment to decide whether focus left it.
-    const parent = editor?.view.dom.closest<HTMLElement>(".tiptap-shell") ?? editor?.view.dom.parentElement;
+    const parent = editor?.view.dom.parentElement;
     if (!parent) return;
     if (getComputedStyle(parent).position === "static") parent.style.position = "relative";
     parent.appendChild(menuContainer);
@@ -187,11 +187,25 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
     },
   });
 
-  useLayoutEffect(() => {
-    if (editor && active?.inTable) {
-      editor.view.dispatch(editor.state.tr.setMeta(TEXT_BUBBLE_MENU_KEY, "updatePosition"));
-    }
-  }, [editor, active]);
+  useEffect(() => {
+    if (!editor || !active?.inTable || !menu.current) return;
+    let width = 0, height = 0, frame = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      const rect = entry.contentRect;
+      if (rect.width === width && rect.height === height) return;
+      width = rect.width;
+      height = rect.height;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(TEXT_BUBBLE_MENU_KEY, "updatePosition"));
+      });
+    });
+    observer.observe(menu.current);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [editor, active?.inTable]);
 
   if (!editor || !active) return null;
 

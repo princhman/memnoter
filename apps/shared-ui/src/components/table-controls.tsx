@@ -99,5 +99,5 @@ export function TableControls({ editor }: { editor: Editor }) {
     {caret && <div role="toolbar" aria-label="Table actions" className="table-caret-toolbar floating-surface bg-popover text-popover-foreground shadow-md" style={{ left: Math.max(8, Math.min(left, window.innerWidth - 464)), top: top >= 80 ? top - 6 : bottom + 20, transform: top >= 80 ? "translateY(-100%)" : undefined }}>
       <TableBubbleActions editor={editor} />
     </div>}
-  </div>, document.body);
+  </div>, editor.view.dom.parentElement ?? document.body);
 }
