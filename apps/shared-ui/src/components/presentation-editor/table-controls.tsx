@@ -6,6 +6,7 @@ import { PaintBucket, Table2 } from "lucide-react";
 import { TableControlsView, type TablePlacement } from "../table-controls-view";
 import { ColourPicker } from "../document-pickers";
 import { CommandItems, CommandSubmenu } from "./command-menu";
+import { PresentationTableBorders } from "./table-borders";
 import { Menu } from "./toolbar";
 import { usePresentationValue } from "./state";
 const tableValue = (s: EditorSnapshot) => ({ table: s.table, geometry: s.geometry, zoom: s.zoom, slide: s.currentSlide, revision: s.revision, mode: s.mode });
@@ -32,7 +33,7 @@ export function PresentationTableControls({ editor }: { editor: PptxEditorInstan
     <Menu label="Table actions" icon={<Table2 />}><CommandItems editor={editor} actions={[["Add row above", { type: "insertRow", where: "above" }], ["Add row below", { type: "insertRow", where: "below" }], ["Add column left", { type: "insertColumn", where: "left" }], ["Add column right", { type: "insertColumn", where: "right" }], ["Delete row", { type: "deleteRow" }], ["Delete column", { type: "deleteColumn" }], ["Merge cells", { type: "mergeCells" }], ["Split cell", { type: "splitCell", rows: 1, cols: 2 }], ["Distribute rows", { type: "distributeRows" }], ["Distribute columns", { type: "distributeColumns" }]]} />
       <CommandSubmenu editor={editor} label="Row height" actions={[0.25, 0.5, 0.75, 1].map(inches => [`${inches} in`, { type: "setRowHeight", height: inches * 914400 }])} />
       <CommandSubmenu editor={editor} label="Column width" actions={[0.5, 1, 1.5, 2, 3].map(inches => [`${inches} in`, { type: "setColumnWidth", width: inches * 914400 }])} />
-      <CommandSubmenu editor={editor} label="Cell borders" actions={[["All borders", { type: "setTableBorders", scope: "all", spec: { color: "#000000", width: 1 } }], ["Outside borders", { type: "setTableBorders", scope: "outside", spec: { color: "#000000", width: 1 } }], ["No borders", { type: "setTableBorders", scope: "none" }]]} />
+      <PresentationTableBorders editor={editor} />
     </Menu><ColourPicker label="Cell fill" icon={<PaintBucket className="size-4" />} disabled={false} none="No fill" onChange={color => { editor.exec({ type: "setCellFill", color }); editor.focus(); }} />
   </TableControlsView>, document.body)}</>;
 }
