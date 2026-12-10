@@ -40,7 +40,7 @@ impl SyncTex {
         }
         let text = if let Some(root) = root {
             // macOS temp paths can use /var while realpath uses /private/var.
-            // Tectonic records the spelling passed to it, including included files.
+            // Engines can record either spelling, including for included files.
             let text = text.replace(&format!("{}/", root.display()), "/project/");
             if let Ok(canonical) = std::fs::canonicalize(root) {
                 text.replace(&format!("{}/", canonical.display()), "/project/")
@@ -73,8 +73,8 @@ impl SyncTex {
                 if let Some((id, path)) = value.split_once(':') {
                     let path = path
                         .strip_prefix("/project/")
-                        .or_else(|| path.strip_prefix("./"))
-                        .unwrap_or(path);
+                        .unwrap_or(path)
+                        .trim_start_matches("./");
                     if validate_name(path).is_ok() && allowed.iter().any(|f| f == path) {
                         inputs.insert(id.to_string(), path.to_string());
                     }

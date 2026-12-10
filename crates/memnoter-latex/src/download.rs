@@ -71,31 +71,3 @@ pub(crate) fn download(
         }
     })
 }
-
-pub(crate) fn content_length(url: &str, cancel: &Cancellation) -> Result<u64> {
-    cancel.check()?;
-    RUNTIME.block_on(async {
-        let fetch = async {
-            let response = CLIENT
-                .head(url)
-                .timeout(cancel.timeout(Duration::from_secs(30)))
-                .send()
-                .await?
-                .error_for_status()?;
-            response
-                .headers()
-                .get(reqwest::header::CONTENT_LENGTH)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .filter(|size| *size > 0)
-                .ok_or_else(|| anyhow::anyhow!("Download size unavailable"))
-        };
-        tokio::pin!(fetch);
-        loop {
-            tokio::select! {
-                result = &mut fetch => return result,
-                _ = tokio::time::sleep(Duration::from_millis(25)) => cancel.check()?,
-            }
-        }
-    })
-}

@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
         if (fd >= 0) { result = write(fd, "x", 1) == 1 ? 0 : -1; close(fd); }
     } else if (strcmp(argv[1], "exec") == 0) {
         if (chdir(dirname(argv[2])) != 0) return 3;
-        execl("./tectonic-biber", "./tectonic-biber", (char *)NULL);
+        execl("./biber", "./biber", (char *)NULL);
     } else if (strcmp(argv[1], "chdir") == 0) {
         result = chdir(argv[2]);
     } else if (strcmp(argv[1], "network") == 0) {

@@ -24,10 +24,13 @@ pub(crate) async fn latex_install(
     tauri::async_runtime::spawn_blocking(move || {
         service
             .install_request(&request_id, &|progress| {
-                let _ = app.emit("latex-install-progress", serde_json::json!({
-                    "requestId": request_id, "phase": progress.phase,
-                    "bytes": progress.bytes, "total": progress.total
-                }));
+                let _ = app.emit(
+                    "latex-install-progress",
+                    serde_json::json!({
+                        "requestId": request_id, "phase": progress.phase,
+                        "bytes": progress.bytes, "total": progress.total
+                    }),
+                );
             })
             .map_err(|e| e.to_string())
     })
@@ -70,6 +73,7 @@ pub(crate) async fn latex_put_blob(
 }
 #[tauri::command]
 pub(crate) async fn latex_compile(
+    app: tauri::AppHandle,
     service: Service<'_>,
     request_id: String,
     project: Project,
@@ -78,10 +82,12 @@ pub(crate) async fn latex_compile(
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let result = service
-            .compile_request(&request_id, &project, &|result| {
+            .compile_request_with_progress(&request_id, &project, &|result| {
                 if let Ok(bytes) = pack(result) {
                     let _ = on_preview.send(Response::new(bytes));
                 }
+            }, &|progress| {
+                let _=app.emit("latex-install-progress",serde_json::json!({"requestId":request_id,"phase":progress.phase,"bytes":progress.bytes,"total":progress.total}));
             })
             .map_err(|e| e.to_string())?;
         Ok(Response::new(pack(&result)?))
