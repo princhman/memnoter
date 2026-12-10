@@ -10,6 +10,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { formatKeys } from "@/lib/shortcuts";
 import { findMisspelling } from "@/components/editor-context-menu";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from "@/components/ui/dropdown-menu";
+import { replaceWordText } from "./story-edit";
 import { WordImageMenuItems, tableCommands } from "./toolbar/context-tools";
 import type { WordControlsProps } from "./toolbar/shared";
 
@@ -74,12 +75,12 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
     event.stopPropagation();
   }}>
     <div className={editorContextListClass}>
-    {spelling && <div className="px-1 pb-1">{spelling.suggestions.map(suggestion => <button key={suggestion} className="block w-full rounded-md px-2 py-1 text-left text-sm hover:bg-accent" onClick={() => perform(() => run((current, dispatch) => { if (current.doc.textBetween(spelling.from, spelling.to) !== spelling.word) return false; dispatch?.(current.tr.insertText(suggestion, spelling.from, spelling.to)); return true; }))}>{suggestion}</button>)}</div>}
+    {spelling && <div className="px-1 pb-1">{spelling.suggestions.map(suggestion => <button key={suggestion} className="block w-full rounded-md px-2 py-1 text-left text-sm hover:bg-accent" onClick={() => perform(() => { const current = editor.current?.getEditorRef()?.getActiveView()?.state; if (current?.doc.textBetween(spelling.from, spelling.to) === spelling.word) replaceWordText(editor, { from: spelling.from, to: spelling.to, text: suggestion }); })}>{suggestion}</button>)}</div>}
     {filtered.map((row, index) => <div key={row.label}>
       {row.group !== filtered[index - 1]?.group && <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{row.group}</p>}
       <button data-context-action type="button" disabled={disabled || ("disabled" in row && row.disabled === true)} className="mx-1 flex w-[calc(100%-8px)] items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent focus-visible:bg-accent outline-none disabled:opacity-40 [&>svg]:size-4 [&>svg]:text-muted-foreground" onMouseDown={event => event.preventDefault()} onClick={() => perform(row.action)}>{row.icon}<span className="flex-1">{row.label}</span>{"hint" in row && row.hint && <Kbd className="min-w-0 shrink truncate">{formatKeys(row.hint)}</Kbd>}</button>
     </div>)}
-    {state.selection.$from.nodeAfter?.type.name === "image" && !query && <DropdownMenu><DropdownMenuTrigger className="px-3 py-1 text-left text-sm">Image actions</DropdownMenuTrigger><DropdownMenuContent><WordImageMenuItems editor={editor} disabled={disabled} run={command => { close(); run(command); }} onImageSize={() => perform(onImageSize)} onImageProperties={() => perform(onImageProperties)} onReplaceImage={() => perform(onReplaceImage)} /></DropdownMenuContent></DropdownMenu>}
+    {state.selection.$from.nodeAfter?.type.name === "image" && !query && <DropdownMenu><DropdownMenuTrigger className="px-3 py-1 text-left text-sm">Image actions</DropdownMenuTrigger><DropdownMenuContent><WordImageMenuItems onAction={close} editor={editor} disabled={disabled} run={command => { close(); run(command); }} onImageSize={() => perform(onImageSize)} onImageProperties={() => perform(onImageProperties)} onReplaceImage={() => perform(onReplaceImage)} /></DropdownMenuContent></DropdownMenu>}
     {!filtered.length && <p className="px-3 py-2 text-sm text-muted-foreground">No matching commands</p>}
     </div>
   </EditorContextSurface>, document.body);

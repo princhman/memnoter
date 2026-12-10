@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TextSelection, type Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
-import { removeHyperlinkAtCursor } from "@stll/folio-core/prosemirror/commands/hyperlink";
 import { LinkField, LinkPreview } from "@/components/link-menu";
 import { normalizeHref } from "@/lib/link-editor";
+import { PAINTED_RANGE_SELECTOR, readPaintedStart, readPaintedEnd } from "@stll/folio-core/utils/paintedPositions";
 import { surfaceClass } from "@/components/ui/surface";
 import type { WordControlsProps } from "./toolbar/shared";
 
@@ -20,6 +20,10 @@ export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pi
       if (!(event instanceof CustomEvent)) return;
       const data: unknown = event.detail;
       if (!data || typeof data !== "object" || !("href" in data) || typeof data.href !== "string" || !("anchorEl" in data) || !(data.anchorEl instanceof HTMLElement)) return;
+      const span = data.anchorEl.closest<HTMLElement>(PAINTED_RANGE_SELECTOR);
+      const view = editor.current?.getEditorRef()?.getActiveView();
+      const from = span ? readPaintedStart(span) : undefined, to = span ? readPaintedEnd(span) : undefined;
+      if (view && from !== undefined && to !== undefined) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Math.min(from + 1, to))));
       setEditing(false); setLink({ href: data.href, anchor: data.anchorEl });
     };
     host.addEventListener("word-link-menu", click);
@@ -46,26 +50,27 @@ export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pi
   if (!link && !editing) return null;
   const view = editor.current?.getEditorRef()?.getActiveView();
   const href = link?.href ?? (view ? commands.getHyperlinkAttrs(view.state)?.href : "") ?? "";
-  const remove = () => { if (view) removeHyperlinkAtCursor(view, { popupHref: href }); close(); };
+  const selectLink = () => {
+    if (!view) return false;
+    const { $from } = view.state.selection;
+    const ranges: { from: number; to: number }[] = [];
+    $from.parent.forEach((node, offset) => {
+      if (!node.marks.some(mark => mark.type.name === "hyperlink" && mark.attrs.href === href)) return;
+      const from = $from.start() + offset, to = from + node.nodeSize;
+      const previous = ranges[ranges.length - 1];
+      if (previous?.to === from) previous.to = to; else ranges.push({ from, to });
+    });
+    const range = ranges.find(range => range.from <= $from.pos && range.to >= $from.pos);
+    if (!range) return false;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to)));
+    return true;
+  };
+  const remove = () => { if (selectLink()) run(commands.removeHyperlink); close(); };
   return createPortal(<div ref={root} className={`${surfaceClass} fixed z-50 flex items-center gap-0.5 p-1`} style={{ ...position, visibility: position ? undefined : "hidden" }} onKeyDown={event => { if (event.key === "Escape") close(); event.stopPropagation(); }}>
     {editing ? <LinkField initial={href} canRemove={!!href} onRemove={remove} onCancel={close} onLeave={() => { setEditing(false); setLink(null); }} onApply={value => {
       const next = normalizeHref(value);
       if (!next) { remove(); return; }
-      if (view && link) {
-        const { $from } = view.state.selection;
-        const ranges: { from: number; to: number }[] = [];
-        $from.parent.forEach((node, offset) => {
-          if (!node.marks.some(mark => mark.type.name === "hyperlink" && mark.attrs.href === href)) return;
-          const from = $from.start() + offset, to = from + node.nodeSize;
-          const previous = ranges[ranges.length - 1];
-          if (previous?.to === from) previous.to = to; else ranges.push({ from, to });
-        });
-        const range = ranges.find(range => range.from <= $from.pos && range.to >= $from.pos);
-        if (range) {
-          const mark = view.state.schema.marks.hyperlink.create({ href: next });
-          view.dispatch(view.state.tr.addMark(range.from, range.to, mark).setSelection(TextSelection.create(view.state.doc, range.to)));
-        }
-      }
+      if (link) { if (selectLink()) run(commands.setHyperlink(next)); }
       else if (view?.state.selection.empty) run(commands.insertHyperlink(value.trim(), next));
       else run(commands.setHyperlink(next));
       close();

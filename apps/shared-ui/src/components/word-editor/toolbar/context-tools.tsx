@@ -15,6 +15,7 @@ import { TableControlsView, type TablePlacement } from "@/components/table-contr
 import { ImageActionsMenu } from "@/components/image-actions-menu";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "@/components/ui/dropdown-menu";
 import { WordFocus, type WordControlsProps } from "./shared";
+import { replaceWordText } from "../story-edit";
 import { ColourPicker } from "./pickers";
 
 export const tableCommands = {
@@ -166,7 +167,7 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
   </>;
 }
 
-export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageProperties, onReplaceImage}: Pick<WordControlsProps, "editor" | "disabled"> & {run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void}) {
+export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageProperties, onReplaceImage, onAction}: Pick<WordControlsProps, "editor" | "disabled"> & {run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void; onAction?: () => void}) {
   const state = editor.current?.getEditorRef()?.getActiveView()?.state;
   const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
   const item = (label: string, action: () => void) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}>{label}</DropdownMenuItem>;
@@ -174,7 +175,7 @@ export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageP
         <DropdownMenuItem disabled={disabled} onClick={onImageSize}><Scaling />Size</DropdownMenuItem>
         <DropdownMenuSub><DropdownMenuSubTrigger><WrapText />Text wrapping</DropdownMenuSubTrigger><DropdownMenuSubContent>
           {[{ label: "In line", value: "inline" }, { label: "Wrap text", value: "square" }, { label: "Top and bottom", value: "topAndBottom" }, { label: "Behind text", value: "behind" }, { label: "In front of text", value: "inFront" }].map(wrap => item(wrap.label, () => {
-            const view = editor.current?.getEditorRef()?.getActiveView(); if (view && image !== null) { applyImageWrapType(view, image, wrap.value); view.focus(); }
+            const view = editor.current?.getEditorRef()?.getActiveView(); if (view && image !== null) { applyImageWrapType(view, image, wrap.value); onAction?.(); view.focus(); }
           }))}
         </DropdownMenuSubContent></DropdownMenuSub>
         {(!state?.selection.$from.nodeAfter?.attrs.wrapType || state.selection.$from.nodeAfter.attrs.wrapType === "inline") && <DropdownMenuSub><DropdownMenuSubTrigger><AlignLeft />Alignment</DropdownMenuSubTrigger><DropdownMenuSubContent>
@@ -184,6 +185,6 @@ export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageP
         <DropdownMenuSeparator />
         <DropdownMenuItem disabled={disabled} onClick={onReplaceImage}><ImagePlus />Replace image</DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" disabled={disabled} onClick={() => run((state, dispatch) => { if (image === null) return false; dispatch?.(state.tr.delete(image, image + 1)); return true; })}><Trash2 />Remove image</DropdownMenuItem>
+        <DropdownMenuItem variant="destructive" disabled={disabled} onClick={() => { const view = editor.current?.getEditorRef()?.getActiveView(); if (image !== null && view?.state.doc.nodeAt(image)?.type.name === "image") { replaceWordText(editor, { from: image, to: image + 1, text: "" }); onAction?.(); view.focus(); } }}><Trash2 />Remove image</DropdownMenuItem>
   </>;
 }
