@@ -1,16 +1,17 @@
 // Requires a release browser_host example and installed test engine resources
 // (MEMNOTER_LATEX_ENGINE/BUNDLE). Uses generated files and a temporary host only.
-import {readFile,writeFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {readFile,access,writeFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
+import {randomUUID,createHash} from 'node:crypto';
 import JSZip from 'jszip';
 import assert from 'node:assert/strict';
 import {browserHarness,installTestBridge} from './support/browser.mjs';
 import {latexApp,leaveLatex} from './support/latex-app.mjs';
 import {realLatexHost,installBinaryLatexBridge} from './support/latex-host.mjs';
 import {createServer} from './support/latex-preview-server.mjs';
-import {denseLatex} from './support/latex-preview-fixture.mjs';
+import {previewFixture} from './support/latex-preview-fixture.mjs';
 import {installPreviewProfiler} from './support/latex-preview-profile.mjs';
 import {summarizePreview} from './support/latex-preview-summary.mjs';
 const out=process.env.LATEX_RESULT_DIR??await mkdtemp(join(tmpdir(),'memnoter-latex-preview-'));await mkdir(out,{recursive:true});
@@ -21,26 +22,36 @@ const server=await createServer(),host=await realLatexHost({binary:true,release:
 
 try{
  await server.listen();browser=await browserHarness(import.meta.url).webkit.launch();
- for(const length of (process.env.LATEX_LENGTHS??'15,78').split(',').map(Number)){
- const zip=new JSZip(),source=length===78?denseLatex():await readFile(new URL('./fixtures/latex/main.tex',import.meta.url),'utf8');
- zip.file('main.tex',source);zip.file('chapter.tex',await readFile(new URL('./fixtures/latex/chapter.tex',import.meta.url)));zip.file('memnoter-latex.json',JSON.stringify({version:1,main:'main.tex'}));
+ for(const length of (process.env.LATEX_LENGTHS??'1,15,78,images30,beamer').split(',')){
+ const fixture=await previewFixture(length),zip=new JSZip(),source=fixture.source+`% benchmark ${randomUUID()}`;
+ zip.file('main.tex',source);for(const [name,bytes] of fixture.files)zip.file(name,bytes);zip.file('memnoter-latex.json',JSON.stringify({version:1,main:'main.tex'}));
  const base64=await zip.generateAsync({type:'base64'}),name=`${length}-page sample`;
  const state={records:[{id:'latex-0',moduleId:'module',moduleName:'Research',kind:'latex',name,size:base64.length,pageCount:null,createdAt:1,available:true,contentId:'v0'}],content:{'latex-0':base64},saves:0};
  const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:Number(process.env.LATEX_DPR??1)});page.setDefaultTimeout(20000);
  page.on('pageerror',e=>console.log('PAGEERROR',e.stack));
  await page.addInitScript(`window.installTestBridge=${installTestBridge.toString()};localStorage.setItem('latex-app',${JSON.stringify(JSON.stringify(state))});window.latexHostUrl=${JSON.stringify(host.url)};(${latexApp.toString()})();(${installBinaryLatexBridge.toString()})(${JSON.stringify(host.url)});(${installPreviewProfiler.toString()})();`);
  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/files?module=module`);
- await page.getByText(name,{exact:true}).last().click();await page.locator('.cm-content').waitFor();
- await page.waitForFunction(()=>pdfProfiles.some(m=>m.firstPaint)&&window.realCompileCount>0).catch(async e=>{console.log('DUMP',JSON.stringify(await page.evaluate(()=>({body:document.body.innerText,profiles:pdfProfiles,compile:window.lastRealCompile}))));throw e;});await page.waitForTimeout(500);
- assert.equal(await page.evaluate(()=>pdfProfiles.at(-1).numPages),length);if(length===78)assert.equal(source.split('\n').length,3000);
+ await page.getByText(name,{exact:true}).last().evaluate(button=>button.addEventListener('click',()=>window.firstOpenStarted=performance.now(),{capture:true,once:true}));await page.getByText(name,{exact:true}).last().click();await page.locator('.cm-content').waitFor();
+ await page.waitForFunction(()=>pdfProfiles.some(m=>m.firstPaint)&&window.realCompileCount>0).catch(async e=>{console.log('DUMP',JSON.stringify(await page.evaluate(()=>({body:document.body.innerText,profiles:pdfProfiles,compile:window.lastRealCompile}))));throw e;});await page.waitForFunction(()=>compilerRequests.at(-1)?.finished&&pdfProfiles.at(-1)?.firstPaint);await page.waitForTimeout(500);
+ assert.equal(await page.evaluate(()=>pdfProfiles.at(-1).numPages),fixture.pages);if(length==='78')assert.equal(source.split('\n').length,3000);
+ const request=await page.evaluate(()=>compilerRequests.at(-1)),hash=value=>createHash('sha256').update(value).digest('hex');
+ const cache=join(host.data,'projects',hash(request.projectId),`pdftex-${hash(request.mainFile)}`,'engine-cache');
+ const warmStart=Date.now();let preamble='pending';
+ while(Date.now()-warmStart<10000){
+  try{await access(join(cache,'preamble.json'));preamble='ready';break;}catch{}
+  try{await access(join(cache,'preamble.failed'));preamble='unavailable';break;}catch{}
+  await new Promise(resolve=>setTimeout(resolve,20));
+ }
+ const warmWait=Date.now()-warmStart;console.log('PREAMBLE',length,preamble,warmWait);
+
  const ownedPids=new Set(webContents().filter(process=>!existingPids.has(process.pid)).map(process=>process.pid));
  console.log('OWNED_PIDS',JSON.stringify([...ownedPids]));
  console.log('OPEN',length,JSON.stringify(await page.evaluate(()=>({profiles:pdfProfiles,compile:lastRealCompile}))));
- await page.evaluate(async length=>{const {EditorView}=await import('/assets/bench.js');window.view=EditorView.findFromDOM(document.querySelector('.cm-editor'));const text=view.state.doc.toString(),pos=text.indexOf(length===78?'Observation':'Research notes must')+(length===78?11:14);view.dispatch({selection:{anchor:pos}});view.focus();},length);
+ await page.evaluate(async ({marker,offset})=>{const {EditorView}=await import('/assets/bench.js');window.view=EditorView.findFromDOM(document.querySelector('.cm-editor'));const text=view.state.doc.toString(),pos=text.indexOf(marker)+offset;if(pos<offset)throw new Error('Edit marker absent');view.dispatch({selection:{anchor:pos}});view.focus();},{marker:fixture.marker,offset:fixture.offset});
  for(let run=0;run<Number(process.env.LATEX_RUNS??3);run++){
   const count=await page.evaluate(()=>{activeEdit={start:performance.now()};edits.push(activeEdit);tracking=true;return pdfProfiles.length;});await page.keyboard.press('a');
   await page.waitForFunction(count=>pdfProfiles.length>count&&pdfProfiles.slice(count).some(m=>m.firstPaint),count);
-  await page.waitForFunction(()=>activeEdit.final&&pdfProfiles.at(-1)?.firstPaint);await page.waitForTimeout(200);console.log('EDIT',length,JSON.stringify(await page.evaluate(count=>({edit:activeEdit,profiles:pdfProfiles.slice(count)}),count)));
+  await page.waitForFunction(()=>activeEdit.final&&pdfProfiles.at(-1)?.firstPaint);await page.waitForTimeout(200);console.log('EDIT',length,JSON.stringify(await page.evaluate(count=>({edit:activeEdit,profiles:pdfProfiles.slice(count)}),count)));await page.evaluate(()=>{activeEdit=null;tracking=false;});
  }
  if(Number(process.env.LATEX_TYPING_COUNT??300)>0){
   const count=await page.evaluate(()=>{
@@ -69,22 +80,23 @@ try{
   };
   await sample(0);
   for(let edit=1;edit<=Number(process.env.LATEX_MEMORY_EDITS);edit++){
-   const previous=await page.evaluate(()=>{activeEdit=null;view.focus();return window.realCompileCount;});await page.keyboard.press('a');
-   await page.waitForFunction(previous=>window.realCompileCount>previous&&pdfProfiles.at(-1)?.firstPaint,previous);
+   await page.evaluate(()=>{activeEdit=null;view.focus();});await page.keyboard.press('a');
+   const expected=await page.evaluate(()=>new TextEncoder().encode(view.state.doc.toString()).byteLength);
+   await page.waitForFunction(expected=>compilerRequests.at(-1)?.sourceBytes===expected&&compilerRequests.at(-1)?.finished&&pdfProfiles.at(-1)?.firstPaint,expected).catch(async error=>{console.log('MEMORY_TIMEOUT',edit,expected,JSON.stringify(await page.evaluate(()=>({requests:compilerRequests.slice(-3),profiles:pdfProfiles.slice(-3),compile:lastRealCompile,body:document.body.innerText}))));throw error;});
    if(edit%10===0)await sample(edit);
   }
   await page.waitForTimeout(1500);await page.requestGC();if(process.env.LATEX_WORKER_GC==='1'){const impl=page._connection.toImpl(page);for(const session of impl.delegate._workers._workerSessions.values())await session.send('Heap.gc').catch(error=>console.log('Worker GC unavailable:',error.message));}await sample('collected');
  }
  await page.evaluate(async()=>{const {flushAll}=await import('/assets/bench.js');await flushAll();});
- const reopenCount=await page.evaluate(()=>{tracking=false;return pdfProfiles.length;});await leaveLatex(page);await page.getByText(name,{exact:true}).last().evaluate(button=>button.addEventListener('click',()=>window.reopenStarted=performance.now(),{capture:true,once:true}));await page.getByText(name,{exact:true}).last().click();await page.waitForFunction(count=>pdfProfiles.length>count&&pdfProfiles.at(-1)?.firstPaint,reopenCount);await page.waitForTimeout(500);
+ const reopenCount=await page.evaluate(()=>{tracking=false;activeEdit=null;return pdfProfiles.length;});await leaveLatex(page);await page.getByText(name,{exact:true}).last().evaluate(button=>button.addEventListener('click',()=>window.reopenStarted=performance.now(),{capture:true,once:true}));await page.getByText(name,{exact:true}).last().click();await page.waitForFunction(count=>pdfProfiles.length>count&&pdfProfiles.at(-1)?.firstPaint,reopenCount);await page.waitForTimeout(500);
  console.log('REOPEN',length,JSON.stringify(await page.evaluate(()=>({...pdfProfiles.at(-1),reopen:pdfProfiles.at(-1).firstPaint-reopenStarted}))));
- const result=await page.evaluate(()=>({build:'production',backend:'release',dpr:devicePixelRatio,blankFrames,compilerRequests,typingProgress:window.typingProgress,reopen:pdfProfiles.at(-1).firstPaint-reopenStarted,profiles:pdfProfiles,edits,received,frameGaps,typing,compile:lastRealCompile,lines:view.state.doc.lines}));
- result.memory=memory;result.summary=summarizePreview(result);await writeFile(`${out}/${length}.json`,JSON.stringify(result,null,2));
+ const result=await page.evaluate(()=>({build:'production',backend:'release',firstOpen:pdfProfiles.find(m=>m.firstPaint).firstPaint-firstOpenStarted,reopenStarted,dpr:devicePixelRatio,blankFrames,compilerRequests,typingProgress:window.typingProgress,reopen:pdfProfiles.at(-1).firstPaint-reopenStarted,profiles:pdfProfiles,edits,received,frameGaps,typing,compile:lastRealCompile,lines:view.state.doc.lines}));
+ result.preamble={state:preamble,warmWait};result.memory=memory;result.summary=summarizePreview(result);await writeFile(`${out}/${length}.json`,JSON.stringify(result,null,2));
  console.log('SUMMARY',length,JSON.stringify(result.summary));
  if(process.env.LATEX_PERF_ASSERT==='1'){
-  assert.ok(result.summary.bytesToPaint<(length===15?60:150),`visible paint ${result.summary.bytesToPaint} ms`);
+  assert.ok(result.summary.bytesToPaint<(length==='15'?60:150),`visible paint ${result.summary.bytesToPaint} ms`);
   assert.ok(result.summary.reopen<300,`cached reopen ${result.summary.reopen} ms`);
-  if(length===15)assert.ok(result.summary.overhead<250,`own overhead ${result.summary.overhead} ms`);
+  if(length==='15')assert.ok(result.summary.overhead<250,`own overhead ${result.summary.overhead} ms`);
   if(result.summary.typingSamples){assert.ok(result.summary.typingP95<=13,`typing p95 ${result.summary.typingP95} ms`);assert.ok(result.summary.maxFrameGap<=40,`frame gap ${result.summary.maxFrameGap} ms`);assert.ok(result.summary.visibleUpdatesWhileTyping>0);assert.equal(result.summary.blankFrames,0);}
  }
  await page.close();

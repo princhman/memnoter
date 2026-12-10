@@ -1,10 +1,13 @@
 const median=values=>{const sorted=values.toSorted((a,b)=>a-b);return sorted.length?sorted[Math.floor(sorted.length/2)]:0;};
 export function summarizePreview(result) {
-  const trials=result.edits.map(edit=>{
+  const trials=result.edits.map((edit,index)=>{
     const pdf=result.profiles.filter(pdf=>pdf.start>=edit.bytes&&pdf.firstPaint).toSorted((a,b)=>a.firstPaint-b.firstPaint)[0];
     const render=pdf?.renders.find(render=>render.draw===pdf.firstDraw),page=pdf?.pages[0],fingerprint=pdf?.fingerprints.find(row=>row.page===render?.page);
     if(!pdf||!render)return null;
+    const finalPdf=result.profiles.find(pdf=>pdf.start>=edit.final&&pdf.start<(result.edits[index+1]?.key??result.reopenStarted)&&pdf.firstPaint);
     return {
+      changed:pdf.firstPaint-edit.key,
+      settled:Math.max(edit.final,finalPdf?.firstPaint??pdf.firstPaint)-edit.key,
       waitHash:edit.uploadStart-edit.key,
       transfer:edit.compileStart-edit.uploadStart+edit.bytes-edit.compileStart-edit.previewMs,
       compile:edit.previewMs,

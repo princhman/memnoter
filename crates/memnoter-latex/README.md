@@ -35,7 +35,8 @@ Biber and LuaLaTeX are unsupported.
 pdfLaTeX is the default. A TeX engine directive or a package that requires XeTeX
 selects XeLaTeX. The preview uses one pass with retained auxiliaries. The settled
 result runs BibTeX when needed and converges within four TeX passes. Successful
-projects can build a local preamble format in the background. Formats are scoped
+projects can build a local preamble format in the background, reused by both
+preview and settled passes. Formats are scoped
 to a project and validated against the preamble and dump dependencies. Preamble
 formats and source snapshots stay local and are never synced. acmart and
 hyperxmp bypass this cache. Nested main files currently bypass the preamble cache.

@@ -4,6 +4,7 @@ export function latexApp() {
   const persist = () => localStorage.setItem('latex-app', JSON.stringify(state));
   window.latexApp = state;
   const blobs = new Map(),callbacks = new Map(),eventListeners=new Map();let callbackId=0,listenerId=0;
+  window.addEventListener('latex-host-progress',event=>{for(const callback of eventListeners.values())callback({event:'latex-install-progress',payload:event.detail,id:0});});
   function packet(result) {
     const metadata = new TextEncoder().encode(JSON.stringify({diagnostics:result.diagnostics,ms:result.ms})), pdf = new Uint8Array(result.pdf ?? []), synctex = new Uint8Array(result.synctex ?? []);
     const bytes = new Uint8Array(12+metadata.length+pdf.length+synctex.length), header = new DataView(bytes.buffer);

@@ -66,7 +66,7 @@ export function installPreviewProfiler() {
     if(command==='latex_put_blob')payloadSizes.set(options.headers['x-latex-hash'],args.byteLength);
     if(m&&command==='latex_missing_blobs')m.uploadStart=performance.now();
     if(command==='latex_compile'){
-      request={started:performance.now(),sourceBytes:payloadSizes.get(args.project.files[args.project.mainFile])};compilerRequests.push(request);
+      request={started:performance.now(),projectId:args.project.id,mainFile:args.project.mainFile,sourceBytes:payloadSizes.get(args.project.files[args.project.mainFile])};compilerRequests.push(request);
       if(m)m.compileStart=performance.now();
       const onmessage=args.onPreview.onmessage;
       args.onPreview.onmessage=bytes=>{

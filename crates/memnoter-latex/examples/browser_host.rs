@@ -3,14 +3,28 @@ use anyhow::{anyhow, Result};
 use memnoter_latex::{CompileOutput, Compiler, Project};
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, Write},
+    io::{BufRead, Read, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 fn output(result: &CompileOutput) -> Value {
     json!({"pdf":result.pdf,"synctex":result.synctex,"diagnostics":result.diagnostics,"ms":result.ms})
 }
+fn packet(result: &CompileOutput) -> Vec<u8> {
+    let json = serde_json::to_vec(result).unwrap();
+    let pdf = result.pdf.as_deref().unwrap_or_default();
+    let sync = result.synctex.as_deref().unwrap_or_default();
+    let mut bytes = Vec::with_capacity(12 + json.len() + pdf.len() + sync.len());
+    for length in [json.len(), pdf.len(), sync.len()] {
+        bytes.extend_from_slice(&(length as u32).to_le_bytes());
+    }
+    bytes.extend_from_slice(&json);
+    bytes.extend_from_slice(pdf);
+    bytes.extend_from_slice(sync);
+    bytes
+}
 fn main() -> Result<()> {
+    let binary = std::env::args().any(|arg| arg == "--binary");
     let root = PathBuf::from(
         std::env::args()
             .nth(1)
@@ -20,17 +34,56 @@ fn main() -> Result<()> {
     let service = Arc::new(service);
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
     let mut jobs = Vec::new();
-    for line in std::io::stdin().lock().lines() {
-        let request: Value = serde_json::from_str(&line?)?;
+    let mut stdin = std::io::stdin().lock();
+    loop {
+        let mut line = String::new();
+        if stdin.read_line(&mut line)? == 0 {
+            break;
+        }
+        let request: Value = serde_json::from_str(&line)?;
+        let raw_blob = if binary && request["command"] == "latex_put_blob" {
+            let length = request["args"]["bytesLength"].as_u64().unwrap_or(0);
+            anyhow::ensure!(length <= 100 * 1024 * 1024, "Oversized test-host blob");
+            let mut bytes = vec![0; length as usize];
+            stdin.read_exact(&mut bytes)?;
+            Some(bytes)
+        } else {
+            None
+        };
         let service = service.clone();
         let stdout = stdout.clone();
         jobs.push(std::thread::spawn(move || {
             let id = request["id"].clone();
+            let send_bytes = |kind: &str, bytes: &[u8]| {
+                let mut stream = stdout.lock().unwrap();
+                let _ = stream.write_all(&(id.as_u64().unwrap() as u32).to_le_bytes());
+                let tag = match kind { "preview" => 1, "error" => 3, "progress" => 4, _ => 2 };
+                let _ = stream.write_all(&[tag]);
+                let _ = stream.write_all(&(bytes.len() as u32).to_le_bytes());
+                let _ = stream.write_all(bytes);
+                let _ = stream.flush();
+            };
             let send = |kind: &str, result: Value| {
+                if binary { send_bytes(kind, &serde_json::to_vec(&result).unwrap()); return; }
                 let mut stream = stdout.lock().unwrap();
                 let _ = writeln!(stream, "{}", json!({"id":id,"type":kind,"result":result}));
                 let _ = stream.flush();
             };
+            if request["command"] == "latex_compile" {
+                let args = &request["args"];
+                let send_compile = |kind: &str, result: &CompileOutput| {
+                    if binary { send_bytes(kind, &packet(result)); } else { send(kind, output(result)); }
+                };
+                let request_id = args["requestId"].as_str().unwrap_or("proof");
+                let run = || -> Result<CompileOutput> {
+                    service.compile_request_with_progress(request_id,
+                        &serde_json::from_value::<Project>(args["project"].clone())?,
+                        &|result| send_compile("preview", result),
+                        &|p| send("progress", json!({"requestId":request_id,"phase":p.phase,"bytes":p.bytes,"total":p.total})))
+                };
+                match run() { Ok(result) => send_compile("result", &result), Err(error) => send("error", json!(error.to_string())) }
+                return;
+            }
             let run =
                 || -> Result<Value> {
                     let args = &request["args"];
@@ -41,18 +94,15 @@ fn main() -> Result<()> {
                             &serde_json::from_value::<Vec<String>>(args["hashes"].clone())?,
                         )?)?,
                         "latex_put_blob" => {
+                            let bytes = match raw_blob { Some(bytes) => bytes, None => serde_json::from_value::<Vec<u8>>(args["bytes"].clone())? };
                             service.put_blob(
                                 args["hash"]
                                     .as_str()
                                     .ok_or_else(|| anyhow!("missing hash"))?,
-                                &serde_json::from_value::<Vec<u8>>(args["bytes"].clone())?,
+                                &bytes,
                             )?;
                             Value::Null
                         }
-                        "latex_compile" => output(&service.compile_request(args["requestId"].as_str().unwrap_or("proof"),
-                            &serde_json::from_value::<Project>(args["project"].clone())?,
-                            &|preview| send("preview", output(preview)),
-                        )?),
                         "latex_sync_forward" => serde_json::to_value(service.forward(
                             args["id"].as_str().unwrap_or(""),
                             args["file"].as_str().unwrap_or(""),

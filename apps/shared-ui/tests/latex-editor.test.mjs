@@ -67,10 +67,10 @@ test('compile debounce follows engine cost and continuous typing still makes pro
     jobs[0].resolve({pdf:new Uint8Array([1]),diagnostics:[],ms:400});await settle();
     assert.deepEqual([...session.state.result.pdf],[1]);assert.equal(jobs.length,2);assert.equal(jobs[1].source,'Edit 19');
     jobs[1].resolve({diagnostics:[],ms:400});await settle();
-    project.write('main.tex','Fast');session.schedule();t.mock.timers.tick(49);await settle();assert.equal(jobs.length,2);
+    project.write('main.tex','Fast');session.schedule();t.mock.timers.tick(24);await settle();assert.equal(jobs.length,2);
     t.mock.timers.tick(1);await settle();assert.equal(jobs[2].source,'Fast');
     jobs[2].resolve({diagnostics:[],ms:8000});await settle();
-    project.write('main.tex','Slow');session.schedule();t.mock.timers.tick(299);await settle();assert.equal(jobs.length,3);
+    project.write('main.tex','Slow');session.schedule();t.mock.timers.tick(149);await settle();assert.equal(jobs.length,3);
     t.mock.timers.tick(1);await settle();assert.equal(jobs[3].source,'Slow');
   } finally {session.dispose();}
 });

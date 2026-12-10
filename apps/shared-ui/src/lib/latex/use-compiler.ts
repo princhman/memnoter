@@ -8,7 +8,8 @@ export function useLatexCompiler(supplied: LatexCompiler | undefined, preview: (
   const desktop = !supplied && isTauri() && !IS_IOS && !IS_WINDOWS;
   const [availability, setAvailability] = useState<Availability>(() => supplied ? { kind: "ready" } : desktop ? { kind: "checking" } : { kind: "unavailable", message: "PDF compilation is available on Mac and Linux. You can edit and download the source here." });
   const [attempt, retry] = useState(0);
-  const native = useMemo(() => desktop ? new TauriLatexCompiler(preview, progress => setAvailability({ kind: "installing", progress })) : null, [desktop, preview]);
+  const [packageProgress, setPackageProgress] = useState<LatexInstallProgress | null>(null);
+  const native = useMemo(() => desktop ? new TauriLatexCompiler(preview, progress => setAvailability({ kind: "installing", progress }), setPackageProgress) : null, [desktop, preview]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -24,5 +25,5 @@ export function useLatexCompiler(supplied: LatexCompiler | undefined, preview: (
     void prepare(); return () => { disposed = true; };
   }, [native, attempt]);
   const again = useCallback(() => retry(value => value + 1), []);
-  return { compiler: supplied ?? (availability.kind === "ready" ? native : null), native, availability, retry: again };
+  return { compiler: supplied ?? (availability.kind === "ready" ? native : null), native, availability, packageProgress, retry: again };
 }

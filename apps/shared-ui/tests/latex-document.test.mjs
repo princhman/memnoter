@@ -4,6 +4,41 @@ import JSZip from 'jszip';
 import { browserHarness } from './support/browser.mjs';
 import { latexApp, newLatex, leaveLatex, projectAction } from './support/latex-app.mjs';
 import { blankProject, importProject, packProject, unpackProject } from '../src/lib/latex/archive.ts';
+test('package downloads preserve typing and an existing PDF, with progress only where needed', {timeout:60000}, async () => {
+  const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  try {
+    await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage({viewport:{width:1440,height:900}});
+    await page.addInitScript(`(${latexApp.toString()})();
+      window.pendingCompiles=[];
+      const invoke=window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke=async(command,args,options)=>{
+        if(command==='latex_compile')await new Promise(release=>pendingCompiles.push({id:args.requestId,release}));
+        return invoke(command,args,options);
+      };`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
+    await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+    await page.waitForFunction(()=>pendingCompiles.length===1);
+    const progress=async index=>page.evaluate(index=>window.dispatchEvent(new CustomEvent('latex-host-progress',{detail:{requestId:pendingCompiles[index].id,phase:'support',bytes:1048576,total:2097152}})),index);
+    await progress(0);
+    await page.getByRole('status').filter({hasText:'Downloading package'}).waitFor();
+    assert.match(await page.locator('.latex-preview').innerText(),/1.0 \/ 2.0 MB/);
+    await page.keyboard.type('Typed during first download');
+    assert.match(await page.locator('.cm-content').innerText(),/Typed during first download/);
+    await page.evaluate(()=>pendingCompiles[0].release());
+    await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.width>300&&pendingCompiles.length===2);
+    await page.evaluate(()=>window.displayedCanvas=document.querySelector('.pdf-page canvas'));
+    await progress(1);
+    await page.locator('.latex-compile-state').filter({hasText:'Downloading package'}).waitFor();
+    assert.doesNotMatch(await page.locator('.latex-preview').innerText(),/Downloading package/);
+    await page.keyboard.type(' and during the next download');
+    assert.match(await page.locator('.cm-content').innerText(),/and during the next download/);
+    assert.equal(await page.evaluate(()=>displayedCanvas===document.querySelector('.pdf-page canvas')&&displayedCanvas.width>300),true);
+    await page.evaluate(()=>pendingCompiles[1].release());
+    await page.waitForFunction(()=>pendingCompiles.length===3);
+    await page.evaluate(()=>pendingCompiles[2].release());
+    await page.waitForFunction(()=>!document.querySelector('.latex-compile-state').textContent.includes('Downloading'));
+  } finally {await browser?.close();await server.close();}
+});
 test('PDF refreshes reuse bitmap surfaces while retaining ink, scroll and zoom', {timeout:120000}, async () => {
   const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
   try {

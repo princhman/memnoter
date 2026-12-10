@@ -10,7 +10,7 @@ export async function realLatexHost({ binary = false, release = false } = {}) {
   const env = {...process.env};
   if (process.env.LATEX_HOST_INSTALL) {delete env.MEMNOTER_LATEX_ENGINE;delete env.MEMNOTER_LATEX_BUNDLE;}
   else {env.MEMNOTER_LATEX_ENGINE ??= process.env.HOME+'/latex-spike/tectonic';env.MEMNOTER_LATEX_BUNDLE ??= process.env.HOME+'/latex-spike/union-subset.zip';}
-  const child = spawn(join(root,`target/${release?'release':'debug'}/examples/browser_host`),[data],{env,stdio:['pipe','pipe','pipe']});
+  const child = spawn(join(root,`target/${release?'release':'debug'}/examples/browser_host`),[data,...(binary?['--binary']:[])],{env,stdio:['pipe','pipe','pipe']});
   let sequence=0, buffered=''; const requests=new Map();
   child.stderr.on('data',chunk=>process.stderr.write(chunk));
   const packet = result => {
@@ -24,15 +24,30 @@ export async function realLatexHost({ binary = false, release = false } = {}) {
     const header=Buffer.alloc(5);header[0]=item.type==='preview'?1:item.type==='error'?3:2;header.writeUInt32LE(bytes.length,1);
     response.write(header);response.write(bytes);
   };
-  child.stdout.on('data',chunk=>{buffered+=chunk;let line;while((line=buffered.indexOf('\n'))>=0){const item=JSON.parse(buffered.slice(0,line));buffered=buffered.slice(line+1);const response=requests.get(item.id);if(!response)continue;send(response,item);if(item.type!=='preview'&&item.type!=='progress'){response.end();requests.delete(item.id);}}});
+  let frames=Buffer.alloc(0);
+  child.stdout.on('data',chunk=>{
+    if(binary){
+      frames=Buffer.concat([frames,chunk]);
+      while(frames.length>=9){
+        const id=frames.readUInt32LE(0),kind=frames[4],length=frames.readUInt32LE(5);
+        if(frames.length<9+length)break;
+        const response=requests.get(id);
+        if(response){response.write(frames.subarray(4,9));response.write(frames.subarray(9,9+length));if(kind!==1&&kind!==4){response.end();requests.delete(id);}}
+        frames=frames.subarray(9+length);
+      }
+      return;
+    }
+    buffered+=chunk;let line;while((line=buffered.indexOf('\n'))>=0){const item=JSON.parse(buffered.slice(0,line));buffered=buffered.slice(line+1);const response=requests.get(item.id);if(!response)continue;send(response,item);if(item.type!=='preview'&&item.type!=='progress'){response.end();requests.delete(item.id);}}
+  });
   const server=createServer(async(request,response)=>{
     response.setHeader('Access-Control-Allow-Origin','*');response.setHeader('Access-Control-Allow-Headers','Content-Type,x-latex-hash');
     if(request.method==='OPTIONS'){response.end();return;}
     response.setHeader('Content-Type',binary?'application/octet-stream':'application/x-ndjson');
     const chunks=[];for await(const chunk of request)chunks.push(chunk);
     const body=Buffer.concat(chunks),command=new URL(request.url,'http://localhost').pathname.slice(1);
-    const message=binary ? {command,args:command==='latex_put_blob'?{hash:request.headers['x-latex-hash'],bytes:[...body]}:JSON.parse(body.toString())} : JSON.parse(body.toString()),id=++sequence;
+    const message=binary ? {command,args:command==='latex_put_blob'?{hash:request.headers['x-latex-hash'],bytesLength:body.length}:JSON.parse(body.toString())} : JSON.parse(body.toString()),id=++sequence;
     response.latexCommand=message.command;requests.set(id,response);child.stdin.write(JSON.stringify({...message,id})+'\n');
+    if(binary&&command==='latex_put_blob')child.stdin.write(body);
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   return {url:`http://127.0.0.1:${server.address().port}`,data,close:async()=>{child.stdin.end();await new Promise(resolve=>{if(child.exitCode!==null)resolve();else child.once('exit',resolve)});await new Promise(resolve=>server.close(resolve));}};
@@ -57,7 +72,8 @@ export function installBinaryLatexBridge(url) {
           const length=Math.min(body.length-bodyRead,value.length-offset);body.set(value.subarray(offset,offset+length),bodyRead);bodyRead+=length;offset+=length;
           if(bodyRead<body.length)continue;
           if(header[0]===3)throw new Error(JSON.parse(decoder.decode(body)));
-          if(command==='latex_compile'){
+          if(header[0]===4){window.dispatchEvent(new CustomEvent('latex-host-progress',{detail:JSON.parse(decoder.decode(body))}));}
+          else if(command==='latex_compile'){
             if(header[0]===1){window.realPreviewCount=(window.realPreviewCount??0)+1;args.onPreview?.onmessage(body);}
             else result=body;
           }else result=JSON.parse(decoder.decode(body));

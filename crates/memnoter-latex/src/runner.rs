@@ -549,7 +549,7 @@ impl Compiler {
                 neutral: &neutral,
                 cache: &resources,
             };
-            let (console, success) = self.run(&workspace, &main, true, &cancel, start)?;
+            let (console, success) = self.run(&workspace, &main, &cancel, start)?;
             if !explicit_engine
                 && !success
                 && fs::read_to_string(neutral.join("engine"))? == "pdftex"
@@ -718,8 +718,7 @@ impl Compiler {
                     let mut settled = first;
                     for _ in 1..4 {
                         let previous = auxiliary_signature(&out)?;
-                        let (console, success) =
-                            self.run(&workspace, &main, false, &cancel, start)?;
+                        let (console, success) = self.run(&workspace, &main, &cancel, start)?;
                         settled = self.output(&out, project, &main, &console, success, start)?;
                         if !success || previous == auxiliary_signature(&out)? {
                             break;
@@ -1128,7 +1127,6 @@ impl Compiler {
         &self,
         workspace: &Workspace<'_>,
         main: &str,
-        single: bool,
         cancel: &Cancellation,
         start: Instant,
     ) -> Result<(String, bool)> {
@@ -1158,14 +1156,15 @@ impl Compiler {
         if engine == "xetex" {
             args.push("-no-pdf".into());
         }
-        let cached = single
-            && crate::preamble::valid(
-                workspace.cache,
-                workspace.input,
-                &self.bundle.path(),
-                main,
-                engine,
-            )?;
+        // Every pass re-enters the body and reads the current auxiliaries.
+        // Reuse the validated preamble for convergence as well as the preview.
+        let cached = crate::preamble::valid(
+            workspace.cache,
+            workspace.input,
+            &self.bundle.path(),
+            main,
+            engine,
+        )?;
         if cached {
             args[1] = "-fmt=preamble".into();
         }
@@ -1197,7 +1196,6 @@ impl Compiler {
             log.push_str(&driver_log);
             success = driver_ok;
         }
-        let _ = single;
         Ok((log, success))
     }
     fn execute(

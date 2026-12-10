@@ -66,6 +66,7 @@ export class TauriLatexCompiler implements LatexCompiler {
   constructor(
     private readonly onPreview?: (result: CompileResult) => void,
     private readonly onInstallProgress?: (progress: LatexInstallProgress) => void,
+    private readonly onPackageProgress?: (progress: LatexInstallProgress | null) => void,
   ) {}
   async install(requestId = crypto.randomUUID()): Promise<void> {
     const unlisten = await listen<LatexInstallProgress & { requestId: string }>("latex-install-progress", event => {
@@ -116,7 +117,14 @@ export class TauriLatexCompiler implements LatexCompiler {
       signal.throwIfAborted();
       const onPreview = new Channel<unknown>();
       onPreview.onmessage = value => { if (!signal.aborted) { const result = rememberPreview(cacheKey, unpack(value)); this.onPreview?.(result); } };
-      const bytes = await invoke<unknown>("latex_compile", { requestId, project: { id: this.projectId, mainFile: project.mainFile, files }, onPreview });
+      const unlisten = await listen<LatexInstallProgress & { requestId: string }>("latex-install-progress", event => {
+        if (!signal.aborted && event.payload.requestId === requestId) this.onPackageProgress?.(event.payload);
+      });
+      let bytes: unknown;
+      try {
+        signal.throwIfAborted();
+        bytes = await invoke<unknown>("latex_compile", { requestId, project: { id: this.projectId, mainFile: project.mainFile, files }, onPreview });
+      } finally { unlisten(); this.onPackageProgress?.(null); }
       signal.throwIfAborted();
       return rememberPreview(cacheKey, unpack(bytes));
     } finally { signal.removeEventListener("abort", cancel); }

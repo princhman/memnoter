@@ -54,7 +54,9 @@ test("two compiler windows correlate install, compile and abort by request id", 
     }
     throw new Error(`Unexpected command ${command}`);
   }, { shouldMockEvents: true });
-  const a = new TauriLatexCompiler(), b = new TauriLatexCompiler();
+  const progressA = [], progressB = [];
+  const a = new TauriLatexCompiler(undefined, undefined, progress => progressA.push(progress?.bytes ?? null));
+  const b = new TauriLatexCompiler(undefined, undefined, progress => progressB.push(progress?.bytes ?? null));
   const abortA = new AbortController(), abortB = new AbortController();
   const project = { mainFile: "main.tex", files: new Map([["main.tex", "source"]]) };
   const first = a.compile(project, abortA.signal);
@@ -64,15 +66,25 @@ test("two compiler windows correlate install, compile and abort by request id", 
   const callB = pending.find(call => call.args.project.id === b.projectId);
   assert.equal(typeof callA.args.requestId, "string");
   assert.notEqual(callA.args.requestId, callB.args.requestId);
+  await emit("latex-install-progress", { requestId: callA.args.requestId, phase: "support", bytes: 3, total: 10 });
+  await emit("latex-install-progress", { requestId: callB.args.requestId, phase: "support", bytes: 7, total: 10 });
+  assert.deepEqual(progressA, [3]);
+  assert.deepEqual(progressB, [7]);
   assert.ok(calls.filter(call => call.command === "latex_install").every(call =>
     [callA.args.requestId, callB.args.requestId].includes(call.args.requestId)));
   abortA.abort();
+  await emit("latex-install-progress", { requestId: callA.args.requestId, phase: "support", bytes: 9, total: 10 });
+  assert.deepEqual(progressA, [3], "cancelled package progress is ignored");
   assert.deepEqual(calls.filter(call => call.command === "latex_cancel").map(call => call.args.requestId), [callA.args.requestId]);
   const rejected = assert.rejects(first, { name: "AbortError" });
   const response = frame([1,2,3],[4,5]);
   for (const call of pending) call.result.resolve(response);
   await rejected;
   const result = await second;
+  assert.deepEqual(progressA, [3, null]);
+  assert.deepEqual(progressB, [7, null]);
+  await emit("latex-install-progress", { requestId: callB.args.requestId, phase: "support", bytes: 10, total: 10 });
+  assert.deepEqual(progressB, [7, null], "completed compile removes its progress listener");
   assert.equal(result.ms, 1);
   assert.deepEqual([...result.pdf],[1,2,3]);assert.deepEqual([...result.synctex],[4,5]);
   assert.equal(result.pdf.buffer,response,'PDF bytes borrow the owned IPC buffer');
@@ -114,7 +126,7 @@ test('unchanged project assets are neither rehashed nor uploaded on an edit', as
     if(command==='latex_put_blob'){const hash=await digest('SHA-256',args);known.add(Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join(''));uploads.push(args.byteLength);return;}
     if(command==='latex_compile')return frame([1]);
     throw new Error(`Unexpected command ${command}`);
-  });
+  }, { shouldMockEvents: true });
   const compiler=new TauriLatexCompiler(),files=new Map([['main.tex','First'],['figure.png',new Uint8Array(1024*1024)]]),project={mainFile:'main.tex',files};
   await compiler.compile(project,new AbortController().signal);
   files.set('main.tex','Second');
@@ -131,7 +143,7 @@ test('reopening the same source presents cached bytes while native navigation is
     if(command==='latex_missing_blobs')return [];
     if(command==='latex_compile'){if(++calls===1)return frame([7,8,9]);entered.resolve();return pending.promise;}
     throw new Error(`Unexpected command ${command}`);
-  });
+  }, { shouldMockEvents: true });
   const project={mainFile:'main.tex',files:new Map([['main.tex','Cached reopen source']])};
   await new TauriLatexCompiler().compile(project,new AbortController().signal);
   const reopening=new TauriLatexCompiler(result=>previews.push(result)).compile(project,new AbortController().signal);

@@ -546,11 +546,9 @@ fn sample_fifteen_page_synctex_roundtrip() {
             "chapter.tex"
         );
     }
-    eprintln!(
-        "15-page SyncTeX 100 forward/inverse pairs {:?}",
-        start.elapsed()
-    );
-    assert!(start.elapsed() < Duration::from_millis(20));
+    let elapsed = start.elapsed();
+    eprintln!("15-page SyncTeX 100 forward/inverse pairs {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(20));
 }
 
 #[cfg(target_os = "linux")]
@@ -1444,6 +1442,25 @@ fn native_engine_selection_unicode_and_project_font() {
             !r.diagnostics.iter().any(|d| d.severity == Severity::Error),
             "{:?}",
             r.diagnostics
+        );
+    }
+    #[cfg(target_os = "macos")]
+    for font in ["Helvetica", "Times", "Menlo", "Avenir"] {
+        let source = format!("\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{{font}}}\n\\begin{{document}}\nSystem font: {font}.\n\\end{{document}}\n");
+        let p = project(&c, &source);
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(result.pdf.is_some(), "{font}: {:?}", result.diagnostics);
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{font}: {:?}",
+            result.diagnostics
+        );
+        assert!(
+            c.forward(&p.id, "main.tex", 5).is_some(),
+            "{font}: missing source map"
         );
     }
     let p = project(

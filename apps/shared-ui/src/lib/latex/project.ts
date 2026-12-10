@@ -81,7 +81,7 @@ export class LatexSession {
   constructor(project: LatexProject, compiler: LatexCompiler, changed: (state: CompileState) => void) {
     this.project = project; this.compiler = compiler; this.changed = changed;
   }
-  schedule(delay = Math.max(50, Math.min(300, this.lastCompileMs / 20))) {
+  schedule(delay = Math.max(25, Math.min(150, this.lastCompileMs / 40))) {
     if (delay === 0) this.abort?.abort();
     clearTimeout(this.timer);
     this.pendingSince ??= Date.now();
