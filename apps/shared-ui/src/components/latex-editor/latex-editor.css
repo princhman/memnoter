@@ -12,5 +12,5 @@
 .latex-source .cm-lint-marker-error { background-image: none; position: relative; }
 .latex-source .cm-lint-marker-error::after { content: ''; display: block; width: 4px; height: 10px; margin: 5px auto; border-radius: 2px; background: var(--destructive); }
 .latex-source .cm-matchingEnvironment { border-radius: 2px; outline: 1px solid color-mix(in srgb, var(--foreground) 20%, transparent); }
-.latex-editor .latex-source .cm-lint-marker-error { background-image: none; }
+.latex-editor .latex-source .cm-lint-marker-error { content: normal; background-image: none; }
 .latex-editor .latex-source .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--font-sans); font-size: 13px; line-height: 24px; }
