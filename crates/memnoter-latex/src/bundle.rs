@@ -38,12 +38,23 @@ pub(crate) struct Manifest {
 pub(crate) static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../manifest.json")).expect("pinned TeX Live manifest")
 });
+pub(crate) fn toolchain_id() -> &'static str {
+    static ID: LazyLock<String> =
+        LazyLock::new(|| crate::content_hash(include_bytes!("../manifest.json")));
+    &ID
+}
 static INDEX: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
     serde_json::from_reader(GzDecoder::new(
         include_bytes!("../file-index.json.gz").as_slice(),
     ))
     .expect("pinned TeX Live filename index")
 });
+pub(crate) fn lh_metric(name: &str) -> bool {
+    static FONT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^l[abcdhl][bcdfiorstuvx][a-z]{0,8}(?:0500|0600|0700|0800|0900|1000|1095|1200|1440|1728|2074|2488|2986|3583)\.tfm$").unwrap()
+    });
+    FONT.is_match(name)
+}
 pub(crate) fn platform() -> Result<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64" | "x86_64") => Ok("universal-darwin"),
@@ -73,7 +84,11 @@ impl BundleStore {
         let mut todo = roots.to_vec();
         let mut found = BTreeSet::new();
         while let Some(name) = todo.pop() {
+            let platform_dependency = name.ends_with(".ARCH");
             let name = name.replace(".ARCH", &format!(".{arch}"));
+            if platform_dependency && !MANIFEST.packages.contains_key(&name) {
+                continue;
+            }
             if !found.insert(name.clone()) {
                 continue;
             }
@@ -85,7 +100,16 @@ impl BundleStore {
         }
         Ok(found)
     }
+    pub(crate) fn snapshot_current(&self) -> bool {
+        match fs::read_to_string(self.path().join("snapshot.sha256")) {
+            Ok(id) => id == toolchain_id(),
+            Err(_) => false,
+        }
+    }
     fn installed(&self) -> BTreeSet<String> {
+        if !self.snapshot_current() {
+            return BTreeSet::new();
+        }
         fs::read(self.path().join("packages.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -125,11 +149,10 @@ impl BundleStore {
     ) -> Result<bool> {
         let _lock = self.gate.lock().unwrap();
         let mut roots = BTreeSet::new();
-        let lh = regex::Regex::new(r"^l[abcdhl][bcdfiorstuvx][a-z]*[0-9]+\.tfm$").unwrap();
         let ec = regex::Regex::new(r"^ec[a-z]+[0-9]+\.(?:tfm|pfb)$").unwrap();
         for name in names {
             validate_name(name)?;
-            if lh.is_match(name) {
+            if lh_metric(name) {
                 roots.extend([
                     "lh".into(),
                     "cyrillic".into(),
@@ -153,6 +176,9 @@ impl BundleStore {
                         .cloned(),
                 );
             }
+        }
+        if roots.is_empty() {
+            return Ok(false);
         }
         self.fetch(&roots.into_iter().collect::<Vec<_>>(), cancel, progress)
     }
@@ -208,13 +234,19 @@ impl BundleStore {
     ) -> Result<bool> {
         fs::create_dir_all(self.root.join("archives"))?;
         let mut installed = self.installed();
-        let desired = self.closure(roots)?;
+        let current = self.snapshot_current();
+        let roots = if current {
+            roots.to_vec()
+        } else {
+            MANIFEST.starter.iter().chain(roots).cloned().collect()
+        };
+        let desired = self.closure(&roots)?;
         let needed: Vec<_> = desired.difference(&installed).cloned().collect();
         if needed.is_empty()
             && fs::read_to_string(self.path().join("setup-version"))
                 .ok()
                 .as_deref()
-                == Some("2")
+                == Some("3")
         {
             return Ok(false);
         }
@@ -270,7 +302,7 @@ impl BundleStore {
             Ok(())
         })?;
         let stage = tempfile::tempdir_in(&self.root)?;
-        if self.path().exists() {
+        if self.path().exists() && current {
             copy_tree(&self.path(), stage.path())?;
         }
         for name in needed {
@@ -286,6 +318,10 @@ impl BundleStore {
             installed.insert(name);
         }
         configure(stage.path(), &installed)?;
+        atomic_write(
+            &stage.path().join("snapshot.sha256"),
+            toolchain_id().as_bytes(),
+        )?;
         atomic_write(
             &stage.path().join("packages.json"),
             &serde_json::to_vec(&installed)?,
@@ -405,6 +441,14 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
         fs::write(language, filtered)?;
     }
     let mut map = Vec::new();
+    // TeX Live's base-35 map supplies the traditional p-prefixed PSNFSS names.
+    if let Some(path) = paths
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "ps2pk35.map"))
+    {
+        map.extend(fs::read(path)?);
+        map.push(b'\n');
+    }
     for n in installed {
         for m in &MANIFEST.packages[n].maps {
             if let Some(p) = paths
@@ -416,6 +460,28 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
             }
         }
     }
+    let mut entries = BTreeMap::new();
+    for line in map.split(|b| *b == b'\n') {
+        let Some(name) = line
+            .split(|b| b.is_ascii_whitespace())
+            .find(|word| !word.is_empty())
+        else {
+            continue;
+        };
+        if name.starts_with(b"%") {
+            continue;
+        }
+        entries
+            .entry(name.to_vec())
+            .or_insert_with(|| line.to_vec());
+    }
+    let map = entries
+        .into_values()
+        .flat_map(|mut line| {
+            line.push(b'\n');
+            line
+        })
+        .collect::<Vec<_>>();
     fs::write(maps.join("pdftex.map"), &map)?;
     fs::write(maps.join("psfonts.map"), &map)?;
     // Recursive kpathsea search works without external Perl/tlmgr scripts.
@@ -426,7 +492,7 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
     ] {
         write_database(&tree)?;
     }
-    fs::write(root.join("setup-version"), "2")?;
+    fs::write(root.join("setup-version"), "3")?;
     Ok(())
 }
 fn write_database(root: &Path) -> Result<()> {
@@ -484,4 +550,81 @@ pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn archive(path: &Path, entries: &[(tar::Header, &[u8])]) {
+        let encoder = xz2::write::XzEncoder::new(fs::File::create(path).unwrap(), 1);
+        let mut tar = tar::Builder::new(encoder);
+        for (header, bytes) in entries {
+            tar.append(header, *bytes).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+    }
+    fn header(name: &str, kind: tar::EntryType, bytes: &[u8]) -> tar::Header {
+        let mut header = tar::Header::new_gnu();
+        // Raw header bytes allow constructing traversal input which tar's builder forbids.
+        header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_entry_type(kind);
+        header.set_mode(0o644);
+        header.set_size(bytes.len() as u64);
+        header.set_cksum();
+        header
+    }
+    #[test]
+    fn archives_reject_traversal_special_files_and_prebuilt_formats() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("tree");
+        fs::create_dir(&root).unwrap();
+        let outside = temp.path().join("outside");
+        fs::write(&outside, b"private").unwrap();
+        let path = temp.path().join("package.tar.xz");
+        for (name, kind) in [
+            ("../outside", tar::EntryType::Regular),
+            ("/outside", tar::EntryType::Regular),
+            ("evil", tar::EntryType::Char),
+            ("foreign.fmt", tar::EntryType::Regular),
+        ] {
+            archive(&path, &[(header(name, kind, b"changed"), b"changed")]);
+            assert!(
+                extract(&path, &root, false, &Cancellation::default()).is_err(),
+                "{name}"
+            );
+            assert_eq!(fs::read(&outside).unwrap(), b"private");
+        }
+    }
+    #[test]
+    fn archive_links_cannot_redirect_later_files_outside_the_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("tree");
+        fs::create_dir(&root).unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let mut link = header("fonts/escape", tar::EntryType::Symlink, b"");
+        link.set_link_name("../../outside").unwrap();
+        link.set_cksum();
+        let path = temp.path().join("package.tar.xz");
+        archive(
+            &path,
+            &[
+                (link, b""),
+                (
+                    header("fonts/escape/font.txt", tar::EntryType::Regular, b"font"),
+                    b"font",
+                ),
+            ],
+        );
+        extract(&path, &root, false, &Cancellation::default()).unwrap();
+        assert!(!outside.join("font.txt").exists());
+        assert_eq!(
+            fs::read(root.join("fonts/escape/font.txt")).unwrap(),
+            b"font"
+        );
+        assert!(!fs::symlink_metadata(root.join("fonts/escape"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
 }

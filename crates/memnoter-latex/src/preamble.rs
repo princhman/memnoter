@@ -52,10 +52,15 @@ pub(crate) fn signature(input: &Path, main: &str, engine: &str) -> Result<Option
     topology.sort();
     Ok(Some(content_hash(&serde_json::to_vec(&(
         topology,
+        if cfg!(target_os = "macos") {
+            input.to_string_lossy().into_owned()
+        } else {
+            "/project".to_string()
+        },
         engine,
         main,
         &bytes[..end],
-        content_hash(include_bytes!("../manifest.json")),
+        crate::bundle::toolchain_id(),
         "-no-shell-escape -file-line-error -synctex=1 -recorder v1",
     ))?)))
 }
@@ -100,8 +105,14 @@ fn matches_state(
     }
     for (name, digest) in state.dependencies {
         let path = if let Some(n) = name.strip_prefix("project/") {
+            if crate::validate_name(n).is_err() {
+                return Ok(false);
+            }
             input.join(n)
         } else if let Some(n) = name.strip_prefix("toolchain/") {
+            if crate::validate_name(n).is_err() {
+                return Ok(false);
+            }
             tree.join(n)
         } else {
             return Ok(false);
@@ -123,7 +134,7 @@ pub(crate) fn failure_state(
     if let Ok(state) = record(input, tree, out, main, signature.clone(), cancel) {
         return Ok(state);
     }
-    let mut dependencies = BTreeMap::new();
+    let mut dependencies = tree_state(tree);
     fn walk(
         root: &Path,
         dir: &Path,
@@ -147,9 +158,6 @@ pub(crate) fn failure_state(
         Ok(())
     }
     walk(input, input, main, &mut dependencies, cancel)?;
-    if let Ok(bytes) = fs::read(tree.join("packages.json")) {
-        dependencies.insert("toolchain/packages.json".into(), content_hash(&bytes));
-    }
     Ok(State {
         signature,
         dependencies,
@@ -165,19 +173,27 @@ pub(crate) fn record(
 ) -> Result<State> {
     let stem = Path::new(main).file_stem().unwrap().to_string_lossy();
     let fls = fs::read_to_string(out.join(format!("{stem}.fls")))?;
-    let mut dependencies = BTreeMap::new();
+    let mut dependencies = tree_state(tree);
+    let canonical_tree = fs::canonicalize(tree)?;
+    let canonical_input = fs::canonicalize(input)?;
     for line in fls.lines().filter_map(|l| l.strip_prefix("INPUT ")) {
         cancel.check()?;
         let (name, path) = if let Some(n) = line.strip_prefix("/toolchain/") {
             (format!("toolchain/{n}"), tree.join(n))
-        } else if let Ok(n) = Path::new(line).strip_prefix(tree) {
+        } else if let Ok(n) = Path::new(line)
+            .strip_prefix(tree)
+            .or_else(|_| Path::new(line).strip_prefix(&canonical_tree))
+        {
             (format!("toolchain/{}", n.display()), tree.join(n))
         } else if let Some(n) = line
             .strip_prefix("/project/")
             .or_else(|| line.strip_prefix("./"))
         {
             (format!("project/{n}"), input.join(n))
-        } else if let Ok(n) = Path::new(line).strip_prefix(input) {
+        } else if let Ok(n) = Path::new(line)
+            .strip_prefix(input)
+            .or_else(|_| Path::new(line).strip_prefix(&canonical_input))
+        {
             (format!("project/{}", n.display()), input.join(n))
         } else if crate::validate_name(line).is_ok() {
             (format!("project/{line}"), input.join(line))
@@ -191,6 +207,7 @@ pub(crate) fn record(
             .collect::<std::path::PathBuf>()
             .to_string_lossy()
             .into_owned();
+        crate::validate_name(&name)?;
         if name == format!("project/{main}") {
             continue;
         }
@@ -206,9 +223,49 @@ pub(crate) fn record(
     })
 }
 
+fn tree_state(tree: &Path) -> BTreeMap<String, String> {
+    ["packages.json", "texmf-dist/ls-R", "texmf-var/ls-R"]
+        .into_iter()
+        .filter_map(|name| {
+            fs::read(tree.join(name))
+                .ok()
+                .map(|bytes| (format!("toolchain/{name}"), content_hash(&bytes)))
+        })
+        .collect()
+}
+
 pub(crate) fn dump_line(source: &str) -> Option<usize> {
     source
         .lines()
         .position(|line| line.trim() == "\\begin{document}")
         .map(|line| line + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recorder_paths_cannot_read_outside_the_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("project");
+        let tree = temp.path().join("toolchain");
+        let out = temp.path().join("output");
+        for path in [&input, &tree, &out] {
+            fs::create_dir(path).unwrap();
+        }
+        fs::write(temp.path().join("outside"), "private sentinel").unwrap();
+        fs::write(out.join("main.fls"), "INPUT ./../outside\n").unwrap();
+        assert!(
+            record(
+                &input,
+                &tree,
+                &out,
+                "main.tex",
+                "signature".into(),
+                &Cancellation::default()
+            )
+            .is_err(),
+            "recorder path escaped the source snapshot"
+        );
+    }
 }

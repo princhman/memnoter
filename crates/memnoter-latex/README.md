@@ -10,11 +10,13 @@ serve the same snapshot. `file-index.json.gz` maps runtime filenames to packages
 Regenerate both with `python3 tools/pin-texlive.py <texlive.tlpdb>` from this
 crate's directory. Downloads run in parallel. Verified archives survive an
 interruption, and extracted trees replace the previous generation after setup.
-Archive links are ignored. Traversal and special entries are rejected.
+Snapshot identity is checked before reuse. An upgrade replaces the tree and
+regenerates local formats. Archive links are ignored. Traversal and special entries are rejected.
 
 The starter includes pdfTeX, XeTeX, xdvipdfmx and BibTeX, standard classes,
 Beamer, KOMA, memoir, IEEEtran, AMS fonts and mathematics, PGF/TikZ, pgfplots,
-Babel language support, biblatex, listings, microtype, siunitx and Latin Modern.
+Babel language support, biblatex, listings, microtype, siunitx, Latin Modern and
+URW PostScript fonts.
 CM-Super is downloaded when EC/T1 Computer Modern needs scalable fonts.
 Missing files resolve through the pinned package index, including dependencies.
 Compilation retries at most eight package-resolution rounds.
@@ -34,7 +36,8 @@ pdfLaTeX is the default. A TeX engine directive or a package that requires XeTeX
 selects XeLaTeX. The preview uses one pass with retained auxiliaries. The settled
 result runs BibTeX when needed and converges within four TeX passes. Successful
 projects can build a local preamble format in the background. Formats are scoped
-to a project and validated against the preamble and dump dependencies. acmart and
+to a project and validated against the preamble and dump dependencies. Preamble
+formats and source snapshots stay local and are never synced. acmart and
 hyperxmp bypass this cache. Nested main files currently bypass the preamble cache.
 
 New requests cancel previous work. Child processes are reaped before the next

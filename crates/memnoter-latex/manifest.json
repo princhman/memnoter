@@ -59,7 +59,20 @@
     "tools",
     "cyrillic",
     "lh",
-    "metafont"
+    "metafont",
+    "psnfss",
+    "times",
+    "helvetic",
+    "courier",
+    "palatino",
+    "bookman",
+    "avantgar",
+    "ncntrsbk",
+    "symbol",
+    "zapfchan",
+    "zapfding",
+    "mathpazo",
+    "dvips"
   ],
   "packages": {
     "12many":{"revision":15878,"size":2104,"sha512":"57a177b65450718631f36bfd8db0f2d1bff788f3bf147137b6412714cc945c7e08832f14f9e7e659adf7e072a91f13a2ea27fe3161cd9b60313bc956f1f543c6","dependencies":[],"maps":[],"relocate":true},

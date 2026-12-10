@@ -214,6 +214,24 @@ fn real_engine_offline_security_cancel_and_synctex() {
         .iter()
         .any(|d| d.severity == Severity::Info));
 
+    let mut p = project(
+        &c,
+        "\\documentclass{article}\n\\begin{document}\nTrusted format.\n\\end{document}",
+    );
+    let bytes = b"Untrusted foreign format";
+    let hash = content_hash(bytes);
+    c.put_blob(&hash, bytes).unwrap();
+    p.files.insert("pdflatex.fmt".into(), hash);
+    let result = c.compile(&p, &|_| {}).unwrap();
+    assert!(result.pdf.is_some());
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
+        "project format was loaded: {:?}",
+        result.diagnostics
+    );
     let marker = tempfile::tempdir().unwrap();
     let marker_path = marker.path().join("ESCAPED");
     let p=project(&c,&format!("\\documentclass{{article}}\\begin{{document}}\\immediate\\write18{{touch {}}}Safe\\end{{document}}",marker_path.display()));
@@ -479,6 +497,15 @@ fn package_archives_resume_integrity_and_offline_install() {
     stop.store(true, Ordering::Release);
     server.join().unwrap();
     compiler.install(&|_| {}).unwrap();
+    let tree = temp.path().join("store/tree");
+    fs::write(tree.join("snapshot.sha256"), "previous snapshot").unwrap();
+    fs::write(tree.join("obsolete-package.sty"), "old generation").unwrap();
+    compiler.install(&|_| {}).unwrap();
+    assert!(
+        !tree.join("obsolete-package.sty").exists(),
+        "snapshot upgrade mixed package generations"
+    );
+    assert!(compiler.status().sandboxed);
     assert_eq!(requests.load(Ordering::Relaxed), before);
 }
 
@@ -1050,7 +1077,9 @@ def answer():
     return 42
 \end{lstlisting}
 \end{document}";
-    for class in ["article", "report", "book", "letter", "beamer"] {
+    for class in [
+        "article", "report", "book", "letter", "beamer", "scrartcl", "memoir", "IEEEtran",
+    ] {
         for size in [10, 11, 12] {
             let body = if class == "beamer" {
                 text.replace(
@@ -1123,6 +1152,20 @@ int answer() { return 42; }
         result.diagnostics
     );
     eprintln!("offline package families: {}ms", result.ms);
+    for package in ["mathptmx", "mathpazo", "bookman", "newcent", "chancery"] {
+        let source=format!("\\documentclass{{article}}\n\\usepackage{{{package}}}\n\\begin{{document}}\nNormal \\textbf{{Bold}} \\textit{{Italic}} \\textsf{{Sans}} \\texttt{{Mono}}. $x+1$\n\\end{{document}}");
+        let p = project(&c, &source);
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(result.pdf.is_some(), "{package}: {:?}", result.diagnostics);
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{package}: {:?}",
+            result.diagnostics
+        );
+    }
 }
 
 #[test]
@@ -1194,6 +1237,31 @@ Reference \ref{target}. Citation \cite{known}.
     assert!(
         offline.compile(&changed, &|_| {}).is_err(),
         "Changed project reused stale PDF"
+    );
+    let text="\\documentclass{article}\n\\begin{document}\n\\include{parts/child}\nReference \\ref{child}.\n\\end{document}";
+    let mut nested = project(&c, text);
+    nested.id = "nested-aux".into();
+    let child = b"\\section{Child}\\label{child} Child content.\n";
+    let hash = content_hash(child);
+    c.put_blob(&hash, child).unwrap();
+    nested.files.insert("parts/child.tex".into(), hash);
+    let result = c.compile(&nested, &|_| {}).unwrap();
+    assert!(result.pdf.is_some());
+    let text = text.replace("Reference", "Edited reference");
+    let hash = content_hash(text.as_bytes());
+    c.put_blob(&hash, text.as_bytes()).unwrap();
+    nested.files.insert("main.tex".into(), hash);
+    let previews = std::sync::Mutex::new(Vec::new());
+    let result = c
+        .compile(&nested, &|r| previews.lock().unwrap().push(r.clone()))
+        .unwrap();
+    assert!(!result
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error));
+    assert!(
+        !previews.lock().unwrap().is_empty(),
+        "nested include references were unresolved in the warm preview"
     );
 }
 
@@ -1304,7 +1372,7 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
 
 #[test]
 fn native_engine_selection_unicode_and_project_font() {
-    let Some((temp, c)) = resources() else {
+    let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
         return;
     };
     let p=project(&c,"\\documentclass{article}\n\\usepackage[T1]{fontenc}\\usepackage{lmodern}\n\\begin{document}\nGrüße, français, español — café.\n\\end{document}");
@@ -1332,11 +1400,41 @@ fn native_engine_selection_unicode_and_project_font() {
         "{:?}",
         result.diagnostics
     );
+    let mut unused=project(&c,"\\documentclass{article}\n\\begin{document}\n\\ifnum\\pdfoutput=1 PDFTeX default.\\fi\n\\end{document}");
+    let bytes = b"\\RequirePackage{fontspec}\n";
+    let hash = content_hash(bytes);
+    c.put_blob(&hash, bytes).unwrap();
+    unused.files.insert("unused.sty".into(), hash);
+    let result = c.compile(&unused, &|_| {}).unwrap();
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
+        "unused package changed the engine: {:?}",
+        result.diagnostics
+    );
     let tree = PathBuf::from(std::env::var_os("MEMNOTER_LATEX_TREE").unwrap());
     let font =
         fs::read(tree.join("texmf-dist/fonts/opentype/public/lm/lmroman10-regular.otf")).unwrap();
-    for directive in ["", "% !TeX program = xelatex\n"] {
+    for (directive, local_package) in [
+        ("", false),
+        ("% !TeX program = xelatex\n", false),
+        ("", true),
+    ] {
         let mut p=project(&c,&format!("{directive}\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{myfont.otf}}[Path=fonts/]\n\\begin{{document}}\nUnicode Grüße — café.\n\\end{{document}}"));
+        if local_package {
+            let source = fs::read_to_string(temp.path().join("blobs").join(&p.files["main.tex"]))
+                .unwrap()
+                .replace("\\usepackage{fontspec}", "\\usepackage{local-fonts}");
+            let hash = content_hash(source.as_bytes());
+            c.put_blob(&hash, source.as_bytes()).unwrap();
+            p.files.insert("main.tex".into(), hash);
+            let bytes = b"\\RequirePackage{fontspec}\n";
+            let hash = content_hash(bytes);
+            c.put_blob(&hash, bytes).unwrap();
+            p.files.insert("local-fonts.sty".into(), hash);
+        }
         let hash = content_hash(&font);
         c.put_blob(&hash, &font).unwrap();
         p.files.insert("fonts/myfont.otf".into(), hash);

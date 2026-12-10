@@ -94,7 +94,7 @@ impl Compiler {
         let bundle = BundleStore::new(root.join("bundle"), crate::BUNDLE_URL.into());
         Self::with_resources(root, engine, bundle)
     }
-    /// Explicit resource paths support offline installations and integration tests.
+    /// Explicit resource paths support offline installations. The engine belongs to the tree.
     pub fn with_resources(root: PathBuf, engine: PathBuf, bundle: BundleStore) -> Self {
         Self {
             root,
@@ -110,7 +110,18 @@ impl Compiler {
         }
     }
     pub fn status(&self) -> Status {
-        let installed = self.engine.is_file() && self.bundle.path().is_dir();
+        let installed = self.bundle.snapshot_current()
+            && self.engine.is_file()
+            && self
+                .bundle
+                .path()
+                .join("texmf-var/web2c/pdftex/pdflatex.fmt")
+                .is_file()
+            && self
+                .bundle
+                .path()
+                .join("texmf-var/web2c/xetex/xelatex.fmt")
+                .is_file();
         let sandboxed = installed && self.sandbox_probe().unwrap_or(false);
         Status {
             installed,
@@ -349,7 +360,7 @@ impl Compiler {
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
         let content_key = crate::content_hash(&serde_json::to_vec(&(
-            crate::content_hash(include_bytes!("../manifest.json")),
+            crate::bundle::toolchain_id(),
             &project.main_file,
             &project.files,
         ))?);
@@ -375,14 +386,16 @@ impl Compiler {
                         crate::content_hash(project.main_file.as_bytes())
                     ));
                     fs::create_dir_all(&cache)?;
-                    for entry in fs::read_dir(&pdf_cache)? {
-                        let entry = entry?;
-                        if entry.file_type()?.is_file() && intermediate(&entry.path()) {
-                            fs::copy(entry.path(), cache.join(entry.file_name()))?;
-                        }
+                    copy_intermediates(&pdf_cache, &cache)?;
+                    if let Ok(key) = fs::read(pdf_cache.join("aux-key")) {
+                        atomic_write(&cache.join("aux-key"), &key)?;
                     }
                     let input = fs::read_to_string(pdf_cache.join("input")).unwrap_or_default();
                     self.update_map(project, &result, Path::new(&input))?;
+                    atomic_write(
+                        &cache.join("toolchain"),
+                        crate::bundle::toolchain_id().as_bytes(),
+                    )?;
                     fs::write(cache.join("used"), [])?;
                     fs::write(pdf_cache.join("used"), [])?;
                     prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
@@ -397,11 +410,35 @@ impl Compiler {
         let jobs = self.root.join("jobs");
         fs::create_dir_all(&jobs)?;
         let temp = tempfile::tempdir_in(&jobs)?;
-        let input = temp.path().join("project");
+        // Seatbelt cannot remap paths. Keep the source path stable so a dumped
+        // package cannot retain the absolute path of a discarded job snapshot.
+        #[cfg(target_os = "macos")]
+        let snapshot = {
+            let snapshots = self.root.join("snapshots");
+            fs::create_dir_all(&snapshots)?;
+            let name = crate::content_hash(project.id.as_bytes());
+            let path = snapshots.join(&name);
+            if path.exists() {
+                fs::remove_dir_all(&path)?;
+            }
+            Some(
+                tempfile::Builder::new()
+                    .prefix(&name)
+                    .rand_bytes(0)
+                    .tempdir_in(snapshots)?,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let snapshot: Option<tempfile::TempDir> = None;
+        let input = if let Some(snapshot) = snapshot.as_ref() {
+            fs::canonicalize(snapshot.path())?
+        } else {
+            temp.path().join("project")
+        };
         let out = temp.path().join("output");
         let neutral = temp.path().join("neutral");
         for dir in [&input, &out, &neutral] {
-            fs::create_dir(dir)?;
+            fs::create_dir_all(dir)?;
         }
         let mut total = 0;
         for (name, hash) in &project.files {
@@ -474,23 +511,11 @@ impl Compiler {
             project.main_file.clone()
         };
         let primary_source = fs::read_to_string(input.join(&project.main_file))?;
-        let mut chosen_engine = select_engine(&primary_source)?;
-        if chosen_engine == "pdftex"
-            && !primary_source.to_ascii_lowercase().contains("!tex program")
-        {
-            for name in project.files.keys().filter(|name| {
-                matches!(
-                    Path::new(name).extension().and_then(|e| e.to_str()),
-                    Some("tex" | "sty" | "cls")
-                )
-            }) {
-                let source = fs::read_to_string(input.join(name)).unwrap_or_default();
-                if select_engine(&source).ok() == Some("xetex") {
-                    chosen_engine = "xetex";
-                    break;
-                }
-            }
-        }
+        let aux_key = auxiliary_context(project, &primary_source)?;
+        let chosen_engine = select_engine(&primary_source)?;
+        let explicit_engine = regex::Regex::new(r"(?im)^\s*%\s*!tex\s+program\s*=")
+            .unwrap()
+            .is_match(&primary_source);
         fs::write(neutral.join("engine"), chosen_engine)?;
         for name in project.files.keys() {
             if let Some(parent) = Path::new(name).parent() {
@@ -499,36 +524,54 @@ impl Compiler {
         }
         let key = crate::content_hash(project.id.as_bytes());
         let project_cache = self.root.join("projects").join(&key);
-        let cache = project_cache.join(format!(
+        let mut cache = project_cache.join(format!(
             "{chosen_engine}-{}",
             crate::content_hash(project.main_file.as_bytes())
         ));
         fs::create_dir_all(&cache)?;
         fs::write(project_cache.join("used"), [])?;
         // Copy only known intermediates. Project content is always a fresh byte-only snapshot.
-        for entry in fs::read_dir(&cache)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() && intermediate(&entry.path()) {
-                fs::copy(entry.path(), out.join(entry.file_name()))?;
-            }
+        let matching_toolchain = fs::read_to_string(cache.join("toolchain")).ok().as_deref()
+            == Some(crate::bundle::toolchain_id());
+        if matching_toolchain
+            && fs::read_to_string(cache.join("aux-key")).ok().as_deref() == Some(&aux_key)
+        {
+            copy_intermediates(&cache, &out)?;
         }
-        let resources = cache.join("engine-cache");
+        let mut resources = cache.join("engine-cache");
         fs::create_dir_all(&resources)?;
-        let workspace = Workspace {
-            input: &input,
-            out: &out,
-            neutral: &neutral,
-            cache: &resources,
-        };
         let mut result = None;
         for attempt in 0..=8 {
             cancel.check()?;
+            let workspace = Workspace {
+                input: &input,
+                out: &out,
+                neutral: &neutral,
+                cache: &resources,
+            };
             let (console, success) = self.run(&workspace, &main, true, &cancel, start)?;
-            if fs::read_to_string(neutral.join("engine"))? == "pdftex"
-                && (console.contains("requires either XeTeX or LuaTeX")
+            if !explicit_engine
+                && !success
+                && fs::read_to_string(neutral.join("engine"))? == "pdftex"
+                && (console.contains("requires either XeTeX")
                     || console.contains("requires either XeLaTeX or LuaLaTeX"))
             {
                 fs::write(neutral.join("engine"), "xetex")?;
+                for name in intermediate_files(&out)? {
+                    fs::remove_file(out.join(name))?;
+                }
+                cache = project_cache.join(format!(
+                    "xetex-{}",
+                    crate::content_hash(project.main_file.as_bytes())
+                ));
+                resources = cache.join("engine-cache");
+                fs::create_dir_all(&resources)?;
+                if fs::read_to_string(cache.join("toolchain")).ok().as_deref()
+                    == Some(crate::bundle::toolchain_id())
+                    && fs::read_to_string(cache.join("aux-key")).ok().as_deref() == Some(&aux_key)
+                {
+                    copy_intermediates(&cache, &out)?;
+                }
                 continue;
             }
             let missing = missing_files(&console);
@@ -699,18 +742,15 @@ impl Compiler {
             .iter()
             .any(|d| d.severity == Severity::Error)
         {
-            for entry in fs::read_dir(&cache)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    fs::remove_file(entry.path())?;
-                }
+            for name in intermediate_files(&cache)? {
+                fs::remove_file(cache.join(name))?;
             }
-            for entry in fs::read_dir(&out)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() && intermediate(&entry.path()) {
-                    fs::copy(entry.path(), cache.join(entry.file_name()))?;
-                }
-            }
+            copy_intermediates(&out, &cache)?;
+            atomic_write(&cache.join("aux-key"), aux_key.as_bytes())?;
+            atomic_write(
+                &cache.join("toolchain"),
+                crate::bundle::toolchain_id().as_bytes(),
+            )?;
         }
         if let Some(pdf) = result.pdf.as_ref().filter(|_| {
             !result
@@ -723,13 +763,9 @@ impl Compiler {
                 &pdf_cache.join("engine"),
                 fs::read(neutral.join("engine"))?.as_slice(),
             )?;
+            atomic_write(&pdf_cache.join("aux-key"), aux_key.as_bytes())?;
             atomic_write(&pdf_cache.join("preview.pdf"), pdf)?;
-            for entry in fs::read_dir(&out)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() && intermediate(&entry.path()) {
-                    fs::copy(entry.path(), pdf_cache.join(entry.file_name()))?;
-                }
-            }
+            copy_intermediates(&out, &pdf_cache)?;
             if let Some(sync) = &result.synctex {
                 atomic_write(&pdf_cache.join("preview.synctex.gz"), sync)?;
             }
@@ -748,7 +784,14 @@ impl Compiler {
                 .iter()
                 .any(|d| d.severity == Severity::Error)
         {
-            self.schedule_preamble(&project.main_file, &main, temp, resources, cancel.clone());
+            self.schedule_preamble(
+                &project.main_file,
+                &main,
+                temp,
+                snapshot,
+                resources,
+                cancel.clone(),
+            );
         }
         Ok(result)
     }
@@ -786,13 +829,21 @@ impl Compiler {
         original_main: &str,
         main: &str,
         temp: tempfile::TempDir,
+        snapshot: Option<tempfile::TempDir>,
         resources: PathBuf,
         cancel: Cancellation,
     ) {
         if original_main != main {
             return;
         }
-        let input = temp.path().join("project");
+        let input = if let Some(snapshot) = snapshot.as_ref() {
+            let Ok(path) = fs::canonicalize(snapshot.path()) else {
+                return;
+            };
+            path
+        } else {
+            temp.path().join("project")
+        };
         let engine = fs::read_to_string(temp.path().join("neutral/engine")).unwrap_or_default();
         let Ok(Some(signature)) = crate::preamble::signature(&input, main, &engine) else {
             return;
@@ -816,6 +867,7 @@ impl Compiler {
         let main = main.to_string();
         let token = cancel.clone();
         let worker = std::thread::spawn(move || {
+            let _snapshot = snapshot;
             let result = (|| -> Result<()> {
                 token.check()?;
                 let out = temp.path().join("dump");
@@ -912,7 +964,6 @@ impl Compiler {
         cancel: &Cancellation,
         start: Instant,
     ) -> Result<bool> {
-        let lh = regex::Regex::new(r"^l[abcdhl][bcdfiorstuvx][a-z]*[0-9]+\.tfm$").unwrap();
         let executable = crate::engine::binary(
             &self.bundle.path(),
             if cfg!(windows) { "mf" } else { "mf-nowin" },
@@ -921,7 +972,7 @@ impl Compiler {
             return Ok(false);
         }
         let mut changed = false;
-        for name in names.iter().filter(|name| lh.is_match(name)) {
+        for name in names.iter().filter(|name| crate::bundle::lh_metric(name)) {
             let target = self
                 .bundle
                 .path()
@@ -1620,17 +1671,40 @@ fn intermediate(path: &Path) -> bool {
         .contains(&e)
     })
 }
+fn intermediate_files(root: &Path) -> Result<Vec<PathBuf>> {
+    fn visit(root: &Path, dir: &Path, names: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                visit(root, &entry.path(), names)?;
+            } else if entry.file_type()?.is_file() && intermediate(&entry.path()) {
+                names.push(entry.path().strip_prefix(root)?.to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let mut names = Vec::new();
+    visit(root, root, &mut names)?;
+    names.sort();
+    Ok(names)
+}
+fn copy_intermediates(from: &Path, to: &Path) -> Result<()> {
+    for name in intermediate_files(from)? {
+        let dest = to.join(&name);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::copy(from.join(name), dest)?;
+    }
+    Ok(())
+}
 fn references_changed(cache: &Path, out: &Path) -> Result<bool> {
-    for entry in fs::read_dir(out)? {
-        let entry = entry?;
-        if intermediate(&entry.path())
-            && fs::read(entry.path()).ok() != fs::read(cache.join(entry.file_name())).ok()
-        {
+    for name in intermediate_files(out)? {
+        if fs::read(out.join(&name)).ok() != fs::read(cache.join(name)).ok() {
             return Ok(true);
         }
     }
     Ok(false)
 }
+
 fn dir_size(path: &Path) -> u64 {
     if path.is_file() {
         return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -1746,7 +1820,8 @@ fn select_engine(source: &str) -> Result<&'static str> {
     let packages =
         regex::Regex::new(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
             .unwrap();
-    if packages.captures_iter(&source).any(|c| {
+    let preamble = source.split("\\begin{document}").next().unwrap_or(&source);
+    if packages.captures_iter(preamble).any(|c| {
         c[1].split(',').any(|p| {
             matches!(
                 p.trim(),
@@ -1766,16 +1841,32 @@ fn select_engine(source: &str) -> Result<&'static str> {
     }
 }
 
+fn auxiliary_context(project: &Project, source: &str) -> Result<String> {
+    let preamble = source.split("\\begin{document}").next().unwrap_or(source);
+    let configuration = project
+        .files
+        .iter()
+        .filter(|(name, _)| {
+            matches!(
+                Path::new(name).extension().and_then(|e| e.to_str()),
+                Some("sty" | "cls" | "cfg" | "def" | "fd")
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(crate::content_hash(&serde_json::to_vec(&(
+        crate::bundle::toolchain_id(),
+        &project.main_file,
+        preamble,
+        configuration,
+    ))?))
+}
 fn auxiliary_signature(out: &Path) -> Result<String> {
     let mut data = BTreeMap::new();
-    for e in fs::read_dir(out)? {
-        let e = e?;
-        if e.file_type()?.is_file() && intermediate(&e.path()) {
-            data.insert(
-                e.file_name().to_string_lossy().into_owned(),
-                crate::content_hash(&fs::read(e.path())?),
-            );
-        }
+    for name in intermediate_files(out)? {
+        data.insert(
+            name.to_string_lossy().into_owned(),
+            crate::content_hash(&fs::read(out.join(name))?),
+        );
     }
     Ok(crate::content_hash(&serde_json::to_vec(&data)?))
 }
@@ -1793,11 +1884,11 @@ fn bibliography_signature(project: &Project, out: &Path) -> Result<String> {
         .filter(|(name, _)| name.ends_with(".bib") || name.ends_with(".bst"))
         .map(|(name, hash)| (name.clone(), hash.clone()))
         .collect::<BTreeMap<_, _>>();
-    fn visit(dir: &Path, data: &mut BTreeMap<String, String>) -> Result<()> {
+    fn visit(root: &Path, dir: &Path, data: &mut BTreeMap<String, String>) -> Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
-                visit(&entry.path(), data)?;
+                visit(root, &entry.path(), data)?;
             } else if entry.path().extension().is_some_and(|e| e == "aux") {
                 let text = fs::read_to_string(entry.path())?;
                 let relevant = text
@@ -1810,13 +1901,17 @@ fn bibliography_signature(project: &Project, out: &Path) -> Result<String> {
                     .collect::<Vec<_>>()
                     .join("\n");
                 data.insert(
-                    entry.file_name().to_string_lossy().into_owned(),
+                    entry
+                        .path()
+                        .strip_prefix(root)?
+                        .to_string_lossy()
+                        .into_owned(),
                     crate::content_hash(relevant.as_bytes()),
                 );
             }
         }
         Ok(())
     }
-    visit(out, &mut data)?;
+    visit(out, out, &mut data)?;
     Ok(crate::content_hash(&serde_json::to_vec(&data)?))
 }

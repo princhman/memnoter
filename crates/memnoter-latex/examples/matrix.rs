@@ -46,7 +46,8 @@ fn snapshot(c: &Compiler, id: &str, dir: &Path, text: &str) -> Result<Project> {
 fn run(c: &Compiler, p: &Project, path: &Path, marker: &str) -> Result<(u64, u64)> {
     let preview = Cell::new(None);
     let wall = Instant::now();
-    let r = c.compile(p, &|r| preview.set(Some(r.ms)))?;
+    let r = c.compile(p, &|_| preview.set(Some(wall.elapsed().as_millis() as u64)))?;
+    let settled = wall.elapsed().as_millis() as u64;
     ensure!(
         !r.diagnostics.iter().any(|d| d.severity == Severity::Error),
         "{:?}",
@@ -63,8 +64,8 @@ fn run(c: &Compiler, p: &Project, path: &Path, marker: &str) -> Result<(u64, u64
         "Edit marker missing in {}",
         path.display()
     );
-    println!("wall {}ms", wall.elapsed().as_millis());
-    Ok((preview.get().unwrap_or(r.ms), r.ms))
+    println!("compile wall {settled}ms");
+    Ok((preview.get().unwrap_or(settled), settled))
 }
 fn main() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
@@ -87,14 +88,21 @@ fn main() -> Result<()> {
         let dir = fixtures.join(name).join("src");
         let source = fs::read_to_string(dir.join("main.tex"))?;
         for trial in 0..trials {
-            let marker = format!("Probe{nonce}Trial{trial}");
+            let marker = format!(
+                "P{}",
+                &content_hash(format!("{nonce}-{trial}").as_bytes())[..7]
+            );
             let id = format!("{name}-{marker}");
             let insert = if name == "beamer20" {
                 "Inference"
             } else {
                 "\\end{document}"
             };
-            let first = source.replacen(insert, &format!("{marker} {insert}"), 1);
+            let first = if source.contains("EditmarkH") {
+                source.replace("EditmarkH", &marker)
+            } else {
+                source.replacen(insert, &format!("{marker} {insert}"), 1)
+            };
             let p = snapshot(&c, &id, &dir, &first)?;
             let first = run(
                 &c,
@@ -115,8 +123,12 @@ fn main() -> Result<()> {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let cached = resources.join("preamble.json").exists();
-            let marker = format!("Edit{marker}");
-            let changed = source.replacen(insert, &format!("{marker} {insert}"), 1);
+            let marker = marker.replacen('P', "E", 1);
+            let changed = if source.contains("EditmarkH") {
+                source.replace("EditmarkH", &marker)
+            } else {
+                source.replacen(insert, &format!("{marker} {insert}"), 1)
+            };
             let p = snapshot(&c, &id, &dir, &changed)?;
             let edited = run(
                 &c,
