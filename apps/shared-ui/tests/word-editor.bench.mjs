@@ -174,8 +174,11 @@ try {
       await page.locator('.layout-page').getByText(`Page ${size} paragraph 7.`, { exact: false }).last().click();
       await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
       await page.keyboard.press('Control+End');
-      await measuredKeys('Enter across pages', async () => { for (let i = 0; i < 16; i++) await page.keyboard.press('Enter'); });
-      await measuredKeys('Backspace across pages', async () => { for (let i = 0; i < 16; i++) await page.keyboard.press('Backspace'); });
+      const pagesBeforeEnter = await page.locator('.layout-page').count();
+      await measuredKeys('Enter across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Enter'); });
+      assert.ok(await page.locator('.layout-page').count() > pagesBeforeEnter, 'Enter pushed text onto additional pages');
+      await measuredKeys('Backspace across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Backspace'); });
+      assert.equal(await page.locator('.layout-page').count(), pagesBeforeEnter, 'Backspace pulled text back across page boundaries');
       await measuredKeys('burst', () => page.keyboard.type('Fast burst content '.repeat(4), { delay: 0 }));
       await measuredKeys('held key', async () => { for (let i = 0; i < 40; i++) await page.keyboard.down('x'); await page.keyboard.up('x'); });
       await reset('pause and resumed typing');
