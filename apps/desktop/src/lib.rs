@@ -1,6 +1,7 @@
 use memnoter_core::{Core, CoreError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+mod latex;
 mod import_folder;
 mod import_anki;
 mod pdf_picker;
@@ -162,6 +163,7 @@ pub fn run() {
                 }
             }));
             app.manage(std::sync::Arc::new(local_backup::BackupGate::default()));
+            app.manage(std::sync::Arc::new(memnoter_latex::Compiler::new(core.data_dir().join("latex"))));
             app.manage(core.clone());
             app.manage(ExitGate::default());
             app.manage(windows::Windows::default());
@@ -197,6 +199,14 @@ pub fn run() {
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,
             pdf_picker::print_document,
+            latex::latex_status,
+            latex::latex_install,
+            latex::latex_put_blob,
+            latex::latex_missing_blobs,
+            latex::latex_compile,
+            latex::latex_cancel,
+            latex::latex_sync_forward,
+            latex::latex_sync_inverse,
             spelling::check_spelling,
             spelling::add_to_dictionary,
             spelling::spelling_languages,

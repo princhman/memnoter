@@ -1,0 +1,93 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { CompileResult, LatexCompiler, LatexDiagnostic, LatexProject } from "./project";
+
+export interface LatexInstallProgress { phase: "engine" | "support"; bytes: number; total: number }
+export interface LatexStatus { installed: boolean; sandboxed: boolean; reason: string | null }
+export interface SyncPoint { page: number; rect: [number, number, number, number] }
+export interface SourceLocation { file: string; line: number }
+
+type Metadata = { diagnostics: LatexDiagnostic[]; ms: number };
+function metadata(value: unknown): Metadata {
+  if (typeof value !== "object" || value === null || !("diagnostics" in value) || !Array.isArray(value.diagnostics) || !("ms" in value) || typeof value.ms !== "number") throw new Error("Invalid LaTeX result");
+  const diagnostics: LatexDiagnostic[] = [];
+  for (const row of value.diagnostics) {
+    if (typeof row !== "object" || row === null || !("severity" in row) || !("file" in row) || typeof row.file !== "string" || !("line" in row) || typeof row.line !== "number" || !("message" in row) || typeof row.message !== "string") throw new Error("Invalid LaTeX diagnostic");
+    // Overfull/underfull boxes are intentionally hidden by default.
+    if (row.severity === "info") continue;
+    if (row.severity !== "error" && row.severity !== "warning") throw new Error("Invalid diagnostic severity");
+    diagnostics.push({ severity: row.severity, file: row.file, line: row.line, message: row.message });
+  }
+  return { diagnostics, ms: value.ms };
+}
+function unpack(value: unknown): CompileResult {
+  const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : value instanceof Uint8Array ? value : undefined;
+  if (!bytes || bytes.byteLength < 12) throw new Error("Invalid binary LaTeX response");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const jsonLength = view.getUint32(0, true), pdfLength = view.getUint32(4, true), syncLength = view.getUint32(8, true);
+  if (12 + jsonLength + pdfLength + syncLength !== bytes.byteLength) throw new Error("Truncated LaTeX response");
+  const result = metadata(JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + jsonLength))));
+  const pdfStart = 12 + jsonLength, syncStart = pdfStart + pdfLength;
+  return { ...result, pdf: pdfLength ? bytes.slice(pdfStart, syncStart) : undefined, synctex: syncLength ? bytes.slice(syncStart) : undefined };
+}
+async function hash(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Desktop compiler; images are raw IPC blobs and unchanged hashes are reused.
+ * onPreview delivers the first pass while compile resolves with the final pass.
+ * Imported projects are never run when the backend reports no OS sandbox.
+ */
+export class TauriLatexCompiler implements LatexCompiler {
+  readonly projectId = crypto.randomUUID();
+  constructor(
+    private readonly onPreview?: (result: CompileResult) => void,
+    private readonly onInstallProgress?: (progress: LatexInstallProgress) => void,
+  ) {}
+  async install(): Promise<void> {
+    const unlisten = await listen<LatexInstallProgress>("latex-install-progress", event => this.onInstallProgress?.(event.payload));
+    try { await invoke("latex_install"); } finally { unlisten(); }
+  }
+  status(): Promise<LatexStatus> { return invoke("latex_status"); }
+  async compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> {
+    signal.throwIfAborted();
+    const cancel = () => { void invoke("latex_cancel").catch(() => {}); };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      let status = await this.status();
+      signal.throwIfAborted();
+      if (!status.installed) {
+        await this.install();
+        signal.throwIfAborted();
+        status = await this.status();
+      }
+      if (!status.sandboxed) throw new Error(status.reason ?? "A working OS sandbox is required");
+      const files: Record<string, string> = {};
+      const blobs = new Map<string, Uint8Array>();
+      for (const [name, value] of project.files) {
+        signal.throwIfAborted();
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+        const digest = await hash(bytes);
+        blobs.set(digest, bytes);
+        files[name] = digest;
+      }
+      signal.throwIfAborted();
+      const missing = await invoke<string[]>("latex_missing_blobs", { hashes: [...blobs.keys()] });
+      for (const digest of missing) {
+        signal.throwIfAborted();
+        const bytes = blobs.get(digest);
+        if (!bytes) throw new Error("Backend requested an unknown project blob");
+        await invoke("latex_put_blob", bytes, { headers: { "x-latex-hash": digest } });
+      }
+      signal.throwIfAborted();
+      const onPreview = new Channel<unknown>();
+      onPreview.onmessage = value => { if (!signal.aborted) this.onPreview?.(unpack(value)); };
+      const bytes = await invoke<unknown>("latex_compile", { project: { id: this.projectId, mainFile: project.mainFile, files }, onPreview });
+      signal.throwIfAborted();
+      return unpack(bytes);
+    } finally { signal.removeEventListener("abort", cancel); }
+  }
+  forward(file: string, line: number): Promise<SyncPoint | null> { return invoke("latex_sync_forward", { id: this.projectId, file, line }); }
+  inverse(page: number, x: number, y: number): Promise<SourceLocation | null> { return invoke("latex_sync_inverse", { id: this.projectId, page, x, y }); }
+}
