@@ -1,3 +1,4 @@
+import { documentName } from "@/lib/pdf-state";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { Popover } from "@base-ui/react/popover";
 import { FileText, ArrowUpRight } from "lucide-react";
@@ -185,7 +186,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     let initialIndex = 0;
     const maxResults = MAX_MENTION_RESULTS + Number(!!pdf);
     if (pdf && pdfScope) {
-      header = pdf.name;
+      header = documentName(pdf.name);
       const pageQuery = props.query.startsWith(pdfScope.query) ? props.query.slice(pdfScope.query.length) : props.query;
       const prefix = pageQuery.trim().toLocaleLowerCase().replace(/^p(?:age)?[. ]*/, "");
       const wholeDocumentTitle = "Whole document";
@@ -228,7 +229,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     }
     if (!scope && !pdfScope) {
       const files = catalog.files.filter(file => matches([file.name]));
-      for (const file of files) candidates.push({ id: `file:${file.id}`, title: file.name, group: "Files", expandable: true, target: { kind: "file", id: file.id, nodeId: null, locator: null } });
+      for (const file of files) candidates.push({ id: `file:${file.id}`, title: documentName(file.name), group: "Files", expandable: true, target: { kind: "file", id: file.id, nodeId: null, locator: null } });
       for (const note of notes) for (const image of note.note.images) {
         if (matches([note.name, image.title, "image"])) candidates.push({
           id: `image:${note.id}:${image.id}`, title: image.title, detail: note.name, group: "Images",
@@ -236,10 +237,10 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
         });
       }
       for (const file of catalog.files) if (matches([file.name, "pdf pages"])) candidates.push({
-        id: `pdf:${file.id}`, title: `${file.name} pages`, group: "PDF pages", expandable: true,
+        id: `pdf:${file.id}`, title: `${documentName(file.name)} pages`, group: "PDF pages", expandable: true,
       });
       const noteNames = new Map(notes.map(note => [note.id, note.name]));
-      const fileNames = new Map(catalog.files.map(file => [file.id, file.name]));
+      const fileNames = new Map(catalog.files.map(file => [file.id, documentName(file.name)]));
       for (const kind of ["question", "worksheet"] as const) for (const item of catalog.bankItems) {
         if (item.kind !== kind) continue;
         const moduleName = noteNames.get(item.moduleId) ?? "";

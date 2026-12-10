@@ -72,7 +72,7 @@ function NativeBesidePicker({ onChoose, onClose }: { onChoose: (target: Target) 
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="gap-2 sm:max-w-md">
-      <DialogTitle className="pr-8">{source ? `Images in ${source.name}` : "Open beside"}</DialogTitle>
+      <DialogTitle className="pr-8">{source ? `Images in ${documentName(source.name)}` : "Open beside"}</DialogTitle>
       {source ? <>
         <Button variant="ghost" className="w-fit" onClick={() => setSource(null)}><ChevronLeft /> Back</Button>
         <div className="max-h-[50dvh] overflow-auto"><ReferenceImages source={source} onChoose={onChoose} /></div>
