@@ -315,7 +315,7 @@ test('print pictures use source pixels and release their private URLs after prin
   } finally { await page.close(); }
 });
 
-test('closing repeatedly releases picture URLs and font faces after capturing an unsaved edit', async () => {
+test('closing repeatedly releases picture URLs and reuses fonts after capturing an unsaved edit', async () => {
   const page = await open(await pictureDeck());
   try {
     const closedFaces = [];
@@ -335,7 +335,8 @@ test('closing repeatedly releases picture URLs and font faces after capturing an
       assert.match(await zip.file('ppt/notesSlides/notesSlide1.xml').async('string'), /Saved before destroy/);
       if (index < 2) await page.getByRole('link', { name: /Safety/ }).click();
     }
-    assert.deepEqual(closedFaces, [0, 0, 0], 'closed decks release their registered font faces');
+    assert.ok(closedFaces[0] > 0, 'used font faces remain available to the app');
+    assert.deepEqual(closedFaces, Array(3).fill(closedFaces[0]), 'closed decks retain a shared font set without accumulating faces');
   } finally { await page.close(); }
 });
 

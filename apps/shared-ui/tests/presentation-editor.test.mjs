@@ -217,15 +217,19 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
         const expected = await surface.screenshot({ animations: 'disabled' });
         await override('Arial, sans-serif');
         const wrong = await surface.screenshot({ animations: 'disabled' });
-        const differences = await page.evaluate(async images => {
+        const differences = await page.evaluate(async ({ images, bitmap }) => {
           const pixels = await Promise.all(images.map(async base64 => {
             const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
             const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
             const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); image.close();
             return context.getImageData(0, 0, canvas.width, canvas.height).data;
           }));
-          return pixels.slice(1).map(other => pixels[0].reduce((count, value, index) => count + (value !== other[index] ? 1 : 0), 0));
-        }, [actual, expected, wrong].map(bytes => bytes.toString('base64')));
+          // Only the title changes between the two reference renders. Ignore other
+          // text's SVG-versus-bitmap antialiasing when judging that font's glyphs.
+          return pixels.slice(1).map(other => pixels[0].reduce((count, value, index) => count + (bitmap
+            ? pixels[1][index] !== pixels[2][index] ? Math.abs(value - other[index]) : 0
+            : value !== other[index] ? 1 : 0), 0));
+        }, { images: [actual, expected, wrong].map(bytes => bytes.toString('base64')), bitmap });
         console.log('app font pixels', { family, selector, diagnostic, expectedDifferences: differences[0], arialDifferences: differences[1] });
         assert.equal(diagnostic[0].loaded, true, `${family}: painted face remains registered`);
         if (bitmap) assert.ok(differences[0] < differences[1] * 0.7, `${family}: raster preview matches bundled glyphs more closely than Arial`);

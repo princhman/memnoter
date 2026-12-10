@@ -995,3 +995,247 @@
    if (definition.hash !== actualHash) {
      return { kind: "hashMismatch", expectedHash: definition.hash, actualHash };
    }
+--- a/dist/chunk-DTN6MGDQ.js
++++ b/dist/chunk-DTN6MGDQ.js
+@@ -5726,28 +5726,68 @@
+   }
+   return [-0.1, 0.05];
+ }
+-// Native font caches outlive FontFaceSet.delete. Stable content identities keep
+-// reopening the same deck from manufacturing another family in those caches.
++// WebKit retains native font data after FontFaceSet.delete. Keep one resource per
++// content for the app lifetime, and refuse new embedded bytes at the budget.
+ var paintFontHashes = new WeakMap();
++var appFontResources = new Map();
++var embeddedFontBytes = 0;
++var EMBEDDED_FONT_BUDGET = 64 * 1024 * 1024;
++var appShapeBuffer = null;
++var documentFontFaces = new WeakMap();
+ function paintFontId(source) {
+   let hash = paintFontHashes.get(source.bytes);
+   if (!hash) { hash = sha256FontBytes(source.bytes); paintFontHashes.set(source.bytes, hash); }
+-  const face = sha256FontBytes(new TextEncoder().encode(JSON.stringify([source.family.toLowerCase(), source.bold, source.italic])));
+-  return `pptx-f-${hash.slice(7)}-${face.slice(7)}`;
++  // Full SHA-256 in base64url fits the exporter's 64-character face-name limit.
++  const digest = hash.slice(7).replace(/../g, pair => String.fromCharCode(parseInt(pair, 16)));
++  return `pptx-f-${btoa(digest).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`;
++}
++function admitAppFont(source) {
++  const id = paintFontId(source);
++  let resource = appFontResources.get(id);
++  if (!resource) {
++    const bundled = source.origin === "substitute" || source.origin === "host-substitute";
++    if (!bundled && embeddedFontBytes + source.bytes.length > EMBEDDED_FONT_BUDGET) return null;
++    if (!bundled) embeddedFontBytes += source.bytes.length;
++    resource = { bytes: source.bytes, shaped: null };
++    appFontResources.set(id, resource);
++  }
++  return { ...source, bytes: resource.bytes, id, used: false };
++}
++function registerSharedFontFace(doc, source, family = source.id) {
++  const FontFaceCtor = (doc.defaultView ?? globalThis).FontFace;
++  if (typeof FontFaceCtor !== "function" || !doc.fonts) return Promise.resolve();
++  let cache = documentFontFaces.get(doc);
++  if (!cache) documentFontFaces.set(doc, cache = new Map());
++  const key = `${paintFontId(source)}|${family}`;
++  const existing = cache.get(key);
++  if (existing) return existing.ready;
++  const face = new FontFaceCtor(family, source.bytes.slice().buffer, { weight: "400", style: "normal" });
++  // Failed native loads must be shared too: retrying the same bytes can retain
++  // another native allocation on every open even though the font cannot paint.
++  const record = { face, ready: face.load().catch(() => void 0) };
++  cache.set(key, record);
++  doc.fonts.add(face);
++  return record.ready;
+ }
+ function createHarfBuzzMeasurer(sources) {
+   if (!hb) throw new Error("Call initializeHarfBuzz() before creating a HarfBuzz measurer");
+   const module = hb;
+-  const faces = sources.map((s) => ({ ...s, id: paintFontId(s) }));
++  const faces = sources.map(admitAppFont).filter(Boolean);
+   const loaded = /* @__PURE__ */ new Map();
+   const resolved = /* @__PURE__ */ new Map();
+   const cache = new AdvanceCache(CACHE_LIMIT, CACHE_CHARS);
+-  let buffer = null;
+   const load = (entry) => {
+     const hit = loaded.get(entry.id);
+-    if (hit) return hit;
++    if (hit) return { ...hit, entry };
+     try {
+-      const face = new module.Face(new module.Blob(entry.bytes), 0);
++      const resource = appFontResources.get(entry.id);
++      if (resource.shaped) {
++        const out = { ...resource.shaped, entry, kerns: entry.origin === HOST_SUBSTITUTE_ORIGIN || sfntTable(entry.bytes, "kern") !== void 0 };
++        loaded.set(entry.id, out);
++        return out;
++      }
++      const blob = new module.Blob(entry.bytes);
++      const face = new module.Face(blob, 0);
+       const font = new module.Font(face);
+       const upem = face.upem || 1e3;
+       const ext = font.hExtents();
+@@ -5770,6 +5810,8 @@
+           ...strike ? { strikeoutPosition: strike.offsetEm, strikeoutThickness: strike.thicknessEm } : {}
+         }
+       };
++      // Retain the wrappers too: HarfBuzz's JS API finalizes them through GC.
++      resource.shaped = { ...out, blob, face };
+       loaded.set(entry.id, out);
+       return out;
+     } catch {
+@@ -5802,6 +5844,10 @@
+     if (!chosen && faces[0]) {
+       chosen = load(faces[0]);
+       substituted = true;
++    }
++    if (chosen) {
++      chosen.entry.used = true;
++      if (typeof document !== "undefined") void registerSharedFontFace(document, chosen.entry);
+     }
+     const face = chosen ? {
+       id: chosen.entry.id,
+@@ -5875,7 +5921,7 @@
+       for (let i = 0; i < text.length; i += 1) out[i] = 0.5;
+       return out;
+     }
+-    buffer ??= new module.Buffer();
++    const buffer = appShapeBuffer ??= new module.Buffer();
+     buffer.reset();
+     buffer.addText(text);
+     if (ssty) buffer.setScript("Zmth");
+@@ -5907,7 +5953,7 @@
+   const shape = (face, text, options) => {
+     const lf = loaded.get(face.id);
+     if (!lf || !text.length || text.length > MAX_TEXT) return [];
+-    buffer ??= new module.Buffer();
++    const buffer = appShapeBuffer ??= new module.Buffer();
+     buffer.reset();
+     buffer.addText(text);
+     buffer.setDirection(options.rtl ? module.Direction.RTL : module.Direction.LTR);
+@@ -6003,7 +6049,7 @@
+     outlines.set(key, out);
+     return out ?? void 0;
+   };
+-  const measurer = { resolve, advances, shape, fallbackFace, glyphOutline, faces };
++  const measurer = { resolve, advances, shape, fallbackFace, glyphOutline, faces, dispose: () => { draw?.destroy(); draw = null; } };
+   if (faces.length === 0) markApproximateMeasurer(measurer);
+   return measurer;
+ }
+@@ -7260,6 +7306,7 @@
+   HOST_SUBSTITUTE_ORIGIN,
+   sfntTable,
+   createHarfBuzzMeasurer,
++  registerSharedFontFace,
+   HARD_MAX_FONT_BYTES,
+   HARD_MAX_FONT_SOURCES,
+   HARD_MAX_AGGREGATE_FONT_BYTES,
+--- a/dist/chunk-ZWEKMUYV.js
++++ b/dist/chunk-ZWEKMUYV.js
+@@ -3,6 +3,7 @@
+   apply,
+   dashArray,
+   drawingRenderers,
++  registerSharedFontFace,
+   hasCharacters,
+   insetStroke,
+   invert,
+@@ -3950,27 +3951,7 @@
+ // src/output/font-faces.ts
+ var FACE_LOAD_WAIT_MS = 2e3;
+ function registerFontFaces(doc, faces, options = {}) {
+-  const added = [];
+-  const loads = [];
+-  const FontFaceCtor = (doc.defaultView ?? globalThis).FontFace;
+-  if (typeof FontFaceCtor !== "function" || !doc.fonts)
+-    return { ready: Promise.resolve(), dispose: () => {
+-    } };
+-  try {
+-    for (const f of faces) {
+-      const family = options.family?.(f) ?? f.id;
+-      const face = new FontFaceCtor(family, f.bytes.slice().buffer, {
+-        weight: "400",
+-        style: "normal"
+-      });
+-      loads.push(face.load().catch(() => void 0));
+-      doc.fonts.add(face);
+-      added.push(face);
+-    }
+-  } catch (cause) {
+-    for (const face of added) doc.fonts.delete(face);
+-    throw cause;
+-  }
++  const loads = faces.filter(f => f.used !== false).map(f => registerSharedFontFace(doc, f, options.family?.(f) ?? f.id));
+   let finish;
+   const ready = new Promise((resolve) => {
+     finish = resolve;
+@@ -3982,8 +3963,7 @@
+     ready,
+     dispose: () => {
+       finish();
+-      const fonts = doc.fonts;
+-      if (fonts) for (const face of added) fonts.delete(face);
++      // The app owns shared faces; closing a view only releases its waiter.
+     }
+   };
+ }
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -2759,6 +2759,7 @@
+   #remeasure() {
+     const built = buildMeasurer(this.#fonts);
+     if (this.#fonts.fixed) carryFits(this.#measurer, built.measurer);
++    this.#measurer?.dispose?.();
+     this.#measurer = built.measurer;
+     this.#faces = built.faces;
+     this.#layouts = /* @__PURE__ */ new WeakMap();
+@@ -2941,6 +2942,7 @@
+   /** Release blob URLs. */
+   dispose() {
+     this.#disposed = true;
++    this.#measurer.dispose?.();
+     this.pictures.dispose();
+   }
+ };
+@@ -24126,15 +24128,13 @@
+     ]);
+     if (shaped === true) session.shaping = null;
+     if (stale()) return hostFonts.abandon(session), session.dispose(), { kind: "stale" };
+-    step("faces");
++    step("layout");
+     const generation = session.fontGeneration;
+     if (typeof document === "undefined") return { kind: "ready", session, faces: null, generation };
++    await layOutApart(session, options.progressive?.startSlide ?? 0, parseMs, stale);
++    step("faces");
+     faces = registerFontFaces(document, session.faces);
+     await faces.ready;
+-    if (!stale()) {
+-      step("layout");
+-      await layOutApart(session, options.progressive?.startSlide ?? 0, parseMs, stale);
+-    }
+     if (stale()) {
+       hostFonts.abandon(session);
+       return faces.dispose(), session.dispose(), { kind: "stale" };
+--- a/dist/dist-5D6CSQGU.js
++++ b/dist/dist-5D6CSQGU.js
+@@ -1199,11 +1199,19 @@
+     const ptr = this.ptr;
+     const funcPtrs = this.funcPtrs;
+     const userDataPtrs = this.userDataPtrs;
+-    registry.register(this, () => {
++    const cleanup = () => {
+       exports.hb_draw_funcs_destroy(ptr);
+       for (const ptr2 of funcPtrs) Module.removeFunction(ptr2);
+       for (const ptr2 of userDataPtrs) remove_callback_data_pointer(ptr2);
+-    });
++    };
++    registry.register(this, cleanup, this);
++    let live = true;
++    this.destroy = () => {
++      if (!live) return;
++      live = false;
++      registry.unregister(this);
++      cleanup();
++    };
+   }
+   /**
+   * Sets move-to callback to the draw functions object.

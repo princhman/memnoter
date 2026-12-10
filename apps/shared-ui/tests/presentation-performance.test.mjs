@@ -251,10 +251,118 @@ test('font paint identities reuse identical resources and isolate replacement by
       const replaced = createHarfBuzzMeasurer([source(bold)]);
       const request = { family: 'Carlito', bold: false, italic: false };
       const face = first.resolve(request), again = reopened.resolve(request), replacement = replaced.resolve(request);
-      return { reused: face.id === again.id, isolated: face.id !== replacement.id, width: [...first.advances(face, 'PowerPoint')], reopenedWidth: [...reopened.advances(again, 'PowerPoint')] };
+      const alias = createHarfBuzzMeasurer([{ ...source(regular), family: 'Calibri' }]);
+      const aliasFace = alias.resolve({ ...request, family: 'Calibri' });
+      const overBudget = new Uint8Array(64 * 1024 * 1024 + 1); overBudget.set(regular);
+      const bounded = createHarfBuzzMeasurer([{ ...source(overBudget), origin: 'embedded' }, { ...source(bold), family: 'Arial', origin: 'substitute' }]);
+      const fallback = bounded.resolve(request);
+      const outlines = first.glyphOutline(face, 65);
+      const result = { reused: face.id === again.id, aliasReused: face.id === aliasFace.id, aliasFamily: aliasFace.family, isolated: face.id !== replacement.id, bounded: fallback.id === replacement.id && fallback.substituted, outlines: outlines.length, width: [...first.advances(face, 'PowerPoint')], reopenedWidth: [...reopened.advances(again, 'PowerPoint')] };
+      for (const measurer of [first, reopened, replaced, alias, bounded]) measurer.dispose();
+      return result;
     });
     assert.equal(result.reused, true, 'reopening identical fonts must reuse the native paint family');
+    assert.equal(result.aliasReused, true, 'family aliases must share one native face');
+    assert.equal(result.aliasFamily, 'Calibri');
     assert.equal(result.isolated, true, 'different font bytes must not alias a native paint family');
+    assert.equal(result.bounded, true, 'embedded bytes over the app budget must resolve to a bundled substitute');
+    assert.ok(result.outlines > 0, 'outline resources must be exercised before disposal');
     assert.deepEqual(result.width, result.reopenedWidth);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('ten deck opens reuse native font faces and HarfBuzz memory', async () => {
+  const source = await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(base64 => {
+      window.fontConstructions = 0; window.wasmMemories = new Set();
+      window.FontFace = new Proxy(window.FontFace, { construct(target, args) { window.fontConstructions++; return Reflect.construct(target, args); } });
+      for (const name of ['instantiate', 'instantiateStreaming']) {
+        const original = WebAssembly[name];
+        WebAssembly[name] = async function (...args) {
+          const result = await original.apply(this, args);
+          for (const value of Object.values((result.instance ?? result).exports)) if (value instanceof WebAssembly.Memory) window.wasmMemories.add(value);
+          return result;
+        };
+      }
+      const record = { id: 'deck', moduleId: 'module', moduleName: 'Notes', name: 'Lecture.pptx', kind: 'pptx', available: true, contentId: 'original' };
+      window.installTestBridge({ tauri: { invoke: async command => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'list_documents') return [record];
+        if (command === 'read_document_content') return { contentId: 'original', base64 };
+        return [];
+      } } });
+    }, source.toString('base64'));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
+    const cycles = [];
+    for (let cycle = 0; cycle < 10; cycle++) {
+      await page.getByRole('link', { name: /Lecture/ }).click();
+      await page.waitForFunction(() => !document.querySelector('button[aria-label="Text box"]')?.disabled && !!document.querySelector('.presentation-canvas svg text'));
+      await page.waitForFunction(() => [...document.querySelectorAll('.presentation-thumbnail > img')].length === 2 && [...document.querySelectorAll('.presentation-thumbnail > img')].every(image => image.complete && image.naturalWidth > 0));
+      await page.evaluate(() => document.fonts.ready);
+      cycles.push(await page.evaluate(() => ({ faces: window.fontConstructions, memories: [...window.wasmMemories].map(memory => memory.buffer.byteLength) })));
+      await page.getByRole('button', { name: 'Files', exact: true }).last().click();
+      await page.locator('.presentation-editor').waitFor({ state: 'detached' });
+    }
+    console.log('font cycles', cycles);
+    assert.ok(cycles[0].faces > 0, 'the deck must actually register fonts');
+    assert.ok(cycles[0].memories.length > 0, 'the deck must actually initialize WASM');
+    for (const cycle of cycles.slice(1)) assert.deepEqual(cycle, cycles[0], 'reopening must allocate neither another FontFace nor a larger WASM heap');
+    assert.deepEqual(errors, []);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('closing one of two editors during a failed shared font load leaves the survivor usable', async () => {
+  const source = await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage(); await page.goto(`http://localhost:${server.httpServer.address().port}`);
+    const result = await page.evaluate(async source => {
+      const { createPptxEditor } = await import('/node_modules/@pptx-editor.dev/core/dist/editor.js');
+      const { installPresentationEngine } = await import('/src/lib/presentation/index.ts');
+      const options = installPresentationEngine();
+      const NativeFace = window.FontFace;
+      let constructions = 0, release, started, failingFamily;
+      const pending = new Promise(resolve => { started = resolve; });
+      const gate = new Promise(resolve => { release = resolve; });
+      window.FontFace = class extends NativeFace {
+        constructor(...args) { super(...args); constructions++; failingFamily ??= this.family; }
+        async load() {
+          const loaded = await super.load(); started(); await gate;
+          // Native failures vary by platform. Reject readiness while preserving
+          // real font bytes, FontFaces, and document loading for this lifecycle case.
+          if (this.family === failingFamily) throw new Error('Native font load failed');
+          return loaded;
+        }
+      };
+      const first = createPptxEditor(options), second = createPptxEditor(options);
+      const opening = first.load(Uint8Array.from(source));
+      const surviving = second.load(Uint8Array.from(source));
+      await pending; first.destroy(); release(); await opening;
+      if (!(await surviving).ok || !second.finishOpening()) throw Error('Surviving editor failed to open');
+      const host = document.createElement('div'); document.body.append(host);
+      second.renderThumbnail(0, host);
+      const text = host.textContent, before = constructions;
+      second.destroy();
+      const third = createPptxEditor(options);
+      if (!(await third.load(Uint8Array.from(source))).ok || !third.finishOpening()) throw Error('Reopen failed');
+      third.renderThumbnail(0, host);
+      const sameText = host.textContent === text, after = constructions;
+      third.destroy(); host.remove(); window.FontFace = NativeFace;
+      return { before, after, sameText, text };
+    }, [...source]);
+    assert.ok(result.before > 0); assert.equal(result.after, result.before);
+    assert.ok(result.text.includes('Title of the first slide')); assert.equal(result.sameText, true);
   } finally { await browser?.close(); await server.close(); }
 });
