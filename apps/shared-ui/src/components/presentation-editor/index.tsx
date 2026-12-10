@@ -71,9 +71,11 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     if (host.current) editor.attach(host.current);
     return () => { void session.detach(serializer); editor.detach(); saving.dispose(); };
   }, [editor, session, serializer, saving]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     let cancelled = false;
     if (!state.bytes || (session.serializer === serializer && loadedRevision.current === state.revision)) return;
+    editor.commitComposition();
+    editor.setMode("view"); setOwned(false); loadedBytes.current = null;
     const source = state.bytes;
     if (state.bytes) void editor.load(state.bytes, { startSlide: Math.max(0, Number(localStorage.getItem(`presentation-slide-${doc.id}`)) || 0) }).then(result => {
       if (cancelled) return;
@@ -97,7 +99,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     });
   }, [editor, session, serializer, doc.id]);
   useEffect(() => {
-    const claim = () => { if (editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => { editor.commitComposition(); return editor.snapshot().revision !== savedRevision.current; }, loadedBytes.current ?? undefined)); };
+    const claim = () => { if (loadedBytes.current && editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => { editor.commitComposition(); return editor.snapshot().revision !== savedRevision.current; }, loadedBytes.current ?? undefined)); };
     return session.subscribe(claim);
   }, [editor, session, serializer]);
   useLayoutEffect(() => { editor.setMode(owned && !blocked ? "edit" : "view"); }, [editor, owned, blocked]);

@@ -97,3 +97,29 @@ test('active composition is pending and survives flush, leave and reload', async
     } finally { await page.close(); }
   }
 });
+
+test('remote loading makes the old deck read-only before any loading event', async () => {
+  const page = await open();
+  try {
+    await page.evaluate(async () => {
+      const editor = window.safetyEditor;
+      window.safetyRemoteAttempt = null;
+      window.safetyStopRemote = editor.subscribe(() => {
+        if (editor.snapshot().status === 'loading' && !window.safetyRemoteAttempt) {
+          window.safetyRemoteAttempt = { mode: editor.snapshot().mode };
+          window.safetyRemoteAttempt.result = editor.exec({ type: 'insertTextBox' });
+          editor.input('text', 'Typed into a disappearing deck');
+        }
+      });
+      window.safetyFixture.record.contentId = 'remote-version';
+      await window.safetySession.refresh({ ...window.safetyFixture.record });
+    });
+    await page.waitForFunction(() => window.safetyRemoteAttempt?.result && window.safetyEditor.snapshot().status === 'ready' && window.safetyEditor.snapshot().mode === 'edit');
+    const attempt = await page.evaluate(() => { window.safetyStopRemote(); return window.safetyRemoteAttempt; });
+    assert.equal(attempt.result.ok, false, 'typing during replacement must be refused');
+    assert.equal(attempt.mode, 'view');
+    await page.evaluate(async () => { window.safetyEditor.exec({ type: 'insertTextBox' }); window.safetyEditor.input('text', 'Edit after loading'); await window.safetySession.flush(true); });
+    const zip = await savedZip(page);
+    assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /Edit after loading/);
+  } finally { await page.close(); }
+});
