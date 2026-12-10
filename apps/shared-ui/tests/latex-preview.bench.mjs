@@ -108,8 +108,8 @@ try{
  const reopenDuration=await page.evaluate(()=>pdfProfiles.at(-1).firstPaint-reopenStarted);
  let reopenEdit;
  if(process.env.LATEX_REOPEN_EDIT==='1'){
-  await page.evaluate(async({marker,offset})=>{const {EditorView}=await import('/assets/bench.js');window.view=EditorView.findFromDOM(document.querySelector('.cm-editor'));view.dispatch({selection:{anchor:view.state.doc.toString().indexOf(marker)+offset}});view.focus();activeEdit={start:performance.now()};tracking=true;},{marker:fixture.marker,offset:fixture.offset});
-  await page.keyboard.press('z');await page.waitForFunction(()=>activeEdit.final&&pdfProfiles.at(-1)?.firstPaint);await page.waitForTimeout(200);
+  await page.evaluate(async({marker,offset})=>{const {EditorView}=await import('/assets/bench.js');window.view=EditorView.findFromDOM(document.querySelector('.cm-editor'));const pos=view.state.doc.toString().indexOf(marker.slice(0,offset))+offset;if(pos<offset)throw new Error('Reopen edit marker absent');view.dispatch({selection:{anchor:pos}});view.focus();activeEdit={start:performance.now()};tracking=true;},{marker:fixture.marker,offset:fixture.offset});
+  await page.keyboard.press('z');await page.waitForFunction(()=>activeEdit.final&&pdfProfiles.at(-1)?.firstPaint);await page.waitForTimeout(200);assert.ok(await page.evaluate(()=>!lastRealCompile.diagnostics.some(item=>item.severity==='error')),'Reopen edit must compile a valid PDF');
   const data=await page.evaluate(()=>({edits:[activeEdit],profiles:pdfProfiles,reopenStarted:Infinity,typing:[],frameGaps:[]}));reopenEdit=summarizePreview(data);
   await page.evaluate(()=>{activeEdit=null;tracking=false;});
   console.log('REOPEN_EDIT',length,JSON.stringify(reopenEdit));
