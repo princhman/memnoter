@@ -177,10 +177,19 @@ try {
       await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
       await page.keyboard.press('Control+End');
       const pagesBeforeEnter = await page.locator('.layout-page').count();
+      let structuralProfile;
+      if (process.env.WORD_PROFILE_STRUCTURAL === '1') {
+        structuralProfile = await page.context().newCDPSession(page);
+        await structuralProfile.send('Profiler.enable'); await structuralProfile.send('Profiler.start');
+      }
       await measuredKeys('Enter across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Enter'); }, 96);
       assert.ok(await page.locator('.layout-page').count() > pagesBeforeEnter, 'Enter pushed text onto additional pages');
       await measuredKeys('Backspace across pages', async () => { for (let i = 0; i < 96; i++) await page.keyboard.press('Backspace'); }, 96);
       assert.equal(await page.locator('.layout-page').count(), pagesBeforeEnter, 'Backspace pulled text back across page boundaries');
+      if (structuralProfile) {
+        const { profile } = await structuralProfile.send('Profiler.stop');
+        await writeFile(`${output}/${side}-${size}-${run}-structural.cpuprofile`, JSON.stringify(profile));
+      }
       await measuredKeys('burst', () => page.keyboard.type('Fast burst content '.repeat(4), { delay: 0 }));
       await measuredKeys('held key', async () => { for (let i = 0; i < 40; i++) await page.keyboard.down('x'); await page.keyboard.up('x'); });
       await reset('pause and resumed typing');

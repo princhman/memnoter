@@ -83,6 +83,20 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await page.reload(); await toolbar.waitFor();
       assert.ok((await page.locator('.word-editor [contenteditable=true]').first().textContent()).startsWith('Latin run 日本Original paragraph'));
     });
+    await scenario('native composition in empty paragraphs after Enter and Backspace', async () => {
+      const cdp = await page.context().newCDPSession(page);
+      await page.keyboard.press('Control+End'); await page.keyboard.press('Enter');
+      await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+      await saved(() => cdp.send('Input.insertText', { text: '日本' }));
+      await page.keyboard.press('Enter'); await page.keyboard.press('Backspace'); await page.keyboard.press('Enter');
+      await cdp.send('Input.imeSetComposition', { text: 'ご', selectionStart: 1, selectionEnd: 1 });
+      await saved(() => cdp.send('Input.insertText', { text: '語' }));
+      const paragraphs = await page.locator('.word-editor [contenteditable=true]').first().evaluate(node => [...node.querySelectorAll('p')].map(p => p.textContent));
+      assert.deepEqual(paragraphs, ['Original paragraph', 'Separate words', '日本', '語']);
+      await page.reload(); await toolbar.waitFor();
+      assert.equal(await page.locator('.layout-page').getByText('日本', { exact: true }).count(), 1);
+      assert.equal(await page.locator('.layout-page').getByText('語', { exact: true }).count(), 1);
+    });
     await scenario('lists nesting and exit', async () => {
       await start(true); assert.match(await saved(() => tool('Bullets')), /<w:numPr>/);
       for (let level = 1; level <= 3; level++) assert.match(await saved(() => page.keyboard.press('Tab')), new RegExp('w:ilvl w:val="' + level + '"'));
