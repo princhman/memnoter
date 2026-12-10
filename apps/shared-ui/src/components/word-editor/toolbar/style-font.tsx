@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
-import { resolveFontFamily } from "@stll/folio-core/utils/fontResolver";
+import { resolveFontFamily, resolveThemeFont } from "@stll/folio-core/utils/fontResolver";
 import { Menu, MenuItem, type WordControlsProps } from "./shared";
 
 export function StyleFontControls({
@@ -23,6 +23,11 @@ export function StyleFontControls({
     selectedStyles.add(typeof node.attrs.styleId === "string" ? node.attrs.styleId : defaultStyle?.styleId ?? "Normal");
   });
   const styleId = selection?.styleId ?? defaultStyle?.styleId;
+  const inheritedFont = resolver?.resolveParagraphStyle(styleId).runFormatting?.fontFamily;
+  const font = selection?.textFormatting.fontFamily ?? inheritedFont;
+  const themeRef = font?.asciiTheme ?? font?.hAnsiTheme;
+  const theme = editor.current?.getDocument()?.package.theme?.fontScheme;
+  const fontName = (themeRef ? resolveThemeFont(themeRef, theme) : null) ?? font?.ascii ?? font?.hAnsi ?? "Times New Roman";
   const styleName = styleId ? resolver?.getStyle(styleId)?.name ?? styleId.replace(/Heading\s*(\d)/i, "Heading $1") : undefined;
   const name = selectedStyles.size > 1 ? "Style" : !styleName || styleName === "Normal" ? "Normal text" : styleName;
 
@@ -77,7 +82,7 @@ export function StyleFontControls({
       </Menu>
       <Menu
         ariaLabel="Font"
-        label={selection?.textFormatting.fontFamily?.ascii ?? "Arial"}
+        label={fontName}
         width={80}
         disabled={disabled}
       >
@@ -97,7 +102,7 @@ export function StyleFontControls({
               key={font}
               label={font}
               action={() => { setQuery(""); run(commands.setFontFamily(font)); }}
-              checked={selection?.textFormatting.fontFamily?.ascii === font}
+              checked={fontName === font}
               style={{ fontFamily: resolveFontFamily(font).cssFallback }}
             />
           ))}

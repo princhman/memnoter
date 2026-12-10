@@ -97,3 +97,10 @@
 .word-list-presets i { flex: 1; height: 3px; border-radius: 2px; background: currentColor; opacity: .25; }
 
 .word-editor .folio-editor { background: var(--word-workspace) !important; }
+
+.word-font-size { appearance: textfield; -moz-appearance: textfield; }
+.word-font-size::-webkit-inner-spin-button, .word-font-size::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+/* Image selection uses the resize overlay's live bounds, not cached text rectangles. */
+.word-editor:has(.image-selection-overlay [data-handle]) [data-folio-selection-rect] { visibility: hidden; }
+.word-editor .image-selection-overlay > div:first-child { background: var(--doc-selection); }
+.word-review-tools { pointer-events: auto; }

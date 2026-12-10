@@ -87,8 +87,12 @@ export default defineConfig(async ({ mode }) => ({
       },
     },
   },
+  optimizeDeps: {
+    include: ["@stll/folio-react", "@stll/folio-react/dialogs", "@stll/folio-core/prosemirror", "use-intl", "jszip", "cfb"],
+  },
   esbuild: { jsx: "automatic" },
   resolve: {
+    dedupe: ["react", "react-dom", "use-intl"],
     alias: {
       "@": new URL("./src", import.meta.url).pathname,
     },

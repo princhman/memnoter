@@ -44,12 +44,18 @@ function ChangeCards({ editor, sidebar, changes, disabled, resolve }: { editor: 
     sidebar.style.opacity = "1";
     sidebar.style.pointerEvents = "auto";
     const position = () => {
+      sidebar.querySelectorAll("textarea").forEach(textarea => {
+        if (!textarea.closest(".docx-comment-card")) textarea.parentElement?.setAttribute("data-word-comment-composer", "");
+      });
       if (sidebar.dataset.folioCommentsSurface === "drawer") {
-        for (const card of column.children) if (card instanceof HTMLElement) { card.style.position = "relative"; card.style.top = ""; }
+        for (const card of column.children) if (card instanceof HTMLElement) {
+          if (card.style.position !== "relative") card.style.position = "relative";
+          if (card.style.top) card.style.top = "";
+        }
         return;
       }
       const top = column.getBoundingClientRect().top;
-      const occupied = Array.from(sidebar.querySelectorAll<HTMLElement>(".docx-comment-card"), card => {
+      const occupied = Array.from(sidebar.querySelectorAll<HTMLElement>(".docx-comment-card, [data-word-comment-composer]"), card => {
         const box = card.getBoundingClientRect(); return { start: box.top - top, end: box.bottom - top };
       });
       for (const change of changes) {
@@ -59,15 +65,18 @@ function ChangeCards({ editor, sidebar, changes, disabled, resolve }: { editor: 
         let y = Math.max(0, anchor ? anchor.getBoundingClientRect().top - top : 0);
         occupied.sort((a, b) => a.start - b.start);
         for (const interval of occupied) if (y < interval.end + 12 && y + card.offsetHeight + 12 > interval.start) y = interval.end + 12;
-        card.style.position = "absolute"; card.style.top = `${y}px`;
+        if (card.style.position !== "absolute") card.style.position = "absolute";
+        if (card.style.top !== `${y}px`) card.style.top = `${y}px`;
         occupied.push({ start: y, end: y + card.offsetHeight });
       }
     };
     let frame = 0;
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(position); };
     position();
-    const resize = new ResizeObserver(schedule); resize.observe(root); resize.observe(column);
-    const mutations = new MutationObserver(schedule); mutations.observe(root, { childList: true, subtree: true });
+    const resize = new ResizeObserver(schedule); resize.observe(root); resize.observe(column); resize.observe(sidebar);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(root, { childList: true, subtree: true });
+    mutations.observe(sidebar, { attributes: true, subtree: true, attributeFilter: ["style"] });
     root.addEventListener("scroll", schedule, { passive: true });
     return () => { cancelAnimationFrame(frame); resize.disconnect(); mutations.disconnect(); root.removeEventListener("scroll", schedule); sidebar.style.opacity = opacity; sidebar.style.pointerEvents = pointerEvents; };
   }, [editor, sidebar, changes]);
@@ -89,7 +98,7 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
     const root = editor.current?.getScrollRoot(); if (!root) return;
     const scan = () => {
       setSidebar(root.querySelector<HTMLElement>(".docx-comments-sidebar"));
-      const next = Array.from(root.querySelectorAll<HTMLElement>("[data-comment-id]"));
+      const next = Array.from(root.querySelectorAll<HTMLElement>(".docx-comment-card[data-comment-id], .word-comment-reply[data-comment-id]"));
       setCards(previous => previous.length === next.length && previous.every((card, index) => card === next[index]) ? previous : next);
     };
     scan(); const observer = new MutationObserver(scan); observer.observe(root, { childList: true, subtree: true });

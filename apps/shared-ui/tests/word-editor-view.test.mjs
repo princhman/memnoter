@@ -85,7 +85,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
     await page.locator('#word-print').waitFor({state:'detached'});
     await page.locator('.word-editor').getByText('Authored navy title',{exact:true}).last().click();
-    await page.keyboard.press('Home'); await page.keyboard.press('Shift+End');
+    await page.keyboard.press('Control+a');
     await page.getByRole('button', {name:'Insert',exact:true}).click();
     await page.getByRole('menuitem', {name:'Comment',exact:true}).click();
     const composer = page.locator('[data-testid="folio-comments"] textarea').first();
@@ -108,8 +108,8 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.getByRole('complementary',{name:'Suggested changes'}).getByRole('button',{name:'Accept',exact:true}).first().click();
     await page.getByRole('button',{name:'Undo',exact:true}).click();
     await page.getByRole('button',{name:'Changes (2)',exact:true}).waitFor();
-    await page.getByRole('button',{name:'Reject all',exact:true}).click();
-    await page.getByRole('button',{name:/Changes \(/}).waitFor({state:'detached'});
+    await page.getByRole('complementary',{name:'Suggested changes'}).getByRole('button',{name:'Accept',exact:true}).first().click();
+    await page.getByRole('button',{name:'Changes (1)',exact:true}).waitFor();
     const card = page.locator('.docx-comment-card').first();
     const beforeEdit = await page.evaluate(()=>localStorage.getItem('word-view-state'));
     if (!await card.getByRole('button', {name:'More options',exact:true}).isVisible()) await card.click();
@@ -136,9 +136,26 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await card.getByText('Use the original navy',{exact:true}).waitFor();
     if (!await card.getByPlaceholder('Reply',{exact:true}).isVisible()) await card.click();
     await card.getByPlaceholder('Reply',{exact:true}).click();
+    const beforeReply = await page.evaluate(()=>localStorage.getItem('word-view-state'));
     await card.getByPlaceholder('Reply',{exact:true}).fill('A reply to edit');
     await card.getByRole('button',{name:'Reply',exact:true}).click();
     const reply = card.locator('.word-comment-reply');
+    await reply.getByText('A reply to edit',{exact:true}).waitFor();
+    // Reply controls must stay in the sidebar, outside the editor's text DOM.
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(localStorage.getItem('word-view-state') ?? 'null');
+      return saved && !document.querySelector('.word-editor [contenteditable=true] button');
+    });
+    assert.equal(await page.getByText("This change couldn't be made.", {exact:true}).count(), 0);
+    await page.getByRole('button',{name:'Files',exact:true}).first().click();
+    await page.waitForFunction(before=>localStorage.getItem('word-view-state') !== before, beforeReply);
+    const replied = await JSZip.loadAsync(JSON.parse(await page.evaluate(()=>localStorage.getItem('word-view-state'))).base64,{base64:true});
+    assert.match(await replied.file('word/comments.xml').async('string'), /A reply to edit/);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word-view`);
+    await page.locator('.layout-page').first().waitFor();
+    await page.getByRole('button',{name:'Comments and changes',exact:true}).click();
+    await card.getByText('Use the original navy',{exact:true}).waitFor();
+    if (!await reply.getByText('A reply to edit',{exact:true}).isVisible()) await card.click();
     await reply.getByText('A reply to edit',{exact:true}).waitFor();
     await reply.getByRole('button',{name:'Reply options'}).click();
     await page.getByRole('menuitem',{name:'Edit',exact:true}).click();
