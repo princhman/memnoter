@@ -2,6 +2,7 @@ import { Extension } from "@tiptap/core";
 import { canSplit } from "@tiptap/pm/transform";
 import { keydownHandler } from "@tiptap/pm/keymap";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
+import { getFoldedRanges } from "./heading-fold";
 import { codeIndentUnit } from "./editor-schema/code-indent";
 
 export const codeFence = /^```(?:[ \t]*([a-zA-Z][\w+.-]*))?[ \n]$/;
@@ -55,9 +56,28 @@ export const BlockEnter = Extension.create({
       return true;
     };
 
+    // Resolve the last direct child, never a textblock inside a final table,
+    // list or details block. Reusing an empty paragraph preserves its marks.
+    const continueAtEnd = (end: number) => {
+      const { state, view } = this.editor;
+      const tr = state.tr;
+      const last = tr.doc.resolve(end).nodeBefore;
+      const reuse = last?.type.name === "paragraph" && last.content.size === 0;
+      const pos = reuse ? end - last.nodeSize + 1 : end + 1;
+      if (!reuse) tr.insert(end, state.schema.nodes.paragraph.create());
+      tr.setSelection(TextSelection.create(tr.doc, pos));
+      // HeadingFold and foldableBlockReveal open every ancestor hiding this
+      // selection in the same history event, including folded subsections.
+      view.dispatch(tr.scrollIntoView());
+      return true;
+    };
+
     const handleKeyDown = keydownHandler({
       "Mod-Enter": () => {
-        const { $head } = this.editor.state.selection;
+        const { $head, empty } = this.editor.state.selection;
+        if (empty && $head.depth === 1 && $head.parent.type.name === "heading") {
+          return this.editor.commands.insertSection("sibling");
+        }
         const depth = blockDepth() || ($head.parent.type.name === "heading" ? $head.depth : 0);
         return depth ? leave(depth) : false;
       },
@@ -73,11 +93,16 @@ export const BlockEnter = Extension.create({
         return true;
       },
       Enter: () => {
-        const depth = blockDepth();
-        if (!depth) return false;
         const { selection } = this.editor.state;
         const { $head } = selection;
         const parent = $head.parent;
+        if (selection.empty && $head.depth === 1 && parent.type.name === "heading" &&
+            $head.parentOffset === parent.content.size) {
+          const folded = getFoldedRanges(this.editor.state).find(range => range.heading === $head.before());
+          if (folded) return continueAtEnd(folded.to);
+        }
+        const depth = blockDepth();
+        if (!depth) return false;
         // Inline formulas own Enter to finish editing their source.
         if (parent.type.name === "inlineMath") return false;
         const atEnd = $head.parentOffset === parent.content.size;
@@ -108,7 +133,10 @@ export const BlockEnter = Extension.create({
         }
         if (parent.type.spec.code) return this.editor.commands.newlineInCode();
         if (parent.type.name === "detailsSummary") {
-          // A title is a single textblock: Enter continues in the body.
+          if (selection.empty && !$head.node(depth).attrs.open) {
+            return continueAtEnd($head.after(depth) - 2);
+          }
+          // An open title continues at the start of the body, as before.
           const pos = $head.after() + 1;
           const tr = this.editor.state.tr;
           const content = tr.doc.nodeAt(pos - 1);
@@ -137,7 +165,9 @@ export const BlockEnter = Extension.create({
     return [new Plugin({
       props: {
         handleKeyDown: (view, event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && blockDepth()) {
+          if (event.isComposing || view.composing) return false;
+          if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
+              (blockDepth() || view.state.selection.$head.parent.type.name === "heading")) {
             // Suggestions can use custom keys and run below node keymaps.
             // Give their active popup the real event before splitting a block.
             for (const plugin of view.state.plugins) {
