@@ -118,7 +118,10 @@ fn delete_module_data_inner(
     tx.execute(
         "update files set module_id = (select min(module_id) from shared_image_refs
          where file_id = files.id and module_id <> ?1)
-         where module_id = ?1 and file_type not in ('application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document') and exists(select 1 from shared_image_refs
+         where module_id = ?1 and file_type <> 'application/pdf'
+         and not exists(select 1 from documents where id=files.id)
+         and not exists(select 1 from document_assets where content_id=files.id)
+         and exists(select 1 from shared_image_refs
          where file_id = files.id and module_id <> ?1)",
         [module_id],
     )
