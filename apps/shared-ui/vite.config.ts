@@ -88,9 +88,16 @@ export default defineConfig(async ({ mode }) => ({
     },
   },
   worker: { format: "es" },
-  optimizeDeps: { include: ["@stll/folio-core/canonical/canonicalSession", "@stll/folio-core/docx/parser", "@stll/folio-core/docx/canonicalSessionInput", "@stll/folio-core/docx/canonicalSave", "@tiptap/pm/state"] },
+  optimizeDeps: {
+    include: [
+      "@stll/folio-react", "@stll/folio-react/dialogs", "@stll/folio-core/prosemirror", "use-intl", "jszip", "cfb",
+      "@stll/folio-core/canonical/canonicalSession", "@stll/folio-core/docx/parser", "@stll/folio-core/docx/canonicalSessionInput",
+      "@stll/folio-core/docx/canonicalSave", "@tiptap/pm/state",
+    ],
+  },
   esbuild: { jsx: "automatic" },
   resolve: {
+    dedupe: ["react", "react-dom", "use-intl"],
     alias: {
       "@": new URL("./src", import.meta.url).pathname,
     },

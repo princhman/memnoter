@@ -263,7 +263,7 @@ export function WordToolbar(props: WordControlsProps) {
               <input
                 key={size}
                 aria-label="Font size"
-                className="h-7 w-7 rounded bg-muted/50 text-center text-xs outline-none focus:bg-muted"
+                className="word-font-size h-7 w-8 shrink-0 rounded bg-muted/50 px-0 text-center text-xs outline-none focus:bg-muted"
                 type="number"
                 min={1}
                 max={400}
