@@ -3,6 +3,8 @@ import JSZip from "jszip";
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { browserHarness } from './support/browser.mjs';
 const {createServer, webkit} = browserHarness(import.meta.url);
 
@@ -14,7 +16,7 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
     await server.listen(); browser = await webkit.launch();
     for (let run = 0; run < Number(process.env.LATEX_BENCH_RUNS ?? 5); run++) {
       const page = await browser.newPage({viewport:{width:1440,height:900}}), errors = [], modules = [];
-      page.on('request', request => { if(request.url().includes('codemirror')) modules.push(request.url()); });
+      page.on('request', request => { if(request.url().includes('codemirror')||request.url().includes('/pdfjs-dist.js')) modules.push(request.url()); });
       page.on('pageerror', error => errors.push(error.message));
       await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
       // Match the document area of the original editor benchmark and demo.
@@ -22,9 +24,15 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
       await projectAction(page, 'New file');
       await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');
       await page.getByRole('button', {name:'Apply',exact:true}).click();
+      const navigation=page.getByRole('button',{name:'Project files and Contents',exact:true});
+      if(await navigation.getAttribute('aria-pressed')!=='true')await navigation.click();
       await page.getByRole('button', {name:'main.tex',exact:true}).click();
       await page.waitForSelector('.cm-content');
       await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
+      await page.evaluate(async url => {
+        const {PagesMapper}=await import(url),mapper=PagesMapper.instance,add=mapper.addListener.bind(mapper);
+        window.pdfRefreshes=0;mapper.addListener=listener=>{pdfRefreshes++;add(listener);};
+      },modules.find(url=>url.includes('/pdfjs-dist.js')));
       await page.evaluate(async url => {
         const {EditorView} = await import(url);
         window.CMView=EditorView; window.latexView = EditorView.findFromDOM(document.querySelector('.cm-editor'));
@@ -66,14 +74,14 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
         document.querySelector('.cm-content').addEventListener('keydown',()=>{ const start=performance.now(); requestAnimationFrame(()=>setTimeout(()=>typing.push(performance.now()-start),0)); });
         return reopened;
       });
-      await page.evaluate(() => { window.drawsBeforeCompile = pdfDraws; });
+      await page.evaluate(() => { window.refreshesBeforeCompile = pdfRefreshes; });
       for (let i=0;i<60;i++) await page.keyboard.press('a');
-      await page.waitForFunction(() => pdfDraws > drawsBeforeCompile);
+      await page.waitForFunction(() => pdfRefreshes > refreshesBeforeCompile);
       // A fresh document is loading/rendering while the second burst is typed.
-      await page.evaluate(() => { window.drawsBeforeTyping=pdfDraws; });
+      await page.evaluate(() => { window.refreshesBeforeTyping=pdfRefreshes; });
       for (let i=0;i<60;i++) { await page.keyboard.press('b'); await page.waitForTimeout(8); }
-      await page.waitForFunction(() => pdfDraws > drawsBeforeTyping);
-      const drawsDuringTyping = await page.evaluate(() => pdfDraws-drawsBeforeTyping);
+      await page.waitForFunction(() => pdfRefreshes > refreshesBeforeTyping);
+      const refreshesDuringTyping = await page.evaluate(() => pdfRefreshes-refreshesBeforeTyping);
       await page.waitForTimeout(300);
       const result = await page.evaluate(() => {
         tracking=false;
@@ -83,13 +91,14 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
         const sorted=typing.toSorted((a,b)=>a-b);
         return {sourceWidth:document.querySelector('[aria-label="LaTeX source"]').clientWidth,previewWidth:document.querySelector('[aria-label="Compiled PDF"]').clientWidth,renderedPages:[...document.querySelectorAll('.pdf-page canvas')].filter(canvas=>canvas.width>0).length,ink,p95:sorted[Math.ceil(sorted.length*.95)-1],maxGap:Math.max(...frameGaps),samples:typing.length,lines:latexView.state.doc.lines,typed:latexView.state.doc.line(1).text.startsWith('a'.repeat(60)+'b'.repeat(60)),pdfDraws,frames:frameGaps.length};
       });
-      const report={run:run+1,browser:process.env.BROWSER === 'chromium' ? 'Chromium' : 'WebKit',opening,reopening,...result,drawsDuringTyping,errors};
+      const report={run:run+1,browser:process.env.BROWSER === 'chromium' ? 'Chromium' : 'WebKit',opening,reopening,...result,refreshesDuringTyping,errors};
       reports.push(report); console.log(JSON.stringify(report)); await page.close();
     }
-    await mkdir('/home/princhman/latex-proof',{recursive:true});
-    await writeFile('/home/princhman/latex-proof/benchmark.json',JSON.stringify({mode:'Vite development',document:'Files-created, worker-saved ZIP; explicit fixture compiler',sidebar:'collapsed to match baseline document area',timing:'keydown to first task after the animation frame (paint proxy)',reports},null,2));
+    const out=process.env.LATEX_RESULT_DIR??join(tmpdir(),'memnoter-latex-typing');
+    await mkdir(out,{recursive:true});
+    await writeFile(join(out,'benchmark.json'),JSON.stringify({mode:'Vite development',document:'Files-created, worker-saved ZIP; explicit fixture compiler',sidebar:'collapsed to match baseline document area',timing:'keydown to first task after the animation frame (paint proxy)',reports},null,2));
     for (const result of reports) {
-      assert.ok(result.ink>20,`run ${result.run}: blank PDF canvas`); assert.equal(result.errors.length,0); assert.equal(result.lines,3000); assert.equal(result.typed,true); assert.ok(result.drawsDuringTyping>0); assert.ok(result.samples>=120);
+      assert.ok(result.ink>20,`run ${result.run}: blank PDF canvas`); assert.equal(result.errors.length,0); assert.equal(result.lines,3000); assert.equal(result.typed,true); assert.ok(result.refreshesDuringTyping>0); assert.ok(result.samples>=120);
       assert.ok(result.reopening<=200,`run ${result.run}: file reopen ${result.reopening} ms`);
       assert.ok(result.opening<=200,`run ${result.run}: opening ${result.opening} ms`);
       assert.ok(result.p95<=33,`run ${result.run}: typing p95 ${result.p95} ms`);

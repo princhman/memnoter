@@ -1,4 +1,19 @@
 import {readFile} from 'node:fs/promises';
+import {crc32,deflateSync} from 'node:zlib';
+
+function chartImage(seed) {
+ const width=1600,height=1000,stride=width*3+1,pixels=Buffer.alloc(stride*height);
+ for(let x=0;x<width;x++){
+  const curve=Math.round(height*(.5+.3*Math.sin(x/160+seed/4)));
+  for(let y=0;y<height;y++){
+   const offset=y*stride+x*3+1,grid=x%100===0||y%100===0,ink=Math.abs(y-curve)<3;
+   pixels[offset]=ink?95:grid?225:250;pixels[offset+1]=ink?60:grid?225:250;pixels[offset+2]=ink?150:grid?225:250;
+  }
+ }
+ const chunk=(type,data)=>{const body=Buffer.concat([Buffer.from(type),data]),size=Buffer.alloc(4),crc=Buffer.alloc(4);size.writeUInt32BE(data.length);crc.writeUInt32BE(crc32(body));return Buffer.concat([size,body,crc]);};
+ const header=Buffer.alloc(13);header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=2;
+ return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
+}
 
 export async function previewFixture(kind) {
  const files=new Map();
@@ -9,9 +24,8 @@ export async function previewFixture(kind) {
  if(kind==='78')return {source:denseLatex(),files,pages:78,marker:'Observation',offset:11};
  if(kind==='1')return {source:'\\documentclass{article}\n\\begin{document}\nObservation: A short article with $E=mc^2$.\n\\end{document}\n',files,pages:1,marker:'Observation',offset:11};
  if(kind==='images30'){
-  const image=await readFile(new URL('../../../../crates/memnoter-latex/tests/fixtures/figure.png',import.meta.url));
   let source='\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n';
-  for(let n=0;n<30;n++){files.set(`figure-${n}.png`,image);source+=`${n?'\\clearpage\n':''}Observation ${n}: Thirty separate image resources.\\par\n\\includegraphics[width=10cm]{figure-${n}.png}\n`;}
+  for(let n=0;n<30;n++){files.set(`figure-${n}.png`,chartImage(n));source+=`${n?'\\clearpage\n':''}Observation ${n}: Thirty separate image resources.\\par\n\\includegraphics[width=10cm]{figure-${n}.png}\n`;}
   return {source:source+'\\end{document}\n',files,pages:30,marker:'Observation',offset:11};
  }
  if(kind==='beamer'){

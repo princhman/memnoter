@@ -111,6 +111,10 @@ impl Compiler {
     }
     pub fn status(&self) -> Status {
         let installed = self.bundle.snapshot_current()
+            && fs::read_to_string(self.bundle.path().join("setup-version"))
+                .ok()
+                .as_deref()
+                == Some(crate::bundle::SETUP_VERSION)
             && self.engine.is_file()
             && self
                 .bundle
@@ -275,6 +279,7 @@ impl Compiler {
             fs::create_dir_all(target.parent().unwrap())?;
             atomic_write(&target, &fs::read(out.join(format!("{format}.fmt")))?)?;
         }
+        self.bundle.refresh_generated_database()?;
         Ok(())
     }
     pub fn missing_blobs(&self, hashes: &[String]) -> Result<Vec<String>> {

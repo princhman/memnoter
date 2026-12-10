@@ -496,8 +496,25 @@ fn package_archives_resume_integrity_and_offline_install() {
     let before = requests.load(Ordering::Relaxed);
     stop.store(true, Ordering::Release);
     server.join().unwrap();
-    compiler.install(&|_| {}).unwrap();
     let tree = temp.path().join("store/tree");
+    let installed_packages = fs::read(tree.join("packages.json")).unwrap();
+    fs::write(tree.join("setup-version"), "previous configuration").unwrap();
+    assert!(!compiler.status().installed);
+    for legacy in [
+        temp.path().join("tectonic-0.16.0"),
+        tree.parent().unwrap().join("support.zip"),
+    ] {
+        fs::write(legacy, "obsolete runtime").unwrap();
+    }
+    compiler.install(&|_| {}).unwrap();
+    assert!(compiler.status().sandboxed);
+    assert_eq!(
+        fs::read(tree.join("packages.json")).unwrap(),
+        installed_packages,
+        "a configuration upgrade discarded downloaded packages"
+    );
+    assert!(!temp.path().join("tectonic-0.16.0").exists());
+    assert!(!tree.parent().unwrap().join("support.zip").exists());
     fs::write(tree.join("snapshot.sha256"), "previous snapshot").unwrap();
     fs::write(tree.join("obsolete-package.sty"), "old generation").unwrap();
     compiler.install(&|_| {}).unwrap();
@@ -1373,7 +1390,7 @@ fn native_engine_selection_unicode_and_project_font() {
     let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
         return;
     };
-    let p=project(&c,"\\documentclass{article}\n\\usepackage[T1]{fontenc}\\usepackage{lmodern}\n\\begin{document}\nGrüße, français, español — café.\n\\end{document}");
+    let p=project(&c,"\\documentclass{article}\n\\usepackage[T1]{fontenc}\\usepackage{lmodern}\n\\begin{document}\nGrüße, français, español \u{2014} café.\n\\end{document}");
     let r = c.compile(&p, &|_| {}).unwrap();
     assert!(r.pdf.is_some());
     assert!(
@@ -1420,7 +1437,7 @@ fn native_engine_selection_unicode_and_project_font() {
         ("% !TeX program = xelatex\n", false),
         ("", true),
     ] {
-        let mut p=project(&c,&format!("{directive}\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{myfont.otf}}[Path=fonts/]\n\\begin{{document}}\nUnicode Grüße — café.\n\\end{{document}}"));
+        let mut p=project(&c,&format!("{directive}\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{myfont.otf}}[Path=fonts/]\n\\begin{{document}}\nUnicode Grüße \u{2014} café.\n\\end{{document}}"));
         if local_package {
             let source = fs::read_to_string(temp.path().join("blobs").join(&p.files["main.tex"]))
                 .unwrap()

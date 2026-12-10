@@ -14,6 +14,7 @@ use xz2::read::XzDecoder;
 
 pub const BUNDLE_URL: &str =
     "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final";
+pub(crate) const SETUP_VERSION: &str = "4";
 #[derive(Clone, Debug, Serialize)]
 pub struct Progress {
     pub phase: String,
@@ -246,7 +247,7 @@ impl BundleStore {
             && fs::read_to_string(self.path().join("setup-version"))
                 .ok()
                 .as_deref()
-                == Some("3")
+                == Some(SETUP_VERSION)
         {
             return Ok(false);
         }
@@ -407,7 +408,7 @@ fn extract(archive: &Path, root: &Path, relocate: bool, cancel: &Cancellation) -
     Ok(())
 }
 fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
-    fs::write(root.join("texmf.cnf"),"TEXMFROOT = $SELFAUTOPARENT\nTEXMF = {$TEXMFROOT/texmf-var,$TEXMFROOT/texmf-dist}\nTEXMFHOME = $TEXMFROOT/empty\nTEXMFLOCAL = $TEXMFROOT/empty\nTEXMFVAR = $TEXMFROOT/texmf-var\nTEXMFCONFIG = $TEXMFROOT/texmf-var\nTEXMFSYSVAR = $TEXMFROOT/texmf-var\nTEXMFSYSCONFIG = $TEXMFROOT/texmf-var\nopenout_any = p\nshell_escape = f\n")?;
+    fs::write(root.join("texmf.cnf"),"TEXMFROOT = $SELFAUTOPARENT\nTEXMF = {!!$TEXMFROOT/texmf-var,!!$TEXMFROOT/texmf-dist}\nTEXMFHOME = $TEXMFROOT/empty\nTEXMFLOCAL = $TEXMFROOT/empty\nTEXMFVAR = $TEXMFROOT/texmf-var\nTEXMFCONFIG = $TEXMFROOT/texmf-var\nTEXMFSYSVAR = $TEXMFROOT/texmf-var\nTEXMFSYSCONFIG = $TEXMFROOT/texmf-var\nopenout_any = p\nshell_escape = f\n")?;
     let maps = root.join("texmf-var/fonts/map/pdftex/updmap");
     fs::create_dir_all(&maps)?;
     let mut paths = Vec::new();
@@ -484,7 +485,8 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
         .collect::<Vec<_>>();
     fs::write(maps.join("pdftex.map"), &map)?;
     fs::write(maps.join("psfonts.map"), &map)?;
-    // Recursive kpathsea search works without external Perl/tlmgr scripts.
+    // Runtime trees use database-only lookup. Missing optional files must not
+    // trigger a recursive directory scan on every pass.
     for tree in [
         root.to_path_buf(),
         root.join("texmf-dist"),
@@ -492,7 +494,7 @@ fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
     ] {
         write_database(&tree)?;
     }
-    fs::write(root.join("setup-version"), "3")?;
+    fs::write(root.join("setup-version"), SETUP_VERSION)?;
     Ok(())
 }
 fn write_database(root: &Path) -> Result<()> {
