@@ -30,7 +30,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     let previous = session.getSnapshot();
     return () => {
       const next = session.getSnapshot();
-      if (previous.revision !== next.revision || previous.downloading !== next.downloading || (!previous.bytes !== !next.bytes) || previous.error !== next.error) previous = next;
+      if (previous.bytes !== next.bytes || previous.revision !== next.revision || previous.downloading !== next.downloading || (!previous.bytes !== !next.bytes) || previous.error !== next.error) previous = next;
       return previous;
     };
   }, [session]);
@@ -48,6 +48,8 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const [header, setHeader] = useState<HTMLElement | null>(null);
   const [history, setHistory] = useState<HTMLElement | null>(null);
   const savedRevision = useRef(0);
+  const loadedBytes = useRef<Uint8Array | null>(null);
+  const loadedRevision = useRef(-1);
   const saving = useMemo(() => backgroundPresentationSave(editor), [editor]);
   const serializer = useMemo(() => async (mode: "background" | "immediate") => {
     while (mode === "background" && host.current?.isConnected && (interacting.current || performance.now() - activity.current < 1500)) await new Promise(resolve => setTimeout(resolve, 100));
@@ -70,15 +72,17 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   }, [editor, session, serializer, saving]);
   useEffect(() => {
     let cancelled = false;
+    if (!state.bytes || (session.serializer === serializer && loadedRevision.current === state.revision)) return;
+    const source = state.bytes;
     if (state.bytes) void editor.load(state.bytes, { startSlide: Math.max(0, Number(localStorage.getItem(`presentation-slide-${doc.id}`)) || 0) }).then(result => {
       if (cancelled) return;
       if (!result.ok) { setError("This presentation could not be opened."); return; }
-      savedRevision.current = editor.snapshot().revision;
-      const claim = () => setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current));
+      savedRevision.current = editor.snapshot().revision; loadedBytes.current = source; loadedRevision.current = state.revision;
+      const claim = () => setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current, loadedBytes.current ?? undefined));
       claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
-  }, [editor, state.revision, session, serializer, doc.id]);
+  }, [editor, state.bytes, state.revision, session, serializer, doc.id]);
   useEffect(() => {
     let revision = editor.snapshot().revision;
     let slide = editor.snapshot().currentSlide;
@@ -92,7 +96,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     });
   }, [editor, session, serializer, doc.id]);
   useEffect(() => {
-    const claim = () => { if (editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current)); };
+    const claim = () => { if (editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => editor.snapshot().revision !== savedRevision.current, loadedBytes.current ?? undefined)); };
     return session.subscribe(claim);
   }, [editor, session, serializer]);
   useLayoutEffect(() => { editor.setMode(owned && !blocked ? "edit" : "view"); }, [editor, owned, blocked]);

@@ -105,8 +105,9 @@ class WordDocumentSession {
     })().finally(() => { this.loading = null; });
     await this.loading;
   }
-  attach(serializer: Serializer, hasPendingChanges?: () => boolean) {
+  attach(serializer: Serializer, hasPendingChanges?: () => boolean, loadedBytes?: Uint8Array) {
     clearTimeout(this.eviction);
+    if (loadedBytes && this.serializer !== serializer && loadedBytes !== this.snapshot.bytes) return false;
     if (!this.serializer && this.snapshot.pending && (this.saving || this.detachedCapture)) return false;
     if (this.serializer && this.serializer !== serializer) return false;
     this.serializer = serializer;

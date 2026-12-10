@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import JSZip from 'jszip';
+import { browserHarness } from './support/browser.mjs';
+
+const sample = await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url));
+const harness = browserHarness(import.meta.url);
+let server;
+let browser;
+test.before(async () => {
+  server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error', plugins: [{
+    name: 'presentation-safety-host', enforce: 'pre',
+    transform(code, id) {
+      if (!id.endsWith('/presentation-editor/index.tsx')) return;
+      return code.replace('return <PresentationSession key={props.doc.id} {...props} />;', 'const [closed, setClosed] = useState(false); globalThis.safetyCloseOwner = () => setClosed(true); return location.search.includes("twoViews") ? <>{!closed && <PresentationSession key={props.doc.id} {...props} />}<PresentationSession key={"viewer-" + props.doc.id} {...props} /></> : <PresentationSession key={props.doc.id} {...props} />;')
+        .replace('const host = useRef', 'globalThis.safetyEditors ??= new Set(); globalThis.safetyEditors.add(editor); const host = useRef');
+    },
+  }] });
+  await server.listen();
+  browser = await harness.webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : undefined);
+});
+test.after(async () => { await browser?.close(); await server?.close(); });
+async function open(bytes = sample, search = '') {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(15000);
+  await page.addInitScript(({ base64 }) => {
+    const initial = { id: 'safety', moduleId: 'module', moduleName: 'Notes', name: 'Safety.pptx', kind: 'pptx', size: 100, pageCount: null, createdAt: 0, available: true, contentId: 'original' };
+    const state = JSON.parse(localStorage.getItem('safety-fixture') ?? 'null') ?? { record: initial, base64, saves: 0 };
+    window.safetyFixture = state;
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command.startsWith('plugin:')) return 1;
+      if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      if (command === 'list_documents') return [{ ...state.record }];
+      if (command === 'read_document_content') return { contentId: state.record.contentId, base64: state.base64 };
+      if (command === 'save_document_content') {
+        if (args.expectedContentId !== state.record.contentId) throw new Error('STALE_DOCUMENT_CONTENT');
+        state.base64 = args.bytesBase64; state.record.contentId = `saved-${++state.saves}`;
+        localStorage.setItem('safety-fixture', JSON.stringify(state)); return { ...state.record };
+      }
+      if (command === 'publish_document') return { ...state.record };
+      return [];
+    } } });
+  }, { base64: bytes.toString('base64') });
+  await page.goto(`http://localhost:${server.httpServer.address().port}/files/safety${search}`);
+  await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().mode === 'edit'));
+  await page.evaluate(async () => {
+    const { openDocument } = await import('/src/lib/word-document-session.ts');
+    window.safetySession = openDocument(window.safetyFixture.record);
+    window.safetyEditor = [...window.safetyEditors].find(editor => editor.snapshot().mode === 'edit');
+  });
+  return page;
+}
+async function savedZip(page) { return JSZip.loadAsync(await page.evaluate(() => window.safetyFixture.base64), { base64: true }); }
+
+test('a second view loads the latest saved bytes before taking ownership', async () => {
+  const page = await open(sample, '?twoViews');
+  try {
+    await page.waitForFunction(() => [...window.safetyEditors].filter(editor => editor.snapshot().status === 'ready').length === 2);
+    await page.evaluate(async () => {
+      window.safetyViewer = [...window.safetyEditors].find(editor => editor !== window.safetyEditor);
+      window.safetyEditor.exec({ type: 'insertTextBox' }); window.safetyEditor.input('text', 'First owner edit');
+      await window.safetySession.flush(true); window.safetyCloseOwner();
+    });
+    await page.waitForFunction(() => window.safetyViewer.snapshot().mode === 'edit');
+    await page.evaluate(async () => { window.safetyViewer.exec({ type: 'setNotes', index: 0, text: 'Second owner note' }); await window.safetySession.flush(true); });
+    const zip = await savedZip(page);
+    assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /First owner edit/);
+    assert.match(await zip.file('ppt/notesSlides/notesSlide1.xml').async('string'), /Second owner note/);
+  } finally { await page.close(); }
+});
