@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schema } from '@stll/folio-core/prosemirror/schema';
+import { toFlowBlocks } from '@stll/folio-core/layout-bridge/convert/toFlowBlocks';
 import { layoutDocument } from '@stll/folio-core/layout-engine';
 import { reusePagination } from '@stll/folio-core/paged-layout/reusePagination';
 
@@ -53,4 +54,34 @@ test('pagination reuse refuses wrap, line-metric and paragraph-format changes', 
     if (change === 'paragraph format') after.doc = schema.node('doc', null, [schema.node('paragraph', { alignment: 'center' }, [schema.text('Inserted ' + texts[0])]), ...after.doc.content.content.slice(1)]);
     assert.equal(reuse(before, after, 0, layout), null, change);
   }
+});
+
+
+test('table text edits retain full-layout row splits and shifted document positions', () => {
+  const p = text => schema.node('paragraph', null, [schema.text(text)]);
+  const cell = text => schema.node('tableCell', null, [p(text)]);
+  const make = text => {
+    const doc = schema.node('doc', null, [p('Before'), schema.node('table', null, [
+      schema.node('tableRow', null, [cell(text), cell('Right first row')]),
+      schema.node('tableRow', null, [cell('Left second row'), cell('Right second row')]),
+    ]), p('After')]);
+    const blocks = toFlowBlocks(doc);
+    const paragraph = text => artifacts([text]).measures[0];
+    const measures = blocks.map(block => block.kind === 'paragraph' ? paragraph(block.runs[0].text) : {
+      kind: 'table', totalWidth: 200, totalHeight: 80, columnWidths: [100, 100],
+      rows: block.rows.map(row => ({ height: 40, cells: row.cells.map(cell => ({ width: 100, height: 40,
+        colSpan: 1, rowSpan: 1, blocks: cell.blocks.map(block => paragraph(block.runs[0].text)) })) })),
+    });
+    return { doc, blocks, measures };
+  };
+  let before = make('Left first row'), layout = layoutDocument(before.blocks, before.measures, options);
+  for (const text of ['Inserted left first row', 'Short', 'Another edit to the first row']) {
+    const after = make(text), full = layoutDocument(after.blocks, after.measures, options);
+    const next = reuse(before, after, 1, layout);
+    assert.ok(next);
+    assert.deepEqual(JSON.parse(JSON.stringify(next)), JSON.parse(JSON.stringify(full)));
+    before = after; layout = next;
+  }
+  const taller = make('Changed row height'); taller.measures[1].rows[0].height++;
+  assert.equal(reuse(before, taller, 1, layout), null, 'a changed row height requires full pagination');
 });

@@ -966,10 +966,10 @@ index 9a451064c51e5c3ebf28adb281ce10a05b272b21..21e8137cea4f94e2dc7ece6da80dc650
  	if (paragraph.attrs?.listMarker || paragraph.attrs?.contextualSpacing || paragraph.attrs?.borders) return false;
 diff --git a/dist/paged-layout/reusePagination.js b/dist/paged-layout/reusePagination.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..153edd0d9446b9e6f975ca66e8440bb22c021db0
+index 0000000000000000000000000000000000000000..d45c36306004ce947ec7a3554071aed39515cafc
 --- /dev/null
 +++ b/dist/paged-layout/reusePagination.js
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,88 @@
 +import { getParagraphFragmentPmRange } from "../layout-engine/paragraphFragmentRange.js";
 +
 +// An independent text edit whose measured line advances did not change cannot
@@ -1018,6 +1018,19 @@ index 0000000000000000000000000000000000000000..153edd0d9446b9e6f975ca66e8440bb2
 +  return true;
 +}
 +function sameLineAdvances(before, after) {
++  if (before?.kind === "table" && after?.kind === "table") {
++    return before.totalHeight === after.totalHeight && before.totalWidth === after.totalWidth
++      && before.bandSkipBefore === after.bandSkipBefore && before.rows.length === after.rows.length
++      && before.columnWidths.length === after.columnWidths.length && before.columnWidths.every((width, index) => width === after.columnWidths[index])
++      && before.rows.every((row, index) => {
++        const next = after.rows[index];
++        return row.height === next.height && row.cells.length === next.cells.length && row.cells.every((cell, index) => {
++          const other = next.cells[index];
++          return cell.width === other.width && cell.height === other.height && cell.colSpan === other.colSpan && cell.rowSpan === other.rowSpan
++            && cell.blocks.length === other.blocks.length && cell.blocks.every((block, index) => sameLineAdvances(block, other.blocks[index]));
++        });
++      });
++  }
 +  return before?.kind === "paragraph" && after?.kind === "paragraph"
 +    && before.totalHeight === after.totalHeight && before.lines.length === after.lines.length
 +    && before.lines.every((line, index) => {
@@ -1030,7 +1043,7 @@ index 0000000000000000000000000000000000000000..153edd0d9446b9e6f975ca66e8440bb2
 +function reusePagination({ layout, previousBlocks, previousMeasures, blocks, measures, measuredBlockIndexes, beforeDoc, doc }) {
 +  if (!layout || measuredBlockIndexes.length !== 1 || !beforeDoc.sameMarkup(doc)) return null;
 +  const index = measuredBlockIndexes[0], before = previousBlocks[index], block = blocks[index];
-+  if (before?.kind !== "paragraph" || block?.kind !== "paragraph" || before.id !== block.id
++  if ((before?.kind !== "paragraph" && before?.kind !== "table") || block?.kind !== before.kind || before.id !== block.id
 +    || !sameLineAdvances(previousMeasures[index], measures[index])) return null;
 +  if (!textOnly(beforeDoc.nodeAt(before.pmStart), doc.nodeAt(block.pmStart))) return null;
 +  const delta = doc.content.size - beforeDoc.content.size;
@@ -1039,7 +1052,7 @@ index 0000000000000000000000000000000000000000..153edd0d9446b9e6f975ca66e8440bb2
 +    if (range.to <= before.pmStart) return page;
 +    if (range.from >= before.pmEnd) return translatedPage(page, delta);
 +    return { ...page, fragments: page.fragments.map(fragment => {
-+      if (fragment.blockId === before.id) return { ...fragment, ...getParagraphFragmentPmRange(block, measures[index], fragment.fromLine, fragment.toLine) };
++      if (fragment.blockId === before.id) return { ...fragment, ...(block.kind === "paragraph" ? getParagraphFragmentPmRange(block, measures[index], fragment.fromLine, fragment.toLine) : { pmStart: block.pmStart, pmEnd: block.pmEnd }) };
 +      return fragment.pmStart >= before.pmEnd ? shiftRange(fragment, delta) : fragment;
 +    }) };
 +  }) };
