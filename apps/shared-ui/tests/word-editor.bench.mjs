@@ -224,7 +224,7 @@ try {
       await line.click();
       await page.waitForFunction(() => [...document.querySelectorAll('.word-editor [contenteditable=true]')].some(editor => editor.contains(document.activeElement)));
       await page.waitForFunction(text => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes(text), text);
-      if (label === 'table') await page.getByRole('toolbar', { name: side === 'before' ? 'Table editing' : 'Table actions', exact: true }).waitFor();
+      if (label === 'table') await page.getByRole('toolbar', { name: /^Table (editing|actions)$/ }).waitFor();
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await page.evaluate(label => { wordBench.frames = []; wordBench.phase = label; wordBench.keys = []; wordBench.tasks = []; wordBench.phases = []; wordBench.commits = []; }, label);
       for (let key = 0; key < samples; key++) {

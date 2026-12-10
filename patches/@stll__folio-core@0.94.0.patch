@@ -501,7 +501,7 @@ index 022c584231bbd26c8c71c4263ac2d84401676d25..0498a774284ecae5402e702c117f50be
  export {};
 \ No newline at end of file
 diff --git a/dist/controller/layoutPipelineExecution.js b/dist/controller/layoutPipelineExecution.js
-index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782fa1446fbe 100644
+index 7d390e0e953f46a09571034fad9d705b1c06894f..69c1bd0c91a260de6d071b9f37def7dce910d14d 100644
 --- a/dist/controller/layoutPipelineExecution.js
 +++ b/dist/controller/layoutPipelineExecution.js
 @@ -27,7 +27,7 @@ import { recordLayoutComplete, recordLayoutError, recordLayoutPhase, recordLayou
@@ -513,7 +513,15 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782f
  import { installCanvasMeasureProvider, resetCanvasContext } from "../layout-engine/measure/measureContainer.js";
  import { settleRaisedTableWrap } from "../layout-engine/measure/raisedTableWrap.js";
  import { forgetTableMeasures } from "../layout-engine/measure/tableMeasureMemo.js";
-@@ -133,11 +133,25 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
+@@ -38,6 +38,7 @@ import { tableHeaderGroupStartForCompatibility } from "../layout-engine/tableHea
+ import { resolveTableIndentCompatibility } from "../layout-engine/tableIndentCompatibility.js";
+ import "../layout-engine/types.js";
+ import { renderPages } from "../layout-painter/renderPage.js";
++import { reusePagination } from "../paged-layout/reusePagination.js";
+ import { tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
+ import { computePerBlockMeasureInputs } from "../paged-layout/sectionBlockWidths.js";
+ import { getMargins, getPageNumbering, getPageSize, twipsToPixels } from "../paged-layout/sectionGeometry.js";
+@@ -133,11 +134,25 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
  	} : layout;
  }
  function runLayoutPipelineWithPainter(deps, state, options = {}) {
@@ -541,7 +549,7 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782f
  	const { contentWidth, columns, pageSize, margins, pageGap, showMarginGuides, marginGuideColor, syncCoordinator, headerContent, footerContent, firstPageHeaderContent, firstPageFooterContent, headerContentRId, footerContentRId, firstPageHeaderContentRId, firstPageFooterContentRId, sectionHeaderFooterRefs, theme: _theme, sectionProperties, document: model, defaultTabStop, mirrorMargins, styles, layout, hfPMs, painter, pagesContainer, session, renderHfFromContentOrPm, renderHeaderFooterContentByRId, readFontSetSignature, buildFootnoteRenderItems, describeInvalidHighlightMarks, displayListPagePainter, emptyTemplatePreviewEntries: EMPTY_TEMPLATE_PREVIEW_ENTRIES, emptyTemplatePreviewHidden: EMPTY_TEMPLATE_PREVIEW_HIDDEN, markupView, showCommentHighlights = true, altChunkMarkerText } = deps;
  	const document = model && readModel(model);
  	let outcome = {};
-@@ -399,7 +413,22 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -399,7 +414,22 @@ function runLayoutPipelineMeasured(deps, state, options) {
  			dirtyRange,
  			measureBlock: measureSingleBlockWithoutFloatingZones
  		}) : null;
@@ -565,7 +573,38 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782f
  		let newMeasures = forwardMeasures;
  		newBlocks = resolveEffectiveParagraphSpacingTree(newBlocks);
  		outcome.blocks = newBlocks;
-@@ -742,4 +771,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -530,6 +560,7 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			return nextLayoutOpts;
+ 		};
+ 		const layoutOpts = buildLayoutOpts();
++        const paginationInputs = JSON.stringify(layoutOpts);
+ 		let layoutOptsUsed = layoutOpts;
+ 		if (hasFootnotes) {
+ 			footnoteContentMap = buildFootnoteContentMap(documentFootnotes, footnoteRefs, contentWidth, buildNoteOptions());
+@@ -539,7 +570,11 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			newLayout = layoutWithNoteAreas(layoutOptsUsed);
+ 			pageFootnoteMap = /* @__PURE__ */ new Map();
+ 			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
+-		} else newLayout = layoutWithNoteAreas(layoutOpts);
++		} else newLayout = (incrementalResult && endnoteAreas === undefined && session.lastPaginationInputs === paginationInputs ? reusePagination({
++            layout, previousBlocks: previousArtifacts.blocks, previousMeasures: previousArtifacts.measures,
++            blocks: newBlocks, measures: newMeasures, measuredBlockIndexes: incrementalResult.measuredBlockIndexes,
++            beforeDoc: session.lastPmDoc, doc: state.doc
++        }) : null) ?? layoutWithNoteAreas(layoutOpts);
+ 		const rebuildFootnotePageMap = () => {
+ 			pageFootnoteMap = /* @__PURE__ */ new Map();
+ 			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
+@@ -725,7 +760,8 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 		}
+ 		const measuredFontSet = readFontSetSignature();
+ 		labelMeasureCachesFontSet(measuredFontSet);
+-		session.artifacts = pendingArtifacts;
++		session.lastPaginationInputs = paginationInputs;
++        session.artifacts = pendingArtifacts;
+ 		session.lastTemplatePreview = pendingTemplatePreview;
+ 		session.lastEditorState = state;
+ 		session.lastPmDoc = state.doc;
+@@ -742,4 +778,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
  	syncCoordinator.onLayoutComplete(currentEpoch);
  	return outcome;
  }
@@ -925,6 +964,87 @@ index 9a451064c51e5c3ebf28adb281ce10a05b272b21..21e8137cea4f94e2dc7ece6da80dc650
  	if (block.kind !== "paragraph") return false;
  	const paragraph = block;
  	if (paragraph.attrs?.listMarker || paragraph.attrs?.contextualSpacing || paragraph.attrs?.borders) return false;
+diff --git a/dist/paged-layout/reusePagination.js b/dist/paged-layout/reusePagination.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..153edd0d9446b9e6f975ca66e8440bb22c021db0
+--- /dev/null
++++ b/dist/paged-layout/reusePagination.js
+@@ -0,0 +1,75 @@
++import { getParagraphFragmentPmRange } from "../layout-engine/paragraphFragmentRange.js";
++
++// An independent text edit whose measured line advances did not change cannot
++// move a page boundary. Keep the geometry and translate untouched page anchors
++// only when a consumer reads those pages. Never retain a chain of translations.
++const translations = new WeakMap();
++const ranges = new WeakMap();
++function rangeOf(page) {
++  let range = ranges.get(page);
++  if (!range) {
++    let from = Infinity, to = -Infinity;
++    for (const fragment of page.fragments) {
++      if (fragment.pmStart === undefined || fragment.pmEnd === undefined) { from = -Infinity; to = Infinity; break; }
++      from = Math.min(from, fragment.pmStart); to = Math.max(to, fragment.pmEnd);
++    }
++    ranges.set(page, range = { from, to });
++  }
++  return range;
++}
++const shiftRange = (value, delta) => ({
++  ...value,
++  ...(value.pmStart === undefined ? {} : { pmStart: value.pmStart + delta }),
++  ...(value.pmEnd === undefined ? {} : { pmEnd: value.pmEnd + delta }),
++  ...(value.sdtGroups === undefined ? {} : { sdtGroups: value.sdtGroups.map(group => ({ ...group, pmPos: group.pmPos + delta })) })
++});
++function translatedPage(page, delta) {
++  if (!delta) return page;
++  const previous = translations.get(page);
++  const source = previous?.source ?? page;
++  const offset = (previous?.offset ?? 0) + delta;
++  if (!offset) return source;
++  let fragments;
++  const moved = { ...source, get fragments() {
++    return fragments ??= source.fragments.map(fragment => shiftRange(fragment, offset));
++  } };
++  translations.set(moved, { source, offset });
++  const range = rangeOf(source);
++  ranges.set(moved, { from: range.from + offset, to: range.to + offset });
++  return moved;
++}
++function textOnly(before, after) {
++  if (before === after) return true;
++  if (!before || !after || !before.sameMarkup(after) || before.childCount !== after.childCount) return false;
++  if (before.isText) return true;
++  for (let i = 0; i < before.childCount; i++) if (!textOnly(before.child(i), after.child(i))) return false;
++  return true;
++}
++function sameLineAdvances(before, after) {
++  return before?.kind === "paragraph" && after?.kind === "paragraph"
++    && before.totalHeight === after.totalHeight && before.lines.length === after.lines.length
++    && before.lines.every((line, index) => {
++      const next = after.lines[index];
++      return line.ascent === next.ascent && line.descent === next.descent
++        && line.lineHeight === next.lineHeight && line.floatSkipBefore === next.floatSkipBefore
++        && line.renderedPageBreakBefore === next.renderedPageBreakBefore;
++    });
++}
++function reusePagination({ layout, previousBlocks, previousMeasures, blocks, measures, measuredBlockIndexes, beforeDoc, doc }) {
++  if (!layout || measuredBlockIndexes.length !== 1 || !beforeDoc.sameMarkup(doc)) return null;
++  const index = measuredBlockIndexes[0], before = previousBlocks[index], block = blocks[index];
++  if (before?.kind !== "paragraph" || block?.kind !== "paragraph" || before.id !== block.id
++    || !sameLineAdvances(previousMeasures[index], measures[index])) return null;
++  if (!textOnly(beforeDoc.nodeAt(before.pmStart), doc.nodeAt(block.pmStart))) return null;
++  const delta = doc.content.size - beforeDoc.content.size;
++  return { ...layout, pages: layout.pages.map(page => {
++    const range = rangeOf(page);
++    if (range.to <= before.pmStart) return page;
++    if (range.from >= before.pmEnd) return translatedPage(page, delta);
++    return { ...page, fragments: page.fragments.map(fragment => {
++      if (fragment.blockId === before.id) return { ...fragment, ...getParagraphFragmentPmRange(block, measures[index], fragment.fromLine, fragment.toLine) };
++      return fragment.pmStart >= before.pmEnd ? shiftRange(fragment, delta) : fragment;
++    }) };
++  }) };
++}
++export { reusePagination };
 diff --git a/dist/prosemirror/canonicalCommands.d.ts b/dist/prosemirror/canonicalCommands.d.ts
 index cd5070c57ecf0b31d41480ad1a277eb36184c103..dc57ae140baeb1ab6e0762e9fbb807d31f8bde1b 100644
 --- a/dist/prosemirror/canonicalCommands.d.ts
