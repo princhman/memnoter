@@ -4,10 +4,19 @@ import { useRouter } from "@tanstack/react-router";
 import { parsePdfSource, type PdfSource } from "@/lib/pdf-quote";
 import { listDocuments } from "@/lib/documents";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
-import { openPdfDestination, type PdfDestination } from "@/lib/pdf-destinations";
+import { openPdfDestination, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination } from "@/lib/pdf-destinations";
 import { IS_MAC } from "@/lib/platform";
+import { formatKeys } from "@/lib/shortcuts";
 import { documentsKey } from "@/lib/use-documents";
-import { PdfViewDestination } from "./pdf-view-destination";
+import { documentName } from "@/lib/pdf-state";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
+import { Kbd } from "./ui/kbd";
+
+const destinationLabels: Record<PdfDestination, string> = {
+  fullscreen: "Open full screen",
+  beside: "Open beside note",
+  files: "Open in Files",
+};
 
 export function PdfSourceCaption({ value }: { value: unknown }) {
   const source = parsePdfSource(value);
@@ -30,16 +39,33 @@ function MacPdfSourceCaption({ source, router }: { source: PdfSource; router: Re
     void openPdfDestination(router.navigate, destination, { ...doc, page: source.page })
       .catch(() => setError("Could not open source PDF. Try again."));
   };
-  return <span className="flex flex-wrap items-center gap-x-2 py-1 text-xs text-muted-foreground" contentEditable={false}>
-    <span>{sourceLabel(source)}</span>
-    <PdfViewDestination split defaultDestination={sameModule ? "beside" : "fullscreen"}
-      fullscreen={open("fullscreen")} beside={doc.moduleId ? open("beside") : undefined} files={open("files")} />
-    {error && <span role="status">{error}</span>}
+  const handlers: Partial<Record<PdfDestination, () => void>> = {
+    fullscreen: open("fullscreen"), beside: doc.moduleId ? open("beside") : undefined, files: open("files"),
+  };
+  // The caption is a plain link: click opens the usual place, right-click lists the rest.
+  const primary = sameModule && handlers.beside ? "beside" : "fullscreen";
+  return <span className="block py-1 text-xs text-muted-foreground" contentEditable={false}>
+    <ContextMenu>
+      <ContextMenuTrigger render={<button type="button" title={destinationLabels[primary]}
+        className="text-left select-text underline-offset-2 hover:text-foreground hover:underline focus-visible:underline focus-visible:outline-none"
+        onClick={handlers[primary]}
+        onKeyDown={event => { runPdfDestinationShortcut(event.nativeEvent, handlers); }} />}>
+        {sourceLabel(source)}
+      </ContextMenuTrigger>
+      {/* Refocusing the note would scroll it to its caret, away from the caption. */}
+      <ContextMenuContent finalFocus={false}>
+        {pdfDestinations.filter(mode => handlers[mode]).map(mode => <ContextMenuItem key={mode} onClick={handlers[mode]}>
+          {destinationLabels[mode]}
+          <Kbd className="ml-auto pl-4">{formatKeys(pdfDestinationActions[mode].keys)}</Kbd>
+        </ContextMenuItem>)}
+      </ContextMenuContent>
+    </ContextMenu>
+    {error && <span role="status" className="ml-2">{error}</span>}
   </span>;
 }
 
 function sourceLabel(source: PdfSource) {
-  const name = source.name.split(/[\\/]/).pop()?.trim() || "PDF";
+  const name = documentName(source.name.split(/[\\/]/).pop()?.trim() || "PDF");
   return `${name}, page ${source.page}`;
 }
 
