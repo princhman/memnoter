@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { EditorView } from "@tiptap/pm/view";
 import { TextSelection, type Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
 import { LinkField, LinkPreview } from "@/components/link-menu";
@@ -50,30 +51,30 @@ export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pi
   if (!link && !editing) return null;
   const view = editor.current?.getEditorRef()?.getActiveView();
   const href = link?.href ?? (view ? commands.getHyperlinkAttrs(view.state)?.href : "") ?? "";
-  const selectLink = () => {
-    if (!view) return false;
-    const { $from } = view.state.selection;
-    const ranges: { from: number; to: number }[] = [];
-    $from.parent.forEach((node, offset) => {
-      if (!node.marks.some(mark => mark.type.name === "hyperlink" && mark.attrs.href === href)) return;
-      const from = $from.start() + offset, to = from + node.nodeSize;
-      const previous = ranges[ranges.length - 1];
-      if (previous?.to === from) previous.to = to; else ranges.push({ from, to });
-    });
-    const range = ranges.find(range => range.from <= $from.pos && range.to >= $from.pos);
-    if (!range) return false;
-    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to)));
-    return true;
-  };
-  const remove = () => { if (selectLink()) run(commands.removeHyperlink); close(); };
+  const remove = () => { if (view && selectWordLink(view, href)) run(commands.removeHyperlink); close(); };
   return createPortal(<div ref={root} className={`${surfaceClass} fixed z-50 flex items-center gap-0.5 p-1`} style={{ ...position, visibility: position ? undefined : "hidden" }} onKeyDown={event => { if (event.key === "Escape") close(); event.stopPropagation(); }}>
     {editing ? <LinkField initial={href} canRemove={!!href} onRemove={remove} onCancel={close} onLeave={() => { setEditing(false); setLink(null); }} onApply={value => {
       const next = normalizeHref(value);
       if (!next) { remove(); return; }
-      if (link) { if (selectLink()) run(commands.setHyperlink(next)); }
+      if (link) { if (view && selectWordLink(view, href)) run(commands.setHyperlink(next)); }
       else if (view?.state.selection.empty) run(commands.insertHyperlink(value.trim(), next));
       else run(commands.setHyperlink(next));
       close();
     }} /> : <LinkPreview href={href} onEdit={() => setEditing(true)} onRemove={remove} />}
   </div>, document.body);
+}
+
+export function selectWordLink(view: EditorView, href: string) {
+  const { $from } = view.state.selection;
+  const ranges: { from: number; to: number }[] = [];
+  $from.parent.forEach((node, offset) => {
+    if (!node.marks.some(mark => mark.type.name === "hyperlink" && mark.attrs.href === href)) return;
+    const from = $from.start() + offset, to = from + node.nodeSize;
+    const previous = ranges[ranges.length - 1];
+    if (previous?.to === from) previous.to = to; else ranges.push({ from, to });
+  });
+  const range = ranges.find(range => range.from <= $from.pos && range.to >= $from.pos);
+  if (!range) return false;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to)));
+  return true;
 }

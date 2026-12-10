@@ -1,4 +1,4 @@
-import { Suspense, useContext, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useContext, useLayoutEffect, useRef, useState, Fragment, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Command, Selection } from "@tiptap/pm/state";
 import { CellSelection, TableMap } from "@tiptap/pm/tables";
@@ -7,7 +7,7 @@ import { paintedStartSelector, readPaintedStart, readPaintedEnd, PAINTED_RANGE_S
 import { expectTableAttrs } from "@stll/folio-core/prosemirror/attrs";
 import { applyImageWrapType } from "@stll/folio-core/prosemirror/commands/image";
 import { TablePropertiesDialog } from "@stll/folio-react/dialogs";
-import { MoreHorizontal, PaintBucket, Palette, Scaling, WrapText, Captions, ImagePlus, Trash2, AlignLeft } from "lucide-react";
+import { MoreHorizontal, Scaling, WrapText, Captions, ImagePlus, Trash2, AlignLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { TableActionButtons, type TableAction } from "@/components/table-bubble-actions";
@@ -135,8 +135,8 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
         <DropdownMenuContent finalFocus={finalFocus}>
           <DropdownMenuGroup>
 
-              <ColourPicker submenu label="Cell shading" icon={<PaintBucket className="size-4" />} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => run(commands.setCellFillColor(value))} />
-              <ColourPicker submenu label="Border colour" icon={<Palette className="size-4" />} disabled={disabled} none="Automatic" onChange={value => run(commands.setTableBorderColor(value ?? "000000"))} />
+              <ColourPicker submenu label="Cell shading" icon={null} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => run(commands.setCellFillColor(value))} />
+              <ColourPicker submenu label="Border colour" icon={null} disabled={disabled} none="Automatic" onChange={value => run(commands.setTableBorderColor(value ?? "000000"))} />
             <DropdownMenuSub><DropdownMenuSubTrigger>Table borders</DropdownMenuSubTrigger><DropdownMenuSubContent>
               {item("All borders", () => run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } })))}
               {item("Outside borders", () => run(commands.setTableBorders("outside")))}
@@ -167,24 +167,43 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
   </>;
 }
 
-export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageProperties, onReplaceImage, onAction}: Pick<WordControlsProps, "editor" | "disabled"> & {run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void; onAction?: () => void}) {
+type WordImageActionsProps = Pick<WordControlsProps, "editor" | "disabled"> & {
+  run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
+};
+export type WordImageAction = { kind: "action"; label: string; icon: ReactNode; action: () => void; destructive?: boolean } | {
+  kind: "submenu"; label: string; icon: ReactNode; children: { label: string; action: () => void }[];
+};
+
+export function wordImageActions({ editor, run, onImageSize, onImageProperties, onReplaceImage }: WordImageActionsProps): WordImageAction[] {
   const state = editor.current?.getEditorRef()?.getActiveView()?.state;
   const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
-  const item = (label: string, action: () => void) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}>{label}</DropdownMenuItem>;
-  return <>
-        <DropdownMenuItem disabled={disabled} onClick={onImageSize}><Scaling />Size</DropdownMenuItem>
-        <DropdownMenuSub><DropdownMenuSubTrigger><WrapText />Text wrapping</DropdownMenuSubTrigger><DropdownMenuSubContent>
-          {[{ label: "In line", value: "inline" }, { label: "Wrap text", value: "square" }, { label: "Top and bottom", value: "topAndBottom" }, { label: "Behind text", value: "behind" }, { label: "In front of text", value: "inFront" }].map(wrap => item(wrap.label, () => {
-            const view = editor.current?.getEditorRef()?.getActiveView(); if (view && image !== null) { applyImageWrapType(view, image, wrap.value); onAction?.(); view.focus(); }
-          }))}
-        </DropdownMenuSubContent></DropdownMenuSub>
-        {(!state?.selection.$from.nodeAfter?.attrs.wrapType || state.selection.$from.nodeAfter.attrs.wrapType === "inline") && <DropdownMenuSub><DropdownMenuSubTrigger><AlignLeft />Alignment</DropdownMenuSubTrigger><DropdownMenuSubContent>
-          {item("Left", () => run(commands.alignLeft))}{item("Centre", () => run(commands.alignCenter))}{item("Right", () => run(commands.alignRight))}
-        </DropdownMenuSubContent></DropdownMenuSub>}
-        <DropdownMenuItem disabled={disabled} onClick={onImageProperties}><Captions />Alt text and title</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={disabled} onClick={onReplaceImage}><ImagePlus />Replace image</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" disabled={disabled} onClick={() => { const view = editor.current?.getEditorRef()?.getActiveView(); if (image !== null && view?.state.doc.nodeAt(image)?.type.name === "image") { replaceWordText(editor, { from: image, to: image + 1, text: "" }); onAction?.(); view.focus(); } }}><Trash2 />Remove image</DropdownMenuItem>
-  </>;
+  const actions: WordImageAction[] = [
+    { kind: "action", label: "Size", icon: <Scaling />, action: onImageSize },
+    { kind: "submenu", label: "Text wrapping", icon: <WrapText />, children:
+      [{ label: "In line", value: "inline" }, { label: "Wrap text", value: "square" }, { label: "Top and bottom", value: "topAndBottom" }, { label: "Behind text", value: "behind" }, { label: "In front of text", value: "inFront" }].map(wrap => ({ label: wrap.label, action: () => {
+        const view = editor.current?.getEditorRef()?.getActiveView();
+        if (view && image !== null) { applyImageWrapType(view, image, wrap.value); view.focus(); }
+      } })) },
+  ];
+  if (!state?.selection.$from.nodeAfter?.attrs.wrapType || state.selection.$from.nodeAfter.attrs.wrapType === "inline") actions.push({ kind: "submenu", label: "Alignment", icon: <AlignLeft />, children: [
+    { label: "Left", action: () => run(commands.alignLeft) }, { label: "Centre", action: () => run(commands.alignCenter) }, { label: "Right", action: () => run(commands.alignRight) },
+  ] });
+  actions.push(
+    { kind: "action", label: "Alt text and title", icon: <Captions />, action: onImageProperties },
+    { kind: "action", label: "Replace image", icon: <ImagePlus />, action: onReplaceImage },
+    { kind: "action", label: "Remove image", icon: <Trash2 />, destructive: true, action: () => {
+      const view = editor.current?.getEditorRef()?.getActiveView();
+      if (image !== null && view?.state.doc.nodeAt(image)?.type.name === "image") { replaceWordText(editor, { from: image, to: image + 1, text: "" }); view.focus(); }
+    } },
+  );
+  return actions;
+}
+
+export function WordImageMenuItems(props: WordImageActionsProps) {
+  return wordImageActions(props).map(item => <Fragment key={item.label}>
+    {(item.label === "Replace image" || item.label === "Remove image") && <DropdownMenuSeparator />}
+    {item.kind === "submenu" ? <DropdownMenuSub><DropdownMenuSubTrigger disabled={props.disabled}>{item.icon}{item.label}</DropdownMenuSubTrigger><DropdownMenuSubContent>
+      {item.children.map(child => <DropdownMenuItem key={child.label} disabled={props.disabled} onClick={child.action}>{child.label}</DropdownMenuItem>)}
+    </DropdownMenuSubContent></DropdownMenuSub> : <DropdownMenuItem disabled={props.disabled} variant={item.destructive ? "destructive" : "default"} onClick={item.action}>{item.icon}{item.label}</DropdownMenuItem>}
+  </Fragment>);
 }

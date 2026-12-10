@@ -71,7 +71,7 @@ export function StyleFontControls({
       </>;
   return (
     <>
-      {controls === "style" && <Menu ariaLabel="Paragraph style" label={name} width={96} disabled={disabled}>
+      {controls === "style" && <Menu ariaLabel="Paragraph style" label={name} width={116} disabled={disabled}>
         {styles.map((style) => {
           const formatting = resolver?.resolveParagraphStyle(style.styleId).runFormatting;
           return (
