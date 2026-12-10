@@ -277,6 +277,7 @@ export function CommandPalette() {
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (!matchesShortcut(event, action("palette.open").keys)) return;
+      if (event.target instanceof Element && event.target.closest(".presentation-editor")) return;
       event.preventDefault();
       event.stopPropagation();
       // Keep the restore modal in control throughout its flush and DB swap.

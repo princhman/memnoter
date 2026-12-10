@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { createPptxEditor, slideshowShortcut } from "@pptx-editor.dev/core/editor";
+import { createPptxEditor, slideshowShortcut, textClipboardParagraphs } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight, PanelRight } from "lucide-react";
@@ -19,6 +19,7 @@ import { SpeakerNotes } from "./notes";
 import { PresentationContextMenu } from "./context-menu";
 import { PresentationShow } from "./slideshow";
 import { printPresentation } from "./print";
+import { PresentationLinkEditor } from "./link";
 import { ShapeDrawing, ShapeDrawingLayer } from "./drawing";
 import { PresentationTableControls } from "./table-controls";
 import { PresentationFind } from "./find";
@@ -146,7 +147,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (!plainPaste.current || !(event.target instanceof Element) || !event.target.closest(".presentation-canvas")) return;
       plainPaste.current = false; event.preventDefault(); event.stopPropagation();
       const text = event.clipboardData.getData("text/plain");
-      if (text) editor.input("text", text);
+      if (text) editor.exec({ type: "pasteText", paragraphs: textClipboardParagraphs({ text }) });
     }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
     {header ? createPortal(<>{leading}{trailing}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{trailing}{controls}</div>}
@@ -165,7 +166,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
           finally { bitmap.close(); }
         } catch { toast.error("This picture could not be opened."); }
       }} /><ShapeDrawingLayer editor={editor} /></PresentationContextMenu>
-      <PresentationFind editor={editor} /><PresentationTableControls editor={editor} />
+      <PresentationFind editor={editor} /><PresentationLinkEditor editor={editor} /><PresentationTableControls editor={editor} />
       <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} />} />
     </div></div>
     {presenting && <PresentationShow editor={editor} from={presenting} close={() => setPresenting(null)} />}

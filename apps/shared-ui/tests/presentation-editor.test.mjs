@@ -45,6 +45,9 @@ test('presentation edits, slide operations and immediate close preserve the deck
     const titleBounds = await title.boundingBox(); await page.mouse.dblclick(titleBounds.x + titleBounds.width / 2, titleBounds.y + titleBounds.height / 2);
     await page.keyboard.press('Home'); await page.keyboard.type('Edited ', { delay: 25 });
     await page.waitForFunction(() => document.querySelector('.presentation-canvas')?.textContent.includes('Edited'));
+    await page.keyboard.press('Control+k');
+    await page.getByRole('textbox', { name: 'Link URL', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
     await mkdir('/tmp/pptx-spike/proof', { recursive: true });
     await page.screenshot({ path: `/tmp/pptx-spike/proof/text-selected-${process.env.BROWSER ?? 'webkit'}-light.png` });
     await page.evaluate(() => document.documentElement.classList.add('dark'));
