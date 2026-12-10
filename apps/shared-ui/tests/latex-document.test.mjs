@@ -188,3 +188,18 @@ test('a size-refused archive retains its editable draft across leaving, reopenin
     assert.ok(await page.evaluate(() => window.latexApp.saves > 0));
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('an unsupported compiler keeps source editing available with a visible note and no fixture PDF', {timeout:120000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    await page.addInitScript(() => { Object.defineProperty(navigator,'platform',{value:'Win32'}); });
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    assert.equal(await page.getByRole('status').filter({hasText:'PDF compilation is available on Mac and Linux.'}).isVisible(),true);
+    assert.equal(await page.locator('.pdf-page canvas').count(),0);
+    await page.keyboard.type('Source editing works here.');
+    await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
+    const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
+    assert.match(await saved.file('main.tex').async('string'),/Source editing works here/);
+  } finally { await browser?.close(); await server.close(); }
+});
