@@ -21,6 +21,7 @@
 //!
 //! Nothing is recorded while sync is off; turning it on seeds the outbox with
 //! everything stored locally.
+use crate::documents::{editable_kind, EDITABLE_KINDS};
 pub mod crypto;
 pub mod session;
 
@@ -331,15 +332,12 @@ fn remember_file_gone(conn: &Connection, file_id: &str) -> CommandResult<()> {
     )
     .map_err(db_err)?;
     let doc = load_vault(conn)?;
-    // Word revisions are not image records. A missing server revision must not
+    // Editable revisions are not image records. A missing server revision must not
     // turn its stable document ID into an image tombstone.
-    if string_entries(&doc, WORD_DOCUMENTS_MAP)
-        .iter()
-        .any(|(_, json)| {
-            serde_json::from_str::<DocumentMetadata>(json)
-                .is_ok_and(|r| r.content_id.as_deref() == Some(file_id))
-        })
-    {
+    if editable_entries(conn, &doc)?.iter().any(|(_, json)| {
+        serde_json::from_str::<DocumentMetadata>(json)
+            .is_ok_and(|r| r.content_id.as_deref() == Some(file_id))
+    }) {
         conn.execute("delete from sync_file_uploads where file_id=?1", [file_id])
             .map_err(db_err)?;
         return Ok(());
@@ -390,6 +388,7 @@ pub(crate) fn retain_deleted_files(conn: &Connection, ids: &[String]) -> Command
 }
 
 const DOCUMENTS_MAP: &str = "documents";
+#[cfg(test)]
 const WORD_DOCUMENTS_MAP: &str = "wordDocuments";
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -417,7 +416,7 @@ fn document_entries(conn: &Connection) -> CommandResult<Vec<(String, String)>> {
                     name: r.get(2)?,
                     size: r.get(3)?,
                     created_at: r.get(4)?,
-                    content_id: if r.get::<_,String>(6)? == "docx" { r.get(5)? } else { None },
+                    content_id: if editable_kind(&r.get::<_,String>(6)?).is_some() { r.get(5)? } else { None },
                     history: serde_json::from_str(&r.get::<_,String>(7)?).unwrap_or_default(),
                 },
             ))
@@ -451,15 +450,23 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
         .query_row("select kind from documents where id=?1", [id], |r| r.get(0))
         .optional()
         .map_err(db_err)?;
-    let is_word = kind.as_deref() == Some("docx")
-        || string_entries(&doc, WORD_DOCUMENTS_MAP)
+    let map_name = match kind.as_deref() {
+        Some("pdf") => DOCUMENTS_MAP,
+        Some(kind) => {
+            editable_kind(kind)
+                .ok_or("Unknown document kind")?
+                .vault_map
+        }
+        None => EDITABLE_KINDS
             .iter()
-            .any(|(key, _)| key == id);
-    let map = doc.get_or_insert_map(if is_word {
-        WORD_DOCUMENTS_MAP
-    } else {
-        DOCUMENTS_MAP
-    });
+            .find(|entry| {
+                string_entries(&doc, entry.vault_map)
+                    .iter()
+                    .any(|(key, _)| key == id)
+            })
+            .map_or(DOCUMENTS_MAP, |entry| entry.vault_map),
+    };
+    let map = doc.get_or_insert_map(map_name);
     let update = {
         let mut txn = doc.transact_mut();
         map.insert(&mut txn, id, record);
@@ -469,36 +476,75 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
     push_outbox(conn, VAULT_DOC, &update)
 }
 
-fn deleted_documents(doc: &Doc) -> HashSet<String> {
-    string_entries(doc, DOCUMENTS_MAP)
-        .into_iter()
-        .chain(string_entries(doc, WORD_DOCUMENTS_MAP))
-        .filter_map(|(id, record)| {
-            let record: serde_json::Value = serde_json::from_str(&record).ok()?;
-            (record["deleted"] == true && uuid::Uuid::parse_str(&id).is_ok()).then_some(id)
-        })
-        .collect()
+fn editable_entries(conn: &Connection, doc: &Doc) -> CommandResult<Vec<(String, String)>> {
+    let mut records = Vec::new();
+    for kind in EDITABLE_KINDS {
+        for (id, record) in string_entries(doc, kind.vault_map) {
+            if kind_matches(conn, &id, kind.kind)? {
+                records.push((id, record));
+            }
+        }
+    }
+    Ok(records)
+}
+
+fn kind_matches(conn: &Connection, id: &str, kind: &str) -> CommandResult<bool> {
+    let local: Option<String> = conn
+        .query_row("select kind from documents where id=?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    Ok(local.is_none_or(|local| local == kind))
+}
+
+fn deleted_documents(conn: &Connection, doc: &Doc) -> CommandResult<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for (kind, map) in std::iter::once(("pdf", DOCUMENTS_MAP)).chain(
+        EDITABLE_KINDS
+            .iter()
+            .map(|entry| (entry.kind, entry.vault_map)),
+    ) {
+        for (id, json) in string_entries(doc, map) {
+            if uuid::Uuid::parse_str(&id).is_ok()
+                && kind_matches(conn, &id, kind)?
+                && serde_json::from_str::<serde_json::Value>(&json)
+                    .is_ok_and(|record| record["deleted"] == true)
+            {
+                ids.insert(id);
+            }
+        }
+    }
+    Ok(ids)
 }
 
 pub(crate) fn document_deleted(conn: &Connection, id: &str) -> CommandResult<bool> {
-    Ok(deleted_documents(&load_vault(conn)?).contains(id))
+    Ok(deleted_documents(conn, &load_vault(conn)?)?.contains(id))
 }
 
 pub(crate) fn deleted_annotation_documents(
     conn: &Connection,
     doc: &Doc,
 ) -> CommandResult<Vec<String>> {
-    let mut ids: Vec<_> = deleted_documents(doc).into_iter().collect();
+    let mut ids = Vec::new();
+    for (id, record) in string_entries(doc, DOCUMENTS_MAP) {
+        if uuid::Uuid::parse_str(&id).is_ok()
+            && kind_matches(conn, &id, "pdf")?
+            && serde_json::from_str::<serde_json::Value>(&record)
+                .is_ok_and(|r| r["deleted"] == true)
+        {
+            ids.push(id);
+        }
+    }
     let modules = vault_modules(doc);
     for (id, record) in string_entries(doc, DOCUMENTS_MAP) {
-        if serde_json::from_str::<DocumentMetadata>(&record)
-            .is_ok_and(|r| modules.get(&r.module).is_some_and(|m| m.deleted))
+        if kind_matches(conn, &id, "pdf")?
+            && serde_json::from_str::<DocumentMetadata>(&record)
+                .is_ok_and(|r| modules.get(&r.module).is_some_and(|m| m.deleted))
         {
             ids.push(id);
         }
     }
     let mut stmt = conn
-        .prepare("select id,module_id from documents")
+        .prepare("select id,module_id from documents where kind='pdf'")
         .map_err(db_err)?;
     for row in stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -521,7 +567,9 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         let Ok(record) = serde_json::from_str::<DocumentMetadata>(&record) else {
             continue;
         };
-        if record.size < 0
+        if record.content_id.is_some()
+            || !kind_matches(conn, &id, "pdf")?
+            || record.size < 0
             || file_gone(conn, &id)?
             || modules.get(&record.module).is_some_and(|m| m.deleted)
             || !module_exists(conn, &record.module)?
@@ -541,26 +589,30 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         )
         .map_err(db_err)?;
     }
-    for (id, json) in string_entries(doc, WORD_DOCUMENTS_MAP) {
-        let Ok(mut record) = serde_json::from_str::<DocumentMetadata>(&json) else {
-            continue;
-        };
-        record
-            .history
-            .retain(|id| uuid::Uuid::parse_str(id).is_ok());
-        record.history.truncate(20);
-        let Some(asset) = record.content_id.as_deref() else {
-            continue;
-        };
-        if uuid::Uuid::parse_str(&id).is_err()
-            || uuid::Uuid::parse_str(asset).is_err()
-            || record.size < 0
-            || !module_exists(conn, &record.module)?
-            || modules.get(&record.module).is_some_and(|m| m.deleted)
-        {
-            continue;
-        }
-        let local: Option<(String, Option<String>, bool, bool, String)> = conn
+    for editable in EDITABLE_KINDS {
+        for (id, json) in string_entries(doc, editable.vault_map) {
+            if !kind_matches(conn, &id, editable.kind)? {
+                continue;
+            }
+            let Ok(mut record) = serde_json::from_str::<DocumentMetadata>(&json) else {
+                continue;
+            };
+            record
+                .history
+                .retain(|id| uuid::Uuid::parse_str(id).is_ok());
+            record.history.truncate(20);
+            let Some(asset) = record.content_id.as_deref() else {
+                continue;
+            };
+            if uuid::Uuid::parse_str(&id).is_err()
+                || uuid::Uuid::parse_str(asset).is_err()
+                || record.size < 0
+                || !module_exists(conn, &record.module)?
+                || modules.get(&record.module).is_some_and(|m| m.deleted)
+            {
+                continue;
+            }
+            let local: Option<(String, Option<String>, bool, bool, String)> = conn
             .query_row(
                 "select content_id,published_id,dirty,published_local,history from documents where id=?1",
                 [&id],
@@ -568,55 +620,56 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
             )
             .optional()
             .map_err(db_err)?;
-        let mut preserved = None;
-        if let Some((content, base, dirty, minted, history)) = &local {
-            if base.as_deref() == Some(asset) {
-                conn.execute(
-                    "update documents set name=?2,module_id=?3 where id=?1",
-                    params![id, record.name, record.module],
-                )
-                .map_err(db_err)?;
-                continue;
-            }
-            let history: Vec<String> = serde_json::from_str(history).map_err(db_err)?;
-            if history.iter().any(|ancestor| ancestor == asset) {
-                // A causally older vault value must not roll this device back.
-                record_document(conn, &id, false)?;
-                continue;
-            }
-            let fast_forward = base
-                .as_ref()
-                .is_some_and(|base| record.history.contains(base));
-            if *dirty || (*minted && !fast_forward) {
-                let copy = preserve_word_conflict(conn, &id, content)?;
-                crate::documents::publish(conn, &copy)?;
-                let replacement: String = conn
-                    .query_row(
-                        "select published_id from documents where id=?1",
-                        [&copy],
-                        |r| r.get(0),
+            let mut preserved = None;
+            if let Some((content, base, dirty, minted, history)) = &local {
+                if base.as_deref() == Some(asset) {
+                    conn.execute(
+                        "update documents set name=?2,module_id=?3 where id=?1",
+                        params![id, record.name, record.module],
                     )
                     .map_err(db_err)?;
-                preserved = base.as_ref().map(|base| (base.clone(), replacement));
+                    continue;
+                }
+                let history: Vec<String> = serde_json::from_str(history).map_err(db_err)?;
+                if history.iter().any(|ancestor| ancestor == asset) {
+                    // A causally older vault value must not roll this device back.
+                    record_document(conn, &id, false)?;
+                    continue;
+                }
+                let fast_forward = base
+                    .as_ref()
+                    .is_some_and(|base| record.history.contains(base));
+                if *dirty || (*minted && !fast_forward) {
+                    let copy = preserve_word_conflict(conn, &id, content)?;
+                    crate::documents::publish(conn, &copy)?;
+                    let replacement: String = conn
+                        .query_row(
+                            "select published_id from documents where id=?1",
+                            [&copy],
+                            |r| r.get(0),
+                        )
+                        .map_err(db_err)?;
+                    preserved = base.as_ref().map(|base| (base.clone(), replacement));
+                }
             }
-        }
-        conn.execute("insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size) values (?1,?2,?3,?4,?5,'docx',?6,?6,?4)
+            conn.execute("insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size) values (?1,?2,?3,?4,?5,?8,?6,?6,?4)
             on conflict(id) do update set module_id=excluded.module_id,name=excluded.name,size=excluded.size,fallback_id=case when documents.dirty=0 and exists(select 1 from files where files.id=documents.content_id) then documents.content_id else documents.fallback_id end,content_id=excluded.content_id,published_id=excluded.published_id,published_size=excluded.size,dirty=0,published_local=0,history=?7",
-            params![id,record.module,record.name,record.size,record.created_at,asset,serde_json::to_string(&record.history).map_err(db_err)?]).map_err(db_err)?;
-        conn.execute(
-            "update documents set history=?2 where id=?1",
-            params![id, serde_json::to_string(&record.history).map_err(db_err)?],
-        )
-        .map_err(db_err)?;
-        if let Some((losing, replacement)) = preserved {
-            retire_word_asset(conn, &losing, &replacement)?;
+            params![id,record.module,record.name,record.size,record.created_at,asset,serde_json::to_string(&record.history).map_err(db_err)?,editable.kind]).map_err(db_err)?;
+            conn.execute(
+                "update documents set history=?2 where id=?1",
+                params![id, serde_json::to_string(&record.history).map_err(db_err)?],
+            )
+            .map_err(db_err)?;
+            if let Some((losing, replacement)) = preserved {
+                retire_word_asset(conn, &losing, &replacement)?;
+            }
+            crate::documents::track_asset(conn, &id, asset)?;
+            conn.execute(
+                "update document_assets set published=1 where content_id=?1",
+                [asset],
+            )
+            .map_err(db_err)?;
         }
-        crate::documents::track_asset(conn, &id, asset)?;
-        conn.execute(
-            "update document_assets set published=1 where content_id=?1",
-            [asset],
-        )
-        .map_err(db_err)?;
     }
     crate::documents::remember_arrivals(conn)
 }
@@ -638,8 +691,21 @@ pub(crate) fn preserve_word_conflict(
         return Ok(copy);
     }
     let copy = uuid::Uuid::new_v4().to_string();
+    let (name, kind): (String, String) = conn
+        .query_row("select name,kind from documents where id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(db_err)?;
+    let editable = editable_kind(&kind).ok_or("Document cannot be edited")?;
+    let suffix = format!(".{}", editable.extension);
+    let stem = if name.to_lowercase().ends_with(&suffix) {
+        &name[..name.len() - suffix.len()]
+    } else {
+        &name
+    };
+    let name = format!("{stem} (conflicted copy){suffix}");
     conn.execute("insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size,dirty)
-                    select ?2,module_id,case when lower(substr(name,-5))='.docx' then substr(name,1,length(name)-5) else name end || ' (conflicted copy).docx',size,created_at+1,'docx',content_id,NULL,NULL,1 from documents where id=?1",params![id,copy]).map_err(db_err)?;
+        select ?2,module_id,?3,size,created_at+1,kind,content_id,NULL,NULL,1 from documents where id=?1",params![id,copy,name]).map_err(db_err)?;
     crate::documents::track_asset(conn, &copy, content)?;
     for item in crate::file_folders::read(conn)? {
         if let crate::file_folders::FileFolderItem::Placement {
@@ -1209,22 +1275,18 @@ fn seed(conn: &Connection) -> CommandResult<()> {
         }
     }
     {
-        let map = doc.get_or_insert_map(DOCUMENTS_MAP);
-        let word_map = doc.get_or_insert_map(WORD_DOCUMENTS_MAP);
-        let mut txn = doc.transact_mut();
         for (id, record) in document_entries(conn)? {
             if file_gone(conn, &id)? {
                 continue;
             }
-            if serde_json::from_str::<DocumentMetadata>(&record)
-                .map_err(db_err)?
-                .content_id
-                .is_some()
-            {
-                word_map.insert(&mut txn, id, record);
-            } else {
-                map.insert(&mut txn, id, record);
-            }
+            let kind: String = conn
+                .query_row("select kind from documents where id=?1", [&id], |r| {
+                    r.get(0)
+                })
+                .map_err(db_err)?;
+            let map_name = editable_kind(&kind).map_or(DOCUMENTS_MAP, |entry| entry.vault_map);
+            let map = doc.get_or_insert_map(map_name);
+            map.insert(&mut doc.transact_mut(), id, record);
         }
     }
     conn.execute_batch("delete from sync_file_uploads; insert into sync_file_uploads (file_id) select id from files where id not in (select file_id from sync_files_gone) and (id not in (select content_id from document_assets) or id in (select published_id from documents));")
@@ -1318,9 +1380,23 @@ fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> Co
     // Recover local drafts before either document tombstones or the module's
     // foreign-key cascade can remove their only bytes.
     for deleted in ids {
-        let drafts=conn.prepare("select id,content_id from documents where module_id=?1 and kind='docx' and dirty=1").map_err(db_err)?
-            .query_map([deleted],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db_err)?
-            .collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+        let drafts = conn
+            .prepare("select id,content_id,kind from documents where module_id=?1 and dirty=1")
+            .map_err(db_err)?
+            .query_map([deleted], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?
+            .into_iter()
+            .filter(|(_, _, kind)| editable_kind(kind).is_some())
+            .map(|(id, content, _)| (id, content))
+            .collect::<Vec<_>>();
         if drafts.is_empty() {
             continue;
         }
@@ -1365,16 +1441,16 @@ fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> Co
         }
         tx.commit().map_err(db_err)?;
     }
-    for id in deleted_documents(&load_vault(conn)?) {
-        let content: Option<String> = conn
+    for id in deleted_documents(conn, &load_vault(conn)?)? {
+        let content: Option<(String, String)> = conn
             .query_row(
-                "select content_id from documents where id=?1 and kind='docx' and dirty=1",
+                "select content_id,kind from documents where id=?1 and dirty=1",
                 [&id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(db_err)?;
-        if let Some(content) = content {
+        if let Some((content, _)) = content.filter(|(_, kind)| editable_kind(kind).is_some()) {
             let tx = conn.unchecked_transaction().map_err(db_err)?;
             let copy = preserve_word_conflict(&tx, &id, &content)?;
             crate::documents::publish(&tx, &copy)?;
@@ -1757,7 +1833,7 @@ pub struct MissingFile {
 fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
     let doc = load_vault(conn)?;
     let mut missing = Vec::new();
-    let deleted_documents = deleted_documents(&doc);
+    let deleted_documents = deleted_documents(conn, &doc)?;
     for (file_id, record) in string_entries(&doc, FILES_MAP) {
         if file_gone(conn, &file_id)? || deleted_documents.contains(&file_id) {
             continue;
@@ -1818,12 +1894,7 @@ fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
             missing.push(MissingFile {
                 file_id,
                 module_id,
-                file_type: if kind == "docx" {
-                    crate::documents::DOCX_MIME
-                } else {
-                    "application/pdf"
-                }
-                .into(),
+                file_type: crate::documents::mime(&kind).into(),
             });
         }
     }
@@ -2483,7 +2554,10 @@ mod tests {
             assert!(pending_uploads(&conn).unwrap().is_empty());
             let vault = load_vault(&conn).unwrap();
             assert!(string_entries(&vault, FILES_MAP).is_empty());
-            assert_eq!(deleted_documents(&vault), ids.iter().cloned().collect());
+            assert_eq!(
+                deleted_documents(&conn, &vault).unwrap(),
+                ids.iter().cloned().collect()
+            );
             assert_eq!(
                 conn.query_row("select count(*) from sync_file_deletes", [], |r| r
                     .get::<_, i64>(0))
@@ -2545,7 +2619,9 @@ mod tests {
         assert!(missing_files(&b).unwrap().is_empty());
         assert!(pending_uploads(&b).unwrap().is_empty());
         assert!(string_entries(&load_vault(&b).unwrap(), FILES_MAP).is_empty());
-        assert!(deleted_documents(&load_vault(&b).unwrap()).contains(&pdf.id));
+        assert!(deleted_documents(&b, &load_vault(&b).unwrap())
+            .unwrap()
+            .contains(&pdf.id));
         b.execute("delete from sync_outbox", []).unwrap();
         assert!(pending_deletes(&b).unwrap().is_empty());
         drop(b);
@@ -3282,6 +3358,15 @@ mod tests {
 
     #[test]
     fn word_autosaves_seed_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("docx");
+    }
+
+    #[test]
+    fn powerpoint_autosaves_seed_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("pptx");
+    }
+
+    fn editable_roundtrip(kind: &str) {
         use crate::documents::*;
         use base64::Engine;
         let a_dir = std::env::temp_dir().join(format!("word-a-{}", uuid::Uuid::new_v4()));
@@ -3289,16 +3374,27 @@ mod tests {
         let a = crate::Core::open(&a_dir).unwrap();
         let b = crate::Core::open(&b_dir).unwrap();
         let module = crate::create_module(&a.db, "Words".into()).unwrap();
+        let word_bytes = |text: &str| {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file(
+                editable_kind(kind).unwrap().zip_entry,
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+            zip.finish().unwrap().into_inner()
+        };
         let original = word_bytes("original");
         let doc = crate::add_document_bytes(
             &a_dir,
             &a.db,
             module.clone(),
-            "Book.docx".into(),
+            format!("Book.{kind}"),
             original.clone(),
         )
         .unwrap();
-        assert_eq!(doc.kind, "docx");
+        assert_eq!(doc.kind, kind);
         crate::set_document_page_count(&a.db, doc.id.clone(), 3).unwrap();
         assert!(crate::pdf_annotations::load_annotations(&a.db, doc.id.clone()).is_err());
         assert!(crate::add_document_bytes(
@@ -3321,6 +3417,20 @@ mod tests {
             )
             .unwrap()
         };
+        let wrong_bytes = if kind == "pptx" {
+            super::tests::word_bytes("wrong kind")
+        } else {
+            b"%PDF-1.7".to_vec()
+        };
+        assert!(save_document_content(
+            &a_dir,
+            &a.db,
+            doc.id.clone(),
+            encode_document_content(&wrong_bytes),
+            doc.content_id.clone()
+        )
+        .unwrap_err()
+        .contains("match the document kind"));
         let one = save(&a, &doc.id, &doc.content_id, "one");
         let offline = save(&a, &doc.id, &one.content_id, "two");
         assert_eq!(
@@ -3352,6 +3462,12 @@ mod tests {
             let conn = a.db.lock().unwrap();
             let vault = load_vault(&conn).unwrap();
             assert!(string_entries(&vault, DOCUMENTS_MAP).is_empty());
+            for entry in EDITABLE_KINDS {
+                assert_eq!(
+                    string_entries(&vault, entry.vault_map).len(),
+                    usize::from(entry.kind == kind)
+                );
+            }
             assert!(string_entries(&vault, FILES_MAP).is_empty());
             assert_eq!(
                 pending_uploads(&conn).unwrap(),
@@ -3366,12 +3482,57 @@ mod tests {
                 &core.data_dir().join("files"),
                 asset,
                 &module,
-                DOCX_MIME,
+                mime(kind),
                 bytes,
             )
             .unwrap();
         };
         download(&b, &two.content_id, &word_bytes("two"));
+        {
+            let conn = b.db.lock().unwrap();
+            let vault = load_vault(&conn).unwrap();
+            let own = editable_kind(kind).unwrap().vault_map;
+            let record = string_entries(&vault, own)
+                .into_iter()
+                .find(|(id, _)| id == &doc.id)
+                .unwrap()
+                .1;
+            let wrong = EDITABLE_KINDS
+                .iter()
+                .find(|entry| entry.kind != kind)
+                .unwrap()
+                .vault_map;
+            let map = vault.get_or_insert_map(wrong);
+            let mut wrong_record: serde_json::Value = serde_json::from_str(&record).unwrap();
+            wrong_record["name"] = "Wrong map".into();
+            map.insert(
+                &mut vault.transact_mut(),
+                doc.id.as_str(),
+                wrong_record.to_string(),
+            );
+            reconcile_documents(&conn, &vault).unwrap();
+            assert_eq!(
+                conn.query_row("select kind from documents where id=?1", [&doc.id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+                kind
+            );
+            assert_eq!(
+                conn.query_row("select name from documents where id=?1", [&doc.id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+                format!("Book.{kind}")
+            );
+            map.insert(
+                &mut vault.transact_mut(),
+                doc.id.as_str(),
+                "{\"deleted\":true}",
+            );
+            assert!(!deleted_documents(&conn, &vault).unwrap().contains(&doc.id));
+        }
+
         let edited = save(&a, &doc.id, &two.content_id, "remote revision");
         assert!(pending_uploads(&a.db.lock().unwrap())
             .unwrap()
@@ -3424,7 +3585,7 @@ mod tests {
         let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
         assert_eq!(copies.len(), 2);
         let copy = copies.iter().find(|d| d.id != doc.id).unwrap();
-        assert_eq!(copy.name, "Book (conflicted copy).docx");
+        assert_eq!(copy.name, format!("Book (conflicted copy).{kind}"));
         assert!(crate::file_folders::file_folder_items(&b.db).unwrap().iter().any(|item|matches!(item,crate::file_folders::FileFolderItem::Placement{id,folder_id:Some(folder),..} if id==&copy.id && folder=="word-folder")));
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())
@@ -3461,7 +3622,7 @@ mod tests {
             copy.content_id
         );
         let backup = crate::backups::backup_now(&b_dir, &b.db).unwrap();
-        crate::rename_document(&b.db, doc.id.clone(), "Changed.docx".into()).unwrap();
+        crate::rename_document(&b.db, doc.id.clone(), format!("Changed.{kind}")).unwrap();
         let backup = serde_json::to_value(backup).unwrap();
         crate::backups::restore_backup(&b_dir, &b.db, backup["id"].as_str().unwrap().into())
             .unwrap();
@@ -3472,7 +3633,7 @@ mod tests {
                 .find(|d| d.id == doc.id)
                 .unwrap()
                 .name,
-            "Book.docx"
+            format!("Book.{kind}")
         );
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())

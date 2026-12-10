@@ -80,12 +80,8 @@ pub fn add_document_bytes(
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
     validate_size(bytes.len() as u64)?;
-    let kind = detect_kind(&bytes)?;
-    let file_type = if kind == "pdf" {
-        "application/pdf"
-    } else {
-        DOCX_MIME
-    };
+    let kind = detect_kind(&bytes, &name)?;
+    let file_type = mime(kind);
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;
     conn.query_row("select id from modules where id = ?1", [&module_id], |r| {
@@ -127,7 +123,7 @@ pub fn add_document_bytes(
             [&id],
         )
         .map_err(db_err)?;
-        if kind == "docx" {
+        if editable_kind(kind).is_some() {
             tx.execute("update documents set published_local=1 where id=?1", [&id])
                 .map_err(db_err)?;
         }
@@ -470,6 +466,39 @@ pub fn document_path(data_dir: &Path, db: &Db, id: String) -> CommandResult<Stri
 
 pub const DOCX_MIME: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+pub struct EditableKind {
+    pub kind: &'static str,
+    pub mime: &'static str,
+    pub extension: &'static str,
+    pub vault_map: &'static str,
+    pub zip_entry: &'static str,
+}
+
+pub static EDITABLE_KINDS: &[EditableKind] = &[
+    EditableKind {
+        kind: "docx",
+        mime: DOCX_MIME,
+        extension: "docx",
+        vault_map: "wordDocuments",
+        zip_entry: "word/document.xml",
+    },
+    EditableKind {
+        kind: "pptx",
+        mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        extension: "pptx",
+        vault_map: "presentationDocuments",
+        zip_entry: "ppt/presentation.xml",
+    },
+];
+
+pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
+    EDITABLE_KINDS.iter().find(|entry| entry.kind == kind)
+}
+
+pub fn mime(kind: &str) -> &'static str {
+    editable_kind(kind).map_or("application/pdf", |entry| entry.mime)
+}
+
 pub const STALE_DOCUMENT_CONTENT: &str = "STALE_DOCUMENT_CONTENT";
 
 pub(crate) fn migrate_word(conn: &Connection) -> CommandResult<()> {
@@ -525,22 +554,29 @@ pub(crate) fn migrate_word_recovery(conn: &Connection) -> CommandResult<()> {
         alter table word_document_recoveries rename to word_document_conflicts;").map_err(db_err)
 }
 
-fn detect_kind(bytes: &[u8]) -> CommandResult<&'static str> {
+fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
     }
     if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
-        return Err("Legacy Word .doc files must be converted to .docx first".into());
+        return Err(if name.to_lowercase().ends_with(".ppt") {
+            "Legacy PowerPoint .ppt files must be converted to .pptx first"
+        } else {
+            "Legacy Word .doc files must be converted to .docx first"
+        }
+        .into());
     }
     if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
-        if zip
-            .by_name("word/document.xml")
-            .is_ok_and(|entry| !entry.is_dir())
-        {
-            return Ok("docx");
+        for entry in EDITABLE_KINDS {
+            if zip
+                .by_name(entry.zip_entry)
+                .is_ok_and(|file| !file.is_dir())
+            {
+                return Ok(entry.kind);
+            }
         }
     }
-    Err("This file is not a PDF or Word document (.docx)".into())
+    Err("This file is not a PDF, Word (.docx) or PowerPoint (.pptx) document".into())
 }
 
 pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {
@@ -621,9 +657,6 @@ fn save_content(
         .decode(bytes_base64)
         .map_err(db_err)?;
     validate_size(bytes.len() as u64)?;
-    if detect_kind(&bytes)? != "docx" {
-        return Err("Editable content must be a Word document (.docx)".into());
-    }
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     let mapped: Option<(String,Option<String>)> = tx.query_row(
@@ -664,7 +697,7 @@ fn save_content(
     } else {
         ensure_active(&id)?;
         let original = document_record(data_dir, &tx, &id)?;
-        if original.kind != "docx" {
+        if editable_kind(&original.kind).is_none() {
             return Err("PDF documents cannot be edited".into());
         }
         if original.content_id != expected_content_id {
@@ -677,12 +710,20 @@ fn save_content(
             original
         }
     };
+    if detect_kind(&bytes, &record.name)? != record.kind {
+        return Err("Saved content must match the document kind".into());
+    }
     let asset = Uuid::new_v4().to_string();
     let path = files::assets::write(data_dir, &asset, &bytes)?;
     let result = (|| {
         tx.execute(
             "insert into files(id,module_id,path,file_type) values (?1,?2,?3,?4)",
-            params![asset, record.module_id, path.to_string_lossy(), DOCX_MIME],
+            params![
+                asset,
+                record.module_id,
+                path.to_string_lossy(),
+                mime(&record.kind)
+            ],
         )
         .map_err(db_err)?;
         track_asset(&tx, &id, &asset)?;
@@ -708,9 +749,16 @@ pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
     if !sync::is_enabled(conn)? {
         return Ok(());
     }
+    let kind: Option<String> = conn
+        .query_row("select kind from documents where id=?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    let Some(editable) = kind.as_deref().and_then(editable_kind) else {
+        return Ok(());
+    };
     let row: Option<(String, Option<String>, bool, String)> = conn
         .query_row(
-            "select content_id,published_id,dirty,history from documents where id=?1 and kind='docx'",
+            "select content_id,published_id,dirty,history from documents where id=?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -725,7 +773,7 @@ pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
     let asset = Uuid::new_v4().to_string();
     let bytes = std::fs::read(files::assets::path(data_dir, &local)?).map_err(db_err)?;
     let path = files::assets::write(data_dir, &asset, &bytes)?;
-    conn.execute("insert into files(id,module_id,path,file_type) select ?2,module_id,?3,?4 from documents where id=?1",params![id,asset,path.to_string_lossy(),DOCX_MIME]).map_err(db_err)?;
+    conn.execute("insert into files(id,module_id,path,file_type) select ?2,module_id,?3,?4 from documents where id=?1",params![id,asset,path.to_string_lossy(),editable.mime]).map_err(db_err)?;
     track_asset(conn, id, &asset)?;
     let mut history: Vec<String> = serde_json::from_str(&history).map_err(db_err)?;
     if let Some(previous) = &previous {

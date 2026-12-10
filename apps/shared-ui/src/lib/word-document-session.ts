@@ -258,8 +258,10 @@ const persist = registerWriteParticipant({
   resume: () => { suspended = false; },
   discard: () => { sessions.forEach(session => session.discard()); },
 });
-export function openWordDocument(record: DocumentRecord) {
+export function openDocument(record: DocumentRecord) {
   let session = sessions.get(record.id);
   if (!session) { session = new WordDocumentSession(record); sessions.set(record.id, session); }
   return session;
 }
+
+export const openWordDocument = openDocument;

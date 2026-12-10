@@ -1,3 +1,4 @@
+import { documentKinds, documentDownloadName } from "@/lib/document-kinds";
 import { MiddleTruncate } from "./middle-truncate";
 import { HeadingTitle } from "./table-of-contents";
 import type { Node as PMNode } from "@tiptap/pm/model";
@@ -56,9 +57,9 @@ function DocumentTitle({ doc }: { doc: DocumentRecord }) {
   const [name, setName] = useState(documentName(doc.name));
   const client = useQueryClient();
   const mutation = useMutation({
-    mutationFn: () => renameDocument({ id: doc.id, name: `${documentName(name.trim())}.${doc.kind}` }),
+    mutationFn: () => renameDocument({ id: doc.id, name: documentDownloadName(documentName(name.trim()), doc.kind) }),
     onSuccess: () => {
-      client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === doc.moduleId }, records => records?.map(record => record.id === doc.id ? { ...record, name: `${documentName(name.trim())}.${doc.kind}` } : record));
+      client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === doc.moduleId }, records => records?.map(record => record.id === doc.id ? { ...record, name: documentDownloadName(documentName(name.trim()), doc.kind) } : record));
       setOpen(false);
       void client.invalidateQueries({ queryKey: documentsKey });
     },
@@ -159,7 +160,7 @@ export function FileBreadcrumb() {
                 </BreadcrumbItem>
                 {pdf && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
-                  <BreadcrumbItem className="min-w-0"><BreadcrumbPage aria-disabled={pdf.kind === "docx" ? undefined : true} role={pdf.kind === "docx" ? undefined : "link"} className="truncate whitespace-nowrap">{pdf.kind === "docx" ? <DocumentTitle key={pdf.id} doc={pdf} /> : <MiddleTruncate text={documentName(pdf.name)} />}</BreadcrumbPage></BreadcrumbItem>
+                  <BreadcrumbItem className="min-w-0"><BreadcrumbPage aria-disabled={documentKinds[pdf.kind].editable ? undefined : true} role={documentKinds[pdf.kind].editable ? undefined : "link"} className="truncate whitespace-nowrap">{documentKinds[pdf.kind].editable ? <DocumentTitle key={pdf.id} doc={pdf} /> : <MiddleTruncate text={documentName(pdf.name)} />}</BreadcrumbPage></BreadcrumbItem>
                 </>}
               </>
             ) : (

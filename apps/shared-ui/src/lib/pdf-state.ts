@@ -1,5 +1,5 @@
 import { isNativeHost, postNativeEvent } from "./backend";
-export const documentName = (name: string) => name.replace(/\.(pdf|docx)$/i, "");
+export { documentDisplayName as documentName } from "./document-kinds";
 export function parsePage(value: string, count: number): number | null {
   if (!/^\d+$/.test(value.trim())) return null;
   const page = Number(value);

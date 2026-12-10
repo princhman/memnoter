@@ -51,7 +51,7 @@ export function QuestionCropDialog({ moduleId, draft, onClose, onSaved }: { modu
   const bar = useRef<HTMLElement>(null);
   const target = useBankTarget(moduleId, query.data);
   const { data: allDocuments = [] } = useDocuments(moduleId);
-  const documents = allDocuments.filter(doc => doc.kind !== "docx");
+  const documents = allDocuments.filter(doc => doc.kind === "pdf");
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   const options = choices(query.data, target, draft.sourcePdfFileId);
