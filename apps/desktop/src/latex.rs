@@ -1,0 +1,130 @@
+//! Thin IPC adapter. Resource IO and every process wait run on the blocking pool.
+use memnoter_latex::{CompileOutput, Compiler, Project, SourceLocation, Status, SyncPoint};
+use std::sync::Arc;
+use tauri::{
+    ipc::{Channel, InvokeBody, Request, Response},
+    Emitter,
+};
+type Service<'a> = tauri::State<'a, Arc<Compiler>>;
+
+#[tauri::command]
+pub(crate) async fn latex_status(service: Service<'_>) -> Result<Status, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.status())
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub(crate) async fn latex_install(
+    app: tauri::AppHandle,
+    service: Service<'_>,
+) -> Result<(), String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        service
+            .install(&|progress| {
+                let _ = app.emit("latex-install-progress", progress);
+            })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn latex_missing_blobs(
+    service: Service<'_>,
+    hashes: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        service.missing_blobs(&hashes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn latex_put_blob(
+    service: Service<'_>,
+    request: Request<'_>,
+) -> Result<(), String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected raw project bytes".into());
+    };
+    let hash = request
+        .headers()
+        .get("x-latex-hash")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("Missing content hash")?
+        .to_owned();
+    let bytes = bytes.clone();
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        service.put_blob(&hash, &bytes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn latex_compile(
+    service: Service<'_>,
+    project: Project,
+    on_preview: Channel<Response>,
+) -> Result<Response, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = service
+            .compile(&project, &|result| {
+                if let Ok(bytes) = pack(result) {
+                    let _ = on_preview.send(Response::new(bytes));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Response::new(pack(&result)?))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) fn latex_cancel(service: Service<'_>) {
+    service.cancel();
+}
+#[tauri::command]
+pub(crate) async fn latex_sync_forward(
+    service: Service<'_>,
+    id: String,
+    file: String,
+    line: u32,
+) -> Result<Option<SyncPoint>, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.forward(&id, &file, line))
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub(crate) async fn latex_sync_inverse(
+    service: Service<'_>,
+    id: String,
+    page: u32,
+    x: f64,
+    y: f64,
+) -> Result<Option<SourceLocation>, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.inverse(&id, page, x, y))
+        .await
+        .map_err(|e| e.to_string())
+}
+// Binary frame: three LE u32 lengths (metadata, PDF, SyncTeX), then their raw bytes.
+// PDF/image bytes never go through JSON arrays or base64.
+fn pack(result: &CompileOutput) -> Result<Vec<u8>, String> {
+    let json = serde_json::to_vec(result).map_err(|e| e.to_string())?;
+    let pdf = result.pdf.as_deref().unwrap_or_default();
+    let synctex = result.synctex.as_deref().unwrap_or_default();
+    let mut bytes = Vec::with_capacity(12 + json.len() + pdf.len() + synctex.len());
+    for n in [json.len(), pdf.len(), synctex.len()] {
+        bytes.extend_from_slice(&(u32::try_from(n).map_err(|e| e.to_string())?).to_le_bytes());
+    }
+    bytes.extend_from_slice(&json);
+    bytes.extend_from_slice(pdf);
+    bytes.extend_from_slice(synctex);
+    Ok(bytes)
+}
