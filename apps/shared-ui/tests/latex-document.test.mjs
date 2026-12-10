@@ -56,3 +56,83 @@ test('Files creates a LaTeX project; worker autosave, close and reload preserve 
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('failed save retains the draft across leaving, reopening and retry; quit and page lifecycle freeze and flush', {timeout:120000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    const origin = `http://localhost:${server.httpServer.address().port}`;
+    await newLatex(page, origin);
+    await page.evaluate(() => { window.latexApp.failSaves = true; });
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type('Unsaved recovery draft');
+    await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll().catch(() => {}); });
+    await page.getByRole('button',{name:'Back to notes',exact:true}).click();
+    await page.getByText('Untitled article',{exact:true}).last().click(); await page.locator('.cm-content').waitFor();
+    assert.match(await page.locator('.cm-content').innerText(), /Unsaved recovery draft/);
+    await page.evaluate(async () => { window.latexApp.failSaves = false; const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type(' Before quitting');
+    await page.evaluate(() => { window.latexApp.holdSaves = true; import('/src/lib/write-lifecycle.ts').then(({exclusiveWrite}) => { window.quitting = exclusiveWrite(async () => {}).catch(() => {}); }); });
+    await page.waitForFunction(() => window.latexApp.saveStarted);
+    const before = await page.locator('.cm-content').innerText(); await page.keyboard.type(' Must not appear');
+    assert.equal(await page.locator('.cm-content').innerText(), before);
+    await page.evaluate(async () => { window.latexApp.holdSaves = false; window.releaseLatexSave(); await window.quitting; });
+    await page.locator('.cm-content[contenteditable=true]').waitFor();
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type(' Lifecycle capture');
+    const guarded = await page.evaluate(() => { const event = new Event('beforeunload',{cancelable:true}); window.dispatchEvent(event); return event.defaultPrevented; });
+    assert.equal(guarded,true);
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
+    const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
+    assert.match(await saved.file('main.tex').async('string'), /Lifecycle capture/);
+  } finally { await browser?.close(); await server.close(); }
+});
+test('a clean remote revision retires the old editable view before its replacement ZIP finishes opening', {timeout:120000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}}), zipModules = [];
+    page.on('request', request => { if (request.url().includes('/jszip.js')) zipModules.push(request.url()); });
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    await page.evaluate(async zipUrl => {
+      const {default:JSZip} = await import(zipUrl), load = JSZip.loadAsync;
+      JSZip.loadAsync = async (...args) => { const archive = await load(...args); await new Promise(resolve => {window.releaseRemoteZip = resolve;}); return archive; };
+      const {openDocument} = await import('/src/lib/word-document-session.ts');
+      const record = window.latexApp.records[0]; record.contentId = 'remote';
+      window.remoteRefresh = openDocument(record).refresh({...record});
+    }, zipModules[0]);
+    await page.waitForFunction(() => typeof window.releaseRemoteZip === 'function');
+    assert.equal(await page.locator('.cm-content[contenteditable=true]').count(), 0);
+    await page.evaluate(() => window.releaseRemoteZip()); await page.locator('.cm-content').waitFor();
+  } finally { await browser?.close(); await server.close(); }
+});
+test('text files retain BOM, Latin-1 and CRLF bytes, including unedited project assets', async () => {
+  const zip = new JSZip();
+  const bom = Uint8Array.from([239,187,191,...new TextEncoder().encode('\\documentclass{article}\r\n')]);
+  const latin = Uint8Array.from([67,97,102,233,13,10]);
+  zip.file('memnoter-latex.json', JSON.stringify({version:1,main:'main.tex'})); zip.file('main.tex',bom); zip.file('chapter.tex',latin);
+  const project = await unpackProject(await zip.generateAsync({type:'arraybuffer'}));
+  assert.equal(project.read('chapter.tex'),'Café\r\n');
+  project.write('chapter.tex', 'Café edited\r\n');
+  const saved = await JSZip.loadAsync(await packProject(project));
+  assert.deepEqual(await saved.file('main.tex').async('uint8array'),bom);
+  assert.deepEqual(await saved.file('chapter.tex').async('uint8array'),Uint8Array.from([67,97,102,233,32,101,100,105,116,101,100,13,10]));
+});
+test('switching an untouched BOM/CRLF source and editing a Latin-1 source preserves their byte encodings through the editor', {timeout:120000}, async () => {
+  const zip = new JSZip(), main = Uint8Array.from([239,187,191,...new TextEncoder().encode('\\documentclass{article}\r\n\\begin{document}\r\nMain text\r\n\\end{document}\r\n')]), latin = Uint8Array.from([67,97,102,233,13,10]);
+  zip.file('memnoter-latex.json', JSON.stringify({version:1,main:'main.tex'})); zip.file('main.tex', main); zip.file('chapter.tex', latin);
+  const bytes = [...new Uint8Array(await zip.generateAsync({type:'arraybuffer'}))];
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}}), origin = `http://localhost:${server.httpServer.address().port}`;
+    await newLatex(page, origin);
+    await page.evaluate(async bytes => { const {addDocumentBytes} = await import('/src/lib/documents.ts'); await addDocumentBytes({moduleId:'module',name:'Encodings.tex',bytes}); }, bytes);
+    await page.goto(origin+'/files/latex-1'); await page.locator('.cm-content').waitFor();
+    await page.getByRole('button',{name:'chapter.tex',exact:true}).click();
+    assert.match(await page.locator('.cm-content').innerText(), /Café/);
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type('Edited');
+    await page.getByRole('button',{name:'main.tex',exact:true}).click();
+    await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
+    const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-1']), {base64:true});
+    assert.deepEqual(await saved.file('main.tex').async('uint8array'),main);
+    assert.deepEqual(await saved.file('chapter.tex').async('uint8array'),Uint8Array.from([...latin,...new TextEncoder().encode('Edited')]));
+  } finally { await browser?.close(); await server.close(); }
+});

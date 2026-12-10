@@ -10,7 +10,7 @@ export const sampleCompiler: LatexCompiler = {
       const cancel = () => { clearTimeout(timer); reject(signal.reason); };
       signal.addEventListener("abort", cancel, { once: true });
     });
-    const diagnostics = [...project.files].flatMap(([file, value]) => typeof value !== "string" ? [] : value.split("\n").flatMap((line, index) => line.includes("\\undefinedcommand") ? [{ severity: "error" as const, file, line: index + 1, message: "Undefined control sequence: \\undefinedcommand" }] : []));
+    const diagnostics = [...project.files.keys()].flatMap(file => { const value = project.read(file); return typeof value !== "string" ? [] : value.split("\n").flatMap((line, index) => line.includes("\\undefinedcommand") ? [{ severity: "error" as const, file, line: index + 1, message: "Undefined control sequence: \\undefinedcommand" }] : []); });
     if (diagnostics.length) return { diagnostics, ms: performance.now() - start };
     const response = await fetch(pdfUrl, { signal });
     if (!response.ok) throw new Error("Sample PDF could not be loaded");

@@ -113,7 +113,6 @@ fn select_main(files: &[(String, Vec<u8>)]) -> CommandResult<String> {
 }
 pub(crate) fn import(name: &str, bytes: Vec<u8>) -> CommandResult<Vec<u8>> {
     if name.to_lowercase().ends_with(".tex") && !bytes.starts_with(b"PK") {
-        std::str::from_utf8(&bytes).map_err(|_| "LaTeX source must be UTF-8")?;
         return pack(vec![("main.tex".to_owned(), bytes)], "main.tex");
     }
     if !name.to_lowercase().ends_with(".zip") {
@@ -261,7 +260,7 @@ mod tests {
         );
         assert_eq!(one, import("article.tex", source).unwrap());
         validate(&one).unwrap();
-        assert!(import("bad.tex", vec![255]).is_err());
+        assert!(import("latin1.tex", vec![255]).is_ok());
     }
     #[test]
     fn rejects_unsafe_paths_duplicate_names_missing_main_and_bombs() {

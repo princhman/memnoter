@@ -13,6 +13,8 @@ export function latexApp() {
     }
     if (command === 'read_document_content') return { contentId: state.records.find(record => record.id === args.id).contentId, base64: state.content[args.id] };
     if (command === 'save_document_content') {
+      if (state.failSaves) throw new Error('Disk full');
+      if (state.holdSaves) { state.saveStarted = true; await new Promise(resolve => { window.releaseLatexSave = resolve; }); }
       const record = state.records.find(record => record.id === args.id);
       if (record.contentId !== args.expectedContentId) throw new Error('STALE_DOCUMENT_CONTENT');
       record.contentId = 'v' + ++state.saves; state.content[record.id] = args.bytesBase64; persist(); return structuredClone(record);

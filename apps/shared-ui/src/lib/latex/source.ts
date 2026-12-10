@@ -12,7 +12,8 @@ export function outline(source: string): OutlineEntry[] {
 }
 export function projectKeys(project: LatexProject, kind: "label" | "cite") {
   const keys = new Set<string>();
-  for (const value of project.files.values()) {
+  for (const path of project.files.keys()) {
+    const value = project.read(path);
     if (typeof value !== "string") continue;
     const pattern = kind === "label" ? /\\label\{([^}]+)\}/g : /@\w+\s*\{\s*([^,\s]+)|\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g;
     for (const match of value.matchAll(pattern)) keys.add(match[1] ?? match[2]);

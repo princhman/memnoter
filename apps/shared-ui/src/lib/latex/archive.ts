@@ -41,12 +41,12 @@ export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing =
     if (importing && junk(name)) continue;
     const data = await boundedEntry(entry, limit - total); total += data.byteLength;
     if (total > limit) throw new Error("Unpacked LaTeX project exceeds 50 MB");
-    files.set(name, /\.(tex|bib|sty|cls|txt|json|csv)$/i.test(name) ? new TextDecoder("utf-8", { fatal: true }).decode(data) : data);
+    files.set(name, data);
   }
   const marker = files.get(markerName); files.delete(markerName);
   let main: string;
   if (marker !== undefined) {
-    const parsed: unknown = JSON.parse(String(marker));
+    const parsed: unknown = JSON.parse(typeof marker === "string" ? marker : new TextDecoder("utf-8", {fatal:true}).decode(marker));
     if (!parsed || typeof parsed !== "object" || !("version" in parsed) || parsed.version !== 1 || !("main" in parsed) || typeof parsed.main !== "string") throw new Error("Invalid LaTeX project marker");
     main = parsed.main;
   } else if (importing) main = chooseMain(files);
@@ -56,7 +56,7 @@ export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing =
 export function chooseMain(files: ReadonlyMap<string, string | Uint8Array>) {
   const tex = [...files.keys()].filter(path => /\.tex$/i.test(path));
   if (!tex.length) throw new Error("This project contains no .tex files");
-  const roots = tex.filter(path => /\\documentclass\b/.test(String(files.get(path))));
+  const roots = tex.filter(path => { const value = files.get(path); return /\\documentclass\b/.test(typeof value === "string" ? value : new TextDecoder("latin1").decode(value)); });
   return (roots.length ? roots : tex).sort((a, b) => Number(b === "main.tex") - Number(a === "main.tex") || a.split("/").length - b.split("/").length || a.localeCompare(b, undefined, { numeric: true }))[0];
 }
 export async function importProject(files: File[]) {
@@ -67,7 +67,7 @@ export async function importProject(files: File[]) {
     const path = file.webkitRelativePath || file.name;
     if (junk(path)) continue;
     if (entries.has(path)) throw new Error(`Duplicate project path: ${path}`);
-    entries.set(path, /\.(tex|bib|sty|cls|txt|csv)$/i.test(path) ? await file.text() : new Uint8Array(await file.arrayBuffer()));
+    entries.set(path, new Uint8Array(await file.arrayBuffer()));
   }
   const project = memoryProject(entries, chooseMain(entries)); validateProject(project); return project;
 }
