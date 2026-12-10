@@ -123,7 +123,7 @@ test("long breadcrumbs remain within the desktop header", async () => {
   }
 });
 
-test("the desktop header hides Review while a worksheet is open and restores it on exit", async () => {
+test("the desktop header shows flashcard Review in Notes and hides it in Questions and worksheets", async () => {
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   try {
     await server.listen();
@@ -151,14 +151,21 @@ test("the desktop header hides Review while a worksheet is open and restores it 
     await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
     const header = page.locator("header");
     const review = header.locator('a[href^="/review"]');
-    await review.waitFor();
-    await page.getByRole("button", { name: /Algebra practice/ }).click();
+    const resume = page.getByRole("button", { name: /Algebra practice/ });
+    await resume.waitFor();
+    await review.waitFor({ state: "hidden" });
+    await resume.click();
     await header.getByRole("button", { name: "Finish", exact: true }).waitFor();
     const scroller = header.getByRole("navigation", { name: "Worksheet questions" });
     const question = scroller.getByRole("button", { name: "Question 1: Linear equations", exact: true });
     assert.equal(await question.innerText(), "1");
     await review.waitFor({ state: "hidden" });
-    await header.getByRole("button", { name: "Back to questions" }).click();
+    await header.getByRole("button", { name: "Questions", exact: true }).click();
+    await resume.waitFor();
+    await review.waitFor({ state: "hidden" });
+    await header.getByRole("button", { name: "Select module section" }).click();
+    await page.getByRole("menuitemradio", { name: "Notes", exact: true }).click();
+    await page.locator(".tiptap[contenteditable=true]").waitFor();
     await review.waitFor();
   } finally {
     await server.close();
@@ -257,7 +264,8 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
     const menu = page.getByRole("menu");
     const menuRows = menu.locator('[role="menuitem"], [role="menuitemradio"], [role="separator"]');
     const sectionLabels = ["Notes", "Files", "Questions", "Review"];
-    const wholeNote = menu.getByRole("menuitem", { name: "Whole Note", exact: true });
+    const sectionCrumb = label => page.getByRole("navigation", { name: "breadcrumb" })
+      .getByRole("button", { name: label, exact: true });
     const headings = page.locator(".tiptap > h1:visible");
     await headings.getByText("Searching", { exact: true }).waitFor();
     await trigger.click();
@@ -275,20 +283,19 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
 
       if (keyboard) await trigger.press("ArrowDown");
       else await trigger.click();
-      await wholeNote.waitFor();
-      assert.deepEqual(await menuRows.allTextContents(), [...sectionLabels, "", "Whole Note"]);
-      assert.equal(await menuRows.nth(sectionLabels.length).getAttribute("role"), "separator");
+      await menu.getByRole("menuitemradio", { name: "Questions", exact: true }).waitFor();
+      assert.deepEqual(await menuRows.allTextContents(), sectionLabels);
       if (keyboard) {
         for (const label of sectionLabels) {
           const item = menu.getByRole("menuitemradio", { name: label, exact: true });
           assert.equal(await item.evaluate(node => node === document.activeElement), true, `focuses ${label}`);
           await page.keyboard.press("ArrowDown");
         }
-        assert.equal(await wholeNote.evaluate(node => node === document.activeElement), true);
-        await page.keyboard.press("Enter");
-      } else {
-        await wholeNote.click();
       }
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      if (keyboard) await sectionCrumb("Notes").press("Enter");
+      else await sectionCrumb("Notes").click();
 
       await headings.filter({ hasText: "Introduction" }).waitFor();
       assert.deepEqual(await headings.allTextContents(), chapters.map(([title]) => title));
@@ -302,13 +309,12 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
       ["Review", `${origin}/review?module=m1`],
     ]) {
       await trigger.click();
-      assert.equal(await wholeNote.count(), 0);
       await menu.getByRole("menuitemradio", { name: label, exact: true }).click();
       await page.waitForURL(destination);
-      await trigger.getByText(label, { exact: true }).waitFor();
+      await sectionCrumb(label).waitFor();
       await trigger.click();
       await menu.getByRole("menuitemradio", { name: "Notes", exact: true }).click();
-      await trigger.getByText("Notes", { exact: true }).waitFor();
+      await sectionCrumb("Notes").waitFor();
     }
   } finally {
     await browser?.close();
