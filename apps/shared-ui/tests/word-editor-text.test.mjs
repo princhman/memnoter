@@ -394,8 +394,8 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
 
 test('Word native input window preserves whole-document clipboard, Unicode composition and undo', { timeout: 120000 }, async () => {
   const zip = await JSZip.loadAsync(await docx(), { base64: true });
-  const texts = Array.from({ length: 40 }, (_, index) => `Page ${index + 1} original paragraph.`);
-  const body = texts.map((text, index) => `<w:p><w:pPr>${index ? '<w:pageBreakBefore/>' : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
+  const texts = Array.from({ length: 40 }, (_, page) => Array.from({ length: 4 }, (_, paragraph) => `Page ${page + 1} original paragraph ${paragraph + 1}.`)).flat();
+  const body = texts.map((text, index) => `<w:p><w:pPr>${index && index % 4 === 0 ? '<w:pageBreakBefore/>' : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
   zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace(/<w:body>.*?<w:sectPr>/s, `<w:body>${body}<w:sectPr>`));
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
@@ -419,14 +419,21 @@ test('Word native input window preserves whole-document clipboard, Unicode compo
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
     const middle = page.locator('.layout-page').nth(20);
     await middle.scrollIntoViewIfNeeded();
-    await middle.getByText(texts[20], { exact: true }).click();
+    await middle.getByText(texts[80], { exact: true }).click();
     await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('Page 21'));
-    assert.ok((await page.getByRole('textbox', { name: 'Document content', exact: true }).first().ariaSnapshot()).includes(texts[20]), 'the active visible text remains readable through the native input accessibility tree');
+    assert.ok((await page.getByRole('textbox', { name: 'Document content', exact: true }).first().ariaSnapshot()).includes(texts[80]), 'the active visible text remains readable through the native input accessibility tree');
+    const visibleText = await page.locator('.word-editor').ariaSnapshot();
+    for (const text of texts.slice(80, 84)) assert.ok(visibleText.includes(text), 'every visible paragraph remains readable outside the native input window');
+    await page.locator('.layout-page').first().scrollIntoViewIfNeeded();
+    await page.locator('.layout-page').first().getByText(texts[0], { exact: true }).waitFor({ state: 'visible' });
+    const scrolledText = await page.locator('.word-editor').ariaSnapshot();
+    for (const text of texts.slice(0, 4)) assert.ok(scrolledText.includes(text), 'scrolling away from the caret keeps the visible page readable');
+    await middle.scrollIntoViewIfNeeded();
     assert.ok((await page.locator('.word-editor .ProseMirror').first().textContent()).length < texts.join('').length / 4, 'inactive input blocks do not construct the whole native text DOM');
     await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     assert.deepEqual(copied.trim().split(/\n+/), texts, 'select-all and native copy retain every model paragraph, including unmounted ones');
-    await middle.getByText(texts[20], { exact: true }).click();
+    await middle.getByText(texts[80], { exact: true }).click();
     await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('Page 21'));
     await page.keyboard.insertText('café naïve ');
     // Move away from the accent insertion so composition has its own undo group.
