@@ -1,4 +1,4 @@
-import { browserHarness } from "./support/browser.mjs";
+import { browserHarness, waitForEditorSelection } from "./support/browser.mjs";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ async function fresh() {
     editor.commands.setContent("<p></p>");
     editor.commands.focus();
   });
+  await page.waitForFunction(() => editor.view.hasFocus());
 }
 async function insert() {
   await fresh();
@@ -58,6 +59,35 @@ test("slash insertion and contextual actions are scoped to tables", async () => 
   await page.keyboard.type("/row");
   await page.getByRole("option", { name: "Add row below" }).click();
   assert.equal((await counts()).tableRow, 4);
+});
+
+test("selection toolbar alignment follows table and container widths without changing selection", async () => {
+  await insert();
+  await cell(0);
+  await page.keyboard.type("selected text");
+  await page.evaluate(() => {
+    const to = editor.state.selection.to;
+    editor.commands.setTextSelection({ from: to - 13, to });
+  });
+  const alignment = page.getByRole("toolbar", { name: "Text formatting" }).getByRole("button", { name: "Align center", exact: true });
+  await alignment.waitFor({ state: "visible" });
+  assert.equal(await alignment.isDisabled(), true);
+  await page.evaluate(() => {
+    editor.commands.command(({ tr, dispatch }) => {
+      tr.doc.descendants((node, pos) => {
+        if (["tableCell", "tableHeader"].includes(node.type.name)) tr.setNodeMarkup(pos, null, { ...node.attrs, colwidth: [80] });
+      });
+      dispatch?.(tr);
+      return true;
+    });
+  });
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Text formatting"] button[aria-label="Align center"]').disabled, null, { timeout: 3000 });
+  await page.evaluate(() => { document.querySelector(".tiptap").parentElement.style.width = "200px"; });
+  await page.waitForFunction(() => document.querySelector('[aria-label="Text formatting"] button[aria-label="Align center"]').disabled);
+  await page.evaluate(() => { document.querySelector(".tiptap").parentElement.style.width = "420px"; });
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Text formatting"] button[aria-label="Align center"]').disabled);
+  assert.equal(await page.evaluate(() => editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to)), "selected text");
+  await page.evaluate(() => { document.querySelector(".tiptap").parentElement.style.removeProperty("width"); });
 });
 
 test("Tab precedes prose spacing, Shift-Tab goes back, final Tab adds a row", async () => {
@@ -133,6 +163,10 @@ test("edges appear on hover and caret, append at the end, and stay out of saved 
   await page.locator("td").first().hover();
   await column.waitFor({ state: "visible" });
   await row.waitFor({ state: "visible" });
+  const edge = await column.boundingBox();
+  await page.mouse.move(edge.x - 3, edge.y + edge.height / 2);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await column.isVisible(), true, 'the Add column control remains reachable across the resize gutter');
   await column.click();
   assert.deepEqual(await page.locator("tr").first().locator("td").allTextContents(), ["A", "B", ""]);
   await cell(0);
@@ -146,7 +180,7 @@ test("edges appear on hover and caret, append at the end, and stay out of saved 
   await page.locator(".tableWrapper").evaluate(el => { el.scrollLeft = el.scrollWidth; });
   await page.waitForFunction(() => {
     const edge = document.querySelector('[aria-label="Add column"]');
-    return edge && Math.abs(edge.getBoundingClientRect().left - document.querySelector('.tableWrapper').getBoundingClientRect().right) < 2;
+    return edge && Math.abs(edge.getBoundingClientRect().left - 6 - document.querySelector('.tableWrapper').getBoundingClientRect().right) < 2;
   });
   await column.click();
   assert.equal(await page.locator("tr").first().locator("td").count(), 10);
@@ -350,6 +384,7 @@ test("block math conversion cannot lift selected cell content out of the table",
 test("/image keeps its file input attached until a pick, then hands over the images", async () => {
   await fresh();
   await page.keyboard.type("/image");
+  await page.getByRole("option", { name: /^Image/ }).waitFor();
   const chooser = page.waitForEvent("filechooser");
   await page.keyboard.press("Enter");
   const picker = await chooser;
@@ -360,4 +395,294 @@ test("/image keeps its file input attached until a pick, then hands over the ima
   await page.waitForFunction(() => window.pickedImages.length === 1);
   assert.deepEqual(await page.evaluate(() => window.pickedImages), ["pixel.png"]);
   assert.equal(await page.evaluate(() => document.querySelectorAll("input[data-image-picker]").length), 0);
+});
+
+async function columnWidths() {
+  return page.locator('tr').first().locator('td, th').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width));
+}
+async function dragBorder(index, delta, shift = false, finish = true) {
+  const box = await page.locator('tr').first().locator('td, th').nth(index).boundingBox();
+  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+  if (shift) await page.keyboard.down('Shift');
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 2 + delta, box.y + box.height / 2, { steps: 8 });
+  if (finish) await page.mouse.up();
+  if (shift) await page.keyboard.up('Shift');
+}
+
+test('column borders resize independently, Shift scales, and collaborative history persists once per drag', async () => {
+  await insert();
+  const original = await page.evaluate(() => editor.getJSON());
+  const before = await columnWidths();
+  await page.evaluate(() => {
+    stopCapture(); window.resizeUpdates = 0;
+    documentY.on('update', window.countResize = () => window.resizeUpdates++);
+  });
+  await dragBorder(0, -50, false, false);
+  assert.equal(await page.evaluate(() => window.resizeUpdates), 0, 'preview must not write to Yjs');
+  await page.mouse.up();
+  const narrowed = await columnWidths();
+  assert.ok(Math.abs(narrowed[0] - (before[0] - 50)) < 3, JSON.stringify({ before, narrowed }));
+  assert.ok(Math.abs(narrowed[1] - before[1]) < 2);
+  assert.ok(Math.abs(narrowed[2] - before[2]) < 2);
+  assert.equal(await page.evaluate(() => window.resizeUpdates), 1);
+  await page.evaluate(() => documentY.off('update', window.countResize));
+  const resized = await page.evaluate(() => editor.getJSON());
+  await page.evaluate(() => editor.commands.undo());
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), original);
+  await page.evaluate(() => editor.commands.redo());
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), resized);
+  await dragBorder(2, -30);
+  const right = await columnWidths();
+  assert.ok(Math.abs(right[0] - narrowed[0]) < 2);
+  assert.ok(Math.abs(right[2] - (narrowed[2] - 30)) < 3);
+  await dragBorder(2, 80, true);
+  const scaled = await columnWidths();
+  const ratio = scaled[0] / right[0];
+  assert.ok(ratio > 1.1);
+  for (let i = 1; i < scaled.length; i++) assert.ok(Math.abs(scaled[i] / right[i] - ratio) < 0.03);
+  const saved = await page.evaluate(() => editor.getJSON());
+  await dragBorder(0, 40, false, false);
+  const result = await page.evaluate(async () => {
+    const clone = cloneEditor();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const restored = clone.editor.getJSON();
+    const table = clone.editor.state.doc.firstChild;
+    const tr = clone.editor.state.tr;
+    table.forEach((row, rowOffset) => row.forEach((cell, offset) => {
+      tr.setNodeMarkup(2 + rowOffset + offset, null, { ...cell.attrs, colwidth: cell.attrs.colwidth.map(width => width + 10) });
+    }));
+    clone.editor.view.dispatch(tr);
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(clone.document));
+    clone.editor.destroy(); clone.document.destroy();
+    return restored;
+  });
+  await page.mouse.up();
+  assert.deepEqual(result, saved);
+  const remote = await columnWidths();
+  remote.forEach((width, i) => assert.ok(Math.abs(width - scaled[i] - 10) < 2));
+  assert.equal(await page.locator('.tableWrapper').evaluate(wrapper => wrapper.scrollWidth > wrapper.clientWidth), true);
+  const remoteSaved = await page.evaluate(() => editor.getJSON());
+  await dragBorder(0, 40, false, false);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), remoteSaved);
+  assert.deepEqual(await columnWidths(), remote);
+  await dragBorder(0, 40, false, false);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), remoteSaved);
+  assert.deepEqual(await columnWidths(), remote);
+  await page.evaluate(() => editor.view.dom.addEventListener('pointerdown', event => { window.tablePointer = event.pointerId; }, { once: true }));
+  await dragBorder(0, 40, false, false);
+  await page.evaluate(() => editor.view.dom.releasePointerCapture(window.tablePointer));
+  await page.mouse.move(700, 500);
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), remoteSaved);
+  assert.deepEqual(await columnWidths(), remote);
+});
+
+test('resized merged cells, appended columns, selection and read-only borders retain their behavior', async () => {
+  await insert();
+  await dragBorder(0, -200);
+  const initial = await columnWidths();
+  assert.ok(Math.abs(initial[0] - 48) < 2, 'columns can reach the 48px minimum');
+  await page.evaluate(() => {
+    const positions = [];
+    editor.state.doc.descendants((node, pos) => { if (node.type.name === 'tableHeader') positions.push(pos); });
+    editor.commands.setCellSelection({ anchorCell: positions[0], headCell: positions[1] });
+    editor.commands.mergeCells();
+  });
+  await dragBorder(0, 35);
+  const merged = await page.locator('tr').nth(1).locator('td').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width));
+  assert.ok(Math.abs(merged[0] - initial[0]) < 2);
+  assert.ok(Math.abs(merged[1] - initial[1] - 35) < 3, 'the merged right border targets its final column');
+  assert.ok(Math.abs(merged[2] - initial[2]) < 2);
+  await cell(0);
+  await page.getByRole('button', { name: 'Split cell', exact: true }).click();
+  await page.getByRole('button', { name: 'Add column', exact: true }).click();
+  const added = await columnWidths();
+  assert.equal(added.length, 4);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(added[i] - merged[i]) < 2);
+  assert.ok(Math.abs(added[3] - 112) < 2);
+  await page.getByRole('button', { name: 'Delete column', exact: true }).click();
+  assert.equal((await columnWidths()).length, 3);
+  const rows = await page.locator('tr').count();
+  await page.getByRole('button', { name: 'Add row', exact: true }).click();
+  assert.equal(await page.locator('tr').count(), rows + 1);
+  await cell(0);
+  await page.keyboard.type('selected words');
+  await page.evaluate(() => { const to = editor.state.selection.to; editor.commands.setTextSelection({ from: to - 5, to }); });
+  await page.getByRole('button', { name: 'Bold', exact: true }).waitFor();
+  const before = await page.evaluate(() => { editor.setEditable(false); return editor.getJSON(); });
+  await dragBorder(0, 40);
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), before);
+  assert.equal(await page.locator('.table-column-resize-handle:not([hidden])').count(), 0);
+  await page.evaluate(() => editor.setEditable(true));
+});
+
+test('resize lines clip to the note viewport and track scrolling without a drag jump', async () => {
+  await page.evaluate(() => {
+    const cells = Array.from({ length: 8 }, () => '<td colwidth="150"><p>entry</p></td>').join('');
+    editor.commands.setContent(`<table>${Array.from({ length: 40 }, () => `<tr>${cells}</tr>`).join('')}</table>`);
+    editor.commands.setTextSelection(4);
+    editor.view.focus();
+  });
+  await waitForEditorSelection(page);
+  await page.evaluate(async () => {
+    const host = editor.view.dom.parentElement;
+    window.tableViewportStyle = host.style.cssText;
+    host.style.height = '260px'; host.style.overflow = 'auto';
+    const scrolled = new Promise(resolve => host.addEventListener('scroll', resolve, { once: true }));
+    host.scrollTop = 300;
+    await scrolled;
+  });
+  // Scroll events arrive separately from evaluation in WebKit and clear hover.
+  // Drain the actual event before moving the pointer onto the next border.
+  const scroll = (selector, axis, value, relative = false) => page.locator(selector).evaluate(async (element, { axis, value, relative }) => {
+    const next = relative ? element[axis] + value : value;
+    if (element[axis] === next) return;
+    const scrolled = new Promise(resolve => element.addEventListener('scroll', resolve, { once: true }));
+    element[axis] = next;
+    await scrolled;
+  }, { axis, value, relative });
+  const resizeCell = page.locator('tr').nth(8).locator('td').nth(1);
+  const box = await resizeCell.boundingBox();
+  const x = box.x + box.width - 2, y = box.y + box.height / 2;
+  const line = page.locator('.table-column-resize-handle');
+  const visible = () => line.evaluate(line => !line.hidden);
+  try {
+    await page.mouse.move(x, y);
+    const bounds = await page.locator('.tiptap').evaluate(root => {
+      const line = document.querySelector('.table-column-resize-handle').getBoundingClientRect();
+      const host = root.parentElement.getBoundingClientRect();
+      return { top: line.top, bottom: line.bottom, clipTop: host.top, clipBottom: host.bottom };
+    });
+    assert.ok(await visible());
+    assert.ok(bounds.top >= bounds.clipTop && bounds.bottom <= bounds.clipBottom, JSON.stringify(bounds));
+    await page.mouse.down();
+    await page.mouse.move(x + 180, y, { steps: 8 });
+    assert.equal(await visible(), false, 'a border outside the wrapper has no overlay line');
+    await page.keyboard.press('Escape'); await page.mouse.up();
+    await page.mouse.move(x, y);
+    assert.ok(await visible());
+    await scroll('.tableWrapper', 'scrollLeft', 80);
+    await page.waitForFunction(() => document.querySelector('.table-column-resize-handle').hidden);
+    const shifted = await resizeCell.boundingBox();
+    const startX = shifted.x + shifted.width - 2;
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 20, y);
+    await scroll('.tableWrapper', 'scrollLeft', 100, true);
+    await page.waitForFunction(expected => {
+      const line = document.querySelector('.table-column-resize-handle');
+      return !line.hidden && Math.abs(line.getBoundingClientRect().left - expected) < 3;
+    }, startX + 21);
+    await page.mouse.move(startX + 30, y);
+    assert.ok(Math.abs((await line.boundingBox()).x - (startX + 31)) < 3, 'the border follows the pointer after a wrapper scroll');
+    await scroll('.tiptap >> xpath=..', 'scrollTop', 80, true);
+    await page.waitForFunction(() => {
+      const line = document.querySelector('.table-column-resize-handle').getBoundingClientRect();
+      const host = document.querySelector('.tiptap').parentElement.getBoundingClientRect();
+      return line.top >= host.top && line.bottom <= host.bottom;
+    });
+    await page.mouse.up();
+    assert.ok(Math.abs(await resizeCell.evaluate(cell => cell.getBoundingClientRect().width) - 280) < 3, 'scroll offset contributes to the committed width');
+    const current = await resizeCell.boundingBox();
+    await page.mouse.move(current.x + current.width - 2, current.y + current.height / 2);
+    assert.ok(await visible());
+    await scroll('.tiptap >> xpath=..', 'scrollTop', 60, true);
+    await page.waitForFunction(() => document.querySelector('.table-column-resize-handle').hidden);
+    await scroll('.tiptap >> xpath=..', 'scrollTop', 300);
+    await page.locator('.tableWrapper').evaluate(async wrapper => {
+      const scrolled = new Promise(resolve => wrapper.addEventListener('scroll', resolve, { once: true }));
+      wrapper.scrollLeft = wrapper.scrollWidth;
+      await scrolled;
+    });
+    const last = page.locator('tr').nth(8).locator('td').last();
+    const end = await last.boundingBox();
+    await page.mouse.move(end.x + end.width - 2, end.y + end.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width - 42, end.y + end.height / 2, { steps: 8 });
+    await page.mouse.up();
+    assert.ok(Math.abs(await last.evaluate(cell => cell.getBoundingClientRect().width) - 110) < 3, 'automatic scroll clamping cannot amplify the resize');
+  } finally {
+    await page.keyboard.press('Escape'); await page.mouse.up();
+    await page.locator('.tiptap').evaluate(root => { root.parentElement.style.cssText = window.tableViewportStyle; root.parentElement.scrollTop = 0; });
+  }
+});
+
+
+test('alignment persists, undoes once, pins resizing and protects old-schema replicas', async () => {
+  await insert();
+  await cell(0);
+  assert.equal(await page.getByRole('button', { name: 'Align center', exact: true }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => documentY.getXmlFragment('default').get(0).hasAttribute('alignment')), false);
+  await dragBorder(2, -180, true);
+  await cell(0);
+  await page.getByRole('button', { name: 'Align center', exact: true }).click();
+  const saved = await page.evaluate(() => editor.getJSON());
+  assert.equal(saved.content[0].attrs?.alignment, 'center');
+  await page.evaluate(() => editor.commands.undo());
+  assert.equal(await page.evaluate(() => editor.getAttributes('table').alignment), null);
+  await page.evaluate(() => editor.commands.redo());
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), saved);
+  const alignedBox = await page.locator('table').boundingBox();
+  await dragBorder(0, 25, false, false);
+  await page.keyboard.press('Escape'); await page.mouse.up();
+  assert.ok(Math.abs((await page.locator('table').boundingBox()).x - alignedBox.x) < 2);
+  await page.evaluate(() => {
+    const remote = cloneEditor();
+    editor.setEditable(false);
+    remote.editor.view.dispatch(remote.editor.state.tr.setNodeMarkup(0, null, { alignment: 'right' }));
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(remote.document));
+    remote.editor.destroy(); remote.document.destroy();
+  });
+  assert.ok(await page.locator('table').evaluate(table => Math.abs(table.getBoundingClientRect().right - table.parentElement.getBoundingClientRect().right) < 2));
+  await page.evaluate(() => {
+    const remote = cloneEditor();
+    remote.editor.view.dispatch(remote.editor.state.tr.setNodeMarkup(0, null, { alignment: 'center' }));
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(remote.document));
+    remote.editor.destroy(); remote.document.destroy();
+    editor.setEditable(true);
+  });
+  const replicas = await page.evaluate(() => {
+    const clone = cloneEditor();
+    const restored = clone.editor.getJSON();
+    clone.editor.destroy(); clone.document.destroy();
+    const old = cloneEditor('alignment');
+    old.editor.commands.insertContent('must not overwrite cells');
+    const result = { restored, editable: old.editor.isEditable, bytes: Array.from(Y.encodeStateAsUpdate(old.document)), initial: old.initialBytes };
+    Y.applyUpdate(documentY, Y.encodeStateAsUpdate(old.document));
+    old.editor.destroy(); old.document.destroy();
+    return result;
+  });
+  assert.deepEqual(replicas.restored, saved);
+  const serialized = await page.evaluate(async () => {
+    const { jsonToMarkdown } = await import('/src/lib/markdown-export.ts');
+    const clone = cloneEditor();
+    const clipboard = new DataTransfer();
+    clipboard.setData('text/html', editor.getHTML());
+    clone.editor.commands.setContent('<p></p>');
+    clone.editor.view.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
+    const alignment = clone.editor.state.doc.firstChild.attrs.alignment;
+    const markdown = jsonToMarkdown(editor.getJSON(), id => id);
+    clone.editor.destroy(); clone.document.destroy();
+    return { alignment, markdown };
+  });
+  assert.equal(serialized.alignment, 'center');
+  assert.match(serialized.markdown, /\|/);
+  assert.equal(replicas.editable, false);
+  assert.deepEqual(replicas.bytes, replicas.initial);
+  assert.deepEqual(await page.evaluate(() => editor.getJSON()), saved);
+  const before = await page.locator('table').boundingBox();
+  await dragBorder(0, 35, false, false);
+  const during = await page.locator('table').boundingBox();
+  assert.ok(Math.abs(during.x - before.x) < 2, 'alignment stays pinned during preview');
+  await page.mouse.up();
+  const after = await page.locator('table').boundingBox();
+  assert.ok(Math.abs(after.x - before.x + 17.5) < 3, 'release centers the table');
+  await cell(0);
+  await page.getByRole('button', { name: 'Align left', exact: true }).click();
+  assert.equal(await page.evaluate(() => documentY.getXmlFragment('default').get(0).hasAttribute('alignment')), false);
 });

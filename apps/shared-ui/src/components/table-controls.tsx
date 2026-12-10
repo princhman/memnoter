@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TableMap } from "@tiptap/pm/tables";
 import type { Editor } from "@tiptap/react";
+import { tableViewport } from "@/lib/table-viewport";
 import { Plus } from "lucide-react";
 import { TableBubbleActions } from "@/components/table-bubble-actions";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -32,31 +33,29 @@ export function TableControls({ editor }: { editor: Editor }) {
       const table = hovered?.isConnected ? hovered : focused ? active : null;
       if (!editor.isEditable || !table || !table.getClientRects().length) { setPlacement(null); return; }
       const rect = table.getBoundingClientRect();
-      const wrapper = table.closest(".tableWrapper")?.getBoundingClientRect() ?? rect;
-      const left = Math.max(rect.left, wrapper.left, 8);
-      const right = Math.min(rect.right, wrapper.right, window.innerWidth - 24);
-      // Also respect vertical scrolling containers (the note pane on desktop).
-      let clipTop = 0, clipBottom = window.innerHeight;
-      for (let parent = table.parentElement; parent; parent = parent.parentElement) {
-        if (/(auto|scroll|hidden)/.test(getComputedStyle(parent).overflowY)) {
-          const bounds = parent.getBoundingClientRect();
-          clipTop = Math.max(clipTop, bounds.top); clipBottom = Math.min(clipBottom, bounds.bottom);
-        }
-      }
-      if (rect.bottom < clipTop || rect.top > clipBottom || right <= left) { setPlacement(null); return; }
-      setPlacement({ table, left, right, top: Math.max(rect.top, clipTop), bottom: Math.min(rect.bottom, clipBottom), caret: focused && table === active && selection.empty });
+      const clip = tableViewport(table);
+      const left = Math.max(rect.left, clip.left, 8);
+      const right = Math.min(rect.right, clip.right, window.innerWidth - 24);
+      if (rect.bottom < clip.top || rect.top > clip.bottom || right <= left) { setPlacement(null); return; }
+      setPlacement({ table, left, right, top: Math.max(rect.top, clip.top), bottom: Math.min(rect.bottom, clip.bottom), caret: focused && table === active && selection.empty });
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     const over = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (overlay.current?.contains(target)) return;
-      hovered = root.contains(target) ? target.closest("table") : null;
+      const table = root.contains(target) ? target.closest("table") : null;
+      if (!table && hovered?.isConnected) {
+        const rect = hovered.getBoundingClientRect();
+        // Keep the edge reachable while crossing the resize gutter.
+        if (event.clientX >= rect.right && event.clientX <= rect.right + 24 && event.clientY >= rect.top && event.clientY <= rect.bottom) return;
+      }
+      hovered = table;
       schedule();
     };
     const leave = () => { hovered = null; schedule(); };
     editor.on("transaction", schedule).on("focus", schedule).on("blur", schedule);
-    document.addEventListener("pointerover", over);
+    document.addEventListener("pointermove", over);
     document.addEventListener("pointerleave", leave);
     document.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
@@ -69,7 +68,7 @@ export function TableControls({ editor }: { editor: Editor }) {
       cancelAnimationFrame(frame);
       observer.disconnect();
       editor.off("transaction", schedule).off("focus", schedule).off("blur", schedule);
-      document.removeEventListener("pointerover", over);
+      document.removeEventListener("pointermove", over);
       document.removeEventListener("pointerleave", leave);
       document.removeEventListener("scroll", schedule, true);
       window.removeEventListener("resize", schedule);
@@ -92,13 +91,13 @@ export function TableControls({ editor }: { editor: Editor }) {
   };
   return createPortal(<div ref={overlay} data-table-controls onMouseDown={event => event.preventDefault()}>
     <IconTooltip label="Add column">
-      <button type="button" className="table-edge table-edge-column bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add column" style={{ left: right, top, height: bottom - top }} onClick={() => append(true)}><Plus size={14} /></button>
+      <button type="button" className="table-edge table-edge-column bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add column" style={{ left: right + 6, top, height: bottom - top }} onClick={() => append(true)}><Plus size={14} /></button>
     </IconTooltip>
     <IconTooltip label="Add row" hint="Tab in the last cell also adds a row">
       <button type="button" className="table-edge table-edge-row bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add row" style={{ left, top: bottom, width: right - left }} onClick={() => append(false)}><Plus size={14} /></button>
     </IconTooltip>
-    {caret && <div role="toolbar" aria-label="Table actions" className="table-caret-toolbar floating-surface bg-popover text-popover-foreground shadow-md" style={{ left: Math.max(8, Math.min(left, window.innerWidth - 320)), top: top >= 44 ? top - 42 : bottom + 20 }}>
+    {caret && <div role="toolbar" aria-label="Table actions" className="table-caret-toolbar floating-surface bg-popover text-popover-foreground shadow-md" style={{ left: Math.max(8, Math.min(left, window.innerWidth - 464)), top: top >= 80 ? top - 6 : bottom + 20, transform: top >= 80 ? "translateY(-100%)" : undefined }}>
       <TableBubbleActions editor={editor} />
     </div>}
-  </div>, document.body);
+  </div>, editor.view.dom.parentElement ?? document.body);
 }

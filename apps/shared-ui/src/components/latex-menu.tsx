@@ -1,4 +1,4 @@
-import { surfaceClass } from "./ui/surface";
+import { MENU_PANEL_OVERLAP, surfaceClass } from "./ui/surface";
 import {
   forwardRef,
   useEffect,
@@ -439,9 +439,9 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
             ref={panelRef}
             className={cn(
               `${surfaceClass} absolute top-0`,
-              detailsLeft ? "right-full mr-1" : "left-full ml-1",
+              detailsLeft ? "right-full" : "left-full",
             )}
-            style={{ width: DETAILS_WIDTH }}
+            style={{ width: DETAILS_WIDTH, marginInline: -MENU_PANEL_OVERLAP }}
           >
             <LatexDetails item={details} onPick={command} />
           </div>

@@ -187,6 +187,26 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
     },
   });
 
+  useEffect(() => {
+    if (!editor || !active?.inTable || !menu.current) return;
+    let width = 0, height = 0, frame = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      const rect = entry.contentRect;
+      if (rect.width === width && rect.height === height) return;
+      width = rect.width;
+      height = rect.height;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(TEXT_BUBBLE_MENU_KEY, "updatePosition"));
+      });
+    });
+    observer.observe(menu.current);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [editor, active?.inTable]);
+
   if (!editor || !active) return null;
 
   const clozeButton = (
@@ -276,7 +296,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
         }
         return true;
       }}
-      className={`${surfaceClass} z-40 flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-x-2 gap-y-0.5 p-1`}
+      className={`${surfaceClass} z-40 flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-x-2 gap-y-0.5 p-1 ${active.inTable ? "table-selection-toolbar" : ""}`}
       // Keep the editor selection while clicking menu buttons.
       onMouseDown={(event) => event.preventDefault()}
       onContextMenu={event => {
@@ -293,8 +313,10 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
         if (!underneath.dispatchEvent(forwarded)) event.preventDefault();
       }}
     >
-      {active.cells ? <TableBubbleActions editor={editor} /> : active.inMathBlock ? clozeButton : <>
+      <div className={active.inTable ? "table-selection-groups" : "contents"}>
+      {active.cells ? <TableBubbleActions editor={editor} embedded /> : active.inMathBlock ? clozeButton : <>
       {!compact && <>
+      <div className="flex items-center gap-0.5">
       <DropdownMenu onOpenChange={open => { pickerOpen.current = open; }}>
         <DropdownMenuTrigger render={<Button size="sm" variant="ghost" className="w-[5.75rem] justify-between" />}
           ref={blockTypeTrigger} aria-keyshortcuts="Alt+F10" title="Block type (Alt+F10)"
@@ -317,6 +339,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      </div>
       <span aria-hidden="true" className="h-4 w-px bg-border" />
       </>}
       <div role="group" aria-label="Text style" className="flex items-center gap-0.5">
@@ -445,8 +468,9 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
           </MarkButton>
         )}
       </div>}
-      {!compact && active.inTable && <TableBubbleActions editor={editor} />}
+      {!compact && active.inTable && <TableBubbleActions editor={editor} embedded />}
       </>}
+      </div>
     </BubbleMenu>
     </>
   );

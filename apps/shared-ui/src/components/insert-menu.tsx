@@ -70,11 +70,12 @@ const ITEMS: InsertItem[] = [
   })),
   {
     group: "Sections",
-    title: "Insert heading above",
-    keywords: ["insert title", "insert heading above", "parent", "adopt"],
+    title: "Parent section",
+    keywords: ["parent", "section", "heading"],
     hint: "",
-    when: editor => editor.state.selection.$from.depth === 1,
-    run: (editor, range) => editor.chain().focus().deleteRange(range).insertHeadingAbove().run(),
+    when: editor => editor.can().insertSection("parent"),
+    run: (editor, range) =>
+      editor.chain().focus().deleteRange(range).insertSection("parent").run(),
   },
   {
     group: "Sections",
@@ -91,6 +92,14 @@ const ITEMS: InsertItem[] = [
     hint: formatKeys(action("section.child").keys),
     run: (editor, range) =>
       editor.chain().focus().deleteRange(range).insertSection("subsection").run(),
+  },
+  {
+    group: "Sections",
+    title: "Insert heading above",
+    keywords: ["insert title", "insert heading above", "parent", "adopt"],
+    hint: "",
+    when: editor => editor.state.selection.$from.depth === 1,
+    run: (editor, range) => editor.chain().focus().deleteRange(range).insertHeadingAbove().run(),
   },
   ...[1, 2, 3, 4, 5, 6].map(
     (level): InsertItem => ({
