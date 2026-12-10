@@ -1,3 +1,5 @@
+import { newLatex } from "./support/latex-app.mjs";
+import JSZip from "jszip";
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -14,7 +16,12 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
       const page = await browser.newPage({viewport:{width:1440,height:900}}), errors = [], modules = [];
       page.on('request', request => { if(request.url().includes('codemirror')) modules.push(request.url()); });
       page.on('pageerror', error => errors.push(error.message));
-      await page.goto(`http://localhost:${server.httpServer.address().port}/?latex`);
+      await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+      await page.getByRole('button', {name:'Project file actions',exact:true}).click();
+      await page.getByRole('menuitem', {name:'New file',exact:true}).click();
+      await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');
+      await page.getByRole('button', {name:'Apply',exact:true}).click();
+      await page.getByRole('button', {name:'main.tex',exact:true}).click();
       await page.waitForSelector('.cm-content');
       await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
       await page.evaluate(async url => {
@@ -39,6 +46,9 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
         };
         latexView.focus(); return opened;
       });
+      await page.waitForFunction(() => window.latexApp.saves > 0);
+      const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
+      assert.equal((await saved.file('main.tex').async('string')).split('\n').length, 3000);
       await page.getByRole('button',{name:'chapter.tex',exact:true}).click();
       await page.evaluate(() => {
         const button=[...document.querySelectorAll('.latex-navigation button')].find(button=>button.textContent==='main.tex');
@@ -54,16 +64,14 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
         document.querySelector('.cm-content').addEventListener('keydown',()=>{ const start=performance.now(); requestAnimationFrame(()=>setTimeout(()=>typing.push(performance.now()-start),0)); });
         return reopened;
       });
+      await page.evaluate(() => { window.drawsBeforeCompile = pdfDraws; });
       for (let i=0;i<60;i++) await page.keyboard.press('a');
-      await page.waitForFunction(() => document.querySelector('.latex-compile-state')?.textContent.includes('Compiling'));
-      await page.waitForFunction(() => !document.querySelector('.latex-compile-state')?.textContent.includes('Compiling'));
+      await page.waitForFunction(() => pdfDraws > drawsBeforeCompile);
       // A fresh document is loading/rendering while the second burst is typed.
       await page.evaluate(() => { window.drawsBeforeTyping=pdfDraws; });
       for (let i=0;i<60;i++) { await page.keyboard.press('b'); await page.waitForTimeout(8); }
       await page.waitForFunction(() => pdfDraws > drawsBeforeTyping);
       const drawsDuringTyping = await page.evaluate(() => pdfDraws-drawsBeforeTyping);
-      await page.waitForFunction(() => document.querySelector('.latex-compile-state')?.textContent.includes('Compiling'));
-      await page.waitForFunction(() => !document.querySelector('.latex-compile-state')?.textContent.includes('Compiling'));
       await page.waitForTimeout(300);
       const result = await page.evaluate(() => {
         tracking=false;

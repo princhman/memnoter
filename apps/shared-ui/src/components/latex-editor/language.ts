@@ -14,12 +14,12 @@ export function latexCompletions(project: LatexProject) {
       const split = argument.text.indexOf("{");
       const command = argument.text.slice(1, split);
       const values = command === "begin" || command === "end" ? environments : command === "cite" ? projectKeys(project, "cite") : ["ref", "eqref", "label"].includes(command) ? projectKeys(project, "label") : [...project.files.keys()];
-      return { from: argument.from + split + 1, options: values.map(label => ({ label, type: "text" })), validFor: /^[\w:./-]*$/ };
+      return { from: argument.from + split + 1, options: values.map(label => ({ label, type: "text", detail: command === "begin" || command === "end" ? "Environment" : command === "cite" ? "Citation" : ["ref", "eqref", "label"].includes(command) ? "Label" : "File" })), validFor: /^[\w:./-]*$/ };
     }
     const command = context.matchBefore(/\\[a-zA-Z]*$/);
     if (!command) return null;
     const query = command.text.slice(1);
-    const options: Completion[] = commands.map(label => ({ label, type: "keyword", apply: snippet(`${label}{\${}}`) }));
+    const options: Completion[] = commands.map(label => ({ label, type: "keyword", detail: "Command", apply: snippet(`${label}{\${}}`) }));
     if (query) for (const entry of searchLatex(query, { limit: 40 })) {
       if (!options.some(option => option.label === entry.name)) options.push({ label: entry.name, detail: entry.category, type: "function", apply: (view, _completion, from, to) => {
         const insert = entry.insert.replace(/^\\/, "");

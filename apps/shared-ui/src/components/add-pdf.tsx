@@ -1,3 +1,4 @@
+import { blankProject, importProject, packProject } from "@/lib/latex/archive";
 import { documentKinds } from "@/lib/document-kinds";
 import blankDocumentUrl from "@/assets/blank.docx?url";
 import { documentName } from "@/lib/pdf-state";
@@ -25,8 +26,8 @@ export function pickPdfs(moduleId?: string) {
   window.dispatchEvent(new CustomEvent(PICK_PDFS_EVENT, { detail: { moduleId } }));
 }
 const NEW_DOCUMENT_EVENT = "memnoter:new-document";
-export function newDocument(moduleId?: string) {
-  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId } }));
+export function newDocument(moduleId?: string, kind: "docx" | "latex" = "docx") {
+  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId, kind } }));
 }
 let blankDocument: Promise<ArrayBuffer> | undefined;
 function blankBytes() {
@@ -44,7 +45,7 @@ export function AddPdf() {
     const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), keywords: [doc.moduleName, documentKinds[doc.kind].label, "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
     return () => unregister.forEach(remove => remove());
   }, [documents, navigate]);
-  const [pending, setPending] = useState<{ files: File[]; create?: boolean } | null>(null);
+  const [pending, setPending] = useState<{ files: File[]; create?: "docx" | "latex" } | null>(null);
   const [busy, setBusy] = useState(false);
   const match = matches.find(match => "moduleId" in match.params);
   const reader = matches.find(match => "documentId" in match.params);
@@ -52,7 +53,7 @@ export function AddPdf() {
   const readerModule = documents.find(doc => doc.id === readerId)?.moduleId;
   const moduleId = "module" in location.search && typeof location.search.module === "string" ? location.search.module
     : match && "moduleId" in match.params ? String(match.params.moduleId) : readerModule;
-  async function add(target: string, files: File[], create = false) {
+  async function add(target: string, files: File[], create?: "docx" | "latex") {
     setBusy(true);
     try {
       async function store(name: string, bytes: Uint8Array) {
@@ -67,11 +68,13 @@ export function AddPdf() {
         return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
       }
       if (create) {
-        const doc = await store("Untitled document.docx", new Uint8Array(await blankBytes()));
+        const doc = await store(create === "latex" ? "Untitled article.tex" : "Untitled document.docx", new Uint8Array(create === "latex" ? await packProject(blankProject()) : await blankBytes()));
         client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
         await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
       } else if (files.length) {
-        for (const file of files) {
+        const projectFiles = files.some(file => /\.(tex|zip)$/i.test(file.name) || file.webkitRelativePath);
+        const imports = projectFiles ? [new File([await packProject(await importProject(files))], files[0].name.replace(/\.(zip|tex)$/i, "") + ".tex")] : files;
+        for (const file of imports) {
           try { await store(file.name, new Uint8Array(await file.arrayBuffer())); }
           catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
         }
@@ -93,16 +96,17 @@ export function AddPdf() {
     setPending({ files: [] });
   }
   useCommand({ id: "pdf.add", title: "Add file…", run: () => pick() });
-  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined)) {
+  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: "docx" | "latex" = "docx") {
     void import("@/components/word-editor");
-    if (target) void add(target, [], true);
-    else setPending({ files: [], create: true });
+    if (target) void add(target, [], kind);
+    else setPending({ files: [], create: kind });
   }
   useCommand({ id: "document.new", title: "New document", run: () => create() });
+  useCommand({ id: "latex.new", title: "New LaTeX document", run: () => create(undefined, "latex") });
   const latestCreate = useRef(create);
   latestCreate.current = create;
   useEffect(() => {
-    const receive = (event: Event) => latestCreate.current((event as CustomEvent<{ moduleId?: string }>).detail.moduleId);
+    const receive = (event: Event) => latestCreate.current((event as CustomEvent<{ moduleId?: string; kind?: "docx" | "latex" }>).detail.moduleId, (event as CustomEvent<{ kind?: "docx" | "latex" }>).detail.kind);
     window.addEventListener(NEW_DOCUMENT_EVENT, receive);
     return () => window.removeEventListener(NEW_DOCUMENT_EVENT, receive);
   }, []);

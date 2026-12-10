@@ -1,6 +1,6 @@
 import { MentionedIn } from "./mentions";
 import { useMatchRoute, useRouterState } from "@tanstack/react-router";
-import { FilePlus, Upload, PanelRight } from "lucide-react";
+import { FilePlus, FileCode2, Upload, PanelRight } from "lucide-react";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
@@ -24,6 +24,7 @@ export function PdfHeaderActions() {
     {files && !reader && <div className="flex items-center gap-1">
       <div id={FILES_ACTIONS_ID} className="contents" />
       <ToolButton label="New document" onClick={() => newDocument(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>
+      <ToolButton label="New LaTeX document" onClick={() => newDocument(typeof scope === "string" ? scope : undefined, "latex")}><FileCode2 /></ToolButton>
       {isTauri() && <ToolButton label="Add file" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><Upload /></ToolButton>}
     </div>}
   </>;

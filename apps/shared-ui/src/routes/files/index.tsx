@@ -1,3 +1,5 @@
+import { droppedDocuments } from "@/lib/document-drop";
+import { toast } from "sonner";
 import { DocumentIcon, documentLabel } from "@/lib/document-kinds";
 import { useCallback, useEffect, useLayoutEffect, useState, type DragEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -90,7 +92,7 @@ function receivePdfs(event: DragEvent, moduleId?: string) {
   if (!event.dataTransfer.files.length) return;
   event.preventDefault();
   event.stopPropagation();
-  dropPdfs(Array.from(event.dataTransfer.files), moduleId);
+  void droppedDocuments(event.dataTransfer).then(files => dropPdfs(files, moduleId)).catch(error => toast.error(String(error)));
 }
 
 function FileRow({ doc, showModule, disabled, indent, onMove, onNewFolder }: {

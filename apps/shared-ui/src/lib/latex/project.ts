@@ -1,12 +1,13 @@
 export interface LatexProject {
   readonly files: ReadonlyMap<string, string | Uint8Array>;
-  readonly mainFile: string;
+  mainFile: string;
+  remove(path: string): void;
   read(path: string): string | Uint8Array | undefined;
   write(path: string, content: string | Uint8Array): void;
 }
 export function memoryProject(files: Iterable<readonly [string, string | Uint8Array]>, mainFile = "main.tex"): LatexProject {
   const data = new Map(files);
-  return { files: data, mainFile, read: path => data.get(path), write: (path, content) => { data.set(path, content); } };
+  return { files: data, mainFile, remove: path => { data.delete(path); }, read: path => data.get(path), write: (path, content) => { data.set(path, content); } };
 }
 export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string }
 export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnostics: LatexDiagnostic[]; ms: number }

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type EditorState } from "@codemirror/state";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import { setDiagnostics } from "@codemirror/lint";
@@ -9,9 +11,13 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { PdfViewer } from "@/components/pdf-viewer";
 import type { DocumentRecord } from "@/lib/documents";
-import { sampleProject } from "@/lib/latex/sample";
+import { packProject, validateProject, validPath, markerName } from "@/lib/latex/archive";
+import { toast } from "sonner";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { sampleCompiler } from "@/lib/latex/stub-compiler";
-import { LatexSession, type LatexProject, type LatexCompiler, type CompileState } from "@/lib/latex/project";
+import { memoryProject, LatexSession, type LatexProject, type LatexCompiler, type CompileState } from "@/lib/latex/project";
 import { outline } from "@/lib/latex/source";
 import { SourceEditor, wrap } from "./source-editor";
 import { LatexContextMenu } from "./context-menu";
@@ -19,23 +25,32 @@ import { ProjectName } from "./project-name";
 import { LatexFind } from "./find";
 import "./latex-editor.css";
 import { pdfByteSource } from "@/lib/pdf-loading";
-import JSZip from "jszip";
+
 const sampleRecord: DocumentRecord = { id: "latex-preview", name: "Knowledge that stays with you.pdf", moduleId: "latex-sample", moduleName: "Research", size: 0, pageCount: 15, createdAt: 0, available: true, kind: "pdf", contentId: "sample" };
 type Layout = "source" | "both" | "pdf";
 function download(name: string, content: BlobPart) {
   const url = URL.createObjectURL(new Blob([content])); const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export default function LatexEditor({ project: supplied, compiler = sampleCompiler, onClose, onOpenBeside }: { project?: LatexProject; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
-  const [name, setName] = useState("Knowledge that stays with you"), [renaming, setRenaming] = useState(false);
-  const project = useMemo(() => supplied ?? sampleProject(), [supplied]);
+export default function LatexEditor({ project, initialName = "Untitled article", onRename, onChange, trackImport, leading, trailing, compiler = sampleCompiler, onClose, onOpenBeside }: { project: LatexProject; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
+  const [name, setName] = useState(initialName), [renaming, setRenaming] = useState(false);
   const [path, setPath] = useState(project.mainFile), [layout, setLayout] = useState<Layout>("both"), [width, setWidth] = useState(1440), [split, setSplit] = useState(50), [navigation, setNavigation] = useState(true), [zoom, setZoom] = useState(1), [finding, setFinding] = useState(false), [state, setState] = useState<CompileState>({ compiling: false, result: { diagnostics: [], ms: 0 } }), [entries, setEntries] = useState(() => outline(String(project.read(project.mainFile) ?? "")));
+  const editorStates = useRef(new Map<string, EditorState>());
+  const [selectionLine, setSelectionLine] = useState(1);
+  const selectedLine = useCallback((line: number) => setSelectionLine(line), []);
+  const activeEntry = [...entries].reverse().find(entry => entry.line <= selectionLine);
+  const [filesVersion, refreshFiles] = useState(0);
+  const [fileAction, setFileAction] = useState<{ kind: "new" | "rename" | "delete"; path: string } | null>(null);
+  const [fileName, setFileName] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [compilingVisible, setCompilingVisible] = useState(false);
+  useEffect(() => { if (!state.compiling) { setCompilingVisible(false); return; } const timer = setTimeout(() => setCompilingVisible(true), 800); return () => clearTimeout(timer); }, [state.compiling]);
   const pdfSource = useMemo(() => state.result.pdf ? pdfByteSource(state.result.pdf) : null, [state.result.pdf]);
   const previewPane = useRef<HTMLElement>(null);
   const root = useRef<HTMLDivElement>(null), view = useRef<EditorView | null>(null), session = useRef<LatexSession | null>(null), outlineTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), pathRef = useRef(path);
   pathRef.current = path;
   useEffect(() => { const next = new LatexSession(project, compiler, setState); session.current = next; next.schedule(0); return () => { next.dispose(); clearTimeout(outlineTimer.current); }; }, [project, compiler]);
   useLayoutEffect(() => { if (!root.current) return; const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width)); observer.observe(root.current); return () => observer.disconnect(); }, []);
-  const changed = useCallback(() => { session.current?.schedule(); clearTimeout(outlineTimer.current); outlineTimer.current = setTimeout(() => { setEntries(outline(String(project.read(pathRef.current) ?? ""))); }, 600); }, [project]);
+  const changed = useCallback(() => { onChange?.(); session.current?.schedule(); clearTimeout(outlineTimer.current); outlineTimer.current = setTimeout(() => { setEntries(outline(String(project.read(pathRef.current) ?? ""))); }, 600); }, [project, onChange]);
   const openFind = useCallback(() => setFinding(true), []);
   const onView = useCallback((next: EditorView | null) => { view.current = next; }, []);
   useLayoutEffect(() => {
@@ -48,26 +63,70 @@ export default function LatexEditor({ project: supplied, compiler = sampleCompil
   const text = typeof project.read(path) === "string";
   const jump = (line: number) => { const editor = view.current; if (!editor) return; const target = editor.state.doc.line(Math.min(Math.max(line, 1), editor.state.doc.lines)); editor.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) }); editor.focus(); };
   useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, state.result.diagnostics.filter(d => d.file === path).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, state.result.diagnostics]);
-  useEffect(() => { const value = project.read(path); setEntries(typeof value === "string" ? outline(value) : []); }, [project, path]);
+  useEffect(() => { const value = project.read(path); setEntries(typeof value === "string" ? outline(value) : []); }, [project, path, filesVersion]);
   function insert(value: string) { const editor = view.current; if (!editor) return; const { from, to } = editor.state.selection.main; editor.dispatch({ changes: { from, to, insert: value }, selection: { anchor: from + (value.includes("{}") ? value.indexOf("{}") + 1 : value.includes("\\item ") ? value.indexOf("\\item ") + 6 : value.startsWith("\\[") ? value.indexOf("  ") + 2 : value.length) }, userEvent: "input" }); editor.focus(); }
   function selectFile(file: string) { setPath(file); if (narrow) setNavigation(false); }
-  async function zip() { const archive = new JSZip(); for (const [name, value] of project.files) archive.file(name, value); download("research.zip", await archive.generateAsync({ type: "blob" })); }
+  async function zip() { download(name.replace(/\.tex$/i, "") + ".zip", await packProject(project)); }
+  function action(kind: "new" | "rename" | "delete", path = "") { setFileAction({ kind, path }); setFileName(path); }
+  function available(path: string) { return validPath(path) && path.toLowerCase() !== markerName && ![...project.files.keys()].some(other => other !== fileAction?.path && other.toLowerCase() === path.toLowerCase()); }
+  function applyFileAction() {
+    if (!fileAction) return;
+    if (fileAction.kind === "delete") {
+      if (fileAction.path === project.mainFile) { toast.error("Set another main file before deleting this file"); return; }
+      editorStates.current.delete(fileAction.path); project.remove(fileAction.path); if (path === fileAction.path) setPath(project.mainFile);
+    } else {
+      if (!available(fileName) || (fileAction.kind === "rename" && fileAction.path === project.mainFile && !/\.tex$/i.test(fileName))) { toast.error("Choose a unique relative file name. The main file must end in .tex"); return; }
+      const value = fileAction.kind === "new" ? "" : project.read(fileAction.path);
+      if (value === undefined) return;
+      const candidate = new Map(project.files);
+      if (fileAction.kind === "rename") candidate.delete(fileAction.path);
+      candidate.set(fileName, value);
+      try { validateProject(memoryProject(candidate, fileAction.path === project.mainFile ? fileName : project.mainFile)); } catch (error) { toast.error(String(error)); return; }
+      project.write(fileName, value);
+      if (fileAction.kind === "rename" && fileName !== fileAction.path) {
+        editorStates.current.delete(fileAction.path); editorStates.current.delete(fileName); project.remove(fileAction.path);
+        if (project.mainFile === fileAction.path) project.mainFile = fileName;
+      }
+      setPath(fileName);
+    }
+    refreshFiles(value => value + 1); changed(); setFileAction(null);
+  }
+  async function addFiles(files: File[], insertImages = false) {
+    const work = (async () => {
+      for (const file of files) {
+        let target = file.name, index = 1;
+        while (project.files.has(target)) target = file.name.replace(/(\.[^.]+)?$/, `-${index++}$1`);
+        if (!validPath(target) || target.toLowerCase() === markerName) throw new Error("Invalid project file name");
+        if (file.size > 50 * 1024 * 1024 || project.files.size >= 500) throw new Error("Project file limit exceeded");
+        const value = /\.(tex|bib|sty|cls|txt|csv)$/i.test(target) ? await file.text() : new Uint8Array(await file.arrayBuffer());
+        validateProject(memoryProject([...project.files, [target, value]], project.mainFile));
+        project.write(target, value);
+        if (insertImages && file.type.startsWith("image/")) insert(`\\includegraphics[width=\\linewidth]{${target}}`);
+      }
+      refreshFiles(value => value + 1); changed();
+    })();
+    trackImport?.(work);
+    try { await work; } catch (error) { toast.error(String(error)); }
+  }
   const inserts = [ ["Image", "\\includegraphics[width=\\linewidth]{}"], ["Table", "\\begin{tabular}{ll}\n  Heading & Value \\\\\n  A & B\n\\end{tabular}"], ["Citation", "\\cite{}"], ["Reference", "\\ref{}"], ["Link", "\\href{}{Link}"] ];
-  return <WordFocus.Provider value={() => visible !== "pdf" ? view.current?.contentDOM ?? false : false}><div ref={root} className="latex-editor flex h-full min-h-0 flex-col bg-background text-foreground" data-latex-editor>
+  return <WordFocus.Provider value={() => visible !== "pdf" ? view.current?.contentDOM ?? false : false}><div ref={root} className="latex-editor flex h-full min-h-0 flex-col bg-background text-foreground" data-latex-editor onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files), true); } }} onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); void addFiles(files, true); } }}>
     <header className="flex h-12 shrink-0 items-center gap-2 px-3">
-      <ToolButton label="Back to notes" onClick={onClose ?? (() => { location.href = location.pathname; })}><ArrowLeft /></ToolButton>
-      <div className="flex min-w-0 flex-1 items-center gap-1 text-sm"><span className="min-w-0 truncate"><span className="text-muted-foreground">Research / </span>{name}</span>{!navigation && <span className="shrink-0 text-muted-foreground"> / {path}</span>}</div>
+      {leading ?? <ToolButton label="Back to notes" onClick={onClose ?? (() => { location.href = location.pathname; })}><ArrowLeft /></ToolButton>}
+      {trailing}
+      <div className="flex min-w-0 flex-1 items-center gap-1 text-sm"><span className="min-w-0 truncate">{name}</span>{!navigation && !narrow && <span className="shrink-0 text-muted-foreground"> / {path}</span>}</div>
       <div id="pdf-toolbar" className="hidden" />
-      <Menu label="Zoom" icon={<span className="text-xs tabular-nums">{Math.round(zoom * 100)}%</span>}>{[0.75, 1, 1.25, 1.5].map(zoom => <DropdownMenuItem key={zoom} onClick={() => setZoom(zoom)}>{Math.round(zoom * 100)}%</DropdownMenuItem>)}</Menu>
-      <div className="latex-compile-state w-24 shrink-0 text-right text-xs text-muted-foreground">{state.result.diagnostics.length ? <Menu label={`${state.result.diagnostics.length} ${state.result.diagnostics.length === 1 ? "error" : "errors"}`}>{state.result.diagnostics.map((d, index) => <DropdownMenuItem key={index} onClick={() => { setPath(d.file); setLayout(narrow ? "source" : "both"); setTimeout(() => jump(d.line), 0); }}>{d.file}:{d.line} {d.message}</DropdownMenuItem>)}</Menu> : state.compiling ? "Compiling…" : null}</div>
+      {visible !== "source" && <Menu label="Zoom" icon={<span className="text-xs tabular-nums">{Math.round(zoom * 100)}%</span>}>{[0.75, 1, 1.25, 1.5].map(zoom => <DropdownMenuItem key={zoom} onClick={() => setZoom(zoom)}>{Math.round(zoom * 100)}%</DropdownMenuItem>)}</Menu>}
+      <div className="latex-compile-state w-24 shrink-0 text-right text-xs text-muted-foreground">{state.result.diagnostics.length ? <Menu label={`${state.result.diagnostics.length} ${state.result.diagnostics.length === 1 ? "error" : "errors"}`}>{state.result.diagnostics.map((d, index) => <DropdownMenuItem key={index} onClick={() => { setPath(d.file); setLayout(narrow ? "source" : "both"); setTimeout(() => jump(d.line), 0); }}><span className="flex flex-col"><span>{d.message}</span><span className="text-xs text-muted-foreground">{d.file}, line {d.line}</span></span></DropdownMenuItem>)}</Menu> : compilingVisible ? "Compiling…" : null}</div>
       <Menu label="View" icon={visible === "both" ? <Columns2 /> : visible === "pdf" ? <FileText /> : <Code />} >{(["source", "both", "pdf"] satisfies Layout[]).filter(mode => !narrow || mode !== "both").map(mode => <DropdownMenuItem key={mode} className={visible === mode ? "bg-accent" : ""} onClick={() => setLayout(mode)}>{mode === "both" ? "Source and PDF" : mode === "source" ? "Source" : "PDF"}</DropdownMenuItem>)}</Menu>
-      <ToolButton label="Open PDF beside source" disabled={!state.result.pdf || !onOpenBeside} onClick={() => { onOpenBeside?.(); }}><PanelRightOpen /></ToolButton>
+      <ToolButton label="Open PDF beside source" disabled={!state.result.pdf || visible === "both"} onClick={() => { if (onOpenBeside) onOpenBeside(); else setLayout(narrow ? "pdf" : "both"); }}><PanelRightOpen /></ToolButton>
       <DropdownMenu><DropdownMenuTrigger render={<ToolButton label="More options" />}><MoreHorizontal /></DropdownMenuTrigger><DropdownMenuContent>
         <DropdownMenuItem onClick={() => setRenaming(true)}>Rename project</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => download(path, project.read(path) ?? "")}>Download {path}</DropdownMenuItem><DropdownMenuItem onClick={() => { void zip(); }}>Download project .zip</DropdownMenuItem><DropdownMenuItem disabled={!state.result.pdf} onClick={() => { if (state.result.pdf) download("research.pdf", state.result.pdf); }}>Download PDF</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => download(path, project.read(path) ?? "")}>Download {path}</DropdownMenuItem><DropdownMenuItem onClick={() => { void zip().catch(error => toast.error(String(error))); }}>Download project .zip</DropdownMenuItem><DropdownMenuItem disabled={!state.result.pdf} onClick={() => { if (state.result.pdf) download(name.replace(/\.tex$/i, "") + ".pdf", state.result.pdf); }}>Download PDF</DropdownMenuItem>
       </DropdownMenuContent></DropdownMenu>
     </header>
-    <ProjectName name={name} open={renaming} onOpenChange={setRenaming} onRename={setName} />
+    <ProjectName name={name} open={renaming} onOpenChange={setRenaming} onRename={next => { if (onRename) void onRename(next).then(() => setName(next)).catch(error => toast.error(String(error))); else setName(next); }} />
+    <input ref={fileInput} type="file" multiple className="hidden" onChange={event => { void addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+    <Dialog open={fileAction !== null} onOpenChange={open => { if (!open) setFileAction(null); }}><DialogContent><DialogHeader><DialogTitle>{fileAction?.kind === "delete" ? "Delete " + fileAction.path + "?" : fileAction?.kind === "rename" ? "Rename file" : "New file"}</DialogTitle></DialogHeader>{fileAction?.kind !== "delete" && <Input autoFocus value={fileName} onChange={event => setFileName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") applyFileAction(); }} />}{fileAction?.kind === "rename" && <p className="text-sm text-muted-foreground">References such as \input and \includegraphics are not updated. Update references to this file after renaming.</p>}<Button onClick={applyFileAction}>{fileAction?.kind === "delete" ? "Delete" : "Apply"}</Button></DialogContent></Dialog>
     <LatexContextMenu view={view} host={root} insert={insert} inserts={inserts} />
     <div className="latex-toolbar flex h-10 shrink-0 items-center gap-4 px-3" role="toolbar" aria-label="LaTeX formatting">
       <div className="flex gap-1"><ToolButton label="Undo" onClick={() => { if (view.current) undo(view.current); }}><Undo2 /></ToolButton><ToolButton label="Redo" onClick={() => { if (view.current) redo(view.current); }}><Redo2 /></ToolButton></div>
@@ -77,12 +136,12 @@ export default function LatexEditor({ project: supplied, compiler = sampleCompil
     </div>
     <div className="relative flex min-h-0 flex-1">
       {navigation && <aside className="latex-navigation w-52 shrink-0 overflow-y-auto px-3 py-4">
-        {project.files.size > 1 && <div className="mb-7 flex flex-col gap-1">{[...project.files.keys()].map(file => <SidebarMenuButton key={file} className="h-7 text-xs" isActive={file === path} onClick={() => selectFile(file)}><FileCode2 /><span>{file}</span></SidebarMenuButton>)}</div>}
-        <div className="mb-3 px-2 text-xs text-muted-foreground">Contents</div>{entries.map(entry => <button key={entry.from} className="block w-full truncate rounded-md py-1.5 pr-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground" style={{ paddingLeft: 8 + Math.max(0, entry.level - 2) * 12 }} onClick={() => { jump(entry.line); if (narrow) setNavigation(false); }}>{entry.title}</button>)}
+        <div className="mb-7 flex flex-col gap-1"><div className="flex items-center justify-between px-2 text-xs text-muted-foreground">Files<Menu label="Project file actions" icon={<Plus />}><DropdownMenuItem onClick={() => action("new")}>New file</DropdownMenuItem><DropdownMenuItem onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem></Menu></div>{[...project.files.keys()].sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).map(file => <div key={file} className="flex items-center"><SidebarMenuButton className="h-7 min-w-0 text-xs" isActive={file === path} onClick={() => selectFile(file)}><FileCode2 /><span>{file}</span></SidebarMenuButton><Menu label={`Actions for ${file}`} chevron={false} icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => action("rename", file)}>Rename</DropdownMenuItem><DropdownMenuItem disabled={!/\.tex$/i.test(file) || file === project.mainFile} onClick={() => { project.mainFile = file; refreshFiles(value => value + 1); changed(); }}>Set as main file</DropdownMenuItem><DropdownMenuItem onClick={() => action("delete", file)}>Delete</DropdownMenuItem></Menu></div>)}</div>
+        <div className="mb-3 px-2 text-xs text-muted-foreground">Contents</div>{entries.map(entry => <div key={entry.from} className="toc-row" data-active={activeEntry === entry}><Tooltip><TooltipTrigger render={<button className="toc-item" aria-current={activeEntry === entry ? "location" : undefined} style={{ paddingLeft: `${0.625 + Math.max(0, entry.level - 2) * 0.625}rem` }} onClick={() => { jump(entry.line); if (narrow) setNavigation(false); }} />}><span className="toc-item-title truncate">{entry.title}</span></TooltipTrigger><TooltipContent>{entry.title}</TooltipContent></Tooltip></div>)}
       </aside>}
       <div className="flex min-w-0 flex-1">
         <section className="relative min-h-0 min-w-0" style={{ display: visible === "pdf" ? "none" : "block", width: visible === "both" ? `${split}%` : "100%" }} aria-label="LaTeX source">
-          {text ? <SourceEditor project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
+          {text ? <SourceEditor states={editorStates.current} onSelection={selectedLine} project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
           {finding && <LatexFind view={view} close={() => { setFinding(false); view.current?.focus(); }} />}
         </section>
         {visible === "both" && <div role="separator" aria-label="Resize source and PDF" aria-orientation="vertical" aria-valuenow={split} aria-valuemin={25} aria-valuemax={75} tabIndex={0} className="latex-splitter w-1 shrink-0 cursor-col-resize touch-none focus-visible:bg-primary hover:bg-primary" onKeyDown={event => { if (["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); setSplit(value => Math.max(25, Math.min(75, value + (event.key === "ArrowLeft" ? -2 : 2)))); } }} onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; const bounds = event.currentTarget.parentElement?.getBoundingClientRect(); if (bounds) setSplit(Math.max(25, Math.min(75, (event.clientX - bounds.left) / bounds.width * 100))); }} onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />}
