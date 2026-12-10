@@ -69,7 +69,7 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await page.mouse.click(box.x + box.width + 25, box.y + 270);
     const text = page.getByRole('textbox', { name: 'PDF text box' });
     await text.pressSequentially('Outside the page');
-    await text.press('Control+z');
+    await text.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
     await page.waitForFunction(() => document.querySelector('textarea[aria-label="PDF text box"]').value !== 'Outside the page');
     assert.equal(readPdfCanvasMarks(disk).filter(mark => mark.kind === 'text').length, 1, 'typing undo leaves the box in place');
     await text.fill('Outside the page');
@@ -115,7 +115,7 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     const editor = page.locator('.tiptap[contenteditable=true]');
     await editor.click();
     await editor.pressSequentially('Keep note undo');
-    await editor.press('Control+z');
+    await editor.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
     await page.waitForFunction(() => !document.querySelector('.tiptap').textContent.includes('Keep note undo'));
     assert.equal(readPdfCanvasMarks(disk).length, 0, 'note undo does not change PDF marks');
 
@@ -297,6 +297,14 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
       const bounds = await page.getByRole('button', { name, exact: true }).boundingBox();
       assert.ok(bounds.width >= 44 && bounds.height >= 44);
     }
+    // Native keyboard insets shrink the PDF pane without resizing visualViewport.
+    await page.locator('.pdf-viewer').evaluate(el => { el.style.height = '140px'; });
+    await page.waitForFunction(() => {
+      const input = document.querySelector('textarea[aria-label="PDF text box"]');
+      const bounds = input.getBoundingClientRect(), viewport = input.closest('.pdf-viewport').getBoundingClientRect();
+      return document.activeElement === input && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+    });
+    await page.locator('.pdf-viewer').evaluate(el => { el.style.height = ''; });
     await page.setViewportSize({ width: 500, height: 300 });
     await page.waitForFunction(() => {
       const bounds = document.querySelector('textarea[aria-label="PDF text box"]').getBoundingClientRect();

@@ -22,10 +22,27 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
   const enabled = !disabled && (tool === "pen" || tool === "eraser" || tool === "text");
   useEffect(() => {
     if (!IS_IPAD || !editing) return;
-    const reveal = () => host.current?.querySelector<HTMLTextAreaElement>('textarea:focus')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const viewport = host.current?.closest<HTMLElement>(".pdf-viewport");
+    if (!viewport) return;
+    let frame = 0;
+    const reveal = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const input = host.current?.querySelector<HTMLTextAreaElement>('textarea:focus');
+        if (!input) return;
+        const bounds = input.getBoundingClientRect(), visible = viewport.getBoundingClientRect();
+        const bottom = Math.min(visible.bottom, window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : visible.bottom);
+        if (bounds.bottom > bottom - 8) viewport.scrollTop += bounds.bottom - bottom + 8;
+        else if (bounds.top < visible.top + 8) viewport.scrollTop += bounds.top - visible.top - 8;
+        if (bounds.right > visible.right - 8) viewport.scrollLeft += bounds.right - visible.right + 8;
+        else if (bounds.left < visible.left + 8) viewport.scrollLeft += bounds.left - visible.left - 8;
+      });
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(viewport);
     window.visualViewport?.addEventListener("resize", reveal);
     reveal();
-    return () => window.visualViewport?.removeEventListener("resize", reveal);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.visualViewport?.removeEventListener("resize", reveal); };
   }, [editing]);
   function position(event: PointerEvent): InkPoint {
     const bounds = host.current!.getBoundingClientRect();

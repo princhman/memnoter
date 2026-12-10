@@ -157,7 +157,6 @@ html .image-preview-dialog [data-slot="dialog-close"] {
   .native-questions figure > .absolute { opacity: 1; }
 }
 .native-pdf-pane { display: flex; min-height: 0; min-width: 0; flex-direction: column; background: var(--background); padding-top: var(--top-inset, 0px); padding-bottom: var(--bottom-inset, 0px); }
-.native-tablet .native-pdf-pane { padding-top: calc(var(--top-inset, 0px) + 8px); }
 .native-pdf-beside { flex: 0 0 clamp(320px, 42%, 560px); border-left: 1px solid var(--border); }
 .native-pdf-cover { position: absolute; inset: 0; z-index: 10; }
 /* Page markers (quote links, annotation badges) keep their drawn size. */
