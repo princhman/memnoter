@@ -2,6 +2,12 @@ import JSZip from "jszip";
 import { memoryProject, type LatexProject } from "./project";
 // JSZip exposes this bounded streaming API but omits it from JSZipObject typings.
 declare module "jszip" { interface JSZipObject { internalStream(type: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array>; } }
+// Only locally serialized archives enter this cache. A fresh project owns its
+// live source readers; immutable file revisions can be shared with the save.
+const packedProjects = new WeakMap<ArrayBuffer, { files: ReadonlyMap<string, string | Uint8Array>; main: string }>();
+export function rememberProjectArchive(bytes: ArrayBuffer, files: ReadonlyMap<string, string | Uint8Array>, main: string) {
+  if (bytes.byteLength <= 1024 * 1024) packedProjects.set(bytes, { files, main });
+}
 export const markerName = "memnoter-latex.json";
 const limit = 50 * 1024 * 1024 - 29;
 export function validPath(path: string) {
@@ -49,6 +55,12 @@ export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing =
   // Internal drafts are STORED ZIPs. Their existing byte length bounds unpacking.
   const maximum = options.draft ? Math.max(limit, bytes.byteLength) : limit;
   if (bytes.byteLength > maximum) throw new Error("LaTeX project exceeds 50 MB");
+  if (!importing) {
+    const buffer = bytes instanceof Uint8Array ? bytes.buffer : bytes;
+    const wholeBuffer = !(bytes instanceof Uint8Array) || bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength;
+    const cached = wholeBuffer && buffer instanceof ArrayBuffer ? packedProjects.get(buffer) : undefined;
+    if (cached) return memoryProject(cached.files, cached.main);
+  }
   validateZipDirectory(bytes, maximum);
   const archive = await JSZip.loadAsync(bytes);
   if (Object.keys(archive.files).length > 1000) throw new Error("Too many project entries");

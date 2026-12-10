@@ -5,7 +5,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { EditorView } from "@codemirror/view";
 import { openDocument } from "@/lib/word-document-session";
 import { renameDocument } from "@/lib/documents";
-import { packProject, unpackProject } from "@/lib/latex/archive";
+import { packProject, unpackProject, rememberProjectArchive } from "@/lib/latex/archive";
 import { projectSaver } from "@/lib/latex/save";
 import type { LatexProject } from "@/lib/latex/project";
 import type { PdfViewer } from "@/components/pdf-viewer";
@@ -19,16 +19,20 @@ function viewModel(loaded: Loaded, session: Session) {
   const imports = new Set<Promise<void>>();
   let source: EditorView | null = null, changes = 0, captured = 0;
   let worker: ReturnType<typeof projectSaver> | undefined;
+  const serialize = (work: () => Promise<ArrayBuffer>) => {
+    const files = new Map(project.files), main = project.mainFile;
+    return work().then(bytes => { rememberProjectArchive(bytes, files, main); return bytes; });
+  };
   const save = async () => {
     if (source?.composing) source.contentDOM.blur();
     await Promise.all(imports);
     try {
-      const promise = (worker ??= projectSaver(bytes, project, initial)).save(); captured = changes;
+      const promise = serialize(() => (worker ??= projectSaver(bytes, project, initial)).save()); captured = changes;
       return await promise;
     } catch {
       // Keep a lossless canonical capture when the worker is unavailable.
       worker?.dispose(); worker = undefined;
-      const promise = packProject(project, { original: { bytes, ...initial }, draft: true }); captured = changes; return promise;
+      const promise = serialize(() => packProject(project, { original: { bytes, ...initial }, draft: true })); captured = changes; return promise;
     }
   };
   const change = () => { changes++; session.change(save); };
