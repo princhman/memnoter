@@ -39,7 +39,7 @@ fn max_file_bytes() -> u64 {
         "../../../apps/sync/test/fixtures/protocol.json"
     ))
     .expect("valid wire contract");
-    contract["MAX_FILE_BYTES"].as_u64().expect("file limit")
+    contract["MAX_FILE_BYTES"].as_u64().expect("file limit") - 29
 }
 
 fn validate_size(size: u64) -> CommandResult<()> {

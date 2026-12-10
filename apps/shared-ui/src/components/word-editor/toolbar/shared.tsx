@@ -122,7 +122,7 @@ export function MenuItem({
 export function SubMenu({ label, value, children }: { label: string; value?: string; children: ReactNode }) {
   const finalFocus = useContext(WordFocus);
   return <MenuPrimitive.SubmenuRoot>
-    <MenuPrimitive.SubmenuTrigger render={<DropdownMenuItem />}>
+    <MenuPrimitive.SubmenuTrigger render={<DropdownMenuItem closeOnClick={false} />}>
       {label}
       {value && <span className="ml-auto pl-6 text-xs text-muted-foreground">{value}</span>}
       <ChevronRight className={value ? "size-3" : "ml-auto size-3"} />

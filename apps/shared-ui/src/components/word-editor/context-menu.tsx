@@ -1,3 +1,4 @@
+import { isTableOfContentsPosition, updateTableOfContents } from "./table-of-contents";
 import { toast } from "sonner";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -68,6 +69,9 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
     const command = commands.singletonManager.requireCommand(tableCommands[name])();
     return { kind: "action", group: "Table", label, action: () => run(command), disabled: !command(state) };
   }));
+  if (isTableOfContentsPosition(editor.current, state.selection.from)) {
+    add("Contents", "Update table of contents", () => updateTableOfContents(editor.current, state.selection.from));
+  }
   if (textSelected) {
     add("Selection", "Comment", onComment, "Mod-Alt-m");
     if (!link) add("Selection", "Link", onLink, "Mod-l");

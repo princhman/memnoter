@@ -46,7 +46,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     assert.deepEqual(await colours(), ['rgb(23, 54, 93)', 'rgb(192, 0, 0)']);
     assert.equal(await page.locator('.folio-outline').count(),0,'outline starts off');
     await page.getByRole('button',{name:'More',exact:true}).click();
-    await page.getByRole('menuitem',{name:'Show outline',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Outline',exact:true}).click();
     await page.locator('.folio-outline').getByText('Authored navy title',{exact:true}).waitFor();
     assert.equal(await page.locator('.folio-outline--rail').count(),0,'one heading gets a readable panel');
     for (const theme of ['light','dark']) {
@@ -56,7 +56,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     }
     await page.evaluate(()=>document.documentElement.classList.remove('dark'));
     await page.getByRole('button',{name:'More',exact:true}).click();
-    await page.getByRole('menuitem',{name:'Hide outline',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Outline',exact:true}).click();
     await page.waitForTimeout(400);
     await page.screenshot({path:join(proof,'light.png')});
     await page.evaluate(() => document.documentElement.classList.add('dark')); await page.waitForTimeout(400);
@@ -65,10 +65,10 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.locator('.word-editor').evaluate(element => { element.style.width = '420px'; element.style.flex = 'none'; }); await page.waitForTimeout(400);
     const fits = () => page.locator('.layout-page').first().evaluate(element => { const p = element.getBoundingClientRect(); const host = element.closest('.word-editor').getBoundingClientRect(); return p.left >= host.left && p.right <= host.right; });
     assert.equal(await fits(), true, 'whole page fits in a 420px pane');
-    await page.getByRole('button', { name: /\d+%/ }).click(); await page.getByRole('menuitem', { name: '100%', exact: true }).click();
+    await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: 'Actual size', exact: true }).click();
     await page.locator('.word-editor').evaluate(element => { element.style.width = '500px'; }); await page.waitForTimeout(300);
     assert.equal(await fits(), false, 'manual zoom sticks after resizing');
-    await page.getByRole('button', { name: '100%', exact: true }).click(); await page.getByRole('menuitem', { name: 'Fit width', exact: true }).click(); await page.waitForTimeout(300);
+    await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: 'Fit width', exact: true }).click(); await page.waitForTimeout(300);
     assert.equal(await fits(), true); await page.screenshot({ path: join(proof, "pane.png") });
     await page.getByRole('button', {name:'More',exact:true}).click();
     await page.getByRole('menuitem', {name:/Print/}).click();
@@ -80,11 +80,11 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     assert.equal(printed.numPages, await page.locator('.word-editor .layout-page').count());
     assert.match((await (await printed.getPage(12)).getTextContent()).items.map(item=>item.str).join(' '), /Printed page 12/);
     const text = (await (await printed.getPage(1)).getTextContent()).items.map(item=>item.str).join(' ');
-    assert.match(text,/Authored navy title/); assert.doesNotMatch(text,/Editing|Notes|Files|Layout/);
+    assert.match(text,/Authored navy title/); assert.doesNotMatch(text,/Editing|Notes|Files|Layout|Page/);
     await printed.destroy();
     await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
     await page.locator('#word-print').waitFor({state:'detached'});
-    await page.locator('.word-editor').getByText('Authored navy title',{exact:true}).last().click();
+    await page.locator('.word-editor .layout-page').getByText('Authored navy title',{exact:true}).last().click();
     await page.keyboard.press('Control+a');
     await page.getByRole('button', {name:'Insert',exact:true}).click();
     await page.getByRole('menuitem', {name:'Comment',exact:true}).click();
@@ -97,7 +97,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.reload(); await page.locator('.layout-page').first().waitFor();
     await page.getByRole('button',{name:'Comments and changes',exact:true}).click();
     await page.locator('.docx-comment-card').getByText('Keep the navy title',{exact:true}).waitFor();
-    await page.locator('.word-editor').getByText('Authored navy title',{exact:true}).last().click();
+    await page.locator('.word-editor .layout-page').getByText('Authored navy title',{exact:true}).last().click();
     await page.getByRole('button',{name:'Changes (2)',exact:true}).click();
     for (const theme of ['light','dark']) {
       await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
@@ -169,13 +169,13 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     assert.equal(await page.getByText('Saving document…',{exact:true}).count(),0,'normal autosave stays quiet');
     await page.getByRole('button',{name:'More',exact:true}).click();
     await page.getByRole('menuitem',{name:'Find and replace',exact:true}).click();
-    await page.locator('[data-testid="find-replace-dialog"] input').first().fill('Authored');
+    await page.getByRole('textbox', {name:'Find',exact:true}).fill('Authored');
     await page.keyboard.press('Escape');
-    await page.locator('[data-testid="find-replace-dialog"]').waitFor({state:'detached'});
+    await page.getByRole('textbox', {name:'Find',exact:true}).waitFor({state:'detached'});
     await page.screenshot({path:join(proof, "comments.png")});
-    await page.locator('.word-editor').getByText('Authored red text',{exact:true}).last().click({button:'right'});
-    await page.locator('.docx-text-context-menu').waitFor();
-    assert.match(await page.locator('.docx-text-context-menu').innerText(), /Copy/);
+    await page.locator('.word-editor .layout-page').getByText('Authored red text',{exact:true}).last().click({button:'right'});
+    await page.locator('[data-editor-context-menu]').waitFor();
+    await page.locator('[data-editor-context-menu]').getByRole('button', { name: 'Copy', exact: true }).waitFor();
     await page.keyboard.press('Escape');
     await page.getByRole('button',{name:'Open beside note',exact:true}).click();
     const pane = page.getByRole('complementary',{name:'Files',exact:true});
@@ -189,7 +189,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.mouse.up();
     await page.waitForTimeout(500);
     assert.ok(Math.abs((await pane.boundingBox()).width - 420) < 8);
-    const paneZoom = Number((await pane.getByRole('button',{name:/^\d+%$/}).innerText()).replace('%',''));
+    const paneZoom = Number((await pane.getByLabel('Zoom level', {exact:true}).innerText()).replace('%',''));
     assert.ok(paneZoom >= 60 && paneZoom <= 67,'pane fits text rather than empty page margins');
     await page.waitForFunction(()=>{const root=document.querySelector('.word-editor [data-folio-scroll]');return root && root.scrollWidth>root.clientWidth && root.scrollLeft>0;});
     await pane.locator('[data-folio-scroll]').first().evaluate(root=>{root.scrollTop=0;root.dispatchEvent(new Event('scroll'));});
@@ -249,6 +249,7 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
         return [];
       }}});
     });
+    await page.route('**/src/assets/blank.docx', route => route.abort('failed'));
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
     await page.getByRole('button',{name:'New document',exact:true}).click();
     await page.getByRole('menuitem',{name:'Word document',exact:true}).click();

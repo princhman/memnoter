@@ -50,25 +50,28 @@ test('Word objects save and undo through table and image controls', async () => 
       await action();
       await page.waitForFunction(saves => window.wordFixture.saves > saves, saves);
       assert.equal(await page.locator('.ProseMirror').evaluateAll(nodes => nodes.includes(document.activeElement)), true, 'object action restores text focus');
-      return savedXml();
+      const xml = await savedXml();
+      assert.match(xml, /Original paragraph/, 'object actions preserve surrounding paragraphs');
+      assert.match(xml, /Separate words/, 'object actions preserve the paragraph before the table');
+      return xml;
     };
-    const clickTool = name => toolbar.getByRole('button', { name, exact: true }).click();
-    await page.locator('.word-editor').getByText('Separate words', { exact: true }).last().click();
+    const clickTool = name => (['Undo', 'Redo'].includes(name) ? page : toolbar).getByRole('button', { name, exact: true }).click();
+    await page.locator('.word-editor .layout-page').getByText('Separate words', { exact: true }).last().click();
     await page.keyboard.press('End');
     await clickTool('Table');
     await change(() => page.getByRole('button', { name: 'Insert 3 by 2 table', exact: true }).click());
 
-    const tableTools = page.getByRole('toolbar', { name: 'Table editing', exact: true });
+    const tableTools = page.getByRole('toolbar', { name: 'Table actions', exact: true });
     const more = async label => {
       await tableTools.getByRole('button', { name: 'More table options', exact: true }).click();
       await page.getByRole('menuitem', { name: label, exact: true }).click();
     };
-    for (const [label, rows, cells, overflow] of [
-      ['Add row below', 3, 9], ['Add row above', 3, 9, true],
-      ['Add column right', 2, 8], ['Add column left', 2, 8, true],
+    for (const [label, rows, cells] of [
+      ['Add row below', 3, 9], ['Add row above', 3, 9],
+      ['Add column right', 2, 8], ['Add column left', 2, 8],
       ['Delete row', 1, 3], ['Delete column', 2, 4],
     ]) {
-      const xml = await change(() => overflow ? more(label) : tableTools.getByRole('button', { name: label, exact: true }).click());
+      const xml = await change(() => tableTools.getByRole('button', { name: label, exact: true }).click());
       assert.equal((xml.match(/<w:tr>/g) ?? []).length, rows, label);
       assert.equal((xml.match(/<w:tc>/g) ?? []).length, cells, label);
       await change(() => clickTool('Undo'));
@@ -78,9 +81,9 @@ test('Word objects save and undo through table and image controls', async () => 
       assert.match(await change(() => more(label)), pattern);
       assert.doesNotMatch(await change(() => clickTool('Undo')), pattern);
     }
-    await tableTools.getByRole('button', { name: 'Cell shading', exact: true }).click();
+    await more('Cell shading');
     assert.match(await change(() => page.getByRole('button', { name: '#FFFF00', exact: true }).click()), /w:fill="FFFF00"/);
-    await tableTools.getByRole('button', { name: 'Cell shading', exact: true }).click();
+    await more('Cell shading');
     assert.doesNotMatch(await change(() => page.getByRole('button', { name: 'None', exact: true }).click()), /w:fill="FFFF00"/);
     await more('Table properties');
 
@@ -115,11 +118,11 @@ test('Word objects save and undo through table and image controls', async () => 
       const endCell = await page.locator('.layout-table-cell').last().boundingBox();
       await page.mouse.move(startCell.x + 10, startCell.y + 10); await page.mouse.down();
       await page.mouse.move(endCell.x + endCell.width - 20, endCell.y + 10, { steps: 12 }); await page.mouse.up();
-      await tableTools.getByRole('button', { name: 'Table borders', exact: true }).click();
+      await more('Table borders');
       const xml = await change(() => page.getByRole('menuitem', { name: label, exact: true }).click());
       assert.match(xml, label === 'Remove borders' ? /w:val="(?:nil|none)"/ : /w:val="single"/, label);
     }
-    await tableTools.getByRole('button', { name: 'Border colour', exact: true }).click();
+    await more('Border colour');
     assert.match(await change(() => page.getByRole('button', { name: '#CC0000', exact: true }).click()), /w:color="CC0000"/);
     await page.locator('.layout-table-cell').first().click({ position: { x: 15, y: 10 } });
     await change(() => page.keyboard.type('cell one'));
@@ -143,7 +146,7 @@ test('Word objects save and undo through table and image controls', async () => 
     await page.locator('.layout-table-cell').first().waitFor();
     assert.equal(await savedXml(), tablePersisted, 'table contents and properties survive close and reopen');
     await page.locator('.layout-table-cell').first().click({position:{x:15,y:10}});
-    await change(() => more('Delete table'));
+    await change(() => tableTools.getByRole('button', { name: 'Delete table', exact: true }).click());
     const png = Buffer.from(await page.evaluate(() => {
       const canvas = document.createElement('canvas'); canvas.width = 4000; canvas.height = 2000;
       const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ec7063'; ctx.fillRect(0, 0, 4000, 2000);
@@ -151,13 +154,17 @@ test('Word objects save and undo through table and image controls', async () => 
     }), 'base64');
     const chooseImage = async (file, button = 'Image') => {
       const chooser = page.waitForEvent('filechooser');
-      await page.getByRole('button', { name: button, exact: true }).click();
+      if (button === 'Replace image') {
+        await imageTools.click();
+        await page.getByRole('menuitem', { name: button, exact: true }).click();
+      } else await page.getByRole('button', { name: button, exact: true }).click();
       await (await chooser).setFiles(file);
     };
     await change(() => chooseImage({ name: 'test.png', mimeType: 'image/png', buffer: png }));
 
     await page.locator('.layout-page img').first().click();
-    const imageTools = page.getByRole('toolbar', { name: 'Image editing', exact: true });
+    const imageTools = page.getByRole('button', { name: 'Image actions', exact: true });
+    const imageMenu = async label => { await imageTools.click(); await page.getByRole('menuitem', { name: label, exact: true }).click(); };
     await imageTools.waitFor();
     assert.ok(await page.locator('.layout-page img').first().evaluate(img => img.clientWidth <= 624));
     for (const corner of ['nw', 'ne', 'sw', 'se']) {
@@ -178,16 +185,16 @@ test('Word objects save and undo through table and image controls', async () => 
     assert.ok(await page.locator('.layout-page img').first().evaluate(img => img.clientWidth <= 624), 'corner resize stops at text width');
     assert.equal(await page.getByText("This change couldn't be made.", { exact: true }).count(), 0, 'clamping a resize is a harmless no-op');
     for (const [label, pattern] of [['Wrap text', /<wp:wrapSquare/], ['Top and bottom', /<wp:wrapTopAndBottom/], ['Behind text', /behindDoc="1"/], ['In front of text', /behindDoc="0"/]]) {
-      await imageTools.getByRole('button', { name: 'Image wrapping', exact: true }).click();
+      await imageMenu('Text wrapping');
       assert.match(await change(() => page.getByRole('menuitem', { name: label, exact: true }).click()), pattern, label);
       assert.match(await change(() => clickTool('Undo')), /<wp:inline/);
     }
-    await imageTools.getByRole('button', { name: 'Image size', exact: true }).click();
+    await imageMenu('Size');
     await page.getByRole('spinbutton', { name: 'Width (px)', exact: true }).fill('240');
     await page.getByRole('spinbutton', { name: 'Height (px)', exact: true }).fill('120');
     assert.match(await change(() => page.getByRole('button', { name: 'Apply', exact: true }).click()), /cx="2286000" cy="1143000"/);
     await change(() => clickTool('Undo'));
-    await imageTools.getByRole('button', { name: 'Alt text and borders', exact: true }).click();
+    await imageMenu('Alt text and title');
     await page.getByRole('dialog').getByRole('textbox').first().fill('Example image');
     assert.match(await change(() => page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click()), /descr="Example image"/);
     const persisted = await savedXml();
