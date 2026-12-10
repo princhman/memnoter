@@ -1,3 +1,13 @@
+--- a/dist/types-dukMrMhu.d.ts
++++ b/dist/types-dukMrMhu.d.ts
+@@ -859,6 +859,7 @@
+     readonly kind: 'graphicFrame';
+     readonly uri: string;
+     readonly frameKind: 'chart' | 'diagram' | 'table' | 'ole' | 'unknown';
++    readonly fallbackPicture?: ResolvedPicture;
+     /** The table, for `frameKind: 'table'`. */
+     readonly table?: ResolvedTable;
+     /** @deprecated Never set. An OLE object's picture is {@link ResolvedGraphicFrame.poster}. */
 --- a/dist/drawing-renderers-C_uiyfI0.d.ts
 +++ b/dist/drawing-renderers-C_uiyfI0.d.ts
 @@ -164,6 +164,8 @@
@@ -50,3 +60,57 @@
      ...levelEntries(masterStyle, level),
      ...refEntry ? [refEntry] : [],
      ...lstChain.flatMap((ls) => levelEntries(ls, level))
+@@ -3493,6 +3494,23 @@
+   if (bytes && metafileFormat(bytes)) return true;
+   const size = bytes ? imageSize(bytes) : null;
+   return !!size && size.width > 0 && size.height > 0 && size.width * size.height <= OLE_POSTER_MAX_PIXELS;
++}
++// Cached picture of a chart in mc:AlternateContent. Read-only display fallback.
++function chartFallbackPicture(frame, root, layer, partName, scope, depth = 0) {
++  if (!root || depth > 256) return void 0;
++  for (const node of elements(root)) {
++    if (node.ns === NS.mc && node.local === "AlternateContent") {
++      const choice = elements(node).find(branch => branch.local === "Choice" && elements(branch).includes(frame));
++      const fallback = child(node, "mc:Fallback");
++      const pic = elements(fallback).find(e => e.ns === NS.p && e.local === "pic");
++      if (choice && pic) {
++        const picture = resolveShapeLike(pic, "picture", layer, partName, scope);
++        if (picture.kind === "picture" && picture.fill.type === "picture" && drawableImage(scope.pkg, partName, picture.fill.rId)) return picture;
++      }
++    }
++    const found = chartFallbackPicture(frame, node, layer, partName, scope, depth + 1);
++    if (found) return found;
++  }
+ }
+ function resolveOlePoster(frame, graphicData, xfrm, layer, partName, scope) {
+   const ole = contentElements(graphicData).find((e) => e.ns === NS.p && e.local === "oleObj");
+@@ -3691,6 +3709,7 @@
+       const poster = kind === "ole" ? resolveOlePoster(el, graphicData, xfrm, layer, partName, scope) : void 0;
+       const diagram = kind === "diagram" ? resolveDiagram(el, graphicData, xfrm, layer, partName, scope) : void 0;
+       const chart = kind === "chart" ? resolveChartPart(scope.pkg, partName, graphicData, scope.ctx, scope.theme) : void 0;
++      const fallbackPicture = kind === "chart" ? chartFallbackPicture(el, xmlPartOf(scope.pkg, partName)?.root, layer, partName, scope) : void 0;
+       const frameId = attr(cNvPr, "id");
+       return {
+         kind: "graphicFrame",
+@@ -3706,7 +3725,8 @@
+         ...table ? { table } : {},
+         ...poster ? { poster } : {},
+         ...diagram,
+-        ...chart ? { chart } : {}
++        ...chart ? { chart } : {},
++        ...fallbackPicture ? { fallbackPicture } : {}
+       };
+     }
+   }
+@@ -3776,7 +3796,10 @@
+     template === "master" ? [slide, void 0, void 0] : [slide, layout, master],
+     base
+   );
+-  const backgroundPart = [ref.partName, ref.layoutPart, ref.masterPart][bg.index] ?? ref.partName;
++  // A background picture read from the theme resolves its relationship in that theme.
++  const backgroundSource = [slide, layout, master][bg.index];
++  const themedBackground = bg.fill.type === "picture" && path(backgroundSource, "p:cSld", "p:bg", "p:bgRef");
++  const backgroundPart = themedBackground && ref.themePart ? ref.themePart : [ref.partName, ref.layoutPart, ref.masterPart][bg.index] ?? ref.partName;
+   const scope = {
+     ...base,
+     background: { fill: bg.fill, part: backgroundPart, width: info.width, height: info.height }
