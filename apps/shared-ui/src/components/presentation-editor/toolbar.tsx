@@ -10,6 +10,8 @@ import { downloadDocument, type DocumentRecord } from "@/lib/documents";
 import { PresentationImageTools } from "./image-tools";
 import { PresentationLink } from "./link";
 import { printPresentation } from "./print";
+import { PresentationFooter } from "./footer";
+import { PresentationBackground } from "./background";
 import { TextMenuItems } from "./text-menu";
 import { ShapeMenuItems, LineStyleItems } from "./shape-menu";
 import { usePresentationValue } from "./state";
@@ -21,10 +23,12 @@ export function PresentationHistory({ editor }: { editor: PptxEditorInstance }) 
 const zoomValue = (s: EditorSnapshot) => ({ zoom: s.zoom, fit: s.fitZoom, ready: s.status === "ready" });
 export function PresentationControls({ editor, doc, flush, present, beside }: { editor: PptxEditorInstance; doc: DocumentRecord; flush: () => Promise<boolean>; present: () => void; beside: ReactNode }) {
   const state = usePresentationValue(editor, zoomValue);
+  const [footer, setFooter] = useState(false);
   return <div className="ml-auto flex shrink-0 items-center gap-1">
     <Menu label={state.fit ? "Fit" : `${Math.round(state.zoom * 100)}%`} ariaLabel="Zoom"><DropdownMenuItem onClick={() => editor.setZoom("fit")}>Fit</DropdownMenuItem>{[50, 75, 100, 125, 150, 200].map(value => <DropdownMenuItem key={value} onClick={() => editor.setZoom(value / 100)}>{value}%</DropdownMenuItem>)}</Menu>
     <Button variant="ghost" size="sm" disabled={!state.ready} onClick={present}><Play className="size-3.5" />Present</Button>{beside}
-    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => { void printPresentation(editor); }}>Print</DropdownMenuItem><DropdownMenuItem onClick={() => editor.exec({ type: "setSlideNumbers", show: !editor.snapshot().slideNumbers })}>Toggle slide numbers</DropdownMenuItem></Menu>
+    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => { void printPresentation(editor); }}>Print</DropdownMenuItem><DropdownMenuItem disabled={editor.snapshot().mode === "view"} onClick={() => setFooter(true)}>Slide numbers and footer</DropdownMenuItem></Menu>
+    {footer && <PresentationFooter editor={editor} close={() => setFooter(false)} />}
   </div>;
 }
 export function Menu({ label, ariaLabel, icon, children, disabled }: { label: string; ariaLabel?: string; icon?: ReactNode; children: ReactNode; disabled?: boolean }) {
@@ -65,7 +69,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   const action = (label: string, icon: ReactNode, command: EditorCommand, pressed?: boolean) => <ToolButton label={label} pressed={pressed} className="size-7" disabled={disabled || !editor.can(command).ok} onMouseDown={e => e.preventDefault()} onClick={() => run(command)}>{icon}</ToolButton>;
   const text = state.format && !state.image;
   const contextControls = <>
-    {state.selection === "none" && <><ColourPicker label="Background" icon={<PaintBucket className="size-4" />} disabled={disabled} none="Use layout background" onChange={color => run({ type: "setSlideBackground", background: color ? { kind: "solid", color } : null })} /><LayoutMenu editor={editor} /></>}
+    {state.selection === "none" && <><PresentationBackground editor={editor} disabled={disabled} /><LayoutMenu editor={editor} /></>}
     {state.image && <>{action("Crop", <Crop />, { type: "toggleCrop" })}<PresentationImageTools editor={editor} /></>}
     {text && <><Menu label={state.format?.fontFamily ?? "Font"} ariaLabel="Font" disabled={disabled}>{editor.fontFamilies().map(family => <DropdownMenuItem key={family} onClick={() => run({ type: "setFontFamily", family })}>{family}</DropdownMenuItem>)}</Menu><Menu label={String(state.format?.fontSize ?? 18)} ariaLabel="Font size" disabled={disabled}>{[8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 48, 60, 72, 96].map(points => <DropdownMenuItem key={points} onClick={() => run({ type: "setFontSize", points })}>{points}</DropdownMenuItem>)}</Menu>{action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}<ColourPicker label="Text colour" icon={<Baseline className="size-4" />} disabled={disabled} colour={state.format?.color?.replace("#", "")} none="Automatic" onChange={color => run({ type: "setTextColor", color })} />
     <PresentationLink editor={editor} /><Menu label="Text formatting" icon={<AlignLeft />} disabled={disabled}>{([["Left", "l", AlignLeft], ["Centre", "ctr", AlignCenter], ["Right", "r", AlignRight]] as const).map(([label, align, Icon]) => <DropdownMenuItem key={align} onClick={() => run({ type: "setAlign", align })}><Icon />{label}</DropdownMenuItem>)}<TextMenuItems editor={editor} /></Menu>{action("Bulleted list", <List />, { type: "toggleBullets" }, state.format?.bullets)}{action("Numbered list", <ListOrdered />, { type: "toggleNumbering" }, state.format?.numbering)}<Menu label="Line spacing" icon={<AlignVerticalSpaceAround />} disabled={disabled}>{[1, 1.15, 1.5, 2].map(multiple => <DropdownMenuItem key={multiple} onClick={() => run({ type: "setLineSpacing", multiple })}>{multiple}</DropdownMenuItem>)}</Menu></>}
