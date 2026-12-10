@@ -3302,6 +3302,70 @@ mod tests {
     }
 
     #[test]
+    fn identical_concurrent_word_saves_keep_a_durable_original_receipt() {
+        let dir = std::env::temp_dir().join(format!("word-identical-{}", uuid::Uuid::new_v4()));
+        let core = crate::Core::open(&dir).unwrap();
+        let module = crate::create_module(&core.db, "Words".into()).unwrap();
+        let doc = crate::add_document_bytes(
+            &dir,
+            &core.db,
+            module,
+            "Essay.docx".into(),
+            word_bytes("base"),
+        )
+        .unwrap();
+        let bytes = crate::encode_document_content(&word_bytes("same edit"));
+        let first = crate::save_document_content(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            bytes.clone(),
+            doc.content_id.clone(),
+        )
+        .unwrap();
+        let second = crate::resolve_document_conflict(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            bytes.clone(),
+            doc.content_id,
+        )
+        .unwrap();
+        assert_eq!(
+            second.id, doc.id,
+            "identical edits do not need a conflict copy"
+        );
+        assert_eq!(
+            second.content_id, first.content_id,
+            "a no-op retains its content receipt"
+        );
+        assert_eq!(
+            crate::read_document_content(&dir, &core.db, second.id.clone())
+                .unwrap()
+                .base64,
+            bytes
+        );
+        // A loaded editor can keep working if the receipt's asset is no longer local.
+        std::fs::remove_file(crate::files::assets::path(&dir, &second.content_id).unwrap())
+            .unwrap();
+        let next = crate::save_document_content(
+            &dir,
+            &core.db,
+            second.id,
+            crate::encode_document_content(&word_bytes("next edit")),
+            second.content_id,
+        )
+        .unwrap();
+        assert_eq!(next.id, doc.id);
+        assert_eq!(
+            crate::list_documents(&dir, &core.db, None).unwrap().len(),
+            1
+        );
+        drop(core);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn live_editor_reuses_the_conflict_already_preserved_by_sync() {
         let dir = std::env::temp_dir().join(format!("word-receipt-{}", uuid::Uuid::new_v4()));
         let core = crate::Core::open(&dir).unwrap();

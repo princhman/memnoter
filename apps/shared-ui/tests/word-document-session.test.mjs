@@ -131,7 +131,7 @@ test('a stale query after autosave does not reopen the current editing snapshot'
   assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'latest typing');
   const reading = session.refresh(record);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(session.getSnapshot().downloading, false, 'validating a receipt leaves the current editor writable');
+  assert.equal(session.getSnapshot().downloading, true, 'receipt validation blocks replacement input until the read finishes');
   text = 'edit during receipt check'; session.change();
   gate.resolve(); await reading;
   await session.flush(); await new Promise(resolve => setImmediate(resolve));
@@ -323,5 +323,93 @@ test('closing during background serialization captures newer typing before teard
   await saving;
   assert.equal(await closing, true);
   assert.equal(atob(writes.at(-1).bytesBase64), 'edit during background save');
+  assert.equal(session.getSnapshot().pending, false);
+});
+
+test('a saved owner hands off only to a view loaded from the latest bytes', async t => {
+  const { session, record, writes } = setup(t);
+  await session.refresh(record);
+  const oldBytes = session.getSnapshot().bytes;
+  const first = () => Promise.resolve(bytes('owner edit'));
+  const second = () => Promise.resolve(bytes('old view overwrites owner'));
+  session.attach(first); session.change(first); await session.flush();
+  await session.detach(first);
+  assert.equal(session.attach(second, undefined, oldBytes), false, 'a stale mounted pane cannot become writable');
+  const latest = session.getSnapshot().bytes;
+  const loaded = () => Promise.resolve(bytes(new TextDecoder().decode(latest) + ' next edit'));
+  assert.equal(session.attach(loaded, undefined, latest), true);
+  session.change(loaded); await session.flush();
+  assert.equal(atob(writes.at(-1).bytesBase64), 'owner edit next edit');
+});
+
+test('reopening after a failed detached save shows the retained draft before retry', async t => {
+  let fail = true;
+  const { session, record, writes } = setup(t, command => {
+    if (command === 'save_document_content' && fail) throw new Error('disk full');
+  });
+  await session.refresh(record);
+  const serialize = () => Promise.resolve(bytes('newer draft'));
+  session.attach(serialize); session.change(serialize);
+  assert.equal(await session.flush(), false);
+  assert.equal(await session.detach(serialize), false);
+  const reopened = openWordDocument(record);
+  await reopened.refresh(record);
+  assert.equal(new TextDecoder().decode(reopened.getSnapshot().bytes), 'newer draft');
+  fail = false;
+  assert.equal(await reopened.flush(true), true);
+  assert.equal(atob(writes.at(-1).bytesBase64), 'newer draft');
+});
+
+test('remote replacement closes admission until its bytes are loaded', async t => {
+  const gate = deferred(); let reads = 0;
+  const { session, record } = setup(t, async command => {
+    if (command === 'read_document_content' && ++reads > 1) { await gate.promise; return { contentId: 'remote-next', base64: btoa('remote next') }; }
+  });
+  await session.refresh(record);
+  const reading = session.refresh({ ...record, contentId: 'remote-next' });
+  t.after(() => gate.resolve());
+  assert.equal(session.getSnapshot().downloading, true, 'the current bytes cannot stay editable during replacement');
+  gate.resolve(); await reading;
+  assert.equal(session.getSnapshot().downloading, false);
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'remote next');
+});
+
+test('quit drains an accepted edit whose notification arrives after admission closes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { exclusiveWrite } = await import('../src/lib/write-lifecycle.ts');
+  const gate = deferred(); let first = true;
+  const { session, record, writes } = setup(t, async command => {
+    if (command === 'save_document_content' && first) { first = false; await gate.promise; }
+  });
+  await session.refresh(record);
+  let value = 'first';
+  session.attach(() => Promise.resolve(bytes(value))); session.change();
+  let exited = false;
+  const quitting = exclusiveWrite(async () => { exited = true; }, { kind: 'close' });
+  await new Promise(resolve => setImmediate(resolve));
+  value = 'accepted before gate closed';
+  let notificationError;
+  try { session.change(); } catch (error) { notificationError = error; }
+  gate.resolve(); await quitting;
+  assert.equal(notificationError, undefined, 'a delayed change notification must still be accounted for');
+  assert.equal(exited, true);
+  assert.equal(atob(writes.at(-1).bytesBase64), value);
+});
+
+test('a detached canonical capture drains even when an older worker capture fails', async t => {
+  let rejectWorker;
+  const worker = new Promise((_, reject) => { rejectWorker = reject; });
+  const { session, record, writes } = setup(t);
+  await session.refresh(record);
+  let value = 'first';
+  const serialize = mode => mode === 'background' ? worker : Promise.resolve(bytes(value));
+  session.attach(serialize); session.change();
+  const background = session.flush(false, 'background');
+  value = 'latest before leaving'; session.change();
+  const leaving = session.detach(serialize);
+  rejectWorker(new Error('worker failed or timed out'));
+  assert.equal(await background, false);
+  assert.equal(await leaving, true, 'a failed worker does not strand the newer canonical capture');
+  assert.equal(atob(writes.at(-1).bytesBase64), 'latest before leaving');
   assert.equal(session.getSnapshot().pending, false);
 });

@@ -61,8 +61,9 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     const paintedImage = await image.evaluate(node => ({ width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height }));
     assert.ok(extent && Number(extent[1]) > 762000 && Number(extent[2]) > 571500, `pointer resize persists larger dimensions in DOCX: ${JSON.stringify({ extent, paintedImage })}`);
 
-    await page.getByRole('button', { name: 'Alt text and borders', exact: true }).click();
-    await page.getByRole('dialog').locator('textarea').fill('Orange rectangle'); await page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click(); await page.waitForTimeout(1800);
+    await page.getByRole('button', { name: 'Image actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Alt text and title', exact: true }).click();
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Alt text', exact: true }).fill('Orange rectangle'); await page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click(); await page.waitForTimeout(1800);
     const propertiesZip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true }); assert.match(await propertiesZip.file('word/document.xml').async('string'), /Orange rectangle/);
     await page.locator('.word-editor').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100); await page.keyboard.type('Before close ', { delay: 20 }); await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('Before close'));
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
@@ -139,7 +140,7 @@ test('zero-delay typing survives navigation, document switch, and pane to fullsc
   } finally { await browser?.close(); await server.close(); }
 });
 
-for (const completion of ['navigation', 'timeout']) test(`a worker save cannot overwrite typing captured while leaving the document (${completion})`, async () => {
+for (const completion of ['navigation', 'timeout', 'failure']) test(`a worker save cannot overwrite typing captured while leaving the document (${completion})`, async () => {
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
@@ -147,7 +148,7 @@ for (const completion of ['navigation', 'timeout']) test(`a worker save cannot o
     await server.listen(); browser = await harness.webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     if (completion === 'timeout') await page.clock.install();
-    await page.addInitScript(({ base64 }) => {
+    await page.addInitScript(({ base64, completion }) => {
       const record = { id: 'background', moduleId: 'module', moduleName: 'Notes', name: 'Background.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
       const persisted = JSON.parse(localStorage.getItem('background-fixture') ?? 'null');
       if (persisted) Object.assign(record, persisted.record);
@@ -165,6 +166,10 @@ for (const completion of ['navigation', 'timeout']) test(`a worker save cannot o
             if (event.data.type === 'saved' && !window.backgroundFixture.captured) {
               window.backgroundFixture.captured = true;
               await gate;
+              if (completion === 'failure') {
+                handler?.call(this, { data: { type: 'failed', message: 'Injected worker failure' } });
+                return;
+              }
             }
             handler?.call(this, event);
           };
@@ -184,7 +189,7 @@ for (const completion of ['navigation', 'timeout']) test(`a worker save cannot o
         if (command === 'publish_document') return { ...record };
         return [];
       } } });
-    }, { base64: await docx() });
+    }, { base64: await docx(), completion });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/background`);
     await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
@@ -200,7 +205,7 @@ for (const completion of ['navigation', 'timeout']) test(`a worker save cannot o
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
     await page.locator('.word-editor').waitFor({ state: 'detached' });
     await page.evaluate(() => window.releaseBackgroundSave());
-    await page.waitForFunction(() => window.backgroundFixture.saves >= 2);
+    await page.waitForFunction(minimum => window.backgroundFixture.saves >= minimum, completion === 'failure' ? 1 : 2);
     const { base64, failures } = await page.evaluate(() => window.backgroundFixture);
     const saved = await JSZip.loadAsync(base64, { base64: true });
     const xml = await saved.file('word/document.xml').async('string');
@@ -291,5 +296,132 @@ test('live reflow after Enter and Backspace matches a full layout on reopen', as
     await page.goto(url);
     await page.locator('.layout-page').getByText('REFLOWMARKER', { exact: false }).first().waitFor();
     assert.deepEqual(await geometry(), incremental, 'page count, line text, breaks, and positions match a fresh full layout');
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('Word lifecycle preserves drafts and composition during saves and navigation', { timeout: 240000 }, async t => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const open = async () => {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+      page.setDefaultTimeout(10000);
+      await page.addInitScript(({ base64 }) => {
+        const record = { id: 'lifecycle', moduleId: 'module', moduleName: 'Notes', name: 'Lifecycle.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
+        window.lifecycle = { record, base64, fail: false, saves: 0, attempts: 0, hold: false };
+        window.installTestBridge({ tauri: { invoke: async (command, args) => {
+          if (command.startsWith('plugin:')) return 1;
+          if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+          if (command === 'get_content') return { state: [0, 0], updates: [] };
+          if (command === 'list_documents') return [{ ...record }];
+          if (command === 'read_document_content') {
+            if (window.lifecycle.readHold) await new Promise(resolve => { window.lifecycle.readRelease = resolve; });
+            return { contentId: record.contentId, base64: window.lifecycle.base64 };
+          }
+          if (command === 'save_document_content') {
+            window.lifecycle.attempts++;
+            if (window.lifecycle.hold) await new Promise(resolve => { window.lifecycle.release = resolve; });
+            if (window.lifecycle.fail) throw new Error('disk full');
+            window.lifecycle.base64 = args.bytesBase64;
+            record.contentId = 'save-' + ++window.lifecycle.saves;
+            return { ...record };
+          }
+          if (command === 'publish_document') return { ...record };
+          return [];
+        } } });
+      }, { base64: await docx() });
+      await page.goto(`http://localhost:${server.httpServer.address().port}/files/lifecycle`);
+      await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).last().click();
+      await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
+      await page.keyboard.press('Home');
+      return page;
+    };
+    const xml = async page => {
+      const zip = await JSZip.loadAsync(await page.evaluate(() => window.lifecycle.base64), { base64: true });
+      return zip.file('word/document.xml').async('string');
+    };
+    await t.test('a failed save is retained visibly on reopen and retry', async () => {
+      const page = await open();
+      try {
+        await page.evaluate(() => { window.lifecycle.fail = true; });
+        await page.keyboard.type('Retained draft ');
+        await page.waitForFunction(() => window.lifecycle.attempts > 0);
+        await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+        await page.locator('.word-editor').waitFor({ state: 'detached' });
+        await page.evaluate(() => { history.pushState(null, '', '/files/lifecycle'); dispatchEvent(new PopStateEvent('popstate')); });
+        await page.locator('.layout-page').getByText('Retained draft Original paragraph', { exact: true }).waitFor();
+        await page.evaluate(async () => {
+          window.lifecycle.fail = false;
+          await (await import('/src/lib/word-document-session.ts')).retryWordDocumentSaves();
+        });
+        assert.match(await xml(page), /Retained draft Original paragraph/);
+      } finally { await page.close(); }
+    });
+    await t.test('quit freezes input while draining and a failed quit preserves editing', async () => {
+      const page = await open();
+      try {
+        await page.keyboard.type('Before quit ');
+        await page.evaluate(async () => {
+          window.lifecycle.hold = true; window.lifecycle.fail = true;
+          const { exclusiveWrite } = await import('/src/lib/write-lifecycle.ts');
+          window.lifecycle.quit = exclusiveWrite(async () => { window.lifecycle.exited = true; }, { kind: 'close' }).catch(error => { window.lifecycle.quitError = error.message; });
+        });
+        await page.waitForFunction(() => !!window.lifecycle.release);
+        await page.keyboard.type('MUST NOT APPEAR');
+        assert.doesNotMatch(await page.locator('.word-editor').textContent(), /MUST NOT APPEAR/);
+        await page.evaluate(async () => { window.lifecycle.release(); await window.lifecycle.quit; });
+        assert.equal(await page.evaluate(() => window.lifecycle.exited), undefined);
+        await page.locator('.layout-page').getByText('Before quit Original paragraph', { exact: true }).click();
+        await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
+        await page.keyboard.press('Home'); await page.keyboard.type('After failed quit ');
+        await page.evaluate(async () => {
+          window.lifecycle.fail = false; window.lifecycle.hold = false;
+          await (await import('/src/lib/write-lifecycle.ts')).exclusiveWrite(async () => { window.lifecycle.exited = true; }, { kind: 'close' });
+        });
+        assert.match(await xml(page), /After failed quit Before quit Original paragraph/);
+        assert.equal(await page.evaluate(() => window.lifecycle.exited), true);
+      } finally { await page.close(); }
+    });
+    await t.test('remote replacement blocks real typing until the new bytes load', async () => {
+      const page = await open();
+      try {
+        await page.evaluate(async () => {
+          window.lifecycle.record.contentId = 'remote-next'; window.lifecycle.readHold = true;
+          const { queryClient } = await import('/src/lib/query-client.ts');
+          void queryClient.invalidateQueries({ queryKey: ['documents'] });
+        });
+        await page.waitForFunction(() => !!window.lifecycle.readRelease);
+        await page.keyboard.type('MUST NOT APPEAR');
+        assert.doesNotMatch(await page.locator('.word-editor').textContent(), /MUST NOT APPEAR/);
+        await page.evaluate(() => { window.lifecycle.readHold = false; window.lifecycle.readRelease(); });
+        await page.waitForFunction(() => !!document.querySelector('.word-editor [contenteditable=true]'));
+        await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).last().click();
+        await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
+        await page.keyboard.press('Home'); await page.keyboard.type('After remote ');
+        await page.evaluate(async () => { await (await import('/src/lib/word-document-session.ts')).retryWordDocumentSaves(); });
+        assert.match(await xml(page), /After remote Original paragraph/);
+      } finally { await page.close(); }
+    });
+    if (process.env.BROWSER === 'chromium') for (const action of ['leave', 'quit', 'save']) await t.test(`active native composition survives ${action}`, async () => {
+      const page = await open();
+      try {
+        await page.clock.install();
+        await page.keyboard.type('Committed ');
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 });
+        await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('日本'));
+        await page.clock.fastForward(2000);
+        assert.equal(await page.evaluate(() => window.lifecycle.saves), 0, 'autosave leaves provisional composition alone');
+        if (action === 'leave') await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+        else await page.evaluate(async action => {
+          if (action === 'quit') await (await import('/src/lib/write-lifecycle.ts')).exclusiveWrite(async () => {}, { kind: 'close' });
+          else await (await import('/src/lib/word-document-session.ts')).retryWordDocumentSaves();
+        }, action);
+        await page.waitForFunction(() => window.lifecycle.saves > 0);
+        assert.match(await xml(page), /日本Original paragraph/);
+      } finally { await page.close(); }
+    });
   } finally { await browser?.close(); await server.close(); }
 });

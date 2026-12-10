@@ -6,12 +6,12 @@ import { IntlProvider } from "use-intl";
 import { downloadDocument, printDocument, type DocumentRecord } from "@/lib/documents";
 import { backgroundWordSave } from "@/lib/word-background-save";
 import { openWordDocument } from "@/lib/word-document-session";
-import { watchWriteAdmission } from "@/lib/write-lifecycle";
+import { isWriteAdmitted, watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
 import "@stll/folio-react/editor.css";
 import "@stll/folio-react/standalone.css";
 import "./word-editor.css";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { PanelRight, ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -144,13 +144,17 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const initialLayoutReadyOff = useRef<(() => void) | null>(null);
   const backgroundView = useRef<Parameters<NonNullable<DocxEditorProps["onEditorViewReady"]>>[0]>(null);
   const serializer = useCallback(async (mode: "background" | "immediate") => {
+    const view = editor.current?.getEditorRef()?.getActiveView();
+    // Blur lets Folio commit the native composition before a closing capture.
+    if (view?.composing) view.dom.blur();
     if (mode === "background" && backgroundSave.current) {
       try { return await backgroundSave.current.save(); }
       catch { /* The canonical editor remains the lossless fallback. */ }
     }
     return editor.current?.save() ?? null;
   }, []);
-  const hasPendingChanges = useCallback(() => editor.current?.hasPendingChanges() ?? false, []);
+  const isComposing = useCallback(() => !!editor.current?.getEditorRef()?.getActiveView()?.composing, []);
+  const hasPendingChanges = useCallback(() => isComposing() || (editor.current?.hasPendingChanges() ?? false), [isComposing]);
   const fitPages = useCallback(() => {
     const instance = editor.current;
     const host = instance?.getScrollRoot();
@@ -170,15 +174,16 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   }, [fullscreen]);
   const scroll = useRef(scrollPositions.get(doc.id) ?? 0);
   const buffer = useMemo(() => state.bytes, [session, state.revision]);
+  const loadedBytes = useRef<Uint8Array | null>(null);
   const claim = useCallback(() => {
     // A detached host can finish loading while React prepares the visible pane.
     // It must not take the lease from the document the user can actually edit.
-    if (viewport.current?.isConnected && editor.current) setOwned(session.attach(serializer, hasPendingChanges));
-  }, [session, serializer, hasPendingChanges]);
+    if (viewport.current?.isConnected && editor.current) setOwned(session.attach(serializer, hasPendingChanges, loadedBytes.current, isComposing));
+  }, [session, serializer, hasPendingChanges, isComposing]);
   const { openFind, openReplace, onResult: onFindResultChange, bar: findBar } = useWordFind(editor, blocked || !owned || state.downloading || mode === "viewing");
   const attach = useCallback((instance: DocxEditorRef | null) => {
-    if (instance) { editor.current = { ...instance, openFind, openReplace }; claim(); }
-  }, [claim, openFind, openReplace]);
+    if (instance) { loadedBytes.current = buffer; editor.current = { ...instance, openFind, openReplace }; claim(); }
+  }, [claim, openFind, openReplace, buffer]);
   useLayoutEffect(() => { claim(); return session.subscribe(claim); }, [session, claim]);
   useEffect(() => {
     if (!ready) return;
@@ -246,7 +251,14 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   useEffect(() => { const root = viewport.current; if (root) return previewMetafiles(root); }, []);
   const [outline, setOutline] = useState(false);
   const [ruler, setRuler] = useState(false);
-  useEffect(() => watchWriteAdmission(setBlocked), []);
+  useEffect(() => watchWriteAdmission(value => {
+    if (value) {
+      // Commit visible IME text before readOnly can reset the native projection.
+      const view = editor.current?.getEditorRef()?.getActiveView();
+      if (view?.composing) view.dom.blur();
+      flushSync(() => setBlocked(true));
+    } else setBlocked(false);
+  }), []);
   useEffect(() => {
     const root = viewport.current;
     if (root) return connectChecklist(root, () => editor.current, () => !blocked && owned && mode !== "viewing");
@@ -294,7 +306,11 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     <Chrome store={store} controls={controls} tools={tools} beside={beside} header={header} fullscreen={fullscreen} title={leading ? "" : doc.name} />
     {!owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     {state.error && !state.bytes && <div className="word-load-error"><p>{state.error}</p><Button variant="ghost" onClick={() => { void session.refresh(doc); }}>Try again</Button></div>}
-    <div ref={viewport} onWheelCapture={event => {
+    <div ref={viewport} onBeforeInputCapture={event => {
+      if (!isWriteAdmitted() || session.getSnapshot().downloading || !owned) { event.preventDefault(); event.stopPropagation(); }
+    }} onKeyDownCapture={event => {
+      if (!isWriteAdmitted() || session.getSnapshot().downloading || !owned) { event.preventDefault(); event.stopPropagation(); }
+    }} onWheelCapture={event => {
       if (!event.ctrlKey && !event.metaKey) return;
       fit.current = false; setFitWidth(false);
       requestAnimationFrame(() => { if (editor.current) setZoom(Math.round(editor.current.getZoom() * 100)); });

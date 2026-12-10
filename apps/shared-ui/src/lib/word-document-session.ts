@@ -1,7 +1,7 @@
 import { createStore } from "@tanstack/react-store";
 import { toast } from "sonner";
 import { listDocuments, resolveDocumentConflict, publishDocument, readDocumentContent, saveDocumentContent, STALE_DOCUMENT_CONTENT, type DocumentRecord } from "./documents";
-import { assertWritable, registerWriteParticipant } from "./write-lifecycle";
+import { registerWriteParticipant } from "./write-lifecycle";
 import { queryClient } from "./query-client";
 
 type Snapshot = { bytes: Uint8Array | null; revision: number; downloading: boolean; pending: boolean; error: string | null };
@@ -32,6 +32,7 @@ class WordDocumentSession {
   eviction: ReturnType<typeof setTimeout> | undefined;
   serializer: Serializer | null = null;
   hasPendingChanges: (() => boolean) | null = null;
+  isComposing: (() => boolean) | null = null;
   detachedCapture: { generation: number; promise: Promise<ArrayBuffer | null> } | null = null;
   generation = 0;
   savedGeneration = 0;
@@ -86,38 +87,41 @@ class WordDocumentSession {
   adopt(record: DocumentRecord) { this.record = record; this.bytesContentId = record.contentId; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
     if (record.id !== this.record.id) return;
-    if (this.snapshot.pending || this.conflict) { this.deferredRecord = record; return; }
+    if (this.snapshot.pending || this.conflict || this.hasPendingChanges?.()) { this.deferredRecord = record; return; }
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
-    if (!this.snapshot.bytes || !record.available) { this.record = record; this.update({ downloading: true }); }
+    if (!this.snapshot.bytes || !record.available) this.record = record;
+    this.update({ downloading: true });
     if (!record.available) return;
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
         const content = await readDocumentContent({ id: record.id });
         if (epoch !== this.epoch) return;
-        if (this.snapshot.pending) { this.deferredRecord = { ...record, contentId: content.contentId }; return; }
+        if (this.snapshot.pending) { this.deferredRecord = { ...record, contentId: content.contentId }; this.update({ downloading: false }); return; }
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
         this.bytesContentId = content.contentId;
         this.update(unchanged ? { downloading: false, error: null } : { bytes: decodeWordBytes(content.base64), revision: this.snapshot.revision + 1, downloading: false, error: null });
-      } catch (error) { if (epoch === this.epoch) this.update({ error: message(error) }); }
+      } catch (error) { if (epoch === this.epoch) this.update({ downloading: false, error: message(error) }); }
     })().finally(() => { this.loading = null; });
     await this.loading;
   }
-  attach(serializer: Serializer, hasPendingChanges?: () => boolean, loadedBytes?: Uint8Array) {
+  attach(serializer: Serializer, hasPendingChanges?: () => boolean, loadedBytes = this.snapshot.bytes, isComposing?: () => boolean) {
     clearTimeout(this.eviction);
-    if (loadedBytes && this.serializer !== serializer && loadedBytes !== this.snapshot.bytes) return false;
     if (!this.serializer && this.snapshot.pending && (this.saving || this.detachedCapture)) return false;
     if (this.serializer && this.serializer !== serializer) return false;
+    if (!this.serializer && (loadedBytes !== this.snapshot.bytes || (this.snapshot.pending && this.serialized?.generation !== this.generation))) return false;
     this.serializer = serializer;
     this.hasPendingChanges = hasPendingChanges ?? null;
+    this.isComposing = isComposing ?? null;
     return true;
   }
   change(serializer?: Serializer) {
     if (serializer && this.serializer !== serializer) return;
-    assertWritable();
-    if (suspended || this.snapshot.downloading) return;
+    // Notifications describe edits already accepted by the engine. The view
+    // blocks new input at admission; draining must still count delayed notices.
+    if (suspended) return;
     this.generation++;
     this.update({ pending: true });
     clearTimeout(this.timer); clearTimeout(this.idle);
@@ -144,7 +148,9 @@ class WordDocumentSession {
       void promise.catch(() => {});
       this.detachedCapture = { generation: this.generation, promise };
     }
-    this.serializer = null; this.hasPendingChanges = null;
+    this.serializer = null; this.hasPendingChanges = null; this.isComposing = null;
+    // A waiting pane must reload the latest snapshot before taking the lease.
+    this.update({ revision: this.snapshot.revision + 1 });
     return this.flush(true);
   }
   release() {
@@ -159,8 +165,9 @@ class WordDocumentSession {
     }, 60000);
   }
   flush(publish = false, mode: SaveMode = "immediate"): Promise<boolean> {
+    if (mode === "background" && this.isComposing?.()) return Promise.resolve(false);
     clearTimeout(this.timer); clearTimeout(this.retry); clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle();
-    if (this.saving) return this.saving.then(ok => ok ? this.flush(publish, mode) : false);
+    if (this.saving) return this.saving.then(ok => ok || this.detachedCapture ? this.flush(publish, mode) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
     if (this.generation === this.savedGeneration && this.hasPendingChanges?.()) {
       this.generation++; this.update({ pending: true });
@@ -179,6 +186,7 @@ class WordDocumentSession {
           if (epoch !== this.epoch) return true;
           if (!bytes) throw new Error("Document serialization failed. Keep the document open and retry.");
           this.serialized = { generation, bytes };
+          this.update({ bytes: new Uint8Array(bytes), ...(!this.serializer ? { revision: this.snapshot.revision + 1 } : {}) });
         }
         if (epoch !== this.epoch) return true;
         if (this.serialized && this.serialized.generation > this.savedGeneration) {
@@ -249,9 +257,9 @@ class WordDocumentSession {
       }
       this.release();
     });
-    return this.saving;
+    return this.saving.then(ok => ok && publish && this.generation > this.savedGeneration ? this.flush(publish, mode) : ok);
   }
-  discard() { this.epoch++; this.attemptStartedAt = null; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.hasPendingChanges = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
+  discard() { this.epoch++; this.attemptStartedAt = null; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.hasPendingChanges = null; this.isComposing = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
 }
 const persist = registerWriteParticipant({
   flush: async () => (await Promise.all([...sessions.values()].map(session => session.flush(true)))).every(Boolean),
@@ -259,10 +267,8 @@ const persist = registerWriteParticipant({
   resume: () => { suspended = false; },
   discard: () => { sessions.forEach(session => session.discard()); },
 });
-export function openDocument(record: DocumentRecord) {
+export function openWordDocument(record: DocumentRecord) {
   let session = sessions.get(record.id);
   if (!session) { session = new WordDocumentSession(record); sessions.set(record.id, session); }
   return session;
 }
-
-export const openWordDocument = openDocument;

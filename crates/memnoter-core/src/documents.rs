@@ -700,6 +700,15 @@ fn save_content(
         if editable_kind(&original.kind).is_none() {
             return Err("PDF documents cannot be edited".into());
         }
+        // Identical concurrent edits need neither a new asset nor a conflict copy.
+        // Return the durable receipt before making any transactional changes.
+        if original.available {
+            let previous = std::fs::read(files::assets::path(data_dir, &original.content_id)?)
+                .map_err(db_err)?;
+            if previous == bytes {
+                return Ok(original);
+            }
+        }
         if original.content_id != expected_content_id {
             if !resolve_conflict {
                 return Err(STALE_DOCUMENT_CONTENT.into());
