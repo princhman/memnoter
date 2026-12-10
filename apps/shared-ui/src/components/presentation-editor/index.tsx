@@ -13,6 +13,8 @@ import { openPdfPane } from "@/lib/pdf-pane";
 import type { DocumentRecord } from "@/lib/documents";
 import { ToolButton } from "../ui/tool-button";
 import { PresentationToolbar, PresentationControls, PresentationHistory } from "./toolbar";
+import { needsPresentationSlidePaste, presentationClipboard } from "./clipboard";
+import { PresentationRailMenu } from "./rail-context-menu";
 import { SlideRail } from "./rail";
 import { SlideNavigation } from "./navigation";
 import { SpeakerNotes } from "./notes";
@@ -144,6 +146,10 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v";
       if (plainPaste.current && event.target instanceof Element && event.target.closest(".presentation-canvas")) event.stopPropagation();
     }} onPasteCapture={event => {
+      if (!plainPaste.current && event.isTrusted && needsPresentationSlidePaste(event.clipboardData)) {
+        event.preventDefault(); event.stopPropagation();
+        void presentationClipboard(editor, "paste", event.target instanceof Element ? event.target.closest<HTMLElement>(".presentation-slide-list") : null); return;
+      }
       if (!plainPaste.current || !(event.target instanceof Element) || !event.target.closest(".presentation-canvas")) return;
       plainPaste.current = false; event.preventDefault(); event.stopPropagation();
       const text = event.clipboardData.getData("text/plain");
@@ -154,7 +160,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     <PresentationToolbar editor={editor} />
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
     {opened && !owned && state.bytes && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
-    <div className="presentation-body"><div className="pptx-rail presentation-rail-marker"><SlideRail editor={editor} close={() => setRailOpen(false)} /></div><div className="presentation-main">
+    <div className="presentation-body"><div className="pptx-rail presentation-rail-marker"><PresentationRailMenu editor={editor}><SlideRail editor={editor} close={() => setRailOpen(false)} /></PresentationRailMenu></div><div className="presentation-main">
       <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
         const image = [...event.dataTransfer.files].find(file => file.type.startsWith("image/"));
         if (!image || editor.snapshot().mode === "view") return;
