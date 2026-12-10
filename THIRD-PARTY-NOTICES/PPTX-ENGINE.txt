@@ -1,0 +1,13 @@
+@pptx-editor.dev/core 0.9.1 — Apache License 2.0
+Copyright EigenPal contributors.
+https://github.com/eigenpal/pptx-editor
+Upstream license and notices are included with the npm package.
+
+The pnpm patch corrects master-style fallback and adds a host raster decoder
+hook. The chart renderer in apps/shared-ui/src/lib/presentation is an independent
+implementation of cached DrawingML charts (ECMA-376 Part 1, section 21.2).
+No commercial chart, effect, comment, editor-api or PDF package is used.
+
+UTIF.js 3.1.0 — MIT License; Copyright (c) 2017 Photopea
+https://github.com/photopea/UTIF.js
+See UTIF.txt. Its pako dependency's MIT/Zlib notices are in PAKO.txt.

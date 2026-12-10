@@ -1,0 +1,52 @@
+--- a/dist/drawing-renderers-C_uiyfI0.d.ts
++++ b/dist/drawing-renderers-C_uiyfI0.d.ts
+@@ -164,6 +164,8 @@
+  * @internal
+  */
+ interface DrawingRenderers {
++    /** Host raster decoder. Display-only; original media bytes remain in the package. */
++    readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
+     /** Glow, inner shadow, reflection, and soft edge. */
+     readonly effects?: DrawingEffectsRenderer;
+     /** Charts drawn from the values cached in their chart parts (ECMA-376 Part 1, 21.2). */
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1,3 +1,4 @@
++import { drawingRenderers as memnoterDrawingRenderers } from "./chunk-DTN6MGDQ.js";
+ import {
+   ACTOR_ID_STRIPE,
+   BEVEL_PRESETS,
+@@ -1783,7 +1784,11 @@
+   drawable(bytes, named) {
+     const mime = drawableImageMime(bytes, named);
+     if (mime) return { bytes, mime };
+-    if (!metafileFormat(bytes)) return void 0;
++    if (!metafileFormat(bytes)) {
++      // Hosts may decode additional raster formats for display without replacing stored parts.
++      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#changed); }
++      catch { return void 0; }
++    }
+     if (!this.#done.has(bytes)) void this.convert(bytes);
+     const png = this.#drawn(bytes);
+     return png ? { bytes: png, mime: "image/png" } : void 0;
+@@ -2652,7 +2657,7 @@
+   }
+   /** Changes when slide part `slide` paints differently: new faces, or its pictures. @internal */
+   paintKey(slide) {
+-    return `${this.#generation}.${this.pictures.stateOf(this.store.package, slide)}`;
++    return `${this.#generation}.${this.#pictureGeneration}.${this.pictures.stateOf(this.store.package, slide)}`;
+   }
+   get fontReport() {
+     return {
+--- a/dist/chunk-PXTDQLJZ.js
++++ b/dist/chunk-PXTDQLJZ.js
+@@ -3315,7 +3315,8 @@
+   };
+   const refEntry = fontRefEntry(fontRef);
+   const chainFor = (level) => [
+-    ...levelEntries(scope.defaultTextStyle, level),
++    // Presentation defaults are a fallback, not an ancestor of master text styles (19.2.1.8).
++    ...levelEntries(masterStyle ? void 0 : scope.defaultTextStyle, level),
+     ...levelEntries(masterStyle, level),
+     ...refEntry ? [refEntry] : [],
+     ...lstChain.flatMap((ls) => levelEntries(ls, level))
