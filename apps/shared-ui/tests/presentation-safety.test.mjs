@@ -147,3 +147,38 @@ test('worker saves retain imported timing exactly as the engine serializes it', 
     assert.equal(capture.actual, capture.expected, 'every ZIP byte must match engine.save');
   } finally { await page.close(); }
 });
+
+test('the first speaker note creates a complete notes master package', async () => {
+  const source = await JSZip.loadAsync(sample);
+  for (const name of Object.keys(source.files)) {
+    if (/^ppt\/(notesSlides|notesMasters)\//.test(name)) source.remove(name);
+    else if (name.endsWith('.rels')) source.file(name, (await source.file(name).async('string')).replace(/<Relationship\b[^>]*Type="[^"]*\/notes(?:Master|Slide)"[^>]*\/>/g, ''));
+  }
+  source.file('ppt/presentation.xml', (await source.file('ppt/presentation.xml').async('string')).replace(/<p:notesMasterIdLst>.*?<\/p:notesMasterIdLst>/s, ''));
+  source.file('[Content_Types].xml', (await source.file('[Content_Types].xml').async('string')).replace(/<Override\b[^>]*PartName="\/ppt\/notes(?:Slides|Masters)\/[^"]*"[^>]*\/>/g, ''));
+  const page = await open(await source.generateAsync({ type: 'nodebuffer' }));
+  try {
+    await page.getByRole('button', { name: 'Add speaker notes', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Speaker notes', exact: true }).fill('Keep the first note');
+    assert.equal(await page.evaluate(() => window.safetyEditor.snapshot().notes), 'Keep the first note');
+    await page.evaluate(() => window.safetySession.flush(true));
+    const zip = await savedZip(page);
+    const master = Object.keys(zip.files).find(name => /^ppt\/notesMasters\/notesMaster[^/]+\.xml$/.test(name));
+    assert.ok(master, 'a notes master must exist');
+    const masterRels = await zip.file(master.replace('notesMasters/', 'notesMasters/_rels/') + '.rels').async('string');
+    const themeTarget = masterRels.match(/Type="[^"]*\/theme" Target="([^"]+)"/)?.[1];
+    assert.ok(themeTarget, 'notes master must own a theme relationship');
+    const themePart = new URL(themeTarget, `https://package/${master}`).pathname.slice(1);
+    assert.ok(zip.file(themePart), 'the theme relationship must resolve');
+    const types = await zip.file('[Content_Types].xml').async('string');
+    assert.ok(types.includes(`PartName="/${master}"`)); assert.ok(types.includes(`PartName="/${themePart}"`));
+    assert.match(await zip.file('ppt/presentation.xml').async('string'), /<p:notesMasterIdLst>/);
+    assert.match(await zip.file('ppt/_rels/presentation.xml.rels').async('string'), /relationships\/notesMaster/);
+    // Undo the first note removes the whole addition; redo restores it as one step.
+    await page.evaluate(async () => { window.safetyEditor.exec({ type: 'undo' }); await window.safetySession.flush(true); });
+    const undone = await savedZip(page); assert.equal(undone.file(master), null);
+    await page.evaluate(async () => { window.safetyEditor.exec({ type: 'redo' }); await window.safetySession.flush(true); });
+    await page.reload();
+    await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().notes === 'Keep the first note'));
+  } finally { await page.close(); }
+});

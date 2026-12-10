@@ -242,3 +242,55 @@
      /**
       * Replace host font resources without replacing the document or its edit history, as DOCX
       * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).
+--- a/dist/chunk-W6ABTHTZ.js
++++ b/dist/chunk-W6ABTHTZ.js
+@@ -14429,6 +14429,40 @@
+     });
+   }
+ }
++// The first note creates its master and private theme in the same undoable batch.
++function createNotesMaster(batch, info) {
++  const masterName = freePartName(batch, "/ppt/notesMasters/notesMaster", ".xml");
++  const themeName = freePartName(batch, "/ppt/theme/notesTheme", ".xml");
++  const themeSource = info.slides.map(slide => slide.themePart && xmlPartOf(batch.pkg, slide.themePart)).find(Boolean);
++  const colour = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
++  const fallbackTheme = `${XML_DECL}<a:theme xmlns:a="${NS.a}" name="Notes"><a:themeElements><a:clrScheme name="Notes">` +
++    [['dk1','000000'],['lt1','FFFFFF'],['dk2','1F497D'],['lt2','EEECE1'],['accent1','4F81BD'],['accent2','C0504D'],['accent3','9BBB59'],['accent4','8064A2'],['accent5','4BACC6'],['accent6','F79646'],['hlink','0000FF'],['folHlink','800080']].map(([slot, value]) => `<a:${slot}><a:srgbClr val="${value}"/></a:${slot}>`).join('') +
++    '</a:clrScheme><a:fontScheme name="Notes"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Notes"><a:fillStyleLst>' + colour.repeat(3) + '</a:fillStyleLst><a:lnStyleLst>' + (`<a:ln w="9525">${colour}<a:prstDash val="solid"/></a:ln>`).repeat(3) + '</a:lnStyleLst><a:effectStyleLst>' + '<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3) + '</a:effectStyleLst><a:bgFillStyleLst>' + colour.repeat(3) + '</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>';
++  batch.push({ op: "addPart", part: themeName, xml: themeSource ? serializeXmlPart(themeSource) : fallbackTheme });
++  addOverride(batch, themeName, "application/vnd.openxmlformats-officedocument.theme+xml");
++  batch.push({ op: "addPart", part: masterName, xml: `${XML_DECL}<p:notesMaster ${NS_DECL}><p:cSld name="Notes Master"><p:spTree>${SP_TREE_HEAD}` +
++    '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide image"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="685800"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>' +
++    '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="4114800"/><a:ext cx="5486400" cy="4114800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>' +
++    '</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle><a:lvl1pPr><a:defRPr sz="1200"><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>' });
++  addOverride(batch, masterName, "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml");
++  addRelationship(batch, masterName, REL.theme, themeName);
++  const rId = addRelationship(batch, info.presentationPart, REL.notesMaster, masterName);
++  let root = xmlPartOf(batch.pkg, info.presentationPart).root;
++  const list = child(root, "p:notesMasterIdLst");
++  const entry = `<p:notesMasterId r:id="${xmlAttr(rId, 'relationship')}"/>`;
++  if (list) batch.insert({ op: "insertNode", part: info.presentationPart, parent: list.id, index: list.children.length, spec: specFromXml(entry) });
++  else {
++    const index = root.children.findIndex(node => node.type === 'element' && node.local === 'sldMasterIdLst') + 1;
++    batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index, spec: specFromXml(`<p:notesMasterIdLst>${entry}</p:notesMasterIdLst>`) });
++  }
++  root = xmlPartOf(batch.pkg, info.presentationPart).root;
++  if (!child(root, 'p:notesSz')) {
++    const late = new Set(['smartTags','embeddedFontLst','custShowLst','photoAlbum','custDataLst','kinsoku','defaultTextStyle','modifyVerifier','extLst']);
++    const index = root.children.findIndex(node => node.type === 'element' && late.has(node.local));
++    batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index: index < 0 ? root.children.length : index, spec: specFromXml('<p:notesSz cx="6858000" cy="9144000"/>') });
++  }
++}
++
+ function setNotes(batch, index, raw, shown2) {
+   const text3 = cleanText(raw).replace(/\u000B/g, "\n");
+   const ref = slideRef(batch.pkg, index);
+@@ -14441,7 +14475,7 @@
+   }
+   if (!text3) return;
+   const info = presentationInfo(batch.pkg);
+-  if (!info.notesMasterPart) throw new CommandRefusal("errors.unsupported", "no notes master");
++  if (!info.notesMasterPart) { createNotesMaster(batch, info); return setNotes(batch, index, raw, shown2); }
+   const notesName = freePartName(batch, "/ppt/notesSlides/notesSlide", ".xml");
+   batch.push({
+     op: "addPart",
