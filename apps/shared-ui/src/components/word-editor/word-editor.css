@@ -124,3 +124,10 @@
   .word-formatting-toolbar { gap: 8px; }
 }
 .word-reader-tools > span { flex: 1 1 auto; min-width: 0; }
+
+.word-editor .layout-table-cell-selected { outline-color: color-mix(in srgb, var(--primary) 60%, transparent); }
+.word-editor .layout-table-cell-selected::after { background: color-mix(in srgb, var(--primary) 12%, transparent); }
+.word-editor:has(.layout-table-cell-selected) [data-folio-selection-rect] { visibility: hidden; }
+.word-editor .folio-root { --doc-find-highlight: #ffdf4d; --doc-find-current: #ff9933; }
+.word-editor [data-folio-find-overlay] { mix-blend-mode: multiply; }
+.word-editor [data-find-match-index] { outline: none !important; }

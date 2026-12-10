@@ -1078,3 +1078,19 @@ index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc80
  		position += block.nodeSize;
  	}
  	return {
+diff --git a/dist/utils/findMatchView.js b/dist/utils/findMatchView.js
+index 4771afdd97348c92a1de272eaf51e258a9c0794f..467c5774e55d261af1dcd8b74ace3955dffdf7a5 100644
+--- a/dist/utils/findMatchView.js
++++ b/dist/utils/findMatchView.js
+@@ -115,8 +115,10 @@ const spanStoryKey = (span) => {
+ 	const story = span.dataset["story"];
+ 	if (story === "header" || story === "footer") return `${story}:${span.dataset["hfRid"]}`;
+ 	if (story === "footnote" || story === "endnote") return `${story}:${span.dataset["noteId"]}`;
+-	const slot = span.closest("[data-hf-slot-kind][data-hf-rid], [data-note-kind][data-note-id]");
++	const slot = span.closest("[data-hf-slot-kind][data-hf-rid], [data-note-kind][data-note-id], .layout-page-header[data-rid], .layout-page-footer[data-rid]");
+ 	if (slot?.dataset["hfSlotKind"]) return `${slot.dataset["hfSlotKind"]}:${slot.dataset["hfRid"]}`;
++    if (slot?.classList.contains("layout-page-header")) return `header:${slot.dataset["rid"]}`;
++    if (slot?.classList.contains("layout-page-footer")) return `footer:${slot.dataset["rid"]}`;
+ 	if (slot?.dataset["noteKind"]) return `${slot.dataset["noteKind"]}:${slot.dataset["noteId"]}`;
+ 	return "body";
+ };

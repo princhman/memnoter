@@ -2,6 +2,7 @@ import { useContext, useState, type ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
+import { DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "@/components/ui/dropdown-menu";
 import { WordFocus } from "./shared";
 
 export function Picker({
@@ -123,6 +124,7 @@ export function ColourPicker({
   onChange,
   none,
   highlight = false,
+  submenu = false,
 }: {
   label: string;
   icon: ReactNode;
@@ -131,22 +133,10 @@ export function ColourPicker({
   onChange: (value: string | null) => void;
   none: string;
   highlight?: boolean;
+  submenu?: boolean;
 }) {
-  return (
-    <Picker
-      label={label}
-      disabled={disabled}
-      icon={
-        <span className="relative flex size-5 items-center justify-center">
-          {icon}
-          <span
-            className="absolute inset-x-0 bottom-0 h-0.5 rounded"
-            style={{ background: colour ? `#${colour}` : "currentColor" }}
-          />
-        </span>
-      }
-    >
-      {(close) => (
+  const [open, setOpen] = useState(false);
+  const content = (close: () => void) => (
         <div className="w-60">
           <Button
             variant="ghost"
@@ -189,9 +179,9 @@ export function ColourPicker({
             </label>
           )}
         </div>
-      )}
-    </Picker>
   );
+  if (submenu) return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger disabled={disabled}>{icon}{label}</DropdownMenuSubTrigger><DropdownMenuSubContent>{content(() => setOpen(false))}</DropdownMenuSubContent></DropdownMenuSub>;
+  return <Picker label={label} disabled={disabled} icon={<span className="relative flex size-5 items-center justify-center">{icon}<span className="absolute inset-x-0 bottom-0 h-0.5 rounded" style={{ background: colour ? `#${colour}` : "currentColor" }} /></span>}>{content}</Picker>;
 }
 export function TablePicker({
   disabled,
