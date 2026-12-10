@@ -1,8 +1,8 @@
 pub const ARTICLE: &str =
     "\\documentclass{article}\n\\begin{document}\nA short article with $E=mc^2$.\n\\end{document}";
-pub const SAMPLE: &str = include_str!("../../../../apps/shared-ui/src/lib/latex/sample/main.tex");
+pub const SAMPLE: &str = include_str!("../../../../apps/shared-ui/tests/fixtures/latex/main.tex");
 pub const CHAPTER: &str =
-    include_str!("../../../../apps/shared-ui/src/lib/latex/sample/chapter.tex");
+    include_str!("../../../../apps/shared-ui/tests/fixtures/latex/chapter.tex");
 pub const REFERENCES: &[u8] = b"@article{research, author={Ada Lovelace}, title={A reproducible paper}, journal={Research Notes}, year={2026}, volume={1}, pages={1--30}}";
 pub const IMAGE: &[u8] = include_bytes!("figure.png");
 pub const BEAMER: &str = r"\documentclass{beamer}
