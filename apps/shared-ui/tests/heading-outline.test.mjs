@@ -50,3 +50,24 @@ test('an empty heading gets its own section id, so numbering and sidebar section
   assert.equal(ids[3], 'b', 'a titled heading keeps its id when an empty one shares it');
   assert.ok(ids[1] && ids[2] && new Set(ids).size === 4, `unique ids: ${ids}`);
 });
+
+test('PRI-500: slash parent comes first, inserts an identified H2, and leaves the following body under it', async () => {
+  await page.evaluate(() => {
+    editor.commands.setContent('<h1>Root</h1><h2>Topic</h2><h3>Detail</h3><p>Before</p><p></p><p>Following</p>');
+    let pos = 0;
+    editor.state.doc.forEach((node, offset) => { if (node.type.name === 'paragraph' && !node.content.size) pos = offset + 1; });
+    editor.commands.setTextSelection(pos); editor.view.focus();
+  });
+  await page.keyboard.type('/parent');
+  assert.match(await page.getByRole('option').first().textContent(), /Parent section/);
+  await page.keyboard.press('Enter');
+  const state = await page.evaluate(() => {
+    const heading = editor.state.selection.$from.parent;
+    return { level: heading.attrs.level, id: heading.attrs['data-toc-id'], empty: heading.content.size === 0, nodes: editor.getJSON().content.map(n => [n.type, n.attrs?.level, n.content?.[0]?.text]) };
+  });
+  assert.equal(state.level, 2);
+  assert.ok(state.id);
+  assert.equal(state.empty, true);
+  assert.deepEqual(state.nodes.map(n => n[0]), ['heading', 'heading', 'heading', 'paragraph', 'heading', 'paragraph']);
+  assert.deepEqual(await levels(), [1, 2, 3, 2]);
+});

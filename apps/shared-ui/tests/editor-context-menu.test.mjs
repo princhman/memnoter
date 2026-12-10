@@ -28,6 +28,8 @@ async function fresh() {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 async function openAt(pos) {
+  // Finish layout before measuring: resize/scroll dismisses the menu.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const point = await page.evaluate(pos => {
     const rect = editor.view.coordsAtPos(pos);
     return { x: rect.left + 1, y: rect.top + 3 };
@@ -257,4 +259,21 @@ test('Enter gives a custom-key mention suggestion priority over list splitting',
   await page.keyboard.press('Enter');
   assert.equal(await page.evaluate(() => editor.state.doc.firstChild.textContent), 'Mention accepted');
   assert.equal(await page.evaluate(() => editor.state.doc.firstChild.childCount), 1);
+});
+
+test('PRI-500: right-click Parent section splits prose at its caret and is unavailable inside tables', async () => {
+  await fresh();
+  await page.evaluate(() => editor.commands.setContent('<h1>Root</h1><h2>Topic</h2><h3>Detail</h3><p>Before after</p>'));
+  const pos = await page.evaluate(() => { let found; editor.state.doc.descendants((node, offset) => { if (node.isText && node.text === 'Before after') found = offset + 7; }); return found; });
+  await openAt(pos);
+  await filter().fill('parent');
+  assert.match(await page.getByRole('option').first().textContent(), /Parent section/);
+  await page.getByRole('option', { name: 'Parent section', exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => editor.getJSON().content.map(n => [n.type, n.attrs?.level ?? null, n.content?.[0]?.text ?? ''])), [
+    ['heading', 1, 'Root'], ['heading', 2, 'Topic'], ['heading', 3, 'Detail'], ['paragraph', null, 'Before '], ['heading', 2, ''], ['paragraph', null, 'after'],
+  ]);
+  await page.evaluate(() => editor.commands.insertTable({ rows: 1, cols: 1 }));
+  await openAt(await page.evaluate(() => editor.state.selection.from));
+  await filter().fill('parent');
+  assert.equal(await page.getByRole('option', { name: 'Parent section', exact: true }).count(), 0);
 });
