@@ -323,6 +323,29 @@ test('PRI-500: parent section uses the caret, preserves levels, and undoes once'
   }
 });
 
+test('PRI-500: parent section promotes every following branch once and preserves ids on undo', () => {
+  for (const [currentLevel, descendants] of [[2, [[3, 'C'], [3, 'D']]], [2, [[3, 'C'], [4, 'Deep'], [3, 'D']]], [2, []], [1, [[2, 'C'], [3, 'Deep'], [2, 'D']]]]) {
+    const prefix = currentLevel === 1 ? [] : [[1, 'A']];
+    const headings = [...prefix, [currentLevel, 'B'], ...descendants, [currentLevel, 'Boundary'], [currentLevel + 1, 'Untouched']];
+    const editor = new Editor({ element: null, extensions: editorExtensions({ collaborative: false }), content: {
+      type: 'doc', content: headings.map(([level, text]) => ({ type: 'heading', attrs: { level, id: text, 'data-toc-id': text }, content: [{ type: 'text', text }] })),
+    } });
+    editor.view.updateState(editor.state.reconfigure({ plugins: editor.extensionManager.plugins }));
+    try {
+      editor.commands.setTextSelection(prefix.length * 3 + 2);
+      editor.view.dispatch(closeHistory(editor.state.tr));
+      const before = editor.getJSON();
+      assert.equal(editor.commands.insertSection('parent'), true);
+      const after = editor.getJSON().content.filter(node => node.type === 'heading');
+      assert.deepEqual(after.map(node => [node.attrs.level, node.content?.[0]?.text ?? '']),
+        [...prefix, [currentLevel, 'B'], [1, ''], ...descendants.map(([level, text]) => [level - (currentLevel > 1 ? 1 : 0), text]), [currentLevel, 'Boundary'], [currentLevel + 1, 'Untouched']]);
+      assert.deepEqual(after.filter(node => node.content).map(node => [node.attrs.id, node.attrs['data-toc-id']]), headings.map(([, text]) => [text, text]));
+      assert.equal(editor.commands.undo(), true);
+      assert.deepEqual(editor.getJSON(), before);
+    } finally { editor.destroy(); }
+  }
+});
+
 test('PRI-500: a parent inserted outside section focus reveals its caret and keeps a distinct sidebar id', () => {
   for (const sidebarSections of [false, true]) {
     const extensions = editorExtensions({ collaborative: false }).map(extension => extension.name === 'sections' ? extension.configure({ sidebarSectionsEnabled: () => sidebarSections }) : extension);

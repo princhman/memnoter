@@ -93,6 +93,14 @@ export const Sections = Extension.create<{ sidebarSectionsEnabled: () => boolean
             headingPos = end;
             tr.insert(headingPos, headingType.create(attrs));
           }
+          if (kind === "parent" && heading && heading.level > 1) {
+            const sectionEnd = tr.mapping.map(end, -1);
+            for (const following of outline(tr.doc)) {
+              if (following.pos <= headingPos || following.pos >= sectionEnd) continue;
+              const node = tr.doc.nodeAt(following.pos)!;
+              tr.setNodeMarkup(following.pos, undefined, { ...node.attrs, level: following.level - 1 });
+            }
+          }
           tr.setSelection(TextSelection.create(tr.doc, headingPos + 1));
           if (!dispatch) return true;
           tr.scrollIntoView();
