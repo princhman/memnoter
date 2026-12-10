@@ -248,6 +248,9 @@ test('live reflow after Enter and Backspace matches a full layout on reopen', as
         return { text: line.textContent, x: Math.round((rect.x - bounds.x) * 100), y: Math.round((rect.y - bounds.y) * 100), width: Math.round(rect.width * 100), height: Math.round(rect.height * 100) };
       }) };
     }));
+    await page.locator('.layout-page').getByText('Flow 8.', { exact: false }).first().click({ position: { x: 20, y: 10 } });
+    await page.keyboard.press('Home'); await page.keyboard.type('LATERMARKER');
+    await page.locator('.layout-page').getByText('LATERMARKERFlow 8.', { exact: false }).first().waitFor();
     const incremental = await geometry();
     assert.ok(incremental.length > 1 && incremental.length < 8, 'the fixture exercises page flow without virtual shells');
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();

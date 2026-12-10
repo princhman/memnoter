@@ -116,7 +116,7 @@ try {
       const container = document.querySelector('.paged-editor__pages');
       document.addEventListener('keydown', e => {
         if (!e.target.closest('[contenteditable]')) return;
-        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+        if (e.key.length !== 1 && !['Enter', 'Backspace'].includes(e.key)) return;
         const start = performance.now();
         const id = ++wordBench.sequence;
         const phase = wordBench.phase;
@@ -156,6 +156,114 @@ try {
       await page.waitForTimeout(3000);
       scenarios[label].pauseLongestTask = await page.evaluate(() => Math.max(0, ...wordBench.tasks.map(t => t.duration)));
     }
+    const interactions = {};
+    if (process.env.WORD_EXTENDED === '1') {
+      const reset = label => page.evaluate(label => { wordBench.phase = label; wordBench.keys = []; wordBench.tasks = []; wordBench.commits = []; }, label);
+      const measuredKeys = async (label, action) => {
+        await reset(label); await action();
+        await page.waitForTimeout(100);
+        const data = await page.evaluate(() => ({ keys: wordBench.keys, tasks: wordBench.tasks }));
+        assert.ok(data.keys.length > 0, `${label} actually changed painted content`);
+        interactions[label] = { ...summary(data.keys.map(k => k.duration)), longestTask: Math.max(0, ...data.tasks.map(t => t.duration)) };
+      };
+      await page.locator('.layout-page').nth(size - 1).scrollIntoViewIfNeeded();
+      await page.locator('.layout-page').getByText(`Page ${size} paragraph 7.`, { exact: false }).last().click();
+      await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
+      await page.keyboard.press('Control+End');
+      await measuredKeys('Enter across pages', async () => { for (let i = 0; i < 16; i++) await page.keyboard.press('Enter'); });
+      await measuredKeys('Backspace across pages', async () => { for (let i = 0; i < 16; i++) await page.keyboard.press('Backspace'); });
+      await measuredKeys('burst', () => page.keyboard.type('Fast burst content '.repeat(4), { delay: 0 }));
+      await measuredKeys('held key', async () => { for (let i = 0; i < 40; i++) await page.keyboard.down('x'); await page.keyboard.up('x'); });
+      await reset('typing through autosave');
+      const savedBefore = await page.evaluate(() => wordBench.saves);
+      // Keep delivering real input across the 1.5-second quiet-save boundary.
+      // Background messages are observed independently; a fast failed save cannot pass.
+      await page.waitForTimeout(1300);
+      const until = performance.now() + 2500;
+      while (performance.now() < until) { await page.keyboard.press('x'); await page.waitForTimeout(90); }
+      await page.waitForTimeout(2000);
+      const during = await page.evaluate(() => ({ keys: wordBench.keys, tasks: wordBench.tasks, saves: wordBench.saves }));
+      interactions['typing through autosave'] = { ...summary(during.keys.map(k => k.duration)), longestTask: Math.max(0, ...during.tasks.map(t => t.duration)), saves: during.saves - savedBefore };
+      // Start a fresh quiet save, then type while its worker snapshot is in flight.
+      if (side === 'after' && process.env.WORD_REQUIRE_WORKER === '1') {
+        await page.keyboard.press('x');
+        const started = await page.evaluate(() => wordBench.workerMessages.filter(t => t === 'save').length);
+        await page.waitForFunction(n => wordBench.workerMessages.filter(t => t === 'save').length > n, started);
+        await measuredKeys('keys during worker save', () => page.keyboard.type('During background save ', { delay: 0 }));
+      }
+      const actionPaint = async (label, action, selection = false) => {
+        await page.evaluate(selection => {
+          const root = document.querySelector(selection ? '[data-testid="selection-overlay"]' : '.paged-editor__pages');
+          const start = performance.now();
+          wordBench.actionPaint = new Promise(resolve => {
+            const observer = new MutationObserver(() => { observer.disconnect(); requestAnimationFrame(() => resolve(performance.now() - start)); });
+            observer.observe(root, { childList: true, characterData: true, attributes: true, subtree: true });
+            setTimeout(() => { observer.disconnect(); resolve(null); }, 3000);
+          });
+        }, selection);
+        await action();
+        const duration = await page.evaluate(() => wordBench.actionPaint);
+        assert.notEqual(duration, null, `${label} produced visible feedback`);
+        interactions[label] = { duration };
+      };
+      await page.keyboard.press('Shift+ArrowLeft');
+      await actionPaint('bold', () => page.getByRole('button', { name: 'Bold', exact: true }).click());
+      await actionPaint('undo', () => page.keyboard.press('Control+z'));
+      if (process.env.BROWSER !== 'webkit') {
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        await page.evaluate(() => navigator.clipboard.writeText('A pasted paragraph wraps across the page and preserves the surrounding document.'));
+        await actionPaint('paste paragraph', () => page.keyboard.press('Control+v'));
+      }
+      const target = page.locator('.layout-page').getByText(`Page ${size} paragraph 7.`, { exact: false }).last();
+      await target.scrollIntoViewIfNeeded();
+      const bounds = await target.boundingBox();
+      await actionPaint('place caret', () => page.mouse.click(bounds.x + 25, bounds.y + 10), true);
+      await page.mouse.move(bounds.x + 25, bounds.y + 10); await page.mouse.down();
+      await actionPaint('drag selection', () => page.mouse.move(bounds.x + Math.min(bounds.width - 10, 230), bounds.y + 10), true);
+      await page.mouse.up();
+      await page.locator('[data-folio-scroll]').first().evaluate(root => { root.scrollTop = 0; });
+      await page.waitForTimeout(200);
+      await page.evaluate(() => {
+        wordBench.scrollFrames = []; wordBench.blankPages = []; wordBench.scrolling = true;
+        let previous;
+        const frame = now => {
+          if (!wordBench.scrolling) return;
+          if (previous !== undefined) wordBench.scrollFrames.push(now - previous);
+          previous = now;
+          const root = document.querySelector('[data-folio-scroll]'), viewport = root.getBoundingClientRect();
+          for (const page of root.querySelectorAll('.layout-page')) {
+            const rect = page.getBoundingClientRect();
+            if (rect.top < viewport.bottom && rect.bottom > viewport.top && !page.querySelector('.layout-line')) wordBench.blankPages.push(page.dataset.pageIndex);
+          }
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      });
+      const root = page.locator('[data-folio-scroll]').first();
+      await root.hover();
+      for (;;) {
+        const bottom = await root.evaluate(root => root.scrollTop + root.clientHeight >= root.scrollHeight - 2);
+        if (bottom) break;
+        await page.mouse.wheel(0, 600);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+      }
+      const scrolling = await page.evaluate(() => { wordBench.scrolling = false; return { frames: wordBench.scrollFrames, blankPages: [...new Set(wordBench.blankPages)] }; });
+      interactions.scrolling = { ...summary(scrolling.frames), blankPages: scrolling.blankPages };
+      const anchor = await page.evaluate(() => {
+        const root = document.querySelector('[data-folio-scroll]'), bounds = root.getBoundingClientRect();
+        const lines = [...root.querySelectorAll('.layout-line')];
+        const line = lines.find(line => { const r = line.getBoundingClientRect(); return r.top >= bounds.top + bounds.height * .3 && r.bottom <= bounds.bottom; });
+        wordBench.readingAnchor = line;
+        return line?.textContent;
+      });
+      await page.setViewportSize({ width: 900, height: 1000 });
+      await page.waitForTimeout(300);
+      interactions.resize = await page.evaluate(text => {
+        const line = wordBench.readingAnchor, root = document.querySelector('[data-folio-scroll]');
+        const rect = line?.getBoundingClientRect(), viewport = root.getBoundingClientRect();
+        return { text, visible: !!line?.isConnected && rect.bottom >= viewport.top && rect.top <= viewport.bottom };
+      }, anchor);
+    }
     if (traceSession) {
       const complete = new Promise(resolve => traceSession.once('Tracing.tracingComplete', resolve));
       await traceSession.send('Tracing.end');
@@ -182,7 +290,7 @@ try {
     const original = await JSZip.loadAsync(originalBytes, { base64: true });
     for (const name of ['word/comments.xml', 'word/styles.xml', 'word/numbering.xml', 'word/media/pixel.png']) assert.deepEqual(await saved.file(name).async('uint8array'), await original.file(name).async('uint8array'), `${name} survives editing unchanged`);
     assert.deepEqual(errors, []); assert.deepEqual(await page.evaluate(() => wordBench.errors), []);
-    const result = { side, size, pages, run, opening, loadPhases: await page.evaluate(() => wordBench.loadPhases), hiddenPhases: await page.evaluate(() => wordBench.hiddenPhases), openingLongestTask: Math.max(0, ...openingTasks), scenarios, saves: await page.evaluate(() => wordBench.saves), workerMessages: await page.evaluate(() => wordBench.workerMessages), workerStarts: await page.evaluate(() => wordBench.workerStarts), workerSaves: await page.evaluate(() => wordBench.workerSaves), workerErrors: await page.evaluate(() => wordBench.workerErrors) };
+    const result = { side, size, pages, run, opening, interactions, loadPhases: await page.evaluate(() => wordBench.loadPhases), hiddenPhases: await page.evaluate(() => wordBench.hiddenPhases), openingLongestTask: Math.max(0, ...openingTasks), scenarios, saves: await page.evaluate(() => wordBench.saves), workerMessages: await page.evaluate(() => wordBench.workerMessages), workerStarts: await page.evaluate(() => wordBench.workerStarts), workerSaves: await page.evaluate(() => wordBench.workerSaves), workerErrors: await page.evaluate(() => wordBench.workerErrors) };
     if (process.env.WORD_REQUIRE_WORKER === '1' && side === 'after') {
       assert.deepEqual(result.workerErrors, []);
       assert.ok(result.workerSaves > 0, 'the measured autosave really ran in the worker');

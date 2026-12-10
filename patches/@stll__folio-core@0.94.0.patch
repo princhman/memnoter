@@ -462,10 +462,57 @@ index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db
  		assignBookmarkPage(pageByBookmark, anchor.names, page.logicalNumber);
  	}
 diff --git a/dist/layout-painter/renderPage.js b/dist/layout-painter/renderPage.js
-index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..2f7c35e6684b3b4b13d5542d10ecc6bdba4eb8f9 100644
+index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..b4fc1167c6468045ea3f81ee49a0af60baec1a28 100644
 --- a/dist/layout-painter/renderPage.js
 +++ b/dist/layout-painter/renderPage.js
-@@ -1629,10 +1629,10 @@ function renderPages(pages, container, options = {}) {
+@@ -813,6 +813,29 @@ function getFootnoteMeasureHeight(measure) {
+ * @param options - Rendering options
+ * @returns The page DOM element
+ */
++// Retain a bounded number of text-only fragments, never whole offscreen pages.
++// Measures are immutable and include run formatting. Position-only moves keep
++// that measure; cloned fragments take their new PM coordinates before use.
++const paragraphPaintIds = new WeakMap();
++const paragraphPaintCache = new Map();
++let nextParagraphPaintId = 0;
++function reuseParagraphPaint(fragment, block, measure, doc, render) {
++	let measureId = paragraphPaintIds.get(measure);
++	if (measureId === void 0) { measureId = ++nextParagraphPaintId; paragraphPaintIds.set(measure, measureId); }
++	const key = [measureId, fragment.blockId, fragment.fromLine, fragment.toLine, fragment.x, fragment.y, fragment.width, fragment.height, fragment.continuesFromPrev, fragment.continuesOnNext].join(":");
++	const cached = paragraphPaintCache.get(key);
++	if (cached && cached.document === doc) {
++		paragraphPaintCache.delete(key); paragraphPaintCache.set(key, cached);
++		const element = cached.element.cloneNode(true);
++		const delta = block.pmStart - cached.pmStart;
++		if (delta) shiftPaintedPositions(element, delta);
++		return element;
++	}
++	const element = render();
++	paragraphPaintCache.set(key, { document: doc, element: element.cloneNode(true), pmStart: block.pmStart });
++	while (paragraphPaintCache.size > 128) paragraphPaintCache.delete(paragraphPaintCache.keys().next().value);
++	return element;
++}
+ function renderPage(page, context, options = {}) {
+ 	const doc = options.document ?? document;
+ 	const painted = options.paintPage?.({
+@@ -1010,13 +1033,15 @@ function renderPage(page, context, options = {}) {
+ 					floatingZones: fragmentFloatingZones,
+ 					paragraphYOffset: fragmentContentY
+ 				});
+-				fragmentEl = renderParagraphFragment(fragment, paragraphBlock, paragraphMeasure, fragmentContext, {
++				const renderParagraph = () => renderParagraphFragment(fragment, paragraphBlock, paragraphMeasure, fragmentContext, {
+ 					document: doc,
+ 					fragmentContentY,
+ 					...prevParagraphBorders !== void 0 ? { prevBorders: prevParagraphBorders } : {},
+ 					...nextBorders !== void 0 ? { nextBorders } : {},
+ 					renderedInlineImageKeys
+ 				});
++				const reusable = Number.isFinite(paragraphBlock.pmStart) && !paragraphBlock.reviewIndicator && !fragment.sdtGroups?.length && !paragraphBlock.attrs?.listMarker && !paragraphBlock.attrs?.borders && !prevParagraphBorders && !nextBorders && fragmentFloatingZones.length === 0 && paragraphBlock.runs.every((run) => (run.kind === "text" || run.kind === "lineBreak" || run.kind === "tab") && !run.hyperlink && !run.commentIds?.length && !run.isInsertion && !run.isDeletion);
++				fragmentEl = reusable ? reuseParagraphPaint(fragment, paragraphBlock, paragraphMeasure, doc, renderParagraph) : renderParagraph();
+ 				prevParagraphBorders = paragraphBlock.attrs?.borders;
+ 			} else if (fragment.kind === "table" && blockData?.block.kind === "table" && blockData.measure.kind === "table") {
+ 				fragmentEl = renderTableFragment(fragment, blockData.block, blockData.measure, fragmentContext, {
+@@ -1629,10 +1654,10 @@ function renderPages(pages, container, options = {}) {
  			if (!data.rendered) {
  				prev.fingerprint = null;
  				prev.renderFingerprint = null;

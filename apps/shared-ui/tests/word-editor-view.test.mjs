@@ -262,3 +262,30 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
     await page.screenshot({path:join(proof,'renamed-document-reopened.png')});
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('pending Word saves stay quiet and failed saves show a retry', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    await page.clock.install();
+    await page.addInitScript(() => window.installTestBridge({ tauri: { invoke: async command => command.startsWith('plugin:') ? 1 : [] } }));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
+    await page.getByRole('button', { name: 'Files', exact: true }).first().waitFor();
+    const setStatus = value => page.evaluate(async value => {
+      const { wordDocumentSaveStatusStore } = await import('/src/lib/word-document-session.ts');
+      wordDocumentSaveStatusStore.setState(() => value);
+    }, value);
+    await setStatus({ pending: 1, failing: false, lastError: null });
+    await page.clock.fastForward(16_000);
+    assert.equal(await page.getByText('Saving document…', { exact: true }).count(), 0);
+    await setStatus({ pending: 1, failing: true, lastError: 'Disk is full' });
+    await page.getByText('Document not saved', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+    await setStatus({ pending: 0, failing: false, lastError: null });
+    await page.clock.fastForward(1000);
+    await page.getByText('Document not saved', { exact: true }).waitFor({ state: 'detached' });
+  } finally { await browser?.close(); await server.close(); }
+});
