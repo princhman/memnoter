@@ -430,6 +430,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     let preview = zoomValue.current;
     let anchor: ZoomAnchor | null = null;
     let native = false;
+    let controlHeld = false;
     let nativeBase = preview;
     let ignoreWheelUntil = 0;
     let ignoreNativeUntil = 0;
@@ -489,8 +490,18 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       clearTimeout(timer);
       // A pause is not the end of a native gesture. Keep its preview until
       // gestureend; a longer watchdog recovers a lost end event.
-      timer = touch ? undefined : setTimeout(finish, native ? 2000 : 240);
+      // Explicit Control-wheel lasts until keyup; trackpads need the idle timer.
+      timer = touch || (controlHeld && !native) ? undefined : setTimeout(finish, native ? 2000 : 240);
     };
+    function controlKey(event: KeyboardEvent) {
+      if (event.key !== "Control") return;
+      controlHeld = event.type === "keydown";
+      if (!controlHeld && !native && !touch) finish();
+    }
+    function blur() {
+      controlHeld = false;
+      if (!native && !touch) finish();
+    }
     function wheel(event: WheelEvent) {
       if (!event.ctrlKey) return;
       event.preventDefault();
@@ -581,6 +592,9 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     element.addEventListener("touchend", endTouch, { capture: true, passive: false });
     element.addEventListener("touchcancel", endTouch, { capture: true, passive: false });
     element.addEventListener("wheel", wheel, { passive: false });
+    window.addEventListener("keydown", controlKey);
+    window.addEventListener("keyup", controlKey);
+    window.addEventListener("blur", blur);
     for (const type of ["gesturestart", "gesturechange", "gestureend"]) element.addEventListener(type, gesture, { passive: false });
     return () => {
       clearTimeout(timer); cancelAnimationFrame(previewFrame); clearTouchTargets(); pinchActive.current = false; finishPinch.current = null; clearPreview();
@@ -589,6 +603,9 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
       element.removeEventListener("touchend", endTouch, true);
       element.removeEventListener("touchcancel", endTouch, true);
       element.removeEventListener("wheel", wheel);
+      window.removeEventListener("keydown", controlKey);
+      window.removeEventListener("keyup", controlKey);
+      window.removeEventListener("blur", blur);
       for (const type of ["gesturestart", "gesturechange", "gestureend"]) element.removeEventListener(type, gesture);
     };
   }, [doc.available, error]);
