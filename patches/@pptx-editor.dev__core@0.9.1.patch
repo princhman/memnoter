@@ -962,3 +962,36 @@
  /**
   * Write the package back to `.pptx` bytes. XML parts re-emit normalized; binaries verbatim. The
   * bytes own an `ArrayBuffer`, so they are a valid `BlobPart` as they are. A deferred part that
+--- a/dist/chunk-DTN6MGDQ.js
++++ b/dist/chunk-DTN6MGDQ.js
+@@ -5726,12 +5726,19 @@
+   }
+   return [-0.1, 0.05];
+ }
+-var measurers = 0;
++// Native font caches outlive FontFaceSet.delete. Stable content identities keep
++// reopening the same deck from manufacturing another family in those caches.
++var paintFontHashes = new WeakMap();
++function paintFontId(source) {
++  let hash = paintFontHashes.get(source.bytes);
++  if (!hash) { hash = sha256FontBytes(source.bytes); paintFontHashes.set(source.bytes, hash); }
++  const face = sha256FontBytes(new TextEncoder().encode(JSON.stringify([source.family.toLowerCase(), source.bold, source.italic])));
++  return `pptx-f-${hash.slice(7)}-${face.slice(7)}`;
++}
+ function createHarfBuzzMeasurer(sources) {
+   if (!hb) throw new Error("Call initializeHarfBuzz() before creating a HarfBuzz measurer");
+   const module = hb;
+-  const prefix = `pptx-f${measurers += 1}-`;
+-  const faces = sources.map((s, i) => ({ ...s, id: `${prefix}${i}` }));
++  const faces = sources.map((s) => ({ ...s, id: paintFontId(s) }));
+   const loaded = /* @__PURE__ */ new Map();
+   const resolved = /* @__PURE__ */ new Map();
+   const cache = new AdvanceCache(CACHE_LIMIT, CACHE_CHARS);
+@@ -6257,6 +6264,7 @@
+   if (preparedHash === void 0) instrumentation?.onOwnedByteCopy?.();
+   if (preparedHash === void 0) instrumentation?.onHash?.();
+   const actualHash = preparedHash ?? sha256FontBytes(ownedBytes);
++  paintFontHashes.set(ownedBytes, actualHash);
+   if (definition.hash !== actualHash) {
+     return { kind: "hashMismatch", expectedHash: definition.hash, actualHash };
+   }

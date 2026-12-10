@@ -191,18 +191,23 @@ test('failed disk writes retry automatically with retained bytes', async t => {
   assert.equal(session.getSnapshot().pending, false);
   assert.equal(atob(writes[0].bytesBase64), 'retry me');
 });
-test('clean detached sessions release their cached document bytes', async t => {
+test('clean and saved detached sessions release cached bytes one minute after closing', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { session, record } = setup(t);
-  await session.refresh(record);
-  const serialize = () => Promise.resolve(bytes('unused'));
-  session.attach(serialize);
-  await session.detach(serialize);
-  t.mock.timers.tick(60000);
-  assert.equal(session.getSnapshot().bytes, null);
-  const reopened = openWordDocument(record);
-  assert.notEqual(reopened, session);
-  t.after(() => reopened.discard());
+  for (const dirty of [false, true]) {
+    const { session, record } = setup(t);
+    await session.refresh(record);
+    const serialize = () => Promise.resolve(bytes('captured on close'));
+    session.attach(serialize);
+    if (dirty) session.change(serialize);
+    await session.detach(serialize);
+    t.mock.timers.tick(15000);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(45000);
+    assert.equal(session.getSnapshot().bytes, null, `cached bytes expire after a ${dirty ? 'saved' : 'clean'} close`);
+    const reopened = openWordDocument(record);
+    assert.notEqual(reopened, session);
+    t.after(() => reopened.discard());
+  }
 });
 test('reopening during a detached save cannot edit an older snapshot', async t => {
   const gate = deferred();

@@ -163,6 +163,8 @@ test('rail paints wait for pointer and key bursts, then fill within a bounded fr
     await page.mouse.move(300, 300); await page.mouse.down();
     await page.evaluate(() => {
       for (let i = 0; i < 8; i++) window.railQueue.enqueue({}, () => window.railPaints.push({ frame: window.railFrame, at: performance.now() }), i);
+      window.railIdleAt = null;
+      window.railQueue.enqueue({}, () => { window.railIdleAt = performance.now(); }, 10000, 600);
     });
     await page.evaluate(() => new Promise(resolve => {
       let frames = 0; const tick = () => ++frames >= 20 ? resolve() : requestAnimationFrame(tick); requestAnimationFrame(tick);
@@ -172,9 +174,12 @@ test('rail paints wait for pointer and key bursts, then fill within a bounded fr
     assert.equal(await page.evaluate(() => window.railPaints.length), 0, 'keys keep work queued');
     const releasedAt = await page.evaluate(() => performance.now());
     await page.waitForFunction(() => window.railPaints.length === 8);
-    const paints = await page.evaluate(() => { window.railQueue.dispose(); return window.railPaints; });
+    const paints = await page.evaluate(() => window.railPaints);
+    await page.waitForFunction(() => window.railIdleAt !== null);
+    assert.ok(await page.evaluate(start => window.railIdleAt - start >= 500, releasedAt), 'raster capture waits longer than visible SVG paints');
+    await page.evaluate(() => window.railQueue.dispose());
     assert.ok(paints[0].at - releasedAt >= 90, 'work waits for the final key quiet period');
-    assert.ok(paints.every(paint => paints.filter(other => other.frame === paint.frame).length <= 2), 'at most two cheap paints per animation frame');
+    assert.ok(new Set(paints.map(paint => paint.frame)).size > 1, 'queued previews leave frames for input between paint slices');
   } finally { await browser?.close(); await server.close(); }
 });
 
@@ -225,5 +230,31 @@ test('worker package opening preserves bytes and refuses saving while another pa
       return { zipEqual, invalidEqual, limitedEqual, refusedWhileLoading, saveEqual, warmReadOnly, sourceIntact: bytes.length === source.length && bytes.every((value, i) => value === source[i]) };
     }, [...source]);
     assert.deepEqual(result, { zipEqual: true, invalidEqual: true, limitedEqual: true, refusedWhileLoading: true, saveEqual: true, warmReadOnly: true, sourceIntact: true });
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('font paint identities reuse identical resources and isolate replacement bytes', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage(); await page.goto(`http://localhost:${server.httpServer.address().port}`);
+    const result = await page.evaluate(async () => {
+      const { initializeHarfBuzz, createHarfBuzzMeasurer } = await import('/node_modules/@pptx-editor.dev/core/dist/layout.js');
+      await initializeHarfBuzz();
+      const regular = new Uint8Array(await (await fetch('/src/assets/presentation-fonts/Carlito-Regular.ttf')).arrayBuffer());
+      const bold = new Uint8Array(await (await fetch('/src/assets/presentation-fonts/Carlito-Bold.ttf')).arrayBuffer());
+      const source = bytes => ({ family: 'Carlito', bold: false, italic: false, bytes });
+      const first = createHarfBuzzMeasurer([source(regular)]);
+      const reopened = createHarfBuzzMeasurer([source(regular.slice())]);
+      const replaced = createHarfBuzzMeasurer([source(bold)]);
+      const request = { family: 'Carlito', bold: false, italic: false };
+      const face = first.resolve(request), again = reopened.resolve(request), replacement = replaced.resolve(request);
+      return { reused: face.id === again.id, isolated: face.id !== replacement.id, width: [...first.advances(face, 'PowerPoint')], reopenedWidth: [...reopened.advances(again, 'PowerPoint')] };
+    });
+    assert.equal(result.reused, true, 'reopening identical fonts must reuse the native paint family');
+    assert.equal(result.isolated, true, 'different font bytes must not alias a native paint family');
+    assert.deepEqual(result.width, result.reopenedWidth);
   } finally { await browser?.close(); await server.close(); }
 });

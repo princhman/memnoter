@@ -80,11 +80,12 @@ async function timed(page,name,action,verify){
 }
 async function railReceipt(page,name,strict=true){
  // Scroll timing ends before this receipt. Wait for actual pictures after scroll quiet, outside the timed wheel burst.
- await page.waitForFunction(()=>{const rail=document.querySelector('.presentation-slide-list');if(!rail)return false;const box=rail.getBoundingClientRect();return [...rail.querySelectorAll('.presentation-thumbnail')].filter(n=>{const r=n.getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom&&r.height>20;}).every(n=>n.querySelector('svg')&&!n.querySelector('[data-pptx-picture-pending], [fill="#e8e8e8"][stroke="#b0b0b0"]'));});
+ await page.waitForFunction(()=>{const rail=document.querySelector('.presentation-slide-list');if(!rail)return false;const box=rail.getBoundingClientRect();return [...rail.querySelectorAll('.presentation-thumbnail')].filter(n=>{const r=n.getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom&&r.height>20;}).every(n=>(n.querySelector('svg')||n.querySelector('img')?.complete)&&!n.querySelector('[data-pptx-picture-pending], [fill="#e8e8e8"][stroke="#b0b0b0"]'));});
  const domAt=await page.evaluate(()=>performance.now());
  const decodedAt=await page.evaluate(async()=>{
    const rail=document.querySelector('.presentation-slide-list'),box=rail.getBoundingClientRect();
    const thumbs=[...rail.querySelectorAll('.presentation-thumbnail')].filter(n=>{const r=n.getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom&&r.height>20;});
+   await Promise.all(thumbs.flatMap(n=>[...n.querySelectorAll('img')].map(image=>image.decode())));
    const urls=[...new Set(thumbs.flatMap(n=>[...n.querySelectorAll('image')].map(image=>image.getAttribute('href')).filter(Boolean)))];
    await Promise.all(urls.map(async url=>{const image=new Image();image.src=url;await image.decode();}));return performance.now();
  });
@@ -124,7 +125,7 @@ async function typeText(page,slide,which,name){
 }
 try{
  for(const deck of ['54','100','200mb'].filter(d=>!only||d===only))for(let run=deck==='200mb'?0:-1;run<(deck==='200mb'?1:count);run++)for(const variant of process.env.COMPARE&&deck!=='200mb'?['before','after']:['current']){
-  activeDist=variant==='before'?'dist-before':'dist';
+  activeDist=variant==='before'?'dist-before':process.env.AFTER_DIST??'dist';
   heldLock=await takeSharedLock();
   const page=await browser.newPage({viewport:{width:1440,height:900}});page.setDefaultTimeout(15000);const wasm=[];if(process.env.CHECK_OPEN)page.on('response',async r=>{if(r.url().includes('.wasm')){const b=await r.body();wasm.push({url:r.url(),status:r.status(),type:r.headers()['content-type'],bytes:b.length,magic:[...b.subarray(0,4)]});}});const errors=[];let railProof;page.on('pageerror',e=>errors.push(e.message));await init(page,deck);
   let profile;let measurements=[];
@@ -167,9 +168,9 @@ try{
     if(!process.env.RAIL_ONLY){await selectSlide(page,1);await page.getByRole('button',{name:'Slide 1',exact:true}).focus();
     for(let i=0;i<20;i++)measurements.push(await timed(page,'switch',()=>page.keyboard.press('ArrowDown'),()=>page.waitForFunction(n=>document.querySelector(`button[aria-label="Slide ${n}"]`)?.getAttribute('aria-current')==='true',i+2)));
     for(const action of ['Undo','Redo'])measurements.push(await timed(page,action.toLowerCase(),()=>page.getByRole('button',{name:action,exact:true}).click()));
-    await selectSlide(page,3);await page.getByRole('button',{name:'Slide 3',exact:true}).locator('svg text').first().waitFor();const expectedReorder=await page.getByRole('button',{name:'Slide 3',exact:true}).locator('svg text').first().textContent();
+    await selectSlide(page,3);const expectedReorder=await page.locator('.presentation-canvas .pptx-surface__slide text').first().textContent();
     measurements.push(await timed(page,'reorder',()=>page.getByRole('button',{name:'Slide 3',exact:true}).dragTo(page.getByRole('button',{name:'Slide 1',exact:true}))));
-    await page.waitForFunction(expected=>document.querySelector('button[aria-label="Slide 1"] .presentation-thumbnail svg text')?.textContent===expected,expectedReorder);}
+    await selectSlide(page,1);await page.waitForFunction(expected=>document.querySelector('.presentation-canvas .pptx-surface__slide text')?.textContent===expected,expectedReorder);}
    }
    if(errors.length)throw Error(errors.join(';'));
    if(run>=0)results.push({deck:variant==='current'?deck:deck+' '+variant,run,measurements,railProof,errors,wasm,metafiles:await page.evaluate(()=>window.bench.metafiles),phases:await page.evaluate(()=>window.bench.phases),thumbnails:await page.evaluate(()=>window.bench.thumbnails),bitmaps:await page.evaluate(()=>window.bench.bitmaps),openingMarks:await page.evaluate(()=>performance.getEntriesByType("mark").map(m=>({name:m.name,at:m.startTime,detail:m.detail}))),resources:await page.evaluate(()=>performance.getEntriesByType("resource").map(r=>({name:r.name,start:r.startTime,ms:r.duration,bytes:r.transferSize}))),freezes:await page.evaluate(()=>window.bench.frames.filter(f=>f.gap>50))});
@@ -184,4 +185,4 @@ for(const deck of [...new Set(results.map(r=>r.deck))])for(const name of ['open'
  const values=ms.flatMap(m=>name==='save'?[m.gap]:m.keys??([ 'drag','resize','scroll'].includes(name)?[m.gap]:[m.ms]));
  table.push({deck,operation:name,samples:values.length,median:+percentile(values,.5).toFixed(1),p95:+percentile(values,.95).toFixed(1),max:+Math.max(...values).toFixed(1),freeze:+Math.max(...ms.map(m=>m.gap)).toFixed(1)});
 }
-const output={node:process.version,kernel:release(),cpus:cpus().length,loadavg:loadavg(),browserVersion:browser.version(),platform:process.platform,browser:process.env.BROWSER??'webkit',runs:count,warmups:1,results,failures,table};await writeFile(join(root,'results.json'),JSON.stringify(output,null,2));console.log(JSON.stringify(output));console.table(table);if(failures.length)process.exitCode=1;
+const output={node:process.version,kernel:release(),cpus:cpus().length,loadavg:loadavg(),browserVersion:browser.version(),platform:process.platform,browser:process.env.BROWSER??'webkit',runs:count,warmups:1,afterDist:process.env.AFTER_DIST??'dist',results,failures,table};await writeFile(join(root,process.env.OUTPUT??'results.json'),JSON.stringify(output,null,2));console.log(JSON.stringify(output));console.table(table);if(failures.length)process.exitCode=1;

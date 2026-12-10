@@ -178,6 +178,7 @@ class WordDocumentSession {
   }
   flush(publish = false, mode: SaveMode = "immediate"): Promise<boolean> {
     if (mode === "background" && this.isComposing?.()) return Promise.resolve(false);
+    if (publish) { clearTimeout(this.idle); this.idle = undefined; }
     clearTimeout(this.timer); clearTimeout(this.retry); clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle();
     if (this.saving) return this.saving.then(ok => ok || this.detachedCapture ? this.flush(publish, mode) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
@@ -204,7 +205,7 @@ class WordDocumentSession {
         if (this.serialized && this.serialized.generation > this.savedGeneration) {
           const local = this.serialized;
           const target = this.conflict ?? this.record;
-          const bytesBase64 = encode(local.bytes);
+          let bytesBase64 = encode(local.bytes);
           let saved: DocumentRecord;
           try {
             saved = await persist(() => saveDocumentContent({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
@@ -212,6 +213,9 @@ class WordDocumentSession {
             if (!message(error).includes(STALE_DOCUMENT_CONTENT)) throw error;
             saved = await persist(() => resolveDocumentConflict({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
             toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.originalId}` });
+          } finally {
+            // Publishing may wait on the network; keep only binary bytes for retry.
+            bytesBase64 = "";
           }
           if (saved.id !== this.record.id) this.conflict = saved;
           else this.adopt(saved);

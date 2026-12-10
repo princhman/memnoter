@@ -41,10 +41,21 @@ test('presentation edits, slide operations and immediate close preserve the deck
     await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
     await page.getByRole('button', { name: 'Text box', exact: true }).waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('button[aria-label="Text box"]')?.disabled);
+    await page.waitForFunction(() => {
+      const preview = document.querySelector('.presentation-thumbnail > img');
+      return preview?.complete && preview.naturalWidth >= preview.clientWidth * 2;
+    });
+    assert.ok(await page.locator('.presentation-thumbnail > img').first().evaluate(image => Math.abs(image.naturalHeight - image.naturalWidth * image.clientHeight / image.clientWidth) <= 1), 'the 4:3 fixture keeps its displayed thumbnail viewport and letterboxing');
+    const firstPreview = await page.locator('.presentation-thumbnail > img').first().getAttribute('src');
     const title = page.locator('.presentation-canvas svg text').filter({ hasText: 'Title of the first slide' }).first();
     const titleBounds = await title.boundingBox(); await page.mouse.dblclick(titleBounds.x + titleBounds.width / 2, titleBounds.y + titleBounds.height / 2);
     await page.keyboard.press('Home'); await page.keyboard.type('Edited ', { delay: 25 });
     await page.waitForFunction(() => document.querySelector('.presentation-canvas')?.textContent.includes('Edited'));
+    await page.waitForFunction(before => {
+      const preview = document.querySelector('.presentation-thumbnail > img');
+      return preview?.complete && preview.src !== before;
+    }, firstPreview);
+
     await page.keyboard.press('Control+k');
     await page.getByRole('textbox', { name: 'Link URL', exact: true }).waitFor();
     await page.keyboard.press('Escape');
@@ -162,10 +173,14 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
     for (const family of ['Calibri', 'Calibri Light', 'Cambria']) {
       const zip = await JSZip.loadAsync(source);
       for (const name of Object.keys(zip.files).filter(name => name.endsWith('.xml'))) zip.file(name, (await zip.file(name).async('string')).replace(/typeface="Calibri(?: Light)?"/g, `typeface="${family}"`));
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
       const responses = [];
       page.on('response', response => { if (/\.(ttf|otf|wasm)(\?|$)/.test(response.url())) responses.push({ url: response.url(), status: response.status(), type: response.headers()['content-type'] }); });
       await page.addInitScript(({ base64 }) => {
+        new MutationObserver(() => {
+          const svg = document.querySelector('.presentation-slide[aria-label="Slide 1"] .presentation-thumbnail svg');
+          if (svg?.querySelector('text')) window.fontPreview = svg.cloneNode(true);
+        }).observe(document, { childList: true, subtree: true });
         const record = { id: 'fonts', moduleId: 'module', moduleName: 'Notes', name: 'Font proof.pptx', kind: 'pptx', available: true, contentId: 'original' };
         window.installTestBridge({ tauri: { invoke: async command => {
           if (command.startsWith('plugin:')) return 1;
@@ -180,7 +195,7 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
       await page.waitForFunction(() => !document.querySelector('button[aria-label=\"Text box\"]')?.disabled && !!document.querySelector('.presentation-canvas svg text'));
       await page.evaluate(() => document.fonts.ready);
       const surfaces = ['.presentation-canvas .pptx-surface__slide', '.presentation-slide[aria-label="Slide 1"] .presentation-thumbnail'];
-      await page.locator(`${surfaces[1]} text`).first().waitFor();
+      await page.waitForFunction(() => document.querySelector('.presentation-thumbnail > img')?.complete && !!window.fontPreview);
       assert.ok(responses.some(response => response.url.endsWith('.wasm') && response.status === 200 && response.type === 'application/wasm'), 'the app loads the actual shaping binary');
       const file = family === 'Cambria' ? 'Caladea-Regular.ttf' : 'Carlito-Regular.ttf';
       assert.ok(responses.some(response => response.url.includes(file) && response.status === 200), `${family}: app requested the bundled face successfully`);
@@ -191,10 +206,12 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
       }, file);
       for (const selector of surfaces) {
         const surface = page.locator(selector);
+        const actual = await surface.screenshot({ animations: 'disabled' });
+        const bitmap = selector === surfaces[1];
+        if (bitmap) await surface.evaluate(element => element.replaceChildren(window.fontPreview.cloneNode(true)));
         const target = `${selector} text`;
         const diagnostic = await page.locator(target).evaluateAll(nodes => nodes.filter(node => node.textContent === 'Title of the first slide').map(node => ({ family: node.getAttribute('font-family'), computed: getComputedStyle(node).fontFamily, weight: getComputedStyle(node).fontWeight, loaded: [...document.fonts].some(face => face.family === node.getAttribute('font-family')?.split(',')[0] && face.status === 'loaded') })));
         assert.equal(diagnostic.length, 1);
-        const actual = await surface.screenshot({ animations: 'disabled' });
         const override = name => page.locator(target).evaluateAll((nodes, name) => { for (const node of nodes.filter(node => node.textContent === 'Title of the first slide')) node.style.fontFamily = name; }, name);
         await override('ReferencePresentationFace');
         const expected = await surface.screenshot({ animations: 'disabled' });
@@ -211,7 +228,8 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
         }, [actual, expected, wrong].map(bytes => bytes.toString('base64')));
         console.log('app font pixels', { family, selector, diagnostic, expectedDifferences: differences[0], arialDifferences: differences[1] });
         assert.equal(diagnostic[0].loaded, true, `${family}: painted face remains registered`);
-        assert.equal(differences[0], 0, `${family}: app ${selector} paints the bundled face pixels`);
+        if (bitmap) assert.ok(differences[0] < differences[1] * 0.7, `${family}: raster preview matches bundled glyphs more closely than Arial`);
+        else assert.equal(differences[0], 0, `${family}: app ${selector} paints the bundled face pixels`);
         assert.ok(differences[1] > 10, `${family}: app ${selector} must differ from Arial`);
         await override('');
       }

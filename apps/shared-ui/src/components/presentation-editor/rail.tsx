@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorSnapshot } from "@pptx-editor.dev/core/contracts";
 import { EditorContextSurface } from "../editor-context-surface";
+import { thumbnailBitmap } from "../../lib/presentation/thumbnail-bitmap";
 import { thumbnailQueue } from "../../lib/presentation/thumbnail-queue";
 import { usePresentationValue } from "./state";
 const railValue = (s: EditorSnapshot) => ({ slides: s.slides.map(slide => ({ id: slide.id, hidden: slide.hidden })), current: s.currentSlide, selected: s.selectedSlides, mode: s.mode });
@@ -14,6 +15,10 @@ function Thumbnail({ editor, index, queue }: { editor: PptxEditorInstance; index
     let paintedKey: string | undefined;
     let priority = 0;
     let imageEdge = 256;
+    let bitmap: string | undefined;
+    let generation = 0;
+    let stopped = false;
+    const captureJob = {};
     const paintNow = () => {
       if (!visible) return;
       const key = editor.snapshot().slides[index]?.key;
@@ -23,6 +28,21 @@ function Thumbnail({ editor, index, queue }: { editor: PptxEditorInstance; index
       const started = performance.now();
       dispose = editor.renderThumbnail(index, element, { managed: true, imageEdge });
       previous?.();
+      const svg = element.querySelector('svg');
+      const capture = ++generation;
+      if (svg && !svg.querySelector('[data-pptx-picture-pending]')) queue.enqueue(captureJob, () => {
+        if (!visible || stopped || capture !== generation || svg.parentNode !== element) return;
+        return thumbnailBitmap(svg, editor, imageEdge).then(async url => {
+          if (stopped || capture !== generation || editor.snapshot().slides[index]?.key !== key) { URL.revokeObjectURL(url); return; }
+          const image = new Image(); image.draggable = false; image.src = url; image.alt = '';
+          try { await image.decode(); } catch { URL.revokeObjectURL(url); return; }
+          if (stopped || capture !== generation || editor.snapshot().slides[index]?.key !== key) { URL.revokeObjectURL(url); return; }
+          dispose?.(); dispose = undefined;
+          element.replaceChildren(image);
+          if (bitmap) URL.revokeObjectURL(bitmap);
+          bitmap = url;
+        }).catch(() => { /* Keep the authored SVG if rasterization is unavailable. */ });
+      }, priority + 20000, 1000);
       const mark = `pptx:thumbnail:${index}`;
       performance.clearMarks(mark);
       performance.mark(mark, { detail: { ms: performance.now() - started, pending: element.querySelectorAll('[data-pptx-picture-pending]').length } });
@@ -45,15 +65,18 @@ function Thumbnail({ editor, index, queue }: { editor: PptxEditorInstance; index
       paint();
     });
     size.observe(element);
+    const root = element.closest(".presentation-slide-list");
     const observer = new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1];
       visible = entry.isIntersecting;
-      priority = entry.intersectionRatio > 0 ? Math.abs(entry.boundingClientRect.top) : 10000;
+      const bounds = root?.getBoundingClientRect();
+      const onScreen = bounds && entry.boundingClientRect.bottom > bounds.top && entry.boundingClientRect.top < bounds.bottom;
+      priority = (onScreen ? 0 : 10000) + Math.abs(entry.boundingClientRect.top - (bounds?.top ?? 0));
       if (visible) paint();
-      else { queue.cancel(element); dispose?.(); dispose = undefined; paintedKey = undefined; element.replaceChildren(); }
-    }, { root: element.closest(".presentation-slide-list"), rootMargin: "0px" });
+      else { queue.cancel(element); queue.cancel(captureJob); if (dispose) { generation++; dispose(); dispose = undefined; paintedKey = undefined; element.replaceChildren(); } }
+    }, { root, rootMargin: "90px 0px" });
     observer.observe(element);
-    return () => { queue.cancel(element); off(); size.disconnect(); observer.disconnect(); dispose?.(); };
+    return () => { stopped = true; generation++; queue.cancel(element); queue.cancel(captureJob); off(); size.disconnect(); observer.disconnect(); dispose?.(); if (bitmap) URL.revokeObjectURL(bitmap); };
   }, [editor, index, queue]);
   return <div ref={ref} className="presentation-thumbnail" />;
 }
