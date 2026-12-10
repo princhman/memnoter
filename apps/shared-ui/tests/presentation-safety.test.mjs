@@ -13,8 +13,15 @@ test.before(async () => {
     name: 'presentation-safety-host', enforce: 'pre',
     transform(code, id) {
       if (!id.endsWith('/presentation-editor/index.tsx')) return;
-      return code.replace('return <PresentationSession key={props.doc.id} {...props} />;', 'const [closed, setClosed] = useState(-1); globalThis.safetyCloseOwner = () => setClosed([...globalThis.safetyEditors].indexOf(globalThis.safetyEditor)); return location.search.includes("twoViews") ? <>{closed !== 0 && <PresentationSession key={props.doc.id} {...props} />}{closed !== 1 && <PresentationSession key={"viewer-" + props.doc.id} {...props} />}</> : <PresentationSession key={props.doc.id} {...props} />;')
-        .replace('const host = useRef', 'globalThis.safetyEditors ??= new Set(); globalThis.safetyEditors.add(editor); const host = useRef');
+      const entry = 'export default function PresentationEditor(props: Props) {';
+      const session = '<PresentationSession key={props.doc.id} {...props} />';
+      const host = 'const host = useRef';
+      for (const anchor of [entry, session, host]) {
+        if (!code.includes(anchor)) throw new Error(`Presentation safety host anchor missing: ${anchor}`);
+      }
+      return code.replace(entry, `${entry} const [closed, setClosed] = useState(-1); globalThis.safetyCloseOwner = () => setClosed([...globalThis.safetyEditors].indexOf(globalThis.safetyEditor));`)
+        .replace(session, `<>{location.search.includes("twoViews") ? <>{closed !== 0 && ${session}}{closed !== 1 && <PresentationSession key={"viewer-" + props.doc.id} {...props} />}</> : ${session}}</>`)
+        .replace(host, 'globalThis.safetyEditors ??= new Set(); globalThis.safetyEditors.add(editor); const host = useRef');
     },
   }] });
   await server.listen();
