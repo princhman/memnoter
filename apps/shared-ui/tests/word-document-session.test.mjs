@@ -66,6 +66,27 @@ test('one conflict copy receives typing that arrives during a stale save', async
   assert.equal(session.getSnapshot().pending, false);
   assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'remote');
 });
+test('a waiting view takes ownership after the closing view finishes releasing it', async t => {
+  for (const dirty of [false, true]) {
+    const { session, record, writes } = setup(t);
+    await session.refresh(record);
+    const capture = deferred();
+    const first = () => capture.promise;
+    const second = () => Promise.resolve(bytes('reopened'));
+    assert.equal(session.attach(first), true);
+    if (dirty) session.change(first);
+    let owned = session.attach(second);
+    assert.equal(owned, false);
+    const unsubscribe = session.subscribe(() => { owned = session.attach(second); });
+    const closing = session.detach(first);
+    if (dirty) assert.equal(owned, false, 'the old snapshot stays locked until its capture is written');
+    capture.resolve(bytes('last edit'));
+    assert.equal(await closing, true);
+    assert.equal(owned, true, 'release wakes an already mounted view without a new content change');
+    assert.equal(writes.length, dirty ? 1 : 0);
+    unsubscribe();
+  }
+});
 test('a foreign view cannot replace or detach the editing serializer', async t => {
   const { session, record, writes } = setup(t);
   await session.refresh(record);
@@ -144,10 +165,16 @@ test('disk failure retains serialized bytes for a detached retry', async t => {
   await session.refresh(record);
   const serialize = () => Promise.resolve(bytes('survives'));
   session.attach(serialize); session.change();
+  const reopened = () => Promise.resolve(bytes('stale reopened content'));
+  let owned = session.attach(reopened);
+  const unsubscribe = session.subscribe(() => { owned = session.attach(reopened); });
   assert.equal(await session.detach(serialize), false);
+  assert.equal(owned, false, 'failed release keeps the older view read-only');
   fail = false;
   assert.equal(await session.flush(true), true);
+  assert.equal(owned, true, 'the view can take ownership after the retained edit is durable');
   assert.equal(atob(writes[0].bytesBase64), 'survives');
+  unsubscribe();
 });
 test('failed disk writes retry automatically with retained bytes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

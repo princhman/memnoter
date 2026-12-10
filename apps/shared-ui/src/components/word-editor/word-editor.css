@@ -104,3 +104,9 @@
 .word-editor:has(.image-selection-overlay [data-handle]) [data-folio-selection-rect] { visibility: hidden; }
 .word-editor .image-selection-overlay > div:first-child { background: var(--doc-selection); }
 .word-review-tools { pointer-events: auto; }
+
+/* Only the native input neighbourhood needs browser geometry. The complete
+   ProseMirror document remains available to commands, clipboard and history. */
+.word-editor .paged-editor__hidden-pm-wrapper .ProseMirror > :not(.folio-hidden-laid-out) { display: none; }
+
+.word-editor .layout-page { contain: layout style paint; }
