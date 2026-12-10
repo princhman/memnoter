@@ -1,6 +1,6 @@
 //! Test-only JSON-lines bridge around the same sandboxed compiler used by Tauri.
 use anyhow::{anyhow, Result};
-use memnoter_latex::{BundleStore, CompileOutput, Compiler, Project, BUNDLE_URL};
+use memnoter_latex::{CompileOutput, Compiler, Project};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, Write},
@@ -16,16 +16,7 @@ fn main() -> Result<()> {
             .nth(1)
             .ok_or_else(|| anyhow!("host data path required"))?,
     );
-    let service = if let Ok(engine) = std::env::var("MEMNOTER_LATEX_ENGINE") {
-        let bundle = BundleStore::new(root.join("bundle"), BUNDLE_URL.into());
-        std::fs::create_dir_all(bundle.path().parent().unwrap())?;
-        if !bundle.path().exists() {
-            std::fs::copy(std::env::var("MEMNOTER_LATEX_BUNDLE")?, bundle.path())?;
-        }
-        Compiler::with_resources(root, PathBuf::from(engine), bundle)
-    } else {
-        Compiler::new(root)
-    };
+    let service = Compiler::new(root);
     let service = Arc::new(service);
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
     let mut jobs = Vec::new();

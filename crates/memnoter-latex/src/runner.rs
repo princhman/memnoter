@@ -68,6 +68,7 @@ pub struct Compiler {
     shutting_down: AtomicBool,
     maps: Mutex<BTreeMap<String, SyncTex>>,
     blob_pins: Mutex<BTreeMap<String, usize>>,
+    background: Mutex<Option<(Cancellation, std::thread::JoinHandle<()>)>>,
 }
 struct BlobLease<'a> {
     pins: &'a Mutex<BTreeMap<String, usize>>,
@@ -103,10 +104,11 @@ impl Compiler {
             shutting_down: AtomicBool::new(false),
             maps: Mutex::new(BTreeMap::new()),
             blob_pins: Mutex::new(BTreeMap::new()),
+            background: Mutex::new(None),
         }
     }
     pub fn status(&self) -> Status {
-        let installed = self.engine.is_file() && self.bundle.path().is_file();
+        let installed = self.engine.is_file() && self.bundle.path().is_dir();
         let sandboxed = installed && self.sandbox_probe().unwrap_or(false);
         Status {
             installed,
@@ -146,9 +148,17 @@ impl Compiler {
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
         self.cancel();
+        self.stop_background();
         let _gate = self.gate.lock().unwrap();
     }
+    fn stop_background(&self) {
+        if let Some((cancel, thread)) = self.background.lock().unwrap().take() {
+            cancel.cancel();
+            let _ = thread.join();
+        }
+    }
     fn begin(&self, id: &str) -> Result<Cancellation> {
+        self.stop_background();
         if id.is_empty() || id.len() > 256 {
             bail!("Invalid compile request id");
         }
@@ -183,21 +193,56 @@ impl Compiler {
         let cancel = self.begin(request_id)?;
         let _gate = self.gate.lock().unwrap();
         cancel.check()?;
-        let engine_size = crate::engine::download_size(&self.root, &cancel)?;
-        let total = engine_size + self.bundle.download_size(&cancel)?;
-        progress(Progress {
-            phase: "engine".into(),
-            bytes: 0,
-            total,
-        });
-        crate::install_engine(&self.root, &cancel, &|p| progress(Progress { total, ..p }))?;
-        self.bundle.install(&cancel, &|p| {
-            progress(Progress {
-                bytes: engine_size + p.bytes,
-                total,
-                ..p
-            })
-        })
+        self.bundle.install(&cancel, progress)?;
+        self.initialize_formats(&cancel)
+    }
+    fn initialize_formats(&self, cancel: &Cancellation) -> Result<()> {
+        let temp = tempfile::tempdir_in(&self.root)?;
+        let input = temp.path().join("input");
+        let out = temp.path().join("output");
+        let cache = temp.path().join("cache");
+        for p in [&input, &out, &cache] {
+            fs::create_dir_all(p)?;
+        }
+        let workspace = Workspace {
+            input: &input,
+            out: &out,
+            cache: &cache,
+            neutral: &input,
+        };
+        for (program, format) in [("pdftex", "pdflatex"), ("xetex", "xelatex")] {
+            let target = self
+                .bundle
+                .path()
+                .join(format!("texmf-var/web2c/{program}/{format}.fmt"));
+            if target.is_file() {
+                continue;
+            }
+            let args = vec![
+                "-ini".into(),
+                "-etex".into(),
+                "-no-shell-escape".into(),
+                "-interaction=nonstopmode".into(),
+                "-halt-on-error".into(),
+                format!("-jobname={format}"),
+                format!("-progname={format}"),
+                format!("-output-directory={}", sandbox_out(&out)),
+                format!("{format}.ini"),
+            ];
+            let (log, success) = self.execute(
+                &workspace,
+                &crate::engine::binary(&self.bundle.path(), program),
+                &args,
+                cancel,
+                Instant::now(),
+            )?;
+            if !success {
+                bail!("Could not initialize {format}: {log}");
+            }
+            fs::create_dir_all(target.parent().unwrap())?;
+            atomic_write(&target, &fs::read(out.join(format!("{format}.fmt")))?)?;
+        }
+        Ok(())
     }
     pub fn missing_blobs(&self, hashes: &[String]) -> Result<Vec<String>> {
         if hashes.len() > 4096 {
@@ -255,6 +300,15 @@ impl Compiler {
         project: &Project,
         preview: &dyn Fn(&CompileOutput),
     ) -> Result<CompileOutput> {
+        self.compile_request_with_progress(request_id, project, preview, &|_| {})
+    }
+    pub fn compile_request_with_progress(
+        &self,
+        request_id: &str,
+        project: &Project,
+        preview: &dyn Fn(&CompileOutput),
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<CompileOutput> {
         let cancel = self.begin(request_id)?;
         validate_project(project)?;
         let hashes = project.files.values().cloned().collect::<BTreeSet<_>>();
@@ -272,8 +326,11 @@ impl Compiler {
         cancel.check()?;
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
-        let content_key =
-            crate::content_hash(&serde_json::to_vec(&(&project.main_file, &project.files))?);
+        let content_key = crate::content_hash(&serde_json::to_vec(&(
+            crate::content_hash(include_bytes!("../manifest.json")),
+            &project.main_file,
+            &project.files,
+        ))?);
         let pdf_cache = self
             .root
             .join("projects")
@@ -337,9 +394,7 @@ impl Compiler {
                 fs::set_permissions(dest, fs::Permissions::from_mode(0o600))?;
             }
         }
-        // Tectonic roots filesystem lookup at its primary input's directory,
-        // even when cwd is the project. A root entry preserves project-relative
-        // includes and local package precedence for nested main files.
+        // A root entry preserves project-relative includes for nested main files.
         let main = if Path::new(&project.main_file)
             .parent()
             .is_some_and(|p| !p.as_os_str().is_empty())
@@ -388,6 +443,15 @@ impl Compiler {
         } else {
             project.main_file.clone()
         };
+        fs::write(
+            neutral.join("engine"),
+            select_engine(&fs::read_to_string(input.join(&project.main_file))?)?,
+        )?;
+        for name in project.files.keys() {
+            if let Some(parent) = Path::new(name).parent() {
+                fs::create_dir_all(out.join(parent))?;
+            }
+        }
         let key = crate::content_hash(project.id.as_bytes());
         let cache = self.root.join("projects").join(&key);
         fs::create_dir_all(&cache)?;
@@ -396,7 +460,7 @@ impl Compiler {
             let entry = entry?;
             if entry.file_type()?.is_file() && intermediate(&entry.path()) {
                 fs::copy(entry.path(), out.join(entry.file_name()))?;
-                // Tectonic reads previous runs from the input tree, even with --outdir.
+                // Keep project-relative lookup of retained auxiliaries available.
                 if !project
                     .files
                     .contains_key(&entry.file_name().to_string_lossy().into_owned())
@@ -425,7 +489,10 @@ impl Compiler {
                     .filter(|name| !project.files.contains_key(*name))
                     .cloned()
                     .collect();
-                let hydrated = self.bundle.hydrate_many(&wanted, &cancel).unwrap_or(false);
+                let hydrated = self
+                    .bundle
+                    .hydrate_many_with_progress(&wanted, &cancel, progress)
+                    .unwrap_or(false);
                 if hydrated {
                     continue;
                 }
@@ -466,8 +533,61 @@ impl Compiler {
                     || project.files.keys().any(|n| n.ends_with(".bib"))
                     || references_changed(&cache, &out)?);
             if needs_full {
-                let (console, success) = self.run(&workspace, &main, false, &cancel, start)?;
-                result = Some(self.output(&out, project, &main, &console, success, start, true)?);
+                let stem = Path::new(&main).file_stem().unwrap().to_string_lossy();
+                let aux_path = out.join(format!("{stem}.aux"));
+                let aux = fs::read_to_string(&aux_path).unwrap_or_default();
+                if aux.contains("\\bibdata") {
+                    let (biblog, ok) = self.execute(
+                        &workspace,
+                        &crate::engine::binary(&self.bundle.path(), "bibtex"),
+                        &[stem.to_string()],
+                        &cancel,
+                        start,
+                    )?;
+                    if !ok {
+                        first.diagnostics.push(Diagnostic {
+                            severity: Severity::Error,
+                            file: project.main_file.clone(),
+                            line: 1,
+                            message: format!(
+                                "Bibliography could not be built: {}",
+                                biblog
+                                    .lines()
+                                    .find(|l| l.contains("couldn't") || l.contains("error"))
+                                    .unwrap_or("check your bibliography files")
+                            ),
+                        });
+                    }
+                } else if out.join(format!("{stem}.bcf")).exists() {
+                    first.diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        file: project.main_file.clone(),
+                        line: 1,
+                        message: "Biber is not supported yet. Use biblatex with backend=bibtex."
+                            .into(),
+                    });
+                }
+                if first
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error)
+                {
+                    first.final_pass = true;
+                    result = Some(first);
+                } else {
+                    let mut settled = first;
+                    for _ in 1..4 {
+                        let previous = auxiliary_signature(&out)?;
+                        let (console, success) =
+                            self.run(&workspace, &main, false, &cancel, start)?;
+                        settled =
+                            self.output(&out, project, &main, &console, success, start, true)?;
+                        if !success || previous == auxiliary_signature(&out)? {
+                            break;
+                        }
+                    }
+                    result = Some(settled);
+                }
             } else {
                 first.final_pass = true;
                 result = Some(first);
@@ -521,6 +641,14 @@ impl Compiler {
         }
         fs::write(cache.join("used"), [])?;
         prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
+        if result.pdf.is_some()
+            && !result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error)
+        {
+            self.schedule_preamble(&project.main_file, &main, temp, resources, cancel.clone());
+        }
         Ok(result)
     }
     fn update_map(&self, project: &Project, result: &CompileOutput, input: &Path) -> Result<()> {
@@ -551,6 +679,107 @@ impl Compiler {
     }
     pub fn inverse(&self, id: &str, page: u32, x: f64, y: f64) -> Option<crate::SourceLocation> {
         self.maps.lock().unwrap().get(id)?.inverse(page, x, y)
+    }
+    fn schedule_preamble(
+        &self,
+        original_main: &str,
+        main: &str,
+        temp: tempfile::TempDir,
+        resources: PathBuf,
+        cancel: Cancellation,
+    ) {
+        if original_main != main {
+            return;
+        }
+        let input = temp.path().join("project");
+        let engine = fs::read_to_string(temp.path().join("neutral/engine")).unwrap_or_default();
+        let Ok(Some(signature)) = crate::preamble::signature(&input, main, &engine) else {
+            return;
+        };
+        if fs::read_to_string(resources.join("preamble.failed"))
+            .ok()
+            .as_deref()
+            == Some(&signature)
+            || crate::preamble::valid(&resources, &input, &self.bundle.path(), main, &engine)
+                .unwrap_or(false)
+        {
+            return;
+        }
+        let compiler = Compiler::with_resources(
+            self.root.clone(),
+            self.engine.clone(),
+            BundleStore::new(
+                self.bundle.path().parent().unwrap().into(),
+                crate::BUNDLE_URL.into(),
+            ),
+        );
+        let main = main.to_string();
+        let token = cancel.clone();
+        let worker = std::thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                token.check()?;
+                let out = temp.path().join("dump");
+                fs::create_dir_all(&out)?;
+                let workspace = Workspace {
+                    input: &input,
+                    out: &out,
+                    neutral: &temp.path().join("neutral"),
+                    cache: &resources,
+                };
+                let format = if engine == "pdftex" {
+                    "pdflatex"
+                } else {
+                    "xelatex"
+                };
+                let stem = Path::new(&main).file_stem().unwrap().to_string_lossy();
+                let args = vec![
+                    "-ini".into(),
+                    "-no-shell-escape".into(),
+                    "-interaction=nonstopmode".into(),
+                    "-halt-on-error".into(),
+                    "-file-line-error".into(),
+                    "-recorder".into(),
+                    format!("-progname={format}"),
+                    format!("-jobname={stem}"),
+                    format!("-output-directory={}", sandbox_out(&out)),
+                    format!("&{format}"),
+                    "mylatexformat.ltx".into(),
+                    format!("./{main}"),
+                ];
+                let (_, success) = compiler.execute(
+                    &workspace,
+                    &crate::engine::binary(&compiler.bundle.path(), &engine),
+                    &args,
+                    &token,
+                    Instant::now(),
+                )?;
+                if !success {
+                    bail!("Preamble cache unavailable");
+                }
+                let state = crate::preamble::record(
+                    &input,
+                    &compiler.bundle.path(),
+                    &out,
+                    &main,
+                    signature.clone(),
+                    &token,
+                )?;
+                token.check()?;
+                atomic_write(
+                    &resources.join("preamble.fmt"),
+                    &fs::read(out.join(format!("{stem}.fmt")))?,
+                )?;
+                atomic_write(
+                    &resources.join("preamble.json"),
+                    &serde_json::to_vec(&state)?,
+                )?;
+                Ok(())
+            })();
+            if result.is_err() && !token.is_cancelled() {
+                let _ = atomic_write(&resources.join("preamble.failed"), signature.as_bytes());
+            }
+        });
+        *self.background.lock().unwrap() = Some((cancel, worker));
     }
     fn output(
         &self,
@@ -588,7 +817,7 @@ impl Compiler {
         let mut diagnostics = parse_diagnostics(console, &project.main_file, &files);
         let log = fs::read_to_string(out.join(format!("{stem}.log"))).unwrap_or_default();
         let undefined =
-            regex::Regex::new(r"(?s)! Undefined control sequence.*?l\.(\d+) ([^\r\n]*)").unwrap();
+            regex::Regex::new(r"(?s)Undefined control sequence.*?l\.(\d+)\s*([^\r\n]*)").unwrap();
         for capture in undefined.captures_iter(&log) {
             let line = capture[1].parse::<u32>().unwrap_or(1);
             if let Some(command) = regex::Regex::new(r"\\[a-zA-Z]+")
@@ -641,12 +870,15 @@ impl Compiler {
         let temp = tempfile::tempdir()?;
         let resources = self.root.join("engine-cache");
         fs::create_dir_all(&resources)?;
-        let mut cmd = self.command(&Workspace {
-            input: temp.path(),
-            out: temp.path(),
-            neutral: temp.path(),
-            cache: &resources,
-        })?;
+        let mut cmd = self.command(
+            &Workspace {
+                input: temp.path(),
+                out: temp.path(),
+                neutral: temp.path(),
+                cache: &resources,
+            },
+            &self.engine,
+        )?;
         Ok(cmd
             .arg("--help")
             .stdout(Stdio::null())
@@ -662,43 +894,89 @@ impl Compiler {
         cancel: &Cancellation,
         start: Instant,
     ) -> Result<(String, bool)> {
+        let choice = fs::read_to_string(workspace.neutral.join("engine"))?;
+        let engine = choice.trim();
+        let executable = if engine == "pdftex" {
+            self.engine.clone()
+        } else {
+            crate::engine::binary(&self.bundle.path(), engine)
+        };
+        let format = if engine == "pdftex" {
+            "pdflatex"
+        } else {
+            "xelatex"
+        };
+        let mut args = vec![
+            format!("-progname={format}"),
+            format!("-fmt={format}"),
+            "-no-shell-escape".into(),
+            "-interaction=nonstopmode".into(),
+            "-file-line-error".into(),
+            "-synctex=1".into(),
+            "-recorder".into(),
+            format!("-output-directory={}", sandbox_out(workspace.out)),
+        ];
+        if engine == "xetex" {
+            args.push("-no-pdf".into());
+        }
+        let cached = single
+            && crate::preamble::valid(
+                workspace.cache,
+                workspace.input,
+                &self.bundle.path(),
+                main,
+                engine,
+            )?;
+        if cached {
+            args[1] = "-fmt=preamble".into();
+        }
+        args.push(format!("./{main}"));
+        let (mut log, mut success) = self.execute(workspace, &executable, &args, cancel, start)?;
+        if cached && !success {
+            if let Some(signature) = crate::preamble::signature(workspace.input, main, engine)? {
+                atomic_write(
+                    &workspace.cache.join("preamble.failed"),
+                    signature.as_bytes(),
+                )?;
+            }
+            let _ = fs::remove_file(workspace.cache.join("preamble.json"));
+            args[1] = format!("-fmt={format}");
+            (log, success) = self.execute(workspace, &executable, &args, cancel, start)?;
+        }
+        if success && engine == "xetex" {
+            let stem = Path::new(main).file_stem().unwrap().to_string_lossy();
+            let base = sandbox_out(workspace.out);
+            let (driver_log, driver_ok) = self.execute(
+                workspace,
+                &crate::engine::binary(&self.bundle.path(), "xdvipdfmx"),
+                &[
+                    "-q".into(),
+                    "-o".into(),
+                    format!("{base}/{stem}.pdf"),
+                    format!("{base}/{stem}.xdv"),
+                ],
+                cancel,
+                start,
+            )?;
+            log.push_str(&driver_log);
+            success = driver_ok;
+        }
+        let _ = single;
+        Ok((log, success))
+    }
+    fn execute(
+        &self,
+        workspace: &Workspace<'_>,
+        executable: &Path,
+        args: &[String],
+        cancel: &Cancellation,
+        start: Instant,
+    ) -> Result<(String, bool)> {
         let Workspace {
             input, out, cache, ..
         } = workspace;
-        let mut cmd = self.command(workspace)?;
-        let (bundle, input_path, output_path) = if cfg!(target_os = "linux") {
-            (
-                "/bundle.zip".to_string(),
-                format!("/project/{main}"),
-                "/output".to_string(),
-            )
-        } else {
-            (
-                self.bundle.path().to_string_lossy().into_owned(),
-                input.join(main).to_string_lossy().into_owned(),
-                out.to_string_lossy().into_owned(),
-            )
-        };
-        cmd.args([
-            "--bundle",
-            &bundle,
-            "--only-cached",
-            "--untrusted",
-            "--synctex",
-            "-k",
-            "--keep-logs",
-            "--print",
-            "--color",
-            "never",
-            "-Z",
-            "continue-on-errors",
-            "-o",
-            &output_path,
-        ]);
-        if single {
-            cmd.args(["-r", "0"]);
-        }
-        cmd.arg(input_path);
+        let mut cmd = self.command(workspace, executable)?;
+        cmd.args(args);
         #[cfg(target_os = "macos")]
         let mut cmd = supervisor(&cmd);
         cmd.stdin(Stdio::piped())
@@ -736,7 +1014,7 @@ impl Compiler {
             }
         }
         // Never return before reaping: a new request holds the same gate and cannot race writers.
-        let mut child = cmd.spawn().context("Start sandboxed Tectonic")?;
+        let mut child = cmd.spawn().context("Start sandboxed TeX Live program")?;
         // The writer lives only in the app. EOF also reaches the supervisor if
         // the app is SIGKILLed, so no in-sandbox fork or parent-death API is needed.
         let mut lifeline = child.stdin.take();
@@ -810,7 +1088,7 @@ impl Compiler {
             status.success(),
         ))
     }
-    fn command(&self, workspace: &Workspace<'_>) -> Result<Command> {
+    fn command(&self, workspace: &Workspace<'_>, executable: &Path) -> Result<Command> {
         let Workspace {
             input,
             out,
@@ -831,11 +1109,8 @@ impl Compiler {
                 "--new-session",
                 "--ro-bind",
             ])
-            .arg(&self.engine)
-            .arg("/engine")
-            .arg("--ro-bind")
             .arg(self.bundle.path())
-            .arg("/bundle.zip")
+            .arg("/toolchain")
             .arg("--ro-bind")
             .arg(input)
             .arg("/project")
@@ -860,13 +1135,57 @@ impl Compiler {
                 "HOME",
                 "/tmp",
                 "--setenv",
-                "TECTONIC_CACHE_DIR",
-                "/cache",
+                "TEXMFCNF",
+                "/toolchain:/toolchain/texmf-dist/web2c",
+                "--setenv",
+                "TEXMFROOT",
+                "/toolchain",
+                "--setenv",
+                "TEXINPUTS",
+                ".:/output:",
+                "--setenv",
+                "BIBINPUTS",
+                "/project:/output:",
+                "--setenv",
+                "BSTINPUTS",
+                "/project:",
+                "--setenv",
+                "TEXFORMATS",
+                "/cache:/toolchain/texmf-var/web2c//",
+                "--setenv",
+                "TEXMFOUTPUT",
+                "/output",
+                "--setenv",
+                "openout_any",
+                "p",
+                "--setenv",
+                "openin_any",
+                "p",
+                "--setenv",
+                "MKTEXFMT",
+                "0",
+                "--setenv",
+                "MKTEXPK",
+                "0",
+                "--setenv",
+                "MKTEXTFM",
+                "0",
                 "--setenv",
                 "PATH",
                 "/empty",
-                "/engine",
             ]);
+            for path in ["/usr/lib", "/lib", "/lib64"] {
+                if Path::new(path).exists() {
+                    cmd.args(["--ro-bind", path, path]);
+                }
+            }
+            let relative = executable
+                .strip_prefix(self.bundle.path())
+                .context("Engine must belong to the installed toolchain")?;
+            if executable.file_stem().is_some_and(|p| p == "bibtex") {
+                cmd.args(["--chdir", "/output"]);
+            }
+            cmd.arg(Path::new("/toolchain").join(relative));
             cmd.env_clear().current_dir(neutral);
             Ok(cmd)
         }
@@ -893,12 +1212,12 @@ impl Compiler {
                 (allow file-read*
                     (literal "/") (literal {})
                     (subpath "/System/Library") (subpath "/usr/lib") (subpath "/dev")
-                    (literal {}) (literal {})
+                    (literal {}) (subpath {})
                     (subpath {}) (subpath {}) (subpath {}))
                 (allow file-write* (subpath {}) (subpath {}))"#,
-                q(&self.engine),
+                q(executable),
                 q(neutral),
-                q(&self.engine),
+                q(executable),
                 q(&self.bundle.path()),
                 q(input),
                 q(out),
@@ -908,13 +1227,45 @@ impl Compiler {
             );
             let mut cmd = Command::new("/usr/bin/sandbox-exec");
             cmd.args(["-p", &profile])
-                .arg(&self.engine)
+                .arg(executable)
                 .env_clear()
                 .env("PATH", "/empty")
                 .env("HOME", neutral)
                 .env("TMPDIR", &tmp)
-                .env("TECTONIC_CACHE_DIR", cache)
-                .current_dir(input);
+                .env(
+                    "TEXMFCNF",
+                    format!(
+                        "{}:{}",
+                        self.bundle.path().display(),
+                        self.bundle.path().join("texmf-dist/web2c").display()
+                    ),
+                )
+                .env("TEXMFROOT", self.bundle.path())
+                .env("TEXINPUTS", format!(".:{}:", out.display()))
+                .env(
+                    "BIBINPUTS",
+                    format!("{}:{}:", input.display(), out.display()),
+                )
+                .env("BSTINPUTS", format!("{}:", input.display()))
+                .env(
+                    "TEXFORMATS",
+                    format!(
+                        "{}:{}/texmf-var/web2c//",
+                        cache.display(),
+                        self.bundle.path().display()
+                    ),
+                )
+                .env("TEXMFOUTPUT", out)
+                .env("openout_any", "p")
+                .env("openin_any", "p")
+                .env("MKTEXFMT", "0")
+                .env("MKTEXPK", "0")
+                .env("MKTEXTFM", "0")
+                .current_dir(if executable.file_stem().is_some_and(|p| p == "bibtex") {
+                    out
+                } else {
+                    input
+                });
             Ok(cmd)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1149,4 +1500,63 @@ fn descendant_pids(pid: u32) -> Vec<u32> {
     }
     pending.remove(0);
     pending
+}
+
+fn sandbox_out(out: &Path) -> String {
+    if cfg!(target_os = "linux") {
+        "/output".into()
+    } else {
+        out.to_string_lossy().into_owned()
+    }
+}
+fn select_engine(source: &str) -> Result<&'static str> {
+    let directive = regex::Regex::new(r"(?im)^\s*%\s*!tex\s+program\s*=\s*([a-z]+)").unwrap();
+    if let Some(c) = directive.captures(source) {
+        return match c[1].to_ascii_lowercase().as_str() {
+            "pdflatex" | "pdftex" => Ok("pdftex"),
+            "xelatex" | "xetex" => Ok("xetex"),
+            "lualatex" | "luatex" => bail!("LuaLaTeX is not supported. Use pdfLaTeX or XeLaTeX."),
+            _ => bail!("This TeX engine is not supported. Use pdfLaTeX or XeLaTeX."),
+        };
+    }
+    let packages =
+        regex::Regex::new(r"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]+)\}").unwrap();
+    if packages.captures_iter(source).any(|c| {
+        c[1].split(',').any(|p| {
+            matches!(
+                p.trim(),
+                "fontspec"
+                    | "unicode-math"
+                    | "polyglossia"
+                    | "xeCJK"
+                    | "xunicode"
+                    | "xltxtra"
+                    | "fontawesome5"
+            )
+        })
+    }) {
+        Ok("xetex")
+    } else {
+        Ok("pdftex")
+    }
+}
+
+fn auxiliary_signature(out: &Path) -> Result<String> {
+    let mut data = BTreeMap::new();
+    for e in fs::read_dir(out)? {
+        let e = e?;
+        if e.file_type()?.is_file() && intermediate(&e.path()) {
+            data.insert(
+                e.file_name().to_string_lossy().into_owned(),
+                crate::content_hash(&fs::read(e.path())?),
+            );
+        }
+    }
+    Ok(crate::content_hash(&serde_json::to_vec(&data)?))
+}
+
+impl Drop for Compiler {
+    fn drop(&mut self) {
+        self.stop_background();
+    }
 }

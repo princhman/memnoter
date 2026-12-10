@@ -1,4 +1,4 @@
-//! Exercise the OS profile itself, independently of Tectonic's own untrusted mode.
+//! Exercise the OS profile independently of engine policy.
 use super::*;
 use std::net::TcpListener;
 
@@ -73,8 +73,8 @@ fn macos_profile_confines_files_network_and_executables() {
         String::from_utf8_lossy(&built.stderr)
     );
     let bundle = BundleStore::new(temp.path().join("bundle"), crate::BUNDLE_URL.into());
-    fs::create_dir_all(bundle.path().parent().unwrap()).unwrap();
-    fs::write(bundle.path(), b"bundle sentinel").unwrap();
+    fs::create_dir_all(bundle.path()).unwrap();
+    fs::write(bundle.path().join("sentinel"), b"bundle sentinel").unwrap();
     let compiler = Compiler::with_resources(temp.path().into(), engine.clone(), bundle);
     let dirs = ["project", "output", "neutral", "cache"].map(|name| temp.path().join(name));
     for dir in &dirs {
@@ -88,7 +88,7 @@ fn macos_profile_confines_files_network_and_executables() {
     };
     let run = |sandboxed: bool, operation: &str, target: &Path| {
         let mut command = if sandboxed {
-            compiler.command(&workspace).unwrap()
+            compiler.command(&workspace, &engine).unwrap()
         } else {
             Command::new(&engine)
         };
@@ -135,11 +135,11 @@ fn macos_profile_confines_files_network_and_executables() {
     let input = dirs[0].join("main.tex");
     fs::write(&input, "project sentinel").unwrap();
     assert_access("read", &input, true);
-    assert_access("read", &compiler.bundle.path(), true);
+    assert_access("read", &compiler.bundle.path().join("sentinel"), true);
     assert_access("write", &dirs[0].join("written"), false);
     assert_access("write", &dirs[1].join("written"), true);
     assert_access("write", &dirs[3].join("written"), true);
-    let biber = dirs[0].join("tectonic-biber");
+    let biber = dirs[0].join("biber");
     fs::copy(&engine, &biber).unwrap();
     assert_access("chdir", &dirs[0], true);
     assert_access("exec", &biber, false);

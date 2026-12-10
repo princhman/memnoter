@@ -1,37 +1,50 @@
 # memnoter-latex
 
-A Tauri-independent service for the official Tectonic 0.16.0 CLI. The engine
-is downloaded from GitHub into app data after archive SHA-256 verification. No
-engine code, executable, or support files are linked or included in Memnoter.
-`manifest.json` lists the observed bootstrap resources with their sizes and
-SHA-256 digests; the service obtains those resources directly from the public
-Tectonic bundle and builds a local ZIP. The bootstrap covers the CM, AMS, LaTeX symbol, Latin Modern and URW font
-families, standard classes, PGF/TikZ, AMS, Beamer, KOMA, BibLaTeX/BibTeX, Babel,
-siunitx and listings resources. Optional Libertine and Source Serif faces remain
-on demand. Missing resources are fetched in batches, with at most eight retries. The upstream bundle
-index supplies offsets and sizes, but no digests for additional packages.
+A Tauri-independent service for native TeX Live command-line programs. Memnoter
+downloads the programs separately on first use. No TeX engine or runtime tree is
+included in the app installer or linked into the app.
 
-`Compiler` accepts project-relative file names and content hashes. Upload new
-byte blobs with `put_blob`; `missing_blobs` handles cache eviction. Each compile
-uses a fresh snapshot, read-only project working directory, isolated output and sanitized
-environment. Linux uses bubblewrap and macOS uses sandbox-exec. A missing or
-broken sandbox makes compilation unavailable, including on Windows until a
-Windows sandbox is implemented. No caller can opt into unsandboxed execution.
+`manifest.json` pins the frozen TeX Live 2025 final repository, with archive
+revisions, sizes, SHA-512 digests, dependencies and font maps. Utah and Chemnitz
+serve the same snapshot. `file-index.json.gz` maps runtime filenames to packages.
+Regenerate both with `python3 tools/pin-texlive.py <texlive.tlpdb>` from this
+crate's directory. Downloads run in parallel. Verified archives survive an
+interruption, and extracted trees replace the previous generation after setup.
+Archive links are ignored. Traversal and special entries are rejected.
 
-Compiles are serialized, and a new request cancels the previous request. The
-preview callback receives the first pass; the return value contains the final
-pass when references require one. SyncTeX maps update with each preview. The
-service keeps up to 500 MB of project intermediates in LRU order and separately
-bounds its blob cache. PDFs are limited to 100 MB; Linux engine address space
-is limited to 2 GB. Download cancellation drops outstanding HTTP requests, including stalled
-headers and body reads.
+The starter includes pdfTeX, XeTeX, xdvipdfmx and BibTeX, standard classes,
+Beamer, KOMA, memoir, IEEEtran, AMS fonts and mathematics, PGF/TikZ, pgfplots,
+Babel language support, biblatex, listings, microtype, siunitx and Latin Modern.
+CM-Super is downloaded when EC/T1 Computer Modern needs scalable fonts.
+Missing files resolve through the pinned package index, including dependencies.
+Compilation retries at most eight package-resolution rounds.
 
-Run unit tests with `CARGO_BUILD_JOBS=4 cargo test -p memnoter-latex`. To include
-the real engine, security, cancellation, offline compilation and range hydration
-checks, set `MEMNOTER_LATEX_ENGINE` to the external executable and
-`MEMNOTER_LATEX_BUNDLE` to an existing bootstrap ZIP. These checks print a skip
-reason when those resources are absent. They never download an engine implicitly.
+`Compiler` accepts project-relative filenames and content hashes. New blobs
+arrive through `put_blob`. Every compile uses a fresh byte-only snapshot, an
+isolated output directory and a clean environment. Linux requires bubblewrap.
+macOS requires sandbox-exec. Compilation fails closed on other platforms until
+a native sandbox exists. Shell escape and automatic helper execution are
+disabled. The app launches BibTeX and xdvipdfmx as separate sandboxed children.
+Biber and LuaLaTeX are unsupported.
 
-For an explicit first-use download and compile smoke check, run
-`CARGO_BUILD_JOBS=4 cargo run -p memnoter-latex --example first_use -- <new-data-dir>`.
-An optional second argument selects a single-file TeX source.
+pdfLaTeX is the default. A TeX engine directive or a package that requires XeTeX
+selects XeLaTeX. The preview uses one pass with retained auxiliaries. The settled
+result runs BibTeX when needed and converges within four TeX passes. Successful
+projects can build a local preamble format in the background. Formats are scoped
+to a project and validated against the preamble and dump dependencies. acmart and
+hyperxmp bypass this cache. Nested main files currently bypass the preamble cache.
+
+New requests cancel previous work. Child processes are reaped before the next
+request runs. Output files are limited to 100 MB, intermediates to 500 MB, and
+Linux engine address space to 2 GB. Project and blob caches each have a 500 MB
+budget. Downloads and child processes support cancellation and deadlines.
+
+Run `CARGO_BUILD_JOBS=4 cargo test -p memnoter-latex`. Set
+`MEMNOTER_LATEX_TREE` to an installed native tree to run real-engine cases.
+Set `MEMNOTER_LATEX_ARCHIVES` to its sibling `archives` directory for the local
+archive-server integrity and resume test. Resource-dependent cases print a skip
+reason when their inputs are absent.
+
+For an explicit first-use check, run
+`CARGO_BUILD_JOBS=4 cargo run -p memnoter-latex --example first_use -- <data-dir>`.
+An optional second argument selects a single-file source.

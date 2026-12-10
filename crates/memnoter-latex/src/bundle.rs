@@ -1,32 +1,56 @@
-use crate::{content_hash, validate_name, Cancellation};
+use crate::{validate_name, Cancellation};
 use anyhow::{bail, Context, Result};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha512};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
 };
+use xz2::read::XzDecoder;
 
-pub const BUNDLE_URL: &str = "https://relay.fullyjustified.net/default_bundle_v33.tar";
+pub const BUNDLE_URL: &str =
+    "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final";
 #[derive(Clone, Debug, Serialize)]
 pub struct Progress {
     pub phase: String,
     pub bytes: u64,
     pub total: u64,
 }
-#[derive(Clone, Deserialize)]
-struct Integrity {
-    size: u64,
-    sha256: String,
+#[derive(Deserialize)]
+pub(crate) struct Package {
+    pub revision: u64,
+    pub size: u64,
+    pub sha512: String,
+    pub dependencies: Vec<String>,
+    pub maps: Vec<String>,
+    pub relocate: bool,
 }
-#[derive(Clone, Debug)]
-struct Entry {
-    name: String,
-    offset: u64,
-    length: u64,
+#[derive(Deserialize)]
+pub(crate) struct Manifest {
+    pub mirrors: Vec<String>,
+    pub starter: Vec<String>,
+    pub packages: BTreeMap<String, Package>,
+}
+pub(crate) static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../manifest.json")).expect("pinned TeX Live manifest")
+});
+static INDEX: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+    serde_json::from_reader(GzDecoder::new(
+        include_bytes!("../file-index.json.gz").as_slice(),
+    ))
+    .expect("pinned TeX Live filename index")
+});
+pub(crate) fn platform() -> Result<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64" | "x86_64") => Ok("universal-darwin"),
+        ("linux", "x86_64") => Ok("x86_64-linux"),
+        ("windows", "x86_64") => Ok("windows"),
+        _ => bail!("No pinned TeX Live release for this platform"),
+    }
 }
 pub struct BundleStore {
     root: PathBuf,
@@ -42,290 +66,339 @@ impl BundleStore {
         }
     }
     pub fn path(&self) -> PathBuf {
-        self.root.join("support.zip")
+        self.root.join("tree")
     }
-    fn index(&self, cancel: &Cancellation) -> Result<Vec<Entry>> {
-        let path = self.root.join("index");
-        if !path.exists() {
-            cancel.check()?;
-            let data = crate::download::download(
-                &format!("{}.index.gz", self.url),
-                None,
-                32 * 1024 * 1024,
-                cancel,
-                &|_, _| {},
-            )?;
-            let mut bytes = Vec::new();
-            GzDecoder::new(&data[..])
-                .take(32 * 1024 * 1024)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() >= 32 * 1024 * 1024 {
-                bail!("Bundle index exceeds limit");
+    fn closure(&self, roots: &[String]) -> Result<BTreeSet<String>> {
+        let arch = platform()?;
+        let mut todo = roots.to_vec();
+        let mut found = BTreeSet::new();
+        while let Some(name) = todo.pop() {
+            let name = name.replace(".ARCH", &format!(".{arch}"));
+            if !found.insert(name.clone()) {
+                continue;
             }
-            cancel.check()?;
-            atomic_write(&path, &bytes)?;
+            let p = MANIFEST
+                .packages
+                .get(&name)
+                .with_context(|| format!("Pinned package missing: {name}"))?;
+            todo.extend(p.dependencies.iter().cloned());
         }
-        let text = fs::read_to_string(path)?;
-        text.lines()
-            .map(|line| {
-                let mut parts = line.split_whitespace();
-                let name = parts.next().context("Missing bundle name")?.to_owned();
-                let offset: u64 = parts.next().context("Missing offset")?.parse()?;
-                let length: u64 = parts.next().context("Missing size")?.parse()?;
-                if offset.checked_add(length).is_none() {
-                    bail!("Invalid bundle index offset");
-                }
-                Ok(Entry {
-                    name,
-                    offset,
-                    length,
-                })
-            })
-            .collect()
+        Ok(found)
     }
-    pub(crate) fn download_size(&self, cancel: &Cancellation) -> Result<u64> {
-        fs::create_dir_all(&self.root)?;
-        let manifest: BTreeMap<String, Integrity> =
-            serde_json::from_str(include_str!("../manifest.json"))?;
-        let index = self.index(cancel)?;
-        let mut needed = Vec::new();
-        for (name, integrity) in manifest {
-            if !fs::read(self.root.join("files").join(&name)).is_ok_and(|b| {
-                b.len() as u64 == integrity.size && content_hash(&b) == integrity.sha256
-            }) {
-                needed.push(
-                    index
-                        .iter()
-                        .find(|e| e.name == name)
-                        .context("Bundle lacks bootstrap file")?
-                        .clone(),
-                );
-            }
-        }
-        Ok(download_groups(needed)?.1)
+    fn installed(&self) -> BTreeSet<String> {
+        fs::read(self.path().join("packages.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
-    /// Verified files are committed individually, so an interrupted install resumes.
+    fn archive(&self, name: &str) -> PathBuf {
+        self.root.join("archives").join(format!(
+            "{name}.r{}.tar.xz",
+            MANIFEST.packages[name].revision
+        ))
+    }
+    fn valid_archive(&self, name: &str) -> bool {
+        let p = &MANIFEST.packages[name];
+        fs::read(self.archive(name)).is_ok_and(|b| {
+            b.len() as u64 == p.size && format!("{:x}", Sha512::digest(&b)) == p.sha512
+        })
+    }
     pub fn install(
         &self,
         cancel: &Cancellation,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<()> {
         let _lock = self.gate.lock().unwrap();
-        fs::create_dir_all(self.root.join("files"))?;
-        let manifest: BTreeMap<String, Integrity> =
-            serde_json::from_str(include_str!("../manifest.json"))?;
-        let index = self.index(cancel)?;
-        let mut needed = Vec::new();
-        for (name, integrity) in &manifest {
-            let valid = fs::read(self.root.join("files").join(name)).is_ok_and(|b| {
-                b.len() as u64 == integrity.size && content_hash(&b) == integrity.sha256
-            });
-            if !valid {
-                needed.push(
-                    index
+        self.fetch(&MANIFEST.starter, cancel, progress).map(|_| ())
+    }
+    pub fn hydrate(&self, name: &str, cancel: &Cancellation) -> Result<bool> {
+        self.hydrate_many(&[name.into()], cancel)
+    }
+    pub fn hydrate_many(&self, names: &[String], cancel: &Cancellation) -> Result<bool> {
+        self.hydrate_many_with_progress(names, cancel, &|_| {})
+    }
+    pub fn hydrate_many_with_progress(
+        &self,
+        names: &[String],
+        cancel: &Cancellation,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<bool> {
+        let _lock = self.gate.lock().unwrap();
+        let mut roots = BTreeSet::new();
+        for name in names {
+            validate_name(name)?;
+            if regex::Regex::new(r"^ec[a-z]+[0-9]+\.(?:tfm|pfb)$")
+                .unwrap()
+                .is_match(name)
+            {
+                roots.insert("cm-super".to_string());
+            }
+            if let Some(packages) = INDEX.get(name) {
+                roots.extend(
+                    packages
                         .iter()
-                        .find(|e| &e.name == name)
-                        .with_context(|| format!("Bundle lacks {name}"))?
-                        .clone(),
+                        .filter(|n| !n.contains('.') || MANIFEST.packages.contains_key(*n))
+                        .filter(|n| {
+                            !n.ends_with(".windows")
+                                && !n.ends_with(".universal-darwin")
+                                && !n.ends_with(".x86_64-linux")
+                        })
+                        .cloned(),
                 );
             }
         }
-        if needed.is_empty() && self.path().is_file() {
-            return Ok(());
-        }
-        self.fetch(needed, &manifest, cancel, progress)?;
-        self.pack(cancel)
-    }
-    /// The upstream index has offsets and sizes, but no per-file digests for new packages.
-    /// Additional files rely on HTTPS and indexed sizes; bootstrap has pinned digests.
-    pub fn hydrate(&self, name: &str, cancel: &Cancellation) -> Result<bool> {
-        self.hydrate_many(&[name.to_owned()], cancel)
-    }
-    /// Resolve all missing resources together and replace the ZIP once per pass.
-    pub fn hydrate_many(&self, names: &[String], cancel: &Cancellation) -> Result<bool> {
-        let _lock = self.gate.lock().unwrap();
-        for name in names {
-            validate_name(name)?;
-        }
-        if names.is_empty() {
-            return Ok(false);
-        }
-        let mut packed = fs::File::open(self.path())
-            .ok()
-            .and_then(|f| zip::ZipArchive::new(f).ok());
-        let pending: Vec<_> = names
-            .iter()
-            .filter(|name| !packed.as_mut().is_some_and(|z| z.by_name(name).is_ok()))
-            .collect();
-        if pending.is_empty() {
-            return Ok(false);
-        }
-        let index = self.index(cancel)?;
-        let mut selected = BTreeMap::new();
-        let mut changed = false;
-        for name in pending {
-            if self.root.join("files").join(name).is_file() {
-                changed = true;
-                continue;
-            }
-            let path = Path::new(name);
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-            let font = matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("tfm" | "pfb" | "otf" | "vf")
-            );
-            let family = |s: &str| {
-                s.chars()
-                    .filter(|c| !c.is_ascii_digit())
-                    .collect::<String>()
-            };
-            let key = family(stem);
-            for entry in &index {
-                let candidate = Path::new(&entry.name);
-                let same_stem = candidate.parent() == path.parent()
-                    && candidate.file_stem().and_then(|s| s.to_str()) == Some(stem);
-                let same_font =
-                    font && matches!(
-                        candidate.extension().and_then(|s| s.to_str()),
-                        Some("tfm" | "pfb" | "otf" | "vf" | "enc" | "map")
-                    ) && candidate
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|s| family(s) == key);
-                let library = (name.starts_with("tikzlibrary") || name.starts_with("pgflibrary"))
-                    && (entry.name.starts_with("tikzlibrary")
-                        || entry.name.starts_with("pgflibrary"));
-                if entry.name.as_str() == name.as_str() || same_stem || same_font || library {
-                    if !self.root.join("files").join(&entry.name).is_file() {
-                        selected.insert(entry.name.clone(), entry.clone());
-                    }
-                }
-            }
-        }
-        if !selected.is_empty() {
-            let manifest: BTreeMap<String, Integrity> =
-                serde_json::from_str(include_str!("../manifest.json"))?;
-            self.fetch(selected.into_values().collect(), &manifest, cancel, &|_| {})?;
-            changed = true;
-        }
-        if changed {
-            self.pack(cancel)?;
-        }
-        Ok(changed)
+        self.fetch(&roots.into_iter().collect::<Vec<_>>(), cancel, progress)
     }
     fn fetch(
         &self,
-        entries: Vec<Entry>,
-        manifest: &BTreeMap<String, Integrity>,
+        roots: &[String],
         cancel: &Cancellation,
         progress: &(dyn Fn(Progress) + Sync),
-    ) -> Result<()> {
-        let (groups, total) = download_groups(entries)?;
-        let bytes = Mutex::new(0u64);
-        let queue = Mutex::new(groups.into_iter());
-        std::thread::scope(|scope| -> Result<()> {
-            let handles: Vec<_> = (0..16)
-                .map(|_| {
-                    scope.spawn(|| -> Result<()> {
-                        loop {
-                            cancel.check()?;
-                            let Some(g) = queue.lock().unwrap().next() else {
-                                return Ok(());
-                            };
-                            let start = g[0].offset;
-                            let end = g.last().unwrap().offset + g.last().unwrap().length;
-                            let data = crate::download::download(
-                                &self.url,
-                                Some((start, end)),
-                                end - start,
-                                cancel,
-                                &|n, _| {
-                                    let mut count = bytes.lock().unwrap();
-                                    *count += n;
-                                    progress(Progress {
-                                        phase: "support".into(),
-                                        bytes: *count,
-                                        total,
-                                    });
-                                },
-                            )?;
-                            for e in g {
-                                let file = &data[(e.offset - start) as usize
-                                    ..(e.offset - start + e.length) as usize];
-                                if let Some(i) = manifest.get(&e.name) {
-                                    if i.size != e.length || content_hash(file) != i.sha256 {
-                                        bail!("Bundle integrity failed: {}", e.name);
-                                    }
-                                }
-                                cancel.check()?;
-                                let path = self.root.join("files").join(&e.name);
-                                fs::create_dir_all(path.parent().unwrap())?;
-                                atomic_write(&path, file)?;
-                            }
+    ) -> Result<bool> {
+        fs::create_dir_all(self.root.join("archives"))?;
+        let mut installed = self.installed();
+        let desired = self.closure(roots)?;
+        let needed: Vec<_> = desired.difference(&installed).cloned().collect();
+        if needed.is_empty() {
+            return Ok(false);
+        }
+        let downloads: Vec<_> = needed
+            .iter()
+            .filter(|n| MANIFEST.packages[*n].size > 0 && !self.valid_archive(n))
+            .cloned()
+            .collect();
+        let total = downloads.iter().map(|n| MANIFEST.packages[n].size).sum();
+        let bytes = Mutex::new(0);
+        let queue = Mutex::new(downloads.into_iter());
+        progress(Progress {
+            phase: "support".into(),
+            bytes: 0,
+            total,
+        });
+        std::thread::scope(|s| -> Result<()> {
+            let handles:Vec<_>=(0..8).map(|_| s.spawn(|| -> Result<()> {
+                loop { cancel.check()?; let Some(name)=queue.lock().unwrap().next() else {return Ok(())}; let p=&MANIFEST.packages[&name];
+                    let mirrors=if self.url==BUNDLE_URL {MANIFEST.mirrors.clone()} else {vec![self.url.clone()]};
+                    let mut last=None; let mut data=None;
+                    for mirror in mirrors { cancel.check()?; let url=format!("{mirror}/archive/{name}.r{}.tar.xz",p.revision);
+                        match crate::download::download(&url,None,p.size,cancel,&|_,_|{}) {
+                            Ok(b) if b.len() as u64==p.size && format!("{:x}",Sha512::digest(&b))==p.sha512 => {data=Some(b);break;},
+                            Ok(_) => last=Some("archive integrity mismatch".to_string()), Err(e)=>last=Some(e.to_string()),
                         }
-                    })
-                })
-                .collect();
+                    }
+                    let data=data.with_context(||format!("Pinned TeX Live package {name} r{} is unavailable. Check your connection and retry. The publisher may need to restore this snapshot. {}",p.revision,last.unwrap_or_default()))?;
+                    cancel.check()?;atomic_write(&self.archive(&name),&data)?;
+                    let mut b=bytes.lock().unwrap();*b+=data.len() as u64;progress(Progress{phase:"support".into(),bytes:*b,total});
+                }
+            })).collect();
             let mut error = None;
             for h in handles {
                 if let Err(e) = h
                     .join()
                     .map_err(|_| anyhow::anyhow!("Download worker panicked"))?
                 {
-                    error = Some(e);
+                    error = Some(e)
                 }
             }
             if let Some(e) = error {
                 return Err(e);
             }
             Ok(())
-        })
-    }
-    fn pack(&self, cancel: &Cancellation) -> Result<()> {
-        let mut files = Vec::new();
-        collect(
-            &self.root.join("files"),
-            &self.root.join("files"),
-            &mut files,
-        )?;
-        files.sort();
-        let mut temp = tempfile::NamedTempFile::new_in(&self.root)?;
-        {
-            let mut zip = zip::ZipWriter::new(temp.as_file_mut());
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            let mut digest = Vec::new();
-            for (name, path) in files {
-                cancel.check()?;
-                let data = fs::read(path)?;
-                digest.extend_from_slice(name.as_bytes());
-                digest.extend_from_slice(content_hash(&data).as_bytes());
-                zip.start_file(name, opts)?;
-                zip.write_all(&data)?;
-            }
-            zip.start_file("SHA256SUM", opts)?;
-            zip.write_all(content_hash(&digest).as_bytes())?;
-            zip.finish()?;
+        })?;
+        let stage = tempfile::tempdir_in(&self.root)?;
+        if self.path().exists() {
+            copy_tree(&self.path(), stage.path())?;
         }
+        for name in needed {
+            cancel.check()?;
+            if MANIFEST.packages[&name].size > 0 {
+                extract(
+                    &self.archive(&name),
+                    stage.path(),
+                    MANIFEST.packages[&name].relocate,
+                    cancel,
+                )?;
+            }
+            installed.insert(name);
+        }
+        configure(stage.path(), &installed)?;
+        atomic_write(
+            &stage.path().join("packages.json"),
+            &serde_json::to_vec(&installed)?,
+        )?;
         cancel.check()?;
-        temp.persist(self.path()).map_err(|e| e.error)?;
-        Ok(())
+        let old = self.root.join("previous");
+        if old.exists() {
+            fs::remove_dir_all(&old)?;
+        }
+        if self.path().exists() {
+            fs::rename(self.path(), &old)?;
+        }
+        if let Err(e) = fs::rename(stage.path(), self.path()) {
+            if old.exists() {
+                let _ = fs::rename(&old, self.path());
+            }
+            return Err(e.into());
+        }
+        if old.exists() {
+            fs::remove_dir_all(old)?;
+        }
+        Ok(true)
     }
 }
-fn collect(root: &Path, dir: &Path, result: &mut Vec<(String, PathBuf)>) -> Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            collect(root, &entry.path(), result)?;
+fn extract(archive: &Path, root: &Path, relocate: bool, cancel: &Cancellation) -> Result<()> {
+    let mut expanded = 0u64;
+    for entry in tar::Archive::new(XzDecoder::new(fs::File::open(archive)?)).entries()? {
+        cancel.check()?;
+        let mut e = entry?;
+        let path = e.path()?.into_owned();
+        let path = if relocate && !path.starts_with("tlpkg") {
+            Path::new("texmf-dist").join(path)
         } else {
-            result.push((
-                entry
-                    .path()
-                    .strip_prefix(root)?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-                entry.path(),
-            ));
+            path
+        };
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            bail!("Unsafe TeX Live archive path")
+        }
+        let name = path.to_str().context("Invalid archive path")?;
+        validate_name(name)?;
+        let ty = e.header().entry_type();
+        if ty.is_dir() {
+            fs::create_dir_all(root.join(path))?;
+            continue;
+        }
+        // Ignore packaged aliases, never create any link. We invoke canonical binaries.
+        if ty.is_symlink() || ty.is_hard_link() {
+            continue;
+        }
+        if !ty.is_file() {
+            bail!("Unsupported TeX Live archive entry")
+        }
+        expanded = expanded
+            .checked_add(e.size())
+            .context("Archive size overflow")?;
+        if expanded > 512 * 1024 * 1024 {
+            bail!("Expanded package exceeds limit")
+        }
+        let dest = root.join(&path);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        let mut f = fs::File::create(&dest)?;
+        std::io::copy(&mut e, &mut f)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                &dest,
+                fs::Permissions::from_mode(if name.starts_with("bin/") {
+                    0o700
+                } else {
+                    0o600
+                }),
+            )?;
+        }
+    }
+    Ok(())
+}
+fn configure(root: &Path, installed: &BTreeSet<String>) -> Result<()> {
+    fs::write(root.join("texmf.cnf"),"TEXMFROOT = $SELFAUTOPARENT\nTEXMF = {$TEXMFROOT/texmf-var,$TEXMFROOT/texmf-dist}\nTEXMFHOME = $TEXMFROOT/empty\nTEXMFLOCAL = $TEXMFROOT/empty\nTEXMFVAR = $TEXMFROOT/texmf-var\nTEXMFCONFIG = $TEXMFROOT/texmf-var\nTEXMFSYSVAR = $TEXMFROOT/texmf-var\nTEXMFSYSCONFIG = $TEXMFROOT/texmf-var\nopenout_any = p\nshell_escape = f\n")?;
+    let maps = root.join("texmf-var/fonts/map/pdftex/updmap");
+    fs::create_dir_all(&maps)?;
+    let mut paths = Vec::new();
+    collect(root, &mut paths)?;
+    let language = root.join("texmf-dist/tex/generic/config/language.dat");
+    if language.exists() {
+        let source = fs::read_to_string(&language)?;
+        let mut enabled = false;
+        let mut filtered = String::new();
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('%') {
+                continue;
+            }
+            if trimmed.starts_with('=') {
+                if enabled {
+                    filtered.push_str(line);
+                    filtered.push('\n');
+                }
+                continue;
+            }
+            enabled = trimmed
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|f| paths.iter().any(|p| p.file_name().is_some_and(|n| n == f)));
+            if enabled {
+                filtered.push_str(line);
+                filtered.push('\n');
+            }
+        }
+        fs::write(language, filtered)?;
+    }
+    let mut map = Vec::new();
+    for n in installed {
+        for m in &MANIFEST.packages[n].maps {
+            if let Some(p) = paths
+                .iter()
+                .find(|p| p.file_name().is_some_and(|f| f == m.as_str()))
+            {
+                map.extend(fs::read(p)?);
+                map.push(b'\n');
+            }
+        }
+    }
+    fs::write(maps.join("pdftex.map"), &map)?;
+    fs::write(maps.join("psfonts.map"), &map)?;
+    // Recursive kpathsea search works without external Perl/tlmgr scripts.
+    let mut database = String::from("% ls-R -- generated by Memnoter\n");
+    fn walk(root: &Path, dir: &Path, text: &mut String) -> Result<()> {
+        text.push_str(&format!(
+            "\n./{}:\n",
+            dir.strip_prefix(root)?.to_string_lossy()
+        ));
+        let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in &entries {
+            text.push_str(&e.file_name().to_string_lossy());
+            text.push('\n');
+        }
+        for e in entries {
+            if e.file_type()?.is_dir() {
+                walk(root, &e.path(), text)?;
+            }
+        }
+        Ok(())
+    }
+    walk(root, root, &mut database)?;
+    fs::write(root.join("ls-R"), database)?;
+    Ok(())
+}
+fn collect(dir: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            collect(&e.path(), paths)?
+        } else if e.file_type()?.is_file() {
+            paths.push(e.path());
+        } else {
+            bail!("Links are not allowed in the toolchain")
+        }
+    }
+    Ok(())
+}
+fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
+    for e in fs::read_dir(src)? {
+        let e = e?;
+        let to = dest.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            fs::create_dir_all(&to)?;
+            copy_tree(&e.path(), &to)?
+        } else if e.file_type()?.is_file() {
+            fs::copy(e.path(), to)?;
+        } else {
+            bail!("Links are not allowed in the toolchain")
         }
     }
     Ok(())
@@ -336,29 +409,4 @@ pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())
-}
-
-fn download_groups(mut entries: Vec<Entry>) -> Result<(Vec<Vec<Entry>>, u64)> {
-    entries.sort_by_key(|e| e.offset);
-    let mut groups: Vec<Vec<Entry>> = Vec::new();
-    for e in entries {
-        validate_name(&e.name)?;
-        if e.length == 0 || e.length > 100 * 1024 * 1024 {
-            bail!("Invalid bundle file size");
-        }
-        let merge = groups.last().is_some_and(|g| {
-            e.offset <= g.last().unwrap().offset + g.last().unwrap().length + 8192
-                && e.offset + e.length - g[0].offset < 8 * 1024 * 1024
-        });
-        if merge {
-            groups.last_mut().unwrap().push(e);
-        } else {
-            groups.push(vec![e]);
-        }
-    }
-    let total: u64 = groups
-        .iter()
-        .map(|g| g.last().unwrap().offset + g.last().unwrap().length - g[0].offset)
-        .sum();
-    Ok((groups, total))
 }

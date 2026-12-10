@@ -17,6 +17,8 @@ pub struct Diagnostic {
 }
 pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Vec<Diagnostic> {
     let located = Regex::new(r"^(?:error|warning): (.*?):(\d+):\s*(.*)$").unwrap();
+    let native = Regex::new(r"^(.*?\.(?:tex|sty|cls|ltx|def|cfg)):(\d+):\s*(.*)$").unwrap();
+    let boxes = Regex::new(r"^(Overfull|Underfull) .*? at lines? (\d+)").unwrap();
     let plain = Regex::new(r"^(error|warning):\s*(.*)$").unwrap();
     let mut result = BTreeSet::new();
     for line in text.lines() {
@@ -30,6 +32,20 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
                 c[1].to_owned(),
                 c[2].parse().unwrap_or(1),
                 c[3].to_owned(),
+            )
+        } else if let Some(c) = native.captures(line) {
+            (
+                Severity::Error,
+                c[1].to_owned(),
+                c[2].parse().unwrap_or(1),
+                c[3].to_owned(),
+            )
+        } else if let Some(c) = boxes.captures(line) {
+            (
+                Severity::Info,
+                main.into(),
+                c[2].parse().unwrap_or(1),
+                line.to_owned(),
             )
         } else if let Some(c) = plain.captures(line) {
             (
@@ -83,6 +99,11 @@ pub(crate) fn missing_files(text: &str) -> Vec<String> {
                 .map(|m| m.as_str().to_owned())
         })
         .collect();
+    let ec =
+        Regex::new(r"(?i)(?:font|mktexpk[^\r\n]*) (ec[a-z]+[0-9]+)(?: at| not found|$)").unwrap();
+    for c in ec.captures_iter(text) {
+        missing.insert(format!("{}.tfm", &c[1]));
+    }
     // XeTeX reports missing font metrics and OpenType faces differently from
     // package lookups. Collect all faces in the pass before retrying.
     let metrics = Regex::new(r"Font [^\r\n=]+=([A-Za-z0-9_-]+) at [^\r\n]+not loadable").unwrap();

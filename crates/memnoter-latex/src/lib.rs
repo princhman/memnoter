@@ -1,8 +1,9 @@
-//! Runs the official Tectonic executable across a file/CLI boundary; never links it.
+//! Runs native TeX Live programs across a sandboxed CLI boundary; never links them.
 mod bundle;
 mod diagnostics;
 mod download;
 mod engine;
+mod preamble;
 mod runner;
 mod synctex;
 use anyhow::{bail, Result};
