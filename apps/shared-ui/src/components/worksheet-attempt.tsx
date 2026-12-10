@@ -148,12 +148,15 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
     const observer = new ResizeObserver(restore);
     observer.observe(content);
     observer.observe(scroller);
+    const stopOnInput = (event: Event) => {
+      if (editorHost.scrollContainer(content)?.contains(event.target as Node)) stop();
+    };
     const input = ["pointerdown", "touchstart", "wheel", "keydown"] as const;
-    for (const event of input) document.addEventListener(event, stop, { passive: true });
+    for (const event of input) document.addEventListener(event, stopOnInput, { passive: true });
     restore();
     return () => {
       stop();
-      for (const event of input) document.removeEventListener(event, stop);
+      for (const event of input) document.removeEventListener(event, stopOnInput);
     };
   }, [currentIndex]);
   const lastScroll = useRef(() => {});
