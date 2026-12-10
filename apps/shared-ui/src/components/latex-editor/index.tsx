@@ -33,7 +33,7 @@ type Layout = "source" | "both" | "pdf";
 function download(name: string, content: BlobPart) {
   const url = URL.createObjectURL(new Blob([content])); const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export default function LatexEditor({ project, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside }: { project: LatexProject; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
+export default function LatexEditor({ project, documentId, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside }: { project: LatexProject; documentId?: string; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
@@ -52,7 +52,7 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   const diagnostics = useMemo(() => state.result.diagnostics.filter(d => !(d.file === path && d.message.startsWith("Undefined command ") && editingCommand.startsWith(`${d.line}:`))), [state.result.diagnostics, path, editingCommand]);
   const activeEntry = [...entries].reverse().find(entry => entry.line <= selectionLine);
   const previewResult = useCallback((result: CompileResult) => setState(current => ({ compiling: true, result: { ...result, pdf: result.pdf ?? current.result.pdf } })), []);
-  const { compiler, native, availability, packageProgress, retry } = useLatexCompiler(suppliedCompiler, previewResult);
+  const { compiler, native, availability, packageProgress, retry } = useLatexCompiler(suppliedCompiler, previewResult, documentId);
   const [pdfHighlight, setPdfHighlight] = useState<{page: number; x: number; y: number; width: number; height: number}>();
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sourceJump = useRef<{ file: string; line: number } | null>(null);

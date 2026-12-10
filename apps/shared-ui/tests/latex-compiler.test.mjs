@@ -137,18 +137,22 @@ test('unchanged project assets are neither rehashed nor uploaded on an edit', as
 
 test('reopening the same source presents cached bytes while native navigation is restored', async t => {
   t.after(clearMocks);
-  const pending=deferred(),entered=deferred(),previews=[];let calls=0;
-  mockIPC((command)=>{
+  const pending=deferred(),entered=deferred(),previews=[],requests=[];let calls=0;
+  mockIPC((command,args)=>{
     if(command==='latex_status')return {installed:true,sandboxed:true,reason:null};
     if(command==='latex_missing_blobs')return [];
-    if(command==='latex_compile'){if(++calls===1)return frame([7,8,9]);entered.resolve();return pending.promise;}
+    if(command==='latex_compile'){requests.push(args);if(++calls!==2)return frame([7,8,9]);entered.resolve();return pending.promise;}
     throw new Error(`Unexpected command ${command}`);
   }, { shouldMockEvents: true });
   const project={mainFile:'main.tex',files:new Map([['main.tex','Cached reopen source']])};
-  await new TauriLatexCompiler().compile(project,new AbortController().signal);
-  const reopening=new TauriLatexCompiler(result=>previews.push(result)).compile(project,new AbortController().signal);
+  await new TauriLatexCompiler(undefined,undefined,undefined,'reopened-document').compile(project,new AbortController().signal);
+  const reopening=new TauriLatexCompiler(result=>previews.push(result),undefined,undefined,'reopened-document').compile(project,new AbortController().signal);
   await entered.promise;
   assert.deepEqual(previews.map(result=>[...result.pdf]),[[7,8,9]],'paint cached bytes before waiting for the native response');
+  assert.equal(requests[0].project.id,requests[1].project.id,'reopening retains the native preamble workspace');
+  assert.notEqual(requests[0].requestId,requests[1].requestId,'cancellation still belongs to each compile');
   pending.resolve(frame([7,8,9]));const result=await reopening;
   assert.equal(result.pdf,previews[0].pdf,'an identical final packet preserves the active PDF source');
+  await new TauriLatexCompiler(undefined,undefined,undefined,'another-document').compile(project,new AbortController().signal);
+  assert.notEqual(requests[0].project.id,requests[2].project.id);
 });

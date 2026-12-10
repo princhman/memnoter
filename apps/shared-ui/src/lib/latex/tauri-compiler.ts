@@ -40,6 +40,9 @@ async function hash(bytes: Uint8Array): Promise<string> {
 // One last preview, bounded by its owned IPC packet. Reopening can paint it
 // while the backend restores the source-navigation map for the new window.
 let lastPreview: { key: string; result: CompileResult } | undefined;
+// Each window owns its navigation maps. Reopening a document in that window
+// keeps its workspace and preamble without sharing maps with another window.
+const documentProjects = new Map<string, string>();
 function rememberPreview(key: string, result: CompileResult) {
   let pdf = result.pdf;
   if (!pdf) return result;
@@ -62,12 +65,20 @@ function rememberPreview(key: string, result: CompileResult) {
 export class TauriLatexCompiler implements LatexCompiler {
   private ready = false;
   private hashes = new Map<string, { value: string | Uint8Array; digest: string }>();
-  readonly projectId = crypto.randomUUID();
+  readonly projectId: string;
   constructor(
     private readonly onPreview?: (result: CompileResult) => void,
     private readonly onInstallProgress?: (progress: LatexInstallProgress) => void,
     private readonly onPackageProgress?: (progress: LatexInstallProgress | null) => void,
-  ) {}
+    documentId?: string,
+  ) {
+    this.projectId = documentId ? documentProjects.get(documentId) ?? crypto.randomUUID() : crypto.randomUUID();
+    if (documentId) {
+      documentProjects.delete(documentId);
+      documentProjects.set(documentId, this.projectId);
+      if (documentProjects.size > 128) documentProjects.delete(documentProjects.keys().next().value!);
+    }
+  }
   async install(requestId = crypto.randomUUID()): Promise<void> {
     const unlisten = await listen<LatexInstallProgress & { requestId: string }>("latex-install-progress", event => {
       if (event.payload.requestId === requestId) this.onInstallProgress?.(event.payload);
