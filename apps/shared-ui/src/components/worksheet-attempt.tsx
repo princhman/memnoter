@@ -38,13 +38,18 @@ function savedHasContent(text: string) {
   if (xml.querySelector("parsererror")) return true; // legacy literal plain text
   return !!xml.documentElement.textContent?.trim() || !!xml.querySelector("image, inlineImage, horizontalRule, mention, pdfTextQuote");
 }
-export function worksheetProgress(bank: Bank, attemptId: string, drafts: Record<string, { text: string; hasContent?: boolean }> = {}) {
+type AnswerDrafts = Record<string, { text: string; hasContent?: boolean }>;
+function isAnswered(bank: Bank, key: string, drafts: AnswerDrafts) {
+  return (drafts[key]?.hasContent ?? savedHasContent(drafts[key]?.text ?? bank.answers[key]?.text ?? ""))
+    || Object.values(bank.answers[key]?.canvases ?? {}).some(canvas => canvas.revision || canvas.copies.length);
+}
+export function worksheetProgress(bank: Bank, attemptId: string, drafts: AnswerDrafts = {}) {
   let total = 0; let answered = 0;
   for (const pin of bank.attempts[attemptId]?.questions ?? []) {
     for (const part of pinnedOutline(bank.revisions[pin.revisionId], "") ?? []) if (part.leaf) {
       total++;
       const key = answerKey(attemptId, pin.revisionId, part.id);
-      if ((drafts[key]?.hasContent ?? savedHasContent(drafts[key]?.text ?? bank.answers[key]?.text ?? "")) || Object.values(bank.answers[key]?.canvases ?? {}).some(canvas => canvas.revision || canvas.copies.length)) answered++;
+      if (isAnswered(bank, key, drafts)) answered++;
     }
   }
   return { total, answered };
@@ -240,7 +245,9 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
         const layout = questionReadingLayout(part.depth, collapsed, true);
         const descendants = outline.slice(partIndex + 1);
         const end = descendants.findIndex(child => child.depth <= part.depth);
-        const parts = descendants.slice(0, end < 0 ? undefined : end).filter(child => child.depth === part.depth + 1).length;
+        const inside = descendants.slice(0, end < 0 ? undefined : end);
+        const parts = inside.filter(child => child.depth === part.depth + 1).length;
+        const answered = collapsed && [part, ...inside].every(item => !item.leaf || isAnswered(bank, answerKey(attemptId, pin.revisionId, item.id), answers.values));
         const toggle = () => {
           void answers.flush();
           setFolded(current => { const next = new Set(current); if (next.has(foldKey)) next.delete(foldKey); else next.add(foldKey); return next; });
@@ -260,6 +267,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
             <span className="bank-disclosure flex h-7 w-4 shrink-0 items-center justify-center"><button type="button" className="text-muted-foreground hover:text-foreground" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Fold"} ${part.label}`} onClick={toggle}><ChevronRight size={14} className={collapsed ? "" : "rotate-90"} /></button></span>
             <button type="button" className={cn(layout.labelClass, "worksheet-question-label")} aria-expanded={!collapsed} onClick={toggle}>{root ? label : ownPartLabel(revision.parts[part.id].label)}</button>
             {parts > 0 && collapsed && <button type="button" aria-label={`Show parts of ${part.label}`} aria-expanded={false} className={questionPartCountClass} onClick={toggle}>{parts} {parts === 1 ? "part" : "parts"}</button>}
+            {answered && <span className="relative ml-2 shrink-0 text-xs leading-7 font-normal text-muted-foreground">Answered</span>}
           </h3>
           <div hidden={collapsed} className={layout.contentClass}>
             {cropIds.map(cropId => {
