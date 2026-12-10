@@ -496,16 +496,15 @@ fn kind_matches(conn: &Connection, id: &str, kind: &str) -> CommandResult<bool> 
     Ok(local.is_none_or(|local| local == kind))
 }
 
-fn deleted_documents(conn: &Connection, doc: &Doc) -> CommandResult<HashSet<String>> {
+fn deleted_documents(doc: &Doc) -> HashSet<String> {
     let mut ids = HashSet::new();
-    for (kind, map) in std::iter::once(("pdf", DOCUMENTS_MAP)).chain(
+    for (_, map) in std::iter::once(("pdf", DOCUMENTS_MAP)).chain(
         EDITABLE_KINDS
             .iter()
             .map(|entry| (entry.kind, entry.vault_map)),
     ) {
         for (id, json) in string_entries(doc, map) {
             if uuid::Uuid::parse_str(&id).is_ok()
-                && kind_matches(conn, &id, kind)?
                 && serde_json::from_str::<serde_json::Value>(&json)
                     .is_ok_and(|record| record["deleted"] == true)
             {
@@ -513,11 +512,11 @@ fn deleted_documents(conn: &Connection, doc: &Doc) -> CommandResult<HashSet<Stri
             }
         }
     }
-    Ok(ids)
+    ids
 }
 
 pub(crate) fn document_deleted(conn: &Connection, id: &str) -> CommandResult<bool> {
-    Ok(deleted_documents(conn, &load_vault(conn)?)?.contains(id))
+    Ok(deleted_documents(&load_vault(conn)?).contains(id))
 }
 
 pub(crate) fn deleted_annotation_documents(
@@ -560,8 +559,33 @@ pub(crate) fn deleted_annotation_documents(
 
 fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     let modules = vault_modules(doc);
+    // Resolve admission before any insertion can give an ambiguous ID a kind.
+    let mut blocked = deleted_documents(doc);
+    let mut live_maps = BTreeMap::<String, usize>::new();
+    for map in
+        std::iter::once(DOCUMENTS_MAP).chain(EDITABLE_KINDS.iter().map(|kind| kind.vault_map))
+    {
+        for (id, record) in string_entries(doc, map) {
+            if serde_json::from_str::<DocumentMetadata>(&record).is_ok() {
+                *live_maps.entry(id).or_default() += 1;
+            }
+        }
+    }
+    for (id, count) in live_maps {
+        if count > 1
+            && !conn
+                .query_row(
+                    "select exists(select 1 from documents where id=?1)",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(db_err)?
+        {
+            blocked.insert(id);
+        }
+    }
     for (id, record) in string_entries(doc, DOCUMENTS_MAP) {
-        if uuid::Uuid::parse_str(&id).is_err() {
+        if blocked.contains(&id) || uuid::Uuid::parse_str(&id).is_err() {
             continue;
         }
         let Ok(record) = serde_json::from_str::<DocumentMetadata>(&record) else {
@@ -591,7 +615,7 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     }
     for editable in EDITABLE_KINDS {
         for (id, json) in string_entries(doc, editable.vault_map) {
-            if !kind_matches(conn, &id, editable.kind)? {
+            if blocked.contains(&id) || !kind_matches(conn, &id, editable.kind)? {
                 continue;
             }
             let Ok(mut record) = serde_json::from_str::<DocumentMetadata>(&json) else {
@@ -1441,7 +1465,7 @@ fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> Co
         }
         tx.commit().map_err(db_err)?;
     }
-    for id in deleted_documents(conn, &load_vault(conn)?)? {
+    for id in deleted_documents(&load_vault(conn)?) {
         let content: Option<(String, String)> = conn
             .query_row(
                 "select content_id,kind from documents where id=?1 and dirty=1",
@@ -1833,7 +1857,7 @@ pub struct MissingFile {
 fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
     let doc = load_vault(conn)?;
     let mut missing = Vec::new();
-    let deleted_documents = deleted_documents(conn, &doc)?;
+    let deleted_documents = deleted_documents(&doc);
     for (file_id, record) in string_entries(&doc, FILES_MAP) {
         if file_gone(conn, &file_id)? || deleted_documents.contains(&file_id) {
             continue;
@@ -2554,10 +2578,7 @@ mod tests {
             assert!(pending_uploads(&conn).unwrap().is_empty());
             let vault = load_vault(&conn).unwrap();
             assert!(string_entries(&vault, FILES_MAP).is_empty());
-            assert_eq!(
-                deleted_documents(&conn, &vault).unwrap(),
-                ids.iter().cloned().collect()
-            );
+            assert_eq!(deleted_documents(&vault), ids.iter().cloned().collect());
             assert_eq!(
                 conn.query_row("select count(*) from sync_file_deletes", [], |r| r
                     .get::<_, i64>(0))
@@ -2619,9 +2640,7 @@ mod tests {
         assert!(missing_files(&b).unwrap().is_empty());
         assert!(pending_uploads(&b).unwrap().is_empty());
         assert!(string_entries(&load_vault(&b).unwrap(), FILES_MAP).is_empty());
-        assert!(deleted_documents(&b, &load_vault(&b).unwrap())
-            .unwrap()
-            .contains(&pdf.id));
+        assert!(deleted_documents(&load_vault(&b).unwrap()).contains(&pdf.id));
         b.execute("delete from sync_outbox", []).unwrap();
         assert!(pending_deletes(&b).unwrap().is_empty());
         drop(b);
@@ -3357,6 +3376,134 @@ mod tests {
     }
 
     #[test]
+    fn editable_document_mentions_do_not_transfer_only_the_original_asset_on_module_deletion() {
+        use std::io::Write;
+        use yrs::{Xml, XmlElementPrelim, XmlFragment};
+        for kind in EDITABLE_KINDS {
+            let dir = std::env::temp_dir().join(format!("document-owner-{}", uuid::Uuid::new_v4()));
+            let core = crate::Core::open(&dir).unwrap();
+            let owner = crate::create_module(&core.db, "Owner".into()).unwrap();
+            let survivor = crate::create_module(&core.db, "Survivor".into()).unwrap();
+            let bytes = |text: &str| {
+                let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                zip.start_file(kind.zip_entry, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+                zip.finish().unwrap().into_inner()
+            };
+            let imported = crate::add_document_bytes(
+                &dir,
+                &core.db,
+                owner.clone(),
+                format!("Book.{}", kind.extension),
+                bytes("original"),
+            )
+            .unwrap();
+            let note = Doc::new();
+            let root = note.get_or_insert_xml_fragment("default");
+            let mut txn = note.transact_mut();
+            let mention = root.insert(&mut txn, 0, XmlElementPrelim::empty("mention"));
+            mention.insert_attribute(
+                &mut txn,
+                "target",
+                Any::from_json(&serde_json::json!({"kind":"file","id":imported.id}).to_string())
+                    .unwrap(),
+            );
+            let state = txn.encode_state_as_update_v1(&StateVector::default());
+            core.db
+                .lock()
+                .unwrap()
+                .execute(
+                    "update contents set state=?2 where module_id=?1",
+                    params![survivor, state],
+                )
+                .unwrap();
+            let edited = crate::documents::save_document_content(
+                &dir,
+                &core.db,
+                imported.id.clone(),
+                crate::documents::encode_document_content(&bytes("edited")),
+                imported.content_id.clone(),
+            )
+            .unwrap();
+            crate::delete_module(&dir, &core.db, owner).unwrap();
+            assert!(
+                crate::list_documents(&dir, &core.db, None)
+                    .unwrap()
+                    .is_empty(),
+                "document mentions must not turn a managed document into an image"
+            );
+            assert!(!dir.join("files").join(&imported.content_id).exists());
+            assert!(!dir.join("files").join(&edited.content_id).exists());
+            assert_eq!(crate::modules(&core.db).unwrap().len(), 1);
+            drop(core);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn document_tombstones_and_ambiguous_live_maps_are_order_independent() {
+        for reverse in [false, true] {
+            let dir = std::env::temp_dir().join(format!("document-maps-{}", uuid::Uuid::new_v4()));
+            let core = crate::Core::open(&dir).unwrap();
+            let module = crate::create_module(&core.db, "Documents".into()).unwrap();
+            let mut conn = core.db.lock().unwrap();
+            enable(&mut conn, "{}").unwrap();
+            let vault = load_vault(&conn).unwrap();
+            let maps = if reverse {
+                [EDITABLE_KINDS[1].vault_map, EDITABLE_KINDS[0].vault_map]
+            } else {
+                [EDITABLE_KINDS[0].vault_map, EDITABLE_KINDS[1].vault_map]
+            };
+            let deleted = uuid::Uuid::new_v4().to_string();
+            let ambiguous = uuid::Uuid::new_v4().to_string();
+            let record = serde_json::json!({"module":module,"name":"Book","size":20,"contentId":uuid::Uuid::new_v4().to_string()}).to_string();
+            for (index, map) in maps.iter().enumerate() {
+                let map = vault.get_or_insert_map(*map);
+                let mut txn = vault.transact_mut();
+                map.insert(
+                    &mut txn,
+                    deleted.as_str(),
+                    if index == 0 {
+                        "{\"deleted\":true}"
+                    } else {
+                        &record
+                    },
+                );
+                map.insert(&mut txn, ambiguous.as_str(), record.as_str());
+            }
+            let update = vault
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            apply_remote(
+                &mut conn,
+                &dir.join("files"),
+                vec![RemoteEntry {
+                    seq: 1,
+                    doc: VAULT_DOC.into(),
+                    bytes: update,
+                }],
+                1,
+            )
+            .unwrap();
+            assert!(
+                document_deleted(&conn, &deleted).unwrap(),
+                "a different map cannot hide a tombstone"
+            );
+            assert_eq!(
+                conn.query_row("select count(*) from documents", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0,
+                "deleted and ambiguous documents must stay absent"
+            );
+            assert!(missing_files(&conn).unwrap().is_empty());
+            drop(conn);
+            drop(core);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn word_autosaves_seed_publish_download_conflict_cleanup_and_delete() {
         editable_roundtrip("docx");
     }
@@ -3530,7 +3677,7 @@ mod tests {
                 doc.id.as_str(),
                 "{\"deleted\":true}",
             );
-            assert!(!deleted_documents(&conn, &vault).unwrap().contains(&doc.id));
+            assert!(deleted_documents(&vault).contains(&doc.id));
         }
 
         let edited = save(&a, &doc.id, &two.content_id, "remote revision");
