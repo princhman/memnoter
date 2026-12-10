@@ -57,6 +57,10 @@ pub fn add_document(
     path: String,
 ) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
+    if path.is_dir() {
+        let name = format!("{}.tex", path.file_name().and_then(|name|name.to_str()).ok_or("Invalid project name")?);
+        return add_document_bytes(data_dir, db, module_id, name, crate::latex_archive::import_folder(path)?);
+    }
     let file = std::fs::File::open(path).map_err(db_err)?;
     validate_size(file.metadata().map_err(db_err)?.len())?;
     let name = path
@@ -79,6 +83,8 @@ pub fn add_document_bytes(
     name: String,
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
+    validate_size(bytes.len() as u64)?;
+    let bytes = crate::latex_archive::import(&name, bytes)?;
     validate_size(bytes.len() as u64)?;
     let kind = detect_kind(&bytes, &name)?;
     let file_type = mime(kind);
@@ -489,6 +495,8 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         vault_map: "presentationDocuments",
         zip_entry: "ppt/presentation.xml",
     },
+    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: "memnoter-latex.json" },
+
 ];
 
 pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
@@ -567,11 +575,13 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
         .into());
     }
     if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+        if zip.by_name("memnoter-latex.json").is_ok() { crate::latex_archive::validate(bytes)?; return Ok("latex"); }
         for entry in EDITABLE_KINDS {
             if zip
                 .by_name(entry.zip_entry)
                 .is_ok_and(|file| !file.is_dir())
             {
+                if entry.kind == "latex" { crate::latex_archive::validate(bytes)?; }
                 return Ok(entry.kind);
             }
         }
@@ -713,6 +723,8 @@ fn save_content(
     if detect_kind(&bytes, &record.name)? != record.kind {
         return Err("Saved content must match the document kind".into());
     }
+    let current = std::fs::read(files::assets::path(data_dir, &record.content_id)?).map_err(db_err)?;
+    if current == bytes { return Ok(record); }
     let asset = Uuid::new_v4().to_string();
     let path = files::assets::write(data_dir, &asset, &bytes)?;
     let result = (|| {

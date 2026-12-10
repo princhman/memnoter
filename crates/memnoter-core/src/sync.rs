@@ -3385,6 +3385,7 @@ mod tests {
             let owner = crate::create_module(&core.db, "Owner".into()).unwrap();
             let survivor = crate::create_module(&core.db, "Survivor".into()).unwrap();
             let bytes = |text: &str| {
+                if kind.kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
                 let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
                 zip.start_file(kind.zip_entry, zip::write::SimpleFileOptions::default())
                     .unwrap();
@@ -3513,6 +3514,9 @@ mod tests {
         editable_roundtrip("pptx");
     }
 
+    #[test]
+    fn latex_autosaves_publish_download_conflict_cleanup_and_delete() { editable_roundtrip("latex"); }
+
     fn editable_roundtrip(kind: &str) {
         use crate::documents::*;
         use base64::Engine;
@@ -3522,6 +3526,7 @@ mod tests {
         let b = crate::Core::open(&b_dir).unwrap();
         let module = crate::create_module(&a.db, "Words".into()).unwrap();
         let word_bytes = |text: &str| {
+            if kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
             use std::io::Write;
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             zip.start_file(
@@ -3537,7 +3542,7 @@ mod tests {
             &a_dir,
             &a.db,
             module.clone(),
-            format!("Book.{kind}"),
+            format!("Book.{}", editable_kind(kind).unwrap().extension),
             original.clone(),
         )
         .unwrap();
@@ -3609,6 +3614,14 @@ mod tests {
             let conn = a.db.lock().unwrap();
             let vault = load_vault(&conn).unwrap();
             assert!(string_entries(&vault, DOCUMENTS_MAP).is_empty());
+            // Released readers only touch known roots; checkpointing must retain this kind.
+            let legacy = Doc::new();
+            legacy.transact_mut().apply_update(Update::decode_v1(&vault.transact().encode_state_as_update_v1(&StateVector::default())).unwrap()).unwrap();
+            legacy.get_or_insert_map(MODULES_MAP).insert(&mut legacy.transact_mut(), "legacy-name", "Legacy edit");
+            let restored = Doc::new();
+            restored.transact_mut().apply_update(Update::decode_v1(&legacy.transact().encode_state_as_update_v1(&StateVector::default())).unwrap()).unwrap();
+            let own_map = editable_kind(kind).unwrap().vault_map;
+            assert_eq!(string_entries(&restored, own_map), string_entries(&vault, own_map));
             for entry in EDITABLE_KINDS {
                 assert_eq!(
                     string_entries(&vault, entry.vault_map).len(),
@@ -3670,7 +3683,7 @@ mod tests {
                     r.get::<_, String>(0)
                 })
                 .unwrap(),
-                format!("Book.{kind}")
+                format!("Book.{}", editable_kind(kind).unwrap().extension)
             );
             map.insert(
                 &mut vault.transact_mut(),
@@ -3732,7 +3745,7 @@ mod tests {
         let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
         assert_eq!(copies.len(), 2);
         let copy = copies.iter().find(|d| d.id != doc.id).unwrap();
-        assert_eq!(copy.name, format!("Book (conflicted copy).{kind}"));
+        assert_eq!(copy.name, format!("Book (conflicted copy).{}", editable_kind(kind).unwrap().extension));
         assert!(crate::file_folders::file_folder_items(&b.db).unwrap().iter().any(|item|matches!(item,crate::file_folders::FileFolderItem::Placement{id,folder_id:Some(folder),..} if id==&copy.id && folder=="word-folder")));
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())
@@ -3780,7 +3793,7 @@ mod tests {
                 .find(|d| d.id == doc.id)
                 .unwrap()
                 .name,
-            format!("Book.{kind}")
+            format!("Book.{}", editable_kind(kind).unwrap().extension)
         );
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())
