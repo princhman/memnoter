@@ -1,5 +1,5 @@
 diff --git a/dist/canonical/canonicalSession.d.ts b/dist/canonical/canonicalSession.d.ts
-index 00a6ca2791dea115e9906800f13f91a1844bbe54..24232e1d0e2f321b9b680277d8da16b439ca32d4 100644
+index 00a6ca2791dea115e9906800f13f91a1844bbe54..bd9321a7361ba6c7fc72db9c4b696b2b638444cc 100644
 --- a/dist/canonical/canonicalSession.d.ts
 +++ b/dist/canonical/canonicalSession.d.ts
 @@ -2,6 +2,7 @@ import { Err, Ok, Result, TaggedErrorClass } from "better-result";
@@ -1041,3 +1041,40 @@ index 3697abb9a817986f2b36801992f0c2da2cc3cb41..843b246dd5f006df2a6ff02b5de8cea2
  					native.removeAllRanges();
  					native.collapse(caret.node, caret.offset);
  				} else if (caret === null && stale && anchorNode && focusNode) {
+diff --git a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
+index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc8010f22b9a 100644
+--- a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
++++ b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
+@@ -22,7 +22,8 @@ const windowOf = (state, previous, docChanged) => {
+ 		to = Math.max(to, range.$to.pos);
+ 	}
+ 	const $from = doc.resolve(from);
+-	const first = Math.max(0, $from.index(0) - 1);
++	const context = $from.parent.isTextblock && $from.parent.textContent.length === 0 ? 2 : 1;
++	const first = Math.max(0, $from.index(0) - context);
+ 	const last = Math.min(doc.childCount - 1, blockIndexAt(doc, to) + 1);
+ 	if (!docChanged && previous !== void 0 && previous.first === first && previous.last === last) return previous;
+ 	let index = $from.index(0);
+@@ -35,6 +36,22 @@ const windowOf = (state, previous, docChanged) => {
+ 	for (; index <= last; index += 1) {
+ 		const block = doc.child(index);
+ 		decorations.push(Decoration.node(position, position + block.nodeSize, LAID_OUT));
++		// WebKit asks for the native caret word after rendering. Give textless
++		// paragraphs a local boundary so it cannot scan the hidden document.
++		// Widgets occupy no model position and are excluded from serialization.
++		const addBoundary = (node, start) => {
++			if (node.isTextblock && node.textContent.length === 0) decorations.push(Decoration.widget(start + 1, () => {
++				const boundary = document.createElement("span");
++				boundary.textContent = "\u200b";
++				boundary.setAttribute("aria-hidden", "true");
++				return boundary;
++			}, { side: -1, key: "folio-empty-word-boundary" }));
++		};
++		addBoundary(block, position);
++		block.descendants((node, offset) => {
++			addBoundary(node, position + offset + 1);
++			return !node.isTextblock;
++		});
+ 		position += block.nodeSize;
+ 	}
+ 	return {

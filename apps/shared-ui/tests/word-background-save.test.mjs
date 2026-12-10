@@ -165,12 +165,39 @@ test('production Word ownership and background saves', { timeout: 180_000 }, asy
       await page.keyboard.press(end);
       for (let key = 0; key < 96; key++) await page.keyboard.press('Enter');
       await page.waitForFunction(count => document.querySelectorAll('.layout-page').length > count, initialPages);
+      // Textless native paragraphs must still accept real input and selections.
+      // Their WebKit word-boundary widgets must never become document text.
+      await page.evaluate(() => {
+        const node = getSelection().anchorNode;
+        wordSave.blankParagraph = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('p');
+      });
+      assert.equal(await page.evaluate(() => !!wordSave.blankParagraph), true);
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.waitForFunction(() => {
+        const selection = getSelection();
+        const node = selection.focusNode;
+        const paragraph = (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('p');
+        return !selection.isCollapsed && paragraph !== wordSave.blankParagraph;
+      });
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(() => {
+        const selection = getSelection(), node = selection.focusNode;
+        return selection.isCollapsed && (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('p') === wordSave.blankParagraph;
+      });
+      await page.keyboard.insertText('é');
+      await page.keyboard.press('Shift+ArrowLeft');
+      assert.equal(await page.evaluate(() => getSelection().toString()), 'é');
+      await page.keyboard.press('Backspace');
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await checkCount(await page.locator('.layout-page').count());
       await page.keyboard.press(end);
+      const saves = await page.evaluate(() => wordSave.saves);
       for (let key = 0; key < 96; key++) await page.keyboard.press('Backspace');
       await page.waitForFunction(count => document.querySelectorAll('.layout-page').length === count, initialPages);
       await checkCount(initialPages);
+      await page.waitForFunction(n => wordSave.saves > n, saves);
+      const saved = await JSZip.loadAsync(await page.evaluate(() => wordSave.base64), { base64: true });
+      assert.doesNotMatch(await saved.file('word/document.xml').async('string'), /\u200b/);
       assert.deepEqual(await page.evaluate(() => wordSave.failures), []);
     });
   } finally { await browser?.close(); await server?.close(); await rm(temporary, { recursive: true, force: true }); }

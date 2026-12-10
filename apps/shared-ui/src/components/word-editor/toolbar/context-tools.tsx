@@ -71,14 +71,22 @@ export function ContextTools({
         top: bounds.bottom + 44 < innerHeight ? bounds.bottom + 6 : Math.max(hostBounds.top + 68, bounds.top - 40),
       });
     };
-    const frame = requestAnimationFrame(update);
-    document.addEventListener("scroll", update, true);
-    window.addEventListener("resize", update);
-    const stop = editor.current?.onLayoutChange(update);
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
+    };
+    schedule();
+    document.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    const stop = editor.current?.onLayoutChange(schedule);
     return () => {
       cancelAnimationFrame(frame);
-      document.removeEventListener("scroll", update, true);
-      window.removeEventListener("resize", update);
+      document.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
       stop?.();
     };
   }, [editor, selection, table?.tablePos, table?.isInTable, image]);
