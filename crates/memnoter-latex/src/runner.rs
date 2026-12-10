@@ -208,6 +208,7 @@ impl Compiler {
     ) -> Result<()> {
         let cancel = self.begin(request_id)?;
         let _gate = self.gate.lock().unwrap();
+        self.stop_background();
         cancel.check()?;
         self.bundle.install(&cancel, progress)?;
         self.initialize_formats(&cancel)?;
@@ -366,6 +367,7 @@ impl Compiler {
             hashes,
         };
         let _gate = self.gate.lock().unwrap();
+        self.stop_background();
         cancel.check()?;
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
@@ -875,7 +877,8 @@ impl Compiler {
         );
         compiler.low_priority = true;
         let main = main.to_string();
-        let token = cancel.clone();
+        let background_cancel = cancel.child();
+        let token = background_cancel.clone();
         let worker = std::thread::spawn(move || {
             let _snapshot = snapshot;
             let result = (|| -> Result<()> {
@@ -966,7 +969,7 @@ impl Compiler {
                 }
             }
         });
-        *self.background.lock().unwrap() = Some((cancel, worker));
+        *self.background.lock().unwrap() = Some((background_cancel, worker));
     }
     fn generate_lh_metrics(
         &self,
@@ -1182,12 +1185,34 @@ impl Compiler {
         args.push(format!("./{main}"));
         let (mut log, mut success) = self.execute(workspace, &executable, &args, cancel, start)?;
         if cached && !success {
-            if let Ok(state) = fs::read(workspace.cache.join("preamble.json")) {
-                atomic_write(&workspace.cache.join("preamble.failed"), &state)?;
-            }
-            let _ = fs::remove_file(workspace.cache.join("preamble.json"));
+            let files = fs::read_dir(workspace.input)?
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    entry
+                        .path()
+                        .strip_prefix(workspace.input)
+                        .ok()
+                        .map(|path| path.to_string_lossy().into_owned())
+                })
+                .collect::<Vec<_>>();
+            let cache_errors = parse_diagnostics(&log, main, &files)
+                .into_iter()
+                .filter(|d| d.severity == Severity::Error)
+                .collect::<Vec<_>>();
             args[1] = format!("-fmt={format}");
-            (log, success) = self.execute(workspace, &executable, &args, cancel, start)?;
+            let (normal_log, normal_success) =
+                self.execute(workspace, &executable, &args, cancel, start)?;
+            let normal_errors = parse_diagnostics(&normal_log, main, &files)
+                .into_iter()
+                .filter(|d| d.severity == Severity::Error)
+                .collect::<Vec<_>>();
+            if normal_success || cache_errors.is_empty() || cache_errors != normal_errors {
+                if let Ok(state) = fs::read(workspace.cache.join("preamble.json")) {
+                    atomic_write(&workspace.cache.join("preamble.failed"), &state)?;
+                }
+                let _ = fs::remove_file(workspace.cache.join("preamble.json"));
+            }
+            (log, success) = (normal_log, normal_success);
         }
         if success && engine == "xetex" {
             let stem = Path::new(main).file_stem().unwrap().to_string_lossy();
