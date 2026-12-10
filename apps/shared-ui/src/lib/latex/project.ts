@@ -71,6 +71,7 @@ export class LatexSession {
   private abort: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private epoch = 0;
+  private pendingSince: number | undefined;
   state: CompileState = { compiling: false, result: { diagnostics: [], ms: 0 } };
   readonly project: LatexProject;
   private compiler: LatexCompiler;
@@ -78,13 +79,17 @@ export class LatexSession {
   constructor(project: LatexProject, compiler: LatexCompiler, changed: (state: CompileState) => void) {
     this.project = project; this.compiler = compiler; this.changed = changed;
   }
-  schedule(delay = 450) {
-    this.abort?.abort(); clearTimeout(this.timer);
+  schedule(delay = 300) {
+    if (delay === 0) this.abort?.abort();
+    clearTimeout(this.timer);
+    this.pendingSince ??= Date.now();
     const epoch = ++this.epoch;
-    this.timer = setTimeout(() => { void this.run(epoch); }, delay);
+    this.timer = setTimeout(() => { void this.run(epoch); }, Math.min(delay, Math.max(0, 2000 - (Date.now() - this.pendingSince))));
   }
   private publish(state: CompileState) { this.state = state; this.changed(state); }
   private async run(epoch: number) {
+    this.pendingSince = undefined;
+    this.abort?.abort();
     const abort = new AbortController(); this.abort = abort;
     this.publish({ ...this.state, compiling: true });
     try {

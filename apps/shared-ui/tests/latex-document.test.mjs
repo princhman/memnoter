@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { browserHarness } from './support/browser.mjs';
-import { newLatex, leaveLatex, projectAction } from './support/latex-app.mjs';
+import { latexApp, newLatex, leaveLatex, projectAction } from './support/latex-app.mjs';
 import { blankProject, importProject, packProject, unpackProject } from '../src/lib/latex/archive.ts';
 test('portable project import preserves assets, picks main and produces deterministic archives', async () => {
   const project = blankProject(); project.write('figures/image.png', new Uint8Array([1,2,3]));
@@ -207,6 +207,28 @@ test('an unsupported compiler keeps source editing available with a visible note
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
     const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
     assert.match(await saved.file('main.tex').async('string'),/Source editing works here/);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('an uncached project shows Compiling in the preview until its first PDF arrives', {timeout:60000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    await page.addInitScript(latexApp);
+    await page.addInitScript(() => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (command, ...args) => {
+        if (command === 'latex_compile') await new Promise(resolve => { window.releaseCompile = resolve; });
+        return invoke(command, ...args);
+      };
+    });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
+    await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+    await page.waitForFunction(() => !!window.releaseCompile);
+    assert.match(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').innerText(), /Compiling/);
+    await page.evaluate(() => releaseCompile());
+    await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
+    assert.equal(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').count(), 0);
   } finally { await browser?.close(); await server.close(); }
 });
 

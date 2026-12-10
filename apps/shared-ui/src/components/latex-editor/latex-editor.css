@@ -18,3 +18,6 @@
 .latex-setup-progress::-webkit-progress-bar { background: var(--muted); }
 .latex-setup-progress::-webkit-progress-value { background: var(--primary); }
 .latex-setup-progress::-moz-progress-bar { background: var(--primary); }
+
+.latex-editor .latex-source .cm-lint-marker-warning { content: normal; background-image: none; position: relative; }
+.latex-source .cm-lint-marker-warning::after { content: ""; display: block; width: 4px; height: 10px; margin: 5px auto; border-radius: 2px; background: #b88922; }

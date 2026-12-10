@@ -55,3 +55,17 @@ test('saving refuses a missing source reader while its editor is mounted', async
   assert.ok((await packProject(project)).byteLength > 0);
 });
 
+test('continuous typing compiles within two seconds and a pause compiles after 300 ms', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const captured = [], project = memoryProject([['main.tex','Before']]);
+  const session = new LatexSession(project, {async compile(snapshot) {captured.push(snapshot.read('main.tex'));return {diagnostics:[],ms:0};}}, () => {});
+  try {
+    for (let i=0;i<20;i++) {
+      project.write('main.tex', `Edit ${i}`);session.schedule();t.mock.timers.tick(100);await Promise.resolve();
+    }
+    assert.deepEqual(captured, ['Edit 19']);
+    project.write('main.tex','Paused');session.schedule();t.mock.timers.tick(299);await Promise.resolve();
+    assert.equal(captured.length,1);
+    t.mock.timers.tick(1);await Promise.resolve();assert.deepEqual(captured,['Edit 19','Paused']);
+  } finally {session.dispose();}
+});

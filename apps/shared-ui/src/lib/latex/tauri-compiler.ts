@@ -40,6 +40,7 @@ async function hash(bytes: Uint8Array): Promise<string> {
  * Imported projects are never run when the backend reports no OS sandbox.
  */
 export class TauriLatexCompiler implements LatexCompiler {
+  private ready = false;
   readonly projectId = crypto.randomUUID();
   constructor(
     private readonly onPreview?: (result: CompileResult) => void,
@@ -58,14 +59,17 @@ export class TauriLatexCompiler implements LatexCompiler {
     const cancel = () => { void invoke("latex_cancel", { requestId }).catch(() => {}); };
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      let status = await this.status();
-      signal.throwIfAborted();
-      if (!status.installed) {
-        await this.install(requestId);
+      if (!this.ready) {
+        let status = await this.status();
         signal.throwIfAborted();
-        status = await this.status();
+        if (!status.installed) {
+          await this.install(requestId);
+          signal.throwIfAborted();
+          status = await this.status();
+        }
+        if (!status.sandboxed) throw new Error(status.reason ?? "A working OS sandbox is required");
+        this.ready = true;
       }
-      if (!status.sandboxed) throw new Error(status.reason ?? "A working OS sandbox is required");
       const files: Record<string, string> = {};
       const blobs = new Map<string, Uint8Array>();
       for (const [name, value] of project.files) {

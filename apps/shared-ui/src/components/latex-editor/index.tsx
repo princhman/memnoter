@@ -40,7 +40,16 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   const [path, setPath] = useState(project.mainFile), [layout, setLayout] = useState<Layout>("both"), [width, setWidth] = useState(1440), [split, setSplit] = useState(50), [navigation, setNavigation] = useState(true), [zoom, setZoom] = useState(1), [finding, setFinding] = useState(false), [state, setState] = useState<CompileState>({ compiling: false, result: { diagnostics: [], ms: 0 } }), [entries, setEntries] = useState(() => outline(String(project.read(project.mainFile) ?? "")));
   const editorStates = useRef(new Map<string, EditorState>());
   const [selectionLine, setSelectionLine] = useState(1);
-  const selectedLine = useCallback((line: number) => setSelectionLine(line), []);
+  const [editingCommand, setEditingCommand] = useState("");
+  const selectedLine = useCallback((line: number) => {
+    setSelectionLine(line);
+    const editor = view.current;
+    if (!editor) return;
+    const head = editor.state.selection.main.head, current = editor.state.doc.lineAt(head);
+    const command = [...current.text.matchAll(/\\[a-zA-Z]+/g)].find(match => head > current.from + match.index && head <= current.from + match.index + match[0].length);
+    setEditingCommand(command ? `${line}:${command.index}` : "");
+  }, []);
+  const diagnostics = useMemo(() => state.result.diagnostics.filter(d => !(d.file === path && d.message.startsWith("Undefined command ") && editingCommand.startsWith(`${d.line}:`))), [state.result.diagnostics, path, editingCommand]);
   const activeEntry = [...entries].reverse().find(entry => entry.line <= selectionLine);
   const previewResult = useCallback((result: CompileResult) => setState(current => ({ compiling: true, result: { ...result, pdf: result.pdf ?? current.result.pdf } })), []);
   const { compiler, native, availability, retry } = useLatexCompiler(suppliedCompiler, previewResult);
@@ -83,7 +92,7 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   const text = project.isText(path);
   const sourceNotice = project.textIssue(path) ?? (visible === "source" && availability.kind === "unavailable" ? availability.message : null);
   const jump = (line: number) => { const editor = view.current; if (!editor) return; const target = editor.state.doc.line(Math.min(Math.max(line, 1), editor.state.doc.lines)); editor.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) }); editor.focus(); };
-  useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, state.result.diagnostics.filter(d => d.file === path).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, state.result.diagnostics]);
+  useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, diagnostics.filter(d => d.file === path).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, diagnostics]);
   useEffect(() => { const value = project.read(path); setEntries(typeof value === "string" ? outline(value) : []); }, [project, path, filesVersion]);
   async function showInPdf() {
     const editor = view.current; if (!native || !editor || !state.result.pdf) return;
@@ -161,7 +170,7 @@ export default function LatexEditor({ project, initialName = "Untitled article",
   const inserts = [ ["Image", "\\includegraphics[width=\\linewidth]{}"], ["Table", "\\begin{tabular}{ll}\n  Heading & Value \\\\\n  A & B\n\\end{tabular}"], ["Citation", "\\cite{}"], ["Reference", "\\ref{}"], ["Link", "\\href{}{Link}"] ];
   const headerControls = <>
       {visible !== "source" && <Menu label="Zoom" icon={<span className="text-xs tabular-nums">{Math.round(zoom * 100)}%</span>}>{[0.75, 1, 1.25, 1.5].map(zoom => <DropdownMenuItem key={zoom} onClick={() => setZoom(zoom)}>{Math.round(zoom * 100)}%</DropdownMenuItem>)}</Menu>}
-      <div className="latex-compile-state w-24 shrink-0 text-right text-xs text-muted-foreground">{state.result.diagnostics.length ? <Menu label={`${state.result.diagnostics.length} ${state.result.diagnostics.length === 1 ? "error" : "errors"}`}>{state.result.diagnostics.map((d, index) => <DropdownMenuItem key={index} onClick={() => { setPath(d.file); setLayout(narrow ? "source" : "both"); setTimeout(() => jump(d.line), 0); }}><span className="flex flex-col"><span>{d.message}</span><span className="text-xs text-muted-foreground">{d.file}, line {d.line}</span></span></DropdownMenuItem>)}</Menu> : compilingVisible ? "Compiling…" : null}</div>
+      <div className="latex-compile-state w-24 shrink-0 text-right text-xs text-muted-foreground">{diagnostics.length ? <Menu label={`${diagnostics.length} ${diagnostics.length === 1 ? "error" : "errors"}`}>{diagnostics.map((d, index) => <DropdownMenuItem key={index} onClick={() => { setPath(d.file); setLayout(narrow ? "source" : "both"); setTimeout(() => jump(d.line), 0); }}><span className="flex flex-col"><span>{d.message}</span><span className="text-xs text-muted-foreground">{d.file}, line {d.line}</span></span></DropdownMenuItem>)}</Menu> : compilingVisible ? "Compiling…" : null}</div>
       <Menu label="View" icon={visible === "both" ? <Columns2 /> : visible === "pdf" ? <FileText /> : <Code />} >{(["source", "both", "pdf"] satisfies Layout[]).filter(mode => !narrow || mode !== "both").map(mode => <DropdownMenuItem key={mode} className={visible === mode ? "bg-accent" : ""} onClick={() => setLayout(mode)}>{mode === "both" ? "Source and PDF" : mode === "source" ? "Source" : "PDF"}</DropdownMenuItem>)}</Menu>
       <ToolButton label="Open PDF beside source" disabled={!state.result.pdf || visible === "both"} onClick={() => { if (onOpenBeside) onOpenBeside(); else setLayout(narrow ? "pdf" : "both"); }}><PanelRightOpen /></ToolButton>
       <DropdownMenu><DropdownMenuTrigger render={<ToolButton label="More options" />}><MoreHorizontal /></DropdownMenuTrigger><DropdownMenuContent>
@@ -196,6 +205,7 @@ export default function LatexEditor({ project, initialName = "Untitled article",
         </section>
         {visible === "both" && <div role="separator" aria-label="Resize source and PDF" aria-orientation="vertical" aria-valuenow={split} aria-valuemin={25} aria-valuemax={75} tabIndex={0} className="latex-splitter w-1 shrink-0 cursor-col-resize touch-none focus-visible:bg-primary hover:bg-primary" onKeyDown={event => { if (["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); setSplit(value => Math.max(25, Math.min(75, value + (event.key === "ArrowLeft" ? -2 : 2)))); } }} onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; const bounds = event.currentTarget.parentElement?.getBoundingClientRect(); if (bounds) setSplit(Math.max(25, Math.min(75, (event.clientX - bounds.left) / bounds.width * 100))); }} onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />}
         <section ref={previewPane} className="latex-preview min-h-0 min-w-0 flex-1 bg-muted/40" style={{ display: visible === "source" ? "none" : "block" }} aria-label="Compiled PDF">
+          {!pdfSource && availability.kind === "ready" && <div role="status" className="p-8 text-sm text-muted-foreground">{!state.compiling && state.result.diagnostics.some(d => d.severity === "error") ? "PDF unavailable" : "Compiling…"}</div>}
           {!pdfSource && availability.kind !== "ready" && <div className="mx-auto flex max-w-sm flex-col gap-3 p-8 text-sm text-muted-foreground" role="status">
             {availability.kind === "installing" || availability.kind === "checking" ? <><span>Setting up LaTeX</span><progress className="latex-setup-progress h-1 w-full" max={availability.kind === "installing" && availability.progress ? availability.progress.total : undefined} value={availability.kind === "installing" && availability.progress ? availability.progress.bytes : undefined} />{availability.kind === "installing" && availability.progress && <span className="text-xs tabular-nums">{(availability.progress.bytes / 1048576).toFixed(1)} / {(availability.progress.total / 1048576).toFixed(1)} MB</span>}</> : <><span>{availability.message}</span>{availability.kind === "failed" && <Button size="sm" variant="ghost" onClick={retry}>Retry</Button>}</>}
           </div>}
