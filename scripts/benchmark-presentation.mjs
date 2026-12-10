@@ -1,4 +1,5 @@
 import {cpus,loadavg,release} from 'node:os';
+import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {readFile,writeFile,stat,mkdir} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
@@ -7,6 +8,14 @@ import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 const require=createRequire(join(process.cwd(),'package.json'));
 const {webkit,chromium}=require('playwright');
+async function takeSharedLock(){
+ if(!process.env.SHARED_LOCK)return async()=>{};
+ return new Promise((resolve,reject)=>{
+  const child=spawn('flock',['-w','120',process.env.SHARED_LOCK,process.execPath,'-e',`process.stdout.write('locked\\n');process.stdin.resume();process.stdin.on('end',()=>process.exit(0));`],{stdio:['pipe','pipe','inherit']});
+  let opened=false;child.on('error',reject);child.once('exit',code=>{if(!opened)reject(Error('Shared lock failed: '+code));});
+  child.stdout.once('data',()=>{opened=true;resolve(async()=>{const done=new Promise(r=>child.once('exit',r));child.stdin.end();await done;});});
+ });
+}
 const root=process.env.BENCH_KIT??dirname(fileURLToPath(import.meta.url));
 const count=Number(process.env.RUNS??5), only=process.env.DECK;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -23,7 +32,9 @@ const server=createServer(async(req,res)=>{try{
 }catch(e){res.statusCode=500;res.end(String(e));}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const origin=`http://127.0.0.1:${server.address().port}`;
+let heldLock=await takeSharedLock();
 const browser=await (process.env.BROWSER==='chromium'?chromium:webkit).launch();
+await heldLock();heldLock=null;
 const results=[],failures=[];
 const percentile=(a,p)=>{const s=[...a].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.ceil(s.length*p)-1)]??null;};
 async function init(page,deck){
@@ -96,8 +107,9 @@ async function typeText(page,slide,which,name){
  return run;
 }
 try{
- for(const deck of ['54','100','200mb'].filter(d=>!only||d===only))for(let run=deck==='200mb'?0:-1;run<(deck==='200mb'?1:count);run++)for(const variant of process.env.COMPARE?['before','after']:['current']){
+ for(const deck of ['54','100','200mb'].filter(d=>!only||d===only))for(let run=deck==='200mb'?0:-1;run<(deck==='200mb'?1:count);run++)for(const variant of process.env.COMPARE&&deck!=='200mb'?['before','after']:['current']){
   activeDist=variant==='before'?'dist-before':'dist';
+  heldLock=await takeSharedLock();
   const page=await browser.newPage({viewport:{width:1440,height:900}});page.setDefaultTimeout(15000);const wasm=[];if(process.env.CHECK_OPEN)page.on('response',async r=>{if(r.url().includes('.wasm')){const b=await r.body();wasm.push({url:r.url(),status:r.status(),type:r.headers()['content-type'],bytes:b.length,magic:[...b.subarray(0,4)]});}});const errors=[];let railProof;page.on('pageerror',e=>errors.push(e.message));await init(page,deck);
   let profile;let measurements=[];
   if(process.env.PROFILE==='1'&&process.env.BROWSER==='chromium'){profile=await page.context().newCDPSession(page);await profile.send('Performance.enable');await profile.send('Profiler.enable');await profile.send('Profiler.start');}
@@ -128,7 +140,7 @@ try{
     measurements.push(await timed(page,'resize',()=>movePointer(page,h.r.x+h.r.width/2,h.r.y+h.r.height/2,-50,-30)));
     const imageAfter=await image.boundingBox();if(Math.abs(imageAfter.width-imageBefore.width)<5)throw Error('Picture resize did not resize');
     }
-    const rail=page.locator('.presentation-slide-list');await rail.hover();
+    const rail=page.locator('.presentation-slide-list');await rail.evaluate(el=>{el.scrollTop=0;});await page.waitForFunction(()=>document.querySelector('.presentation-slide-list').scrollTop===0);await painted(page);await rail.hover();
     measurements.push(await timed(page,'scroll',async()=>{for(let i=0;i<30;i++){await page.mouse.wheel(0,400);await page.waitForTimeout(20);}},()=>page.waitForFunction(()=>{const n=document.querySelector('.presentation-slide-list');return n.scrollTop+n.clientHeight>=n.scrollHeight-4;})));
     railProof=await railReceipt(page,`${deck}-${variant}-${process.env.ROUND??0}-${run}`,variant!=='before');
     if(!process.env.RAIL_ONLY){await selectSlide(page,1);await page.getByRole('button',{name:'Slide 1',exact:true}).focus();
@@ -142,9 +154,9 @@ try{
    if(run>=0)results.push({deck:variant==='current'?deck:deck+' '+variant,run,measurements,railProof,errors,wasm,metafiles:await page.evaluate(()=>window.bench.metafiles),phases:await page.evaluate(()=>window.bench.phases),freezes:await page.evaluate(()=>window.bench.frames.filter(f=>f.gap>50))});
    console.error(`${deck} ${variant} run ${run<0?'warmup':run+1} complete`);
   }catch(e){failures.push({deck,variant,run,error:String(e),stack:e.stack,pageErrors:errors});await page.screenshot({path:join(root,'failure-'+deck+'.png')});console.error(failures.at(-1));break;}
-  finally{if(profile){const p=await profile.send('Profiler.stop');const {metrics}=await profile.send('Performance.getMetrics');p.profile.navigationStart=metrics.find(m=>m.name==='NavigationStart')?.value*1000000;p.profile.measurements=measurements;await writeFile(join(root,`profile-${deck}-${run}.json`),JSON.stringify(p.profile));}await page.close();}
+  finally{if(profile){const p=await profile.send('Profiler.stop');const {metrics}=await profile.send('Performance.getMetrics');p.profile.navigationStart=metrics.find(m=>m.name==='NavigationStart')?.value*1000000;p.profile.measurements=measurements;await writeFile(join(root,`profile-${deck}-${run}.json`),JSON.stringify(p.profile));}await page.close();await heldLock();heldLock=null;}
  }
-}finally{await browser.close();server.close();}
+}finally{await browser.close();if(heldLock)await heldLock();server.close();}
 const table=[];
 for(const deck of [...new Set(results.map(r=>r.deck))])for(const name of ['open','title','bullets','drag','resize','scroll','switch','undo','redo','reorder','save']){
  const ms=results.filter(r=>r.deck===deck).flatMap(r=>name==='save'?r.measurements.filter(m=>m.save).map(m=>({...m.save,ms:m.save.elapsed})):r.measurements.filter(m=>m.name===name));if(!ms.length)continue;
