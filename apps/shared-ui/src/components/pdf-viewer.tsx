@@ -69,6 +69,7 @@ function usePreviewRendered(pdf: PDFDocumentProxy | null, current: { current: Pr
 // arrives, the zoom changes, or it enters or leaves the render window.
 const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, active, selecting, annotations, onAnnotationOpen, quoteRegions, quoteNavigationDisabled, onQuoteNavigate, onSelect, onCancel, find, highlight, background = false, onRendered }: { onRendered?: () => void; background?: boolean; highlight?: { x: number; y: number; width: number; height: number }; find: ReturnType<typeof usePdfFind>; page?: PDFPageProxy; pageNumber: number; width: number; height: number; zoom: number; active: boolean; selecting: boolean; annotations: readonly PdfAnnotation[]; onAnnotationOpen: (id: string, bounds: DOMRect, page: number) => void; quoteRegions?: readonly PdfQuoteRegion[]; quoteNavigationDisabled: boolean; onQuoteNavigate: (quoteId: string) => void; onSelect: (canvas: HTMLCanvasElement, region: PdfRegion, pageNumber: number, rotation: number) => void; onCancel: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
   const staging = useRef<HTMLCanvasElement | null>(null);
   const painted = useRef<{ fingerprint: string; zoom: number } | null>(null);
   const text = useRef<HTMLDivElement>(null);
@@ -78,6 +79,11 @@ const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, a
   const live = active && (background || !!page);
   const findMatches = useMemo(() => find.matches.filter(match => match.page === pageNumber), [find.matches, pageNumber]);
   useLayoutEffect(() => {
+    if (background && live && surface.current && !canvas.current) {
+      canvas.current = document.createElement("canvas");
+      canvas.current.className = "absolute inset-0 size-full";
+      surface.current.replaceChildren(canvas.current);
+    }
     const target = canvas.current;
     const layer = text.current;
     if (!live || !page || !target || !layer) return;
@@ -141,13 +147,19 @@ const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, a
       else await Promise.all([render?.promise, textPromise]);
       if (disposed) return;
       if (!reuse && bitmap) {
-        if (!background || target.width !== bitmap.width) target.width = bitmap.width;
-        if (!background || target.height !== bitmap.height) target.height = bitmap.height;
-        const context = target.getContext("2d", background ? { alpha: false, willReadFrequently: true } : undefined);
-        if (!context) throw new Error("PDF canvas is unavailable");
-        if (background) context.globalCompositeOperation = "copy";
-        context.drawImage(bitmap, 0, 0);
-        if (background) context.globalCompositeOperation = "source-over";
+        if (background) {
+          // Present the completed backing store atomically. Copying a Retina
+          // bitmap through drawImage can stall WebKit's main thread for 80 ms.
+          bitmap.className = target.className;
+          surface.current?.replaceChildren(bitmap);
+          canvas.current = bitmap;
+          staging.current = target;
+        } else {
+          target.width = bitmap.width; target.height = bitmap.height;
+          const context = target.getContext("2d");
+          if (!context) throw new Error("PDF canvas is unavailable");
+          context.drawImage(bitmap, 0, 0);
+        }
         painted.current = fingerprint ? { fingerprint, zoom } : null;
         onRendered?.();
       }
@@ -166,15 +178,17 @@ const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, a
   useLayoutEffect(() => {
     if (live) return;
     painted.current = null; textVersion.current = null;
+    if (background && canvas.current) { canvas.current.width = 0; canvas.current.height = 0; canvas.current = null; }
     const bitmap = staging.current;
     if (bitmap) { bitmap.width = 0; bitmap.height = 0; staging.current = null; }
-  }, [live]);
+  }, [live, background]);
   useLayoutEffect(() => () => {
+    if (background && canvas.current) { canvas.current.width = 0; canvas.current.height = 0; canvas.current = null; }
     const bitmap = staging.current;
     if (bitmap) { bitmap.width = 0; bitmap.height = 0; staging.current = null; }
-  }, []);
+  }, [background]);
   return <div data-pdf-page={pageNumber} className="pdf-page relative shrink-0 bg-white shadow-sm" style={{ width, height, "--scale-factor": zoom, "--total-scale-factor": zoom * (page?.userUnit ?? 1) } as React.CSSProperties}>
-    {live && <><canvas ref={canvas} className="absolute inset-0 size-full" /><div ref={text} className="textLayer" /></>}
+    {live && <>{background ? <div ref={surface} className="pdf-canvas-surface absolute inset-0 size-full" /> : <canvas ref={canvas} className="absolute inset-0 size-full" />}<div ref={text} className="textLayer" /></>}
     {live && <PdfFindHighlights layer={text} matches={findMatches} selected={find.selected} ready={ready} />}
     {live && <PdfAnnotationLayer annotations={annotations} pageNumber={pageNumber} disabled={quoteNavigationDisabled} onOpen={onAnnotationOpen} />}
     {live && <PdfQuoteRegions regions={quoteRegions} disabled={quoteNavigationDisabled} onNavigate={onQuoteNavigate} />}
@@ -577,7 +591,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
         setPinching(true);
         // Promote only the rendered pages, rather than the entire long document.
         // Cache geometry once; incoming events only update the latest scale.
-        previewPages.current = Array.from(grid.querySelectorAll("canvas")).flatMap(canvas => canvas.parentElement ? [canvas.parentElement] : []);
+        previewPages.current = Array.from(grid.querySelectorAll("canvas")).flatMap(canvas => { const page = canvas.closest<HTMLElement>(".pdf-page"); return page ? [page] : []; });
         const origin = anchor;
         const origins = previewPages.current.map(page => {
           const bounds = page.getBoundingClientRect();

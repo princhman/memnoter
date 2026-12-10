@@ -346,8 +346,11 @@ test('refresh work before the visible page paints stays bounded after visiting a
           }
           return post.call(this,message,...args);
         };
+        const presented=()=>{if(current&&!current.painted){current.painted=true;pdfPaintReceipts.push(current.loaded);}};
+        const replace=Element.prototype.replaceChildren;
+        Element.prototype.replaceChildren=function(...nodes){const result=replace.apply(this,nodes);if(nodes[0] instanceof HTMLCanvasElement&&nodes[0].height>200&&this.closest('.pdf-page'))presented();return result;};
         const draw=CanvasRenderingContext2D.prototype.drawImage;
-        CanvasRenderingContext2D.prototype.drawImage=function(...args){const result=draw.apply(this,args);if(this.canvas.closest('.pdf-page')&&current&&!current.painted){current.painted=true;pdfPaintReceipts.push(current.loaded);}return result;};
+        CanvasRenderingContext2D.prototype.drawImage=function(...args){const result=draw.apply(this,args);if(this.canvas.closest('.pdf-page'))presented();return result;};
       },{app:latexApp.toString(),bytes:packet(textPdfBytes(count))});
       await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
       await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
