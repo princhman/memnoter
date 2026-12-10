@@ -5,7 +5,7 @@ import { IconTooltip } from "@/components/icon-tooltip";
 
 // Each "between" icon draws two blocks; the filled one is where the new row
 // or column goes (first: above/left, last: below/right).
-const tableActions = [
+export const tableActions = [
   ["Merge cells", "mergeCells", <Merge />],
   ["Split cell", "splitCell", <Split />],
   ["Add row above", "addRowBefore", <BetweenHorizontalStart className="table-add-icon" data-new="first" />],

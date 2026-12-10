@@ -1,0 +1,37 @@
+import { useLayoutEffect, useRef, type ReactNode, type KeyboardEvent, type RefObject } from "react";
+import { ClipboardPaste, Copy, Scissors } from "lucide-react";
+import { surfaceClass } from "./ui/surface";
+
+export function EditorContextSurface({ x, y, query, setQuery, input, hasSelection, clipboard, onKeyDown, before, children }: {
+  x: number; y: number; query: string; setQuery: (value: string) => void;
+  input: RefObject<HTMLInputElement | null>; hasSelection: boolean;
+  clipboard: (command: "cut" | "copy" | "paste") => void;
+  onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  before?: ReactNode; children: ReactNode;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    let frame = 0;
+    const position = () => {
+      frame = 0;
+      const el = root.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      el.style.left = `${Math.max(0, Math.min(x, innerWidth - rect.width))}px`;
+      el.style.top = `${Math.max(0, Math.min(y, innerHeight - rect.height))}px`;
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(position); };
+    const observer = new ResizeObserver(schedule);
+    if (root.current) observer.observe(root.current);
+    schedule(); input.current?.focus({ preventScroll: true });
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [x, y, input]);
+  return <div ref={root} data-editor-context-menu="" className={`${surfaceClass} fixed z-50 flex w-max min-w-[min(14rem,100vw)] max-w-[100vw] flex-col py-1 whitespace-nowrap`} style={{ left: x, top: y, maxHeight: "100vh", overflowY: "auto" }} onKeyDown={onKeyDown}>
+    {before}
+    <div className="mx-2 mb-1 flex shrink-0 items-center gap-0.5">
+      <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded aria-label="Filter insert commands" placeholder="Search actions…" className="min-w-0 flex-1 px-1 py-1 text-sm outline-none" value={query} onChange={event => setQuery(event.target.value)} />
+      {([["cut", "Cut", Scissors], ["copy", "Copy", Copy], ["paste", "Paste", ClipboardPaste]] as const).map(([command, label, Icon]) => <button key={command} type="button" aria-label={label} title={label} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40" disabled={command !== "paste" && !hasSelection} onMouseDown={event => event.preventDefault()} onClick={() => clipboard(command)}><Icon className="size-3.5" /></button>)}
+    </div>
+    {children}
+  </div>;
+}

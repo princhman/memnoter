@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import { Suspense, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { FolioUIProvider } from "@stll/folio-react";
-import { HyperlinkDialog, InsertSymbolDialog, ImagePropertiesDialog } from "@stll/folio-react/dialogs";
+import { InsertSymbolDialog, ImagePropertiesDialog } from "@stll/folio-react/dialogs";
 import { setSpaceBefore, setSpaceAfter } from "@stll/folio-core/prosemirror/commands/paragraph";
 import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditorCommand";
 import * as commands from "@stll/folio-core/prosemirror";
@@ -33,6 +33,8 @@ import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
 import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { Menu, MenuItem, MenuGap, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
+import { WordContextMenu } from "../context-menu";
+import { WordLinkMenu } from "../link-menu";
 import { ContextTools } from "./context-tools";
 import { insertImageFile } from "../insert-image";
 import { ImageSizeDialog } from "./image-size";
@@ -321,7 +323,7 @@ export function WordToolbar(props: WordControlsProps) {
             <div className="word-tool-group">
               {tool("Bullets", <List />, commands.toggleBulletList, selection?.listState.type === "bullet", "Ctrl+Shift+8")}
               {tool("Numbering", <ListOrdered />, commands.toggleNumberedList, selection?.listState.type === "numbered", "Ctrl+Shift+7")}
-              <ListPresets disabled={readonly} run={run} state={state} />
+              <ListPresets disabled={readonly} run={run} state={state ?? undefined} />
               {!narrow && <Menu label="Align" disabled={readonly} icon={<AlignmentIcon className="size-4" />}>{alignmentItems}</Menu>}
               {!compactSpacing && <Menu label="Spacing" disabled={readonly} icon={<AlignVerticalSpaceAround className="size-4" />}>{spacingItems}</Menu>}
             </div>
@@ -343,6 +345,8 @@ export function WordToolbar(props: WordControlsProps) {
               </Menu>}
             </div>
           </div>
+          <WordContextMenu editor={editor} selection={selection} disabled={readonly} run={run} onImage={() => imageInput.current?.click()} onLink={openLink} onComment={onComment} onImageSize={() => setDialog("image-size")} onImageProperties={() => setDialog("image")} />
+          <WordLinkMenu editor={editor} selection={selection} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
           <ContextTools
             editor={editor}
             selection={selection}
@@ -433,28 +437,6 @@ export function WordToolbar(props: WordControlsProps) {
                         text,
                       },
                     });
-                  setDialog(null);
-                  requestAnimationFrame(() => editor.current?.focus());
-                }}
-              />
-            )}
-            {dialog === "link" && (
-              <HyperlinkDialog
-                isOpen
-                onClose={() => setDialog(null)}
-                currentData={state ? commands.getHyperlinkAttrs(state) ?? undefined : undefined}
-                selectedText={editor.current?.getSelectionText()}
-                onRemove={() => {
-                  run(commands.removeHyperlink);
-                  setDialog(null);
-                  requestAnimationFrame(() => editor.current?.focus());
-                }}
-                onSubmit={(value) => {
-                  run(
-                    value.displayText
-                      ? commands.insertHyperlink(value.displayText, value.href, value.tooltip)
-                      : commands.setHyperlink(value.href, value.tooltip),
-                  );
                   setDialog(null);
                   requestAnimationFrame(() => editor.current?.focus());
                 }}

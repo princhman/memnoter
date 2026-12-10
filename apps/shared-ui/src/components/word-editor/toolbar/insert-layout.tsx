@@ -1,6 +1,6 @@
 import { TableGrid } from "./pickers";
-import { visitInlineContentSlots } from "@stll/folio-core/docx/paragraphTraversal";
-import type { BlockContent } from "@stll/folio-core/types/document";
+import type { ParagraphContent } from "@stll/folio-core/types/document";
+import type { DeepReadonly } from "@stll/folio-core/types/documentModel";
 import { updateTableOfContents } from "../table-of-contents";
 import { caretSectionIndex } from "./section";
 import { insertHorizontalLine } from "./horizontal-line";
@@ -57,16 +57,16 @@ export function InsertLayoutMenus({
   const marginName = margins.find(p => [properties?.marginTop,properties?.marginBottom,properties?.marginLeft,properties?.marginRight].every(value => typeof value === "number" && Math.abs(value - p.value) <= 1))?.name ?? "Custom";
   const sizeName = sizes.find(p => Math.min(properties?.pageWidth ?? 11906,properties?.pageHeight ?? 16838) === p.width && Math.max(properties?.pageWidth ?? 11906,properties?.pageHeight ?? 16838) === p.height)?.name ?? "Custom";
   const columnCount = properties?.columns?.length || 1;
-  const hasToc = (blocks: BlockContent[]): boolean => blocks.some(block => {
+  const hasToc = (blocks: NonNullable<typeof model>["package"]["document"]["content"]): boolean => blocks.some(block => {
     if (block.type === "blockSdt" || block.type === "blockCustomXml") return hasToc(block.content);
     if (block.type === "table") return block.rows.some(row => row.cells.some(cell => hasToc(cell.content)));
     if (block.type !== "paragraph") return false;
-    let found = false;
-    visitInlineContentSlots(block, ({item}) => {
-      if (item.type === "complexField" && /^(?:TOC\b|PAGEREF\s+_Toc)/i.test(item.instruction.trim())) found = true;
-      if (item.type === "hyperlink" && item.anchor?.startsWith("_Toc")) found = true;
+    const containsToc = (items: readonly DeepReadonly<ParagraphContent>[]): boolean => items.some(item => {
+      if (item.type === "complexField" && /^(?:TOC\b|PAGEREF\s+_Toc)/i.test(item.instruction.trim())) return true;
+      if (item.type === "hyperlink" && item.anchor?.startsWith("_Toc")) return true;
+      return item.type !== "run" && "content" in item && containsToc(item.content);
     });
-    return found;
+    return containsToc(block.content);
   });
   const hasContents = hasToc(model?.package.document.content ?? []);
   const pageItems = <>

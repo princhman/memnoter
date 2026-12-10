@@ -17,7 +17,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker } from "./pickers";
 
-const tableCommands = {
+export const tableCommands = {
   mergeCells: "mergeCells", splitCell: "splitCell", addRowBefore: "addRowAbove", addRowAfter: "addRowBelow",
   addColumnBefore: "addColumnLeft", addColumnAfter: "addColumnRight", deleteRow: "deleteRow", deleteColumn: "deleteColumn", deleteTable: "deleteTable",
 } as const;
@@ -32,7 +32,6 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
 }) {
   const state = editor.current?.getEditor()?.getState();
   const table = state ? commands.getTableContext(state) : null;
-  const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
   const [placement, setPlacement] = useState<Placement | null>(null);
   const [properties, setProperties] = useState(false);
   const tableSelection = useRef<Selection | null>(null);
@@ -57,7 +56,7 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
       const clipLeft = Math.max(8, clip.left), clipRight = Math.min(innerWidth - 24, clip.right - 24);
       const clipTop = Math.max(0, clip.top), clipBottom = Math.min(innerHeight - 20, clip.bottom - 20);
       const caret = host.querySelector<HTMLElement>('[data-testid="caret"]')?.getBoundingClientRect();
-      const parts = context.isInTable ? Array.from(host.querySelectorAll<HTMLElement>(`.layout-page .layout-table${paintedStartSelector(context.tablePos)}`)) : [];
+      const parts = context.isInTable && context.tablePos !== undefined ? Array.from(host.querySelectorAll<HTMLElement>(`.layout-page .layout-table${paintedStartSelector(context.tablePos)}`)) : [];
       // A logical table can paint on several pages. Follow the part containing the caret.
       const active = parts.find(part => {
         const rect = part.getBoundingClientRect();
@@ -90,7 +89,7 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
         toolbarTop = caret.bottom + 8 + toolbarHeight <= clipBottom ? caret.bottom + 8
           : caret.top - toolbarHeight - 8 >= clipTop ? caret.top - toolbarHeight - 8 : null;
       }
-      setPlacement({ kind: "table", tablePos, rect: { left, right, top, bottom }, caret: focused && target === active && (current.state.selection.empty || context.hasMultiCellSelection), toolbar: toolbarTop === null ? null : { left: Math.max(clipLeft, Math.min(left, clipRight - toolbarWidth)), top: toolbarTop, maxWidth: clipRight - clipLeft } });
+      setPlacement({ kind: "table", tablePos, rect: { left, right, top, bottom }, caret: focused && target === active && (current.state.selection.empty || !!context.hasMultiCellSelection), toolbar: toolbarTop === null ? null : { left: Math.max(clipLeft, Math.min(left, clipRight - toolbarWidth)), top: toolbarTop, maxWidth: clipRight - clipLeft } });
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     const over = (event: PointerEvent) => {
@@ -158,6 +157,21 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
       </DropdownMenu>
     </TableControlsView> : <div ref={overlay} className="fixed z-40" style={{ left: placement.left, top: placement.top }} onMouseDown={event => event.preventDefault()}>
       <ImageActionsMenu label="Image actions" finalFocus={finalFocus}>
+        <WordImageMenuItems editor={editor} disabled={disabled} run={run} onImageSize={onImageSize} onImageProperties={onImageProperties} onReplaceImage={onReplaceImage} />
+      </ImageActionsMenu>
+    </div>, document.body)}
+    <Suspense fallback={null}>{properties && <TablePropertiesDialog isOpen currentProps={tableProperties.current} onClose={() => setProperties(false)} onApply={value => {
+      const view = editor.current?.getEditorRef()?.getActiveView(); if (view && tableSelection.current) view.dispatch(view.state.tr.setSelection(tableSelection.current));
+      run(commands.setTableProperties(value)); setProperties(false);
+    }} />}</Suspense>
+  </>;
+}
+
+export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageProperties, onReplaceImage}: Pick<WordControlsProps, "editor" | "disabled"> & {run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void}) {
+  const state = editor.current?.getEditorRef()?.getActiveView()?.state;
+  const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
+  const item = (label: string, action: () => void) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}>{label}</DropdownMenuItem>;
+  return <>
         <DropdownMenuSub><DropdownMenuSubTrigger>Text wrapping</DropdownMenuSubTrigger><DropdownMenuSubContent>
           {[{ label: "In line", value: "inline" }, { label: "Wrap text", value: "square" }, { label: "Top and bottom", value: "topAndBottom" }, { label: "Behind text", value: "behind" }, { label: "In front of text", value: "inFront" }].map(wrap => item(wrap.label, () => {
             const view = editor.current?.getEditorRef()?.getActiveView(); if (view && image !== null) { applyImageWrapType(view, image, wrap.value); view.focus(); }
@@ -168,11 +182,5 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
         {item("Replace image", onReplaceImage)}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" disabled={disabled} onClick={() => run((state, dispatch) => { if (image === null) return false; dispatch?.(state.tr.delete(image, image + 1)); return true; })}>Delete image</DropdownMenuItem>
-      </ImageActionsMenu>
-    </div>, document.body)}
-    <Suspense fallback={null}>{properties && <TablePropertiesDialog isOpen currentProps={tableProperties.current} onClose={() => setProperties(false)} onApply={value => {
-      const view = editor.current?.getEditorRef()?.getActiveView(); if (view && tableSelection.current) view.dispatch(view.state.tr.setSelection(tableSelection.current));
-      run(commands.setTableProperties(value)); setProperties(false);
-    }} />}</Suspense>
   </>;
 }
