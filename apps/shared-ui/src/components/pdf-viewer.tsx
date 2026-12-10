@@ -351,6 +351,18 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     const top = Math.min(target.scrollTop, element.scrollHeight - element.clientHeight);
     if (Math.abs(top - element.scrollTop) < 1) jump(target.page);
   }, [heights]);
+  useLayoutEffect(() => {
+    const destination = preview?.highlight, element = container.current;
+    const size = destination && sizes[destination.page - 1];
+    if (!destination || !element || !size || !pdf) return;
+    // The viewport owns navigation and activates lazy pages at the destination.
+    const top = heights.slice(0, destination.page - 1).reduce((sum, height) => sum + height, 0);
+    element.scrollTop = top + (destination.y + destination.height / 2) * size.height - element.clientHeight / 2;
+    const left = destination.x * size.width, width = destination.width * size.width;
+    element.scrollLeft = width > element.clientWidth ? left - 16 : left + width / 2 - element.clientWidth / 2;
+    pageJump.current = { page: destination.page, scrollTop: element.scrollTop };
+    measure();
+  }, [preview?.highlight, pdf, sizes]);
   useEffect(() => {
     if (preview || !pdf || !restored.current || current !== shownPage.current) return;
     writePdfView(doc.id, { page: current, zoom });

@@ -147,3 +147,21 @@ test('switching an untouched BOM/CRLF source and editing a Latin-1 source preser
     assert.deepEqual(await saved.file('chapter.tex').async('uint8array'),Uint8Array.from([...latin,...new TextEncoder().encode('Edited')]));
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('source navigation keeps the PDF destination visible at enlarged zoom', {timeout:120000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
+    await page.getByRole('button',{name:'Zoom',exact:true}).click(); await page.getByRole('menuitem',{name:'150%',exact:true}).click();
+    await page.waitForFunction(() => document.querySelector('.pdf-page')?.getBoundingClientRect().height > 1200);
+    await page.evaluate(() => { window.latexApp.forwardPoint = {page:9,rect:[68,68,460,10]}; });
+    await page.locator('.cm-activeLine').click({button:'right'}); await page.getByRole('button',{name:'Show in PDF',exact:true}).click();
+    const highlight = page.locator('[data-pdf-page="9"] .ring-primary'); await highlight.waitFor();
+    const mark = await highlight.boundingBox(), viewport = await page.locator('.latex-preview .pdf-viewport').boundingBox();
+    assert.ok(mark.y >= viewport.y && mark.y + mark.height <= viewport.y + viewport.height, 'the requested source location is inside the PDF viewport');
+    assert.ok(mark.x >= viewport.x && mark.x < viewport.x + viewport.width, 'the start of a wide source location stays visible');
+    await page.waitForFunction(() => document.querySelector('[data-pdf-page="9"] canvas')?.width > 300);
+  } finally { await browser?.close(); await server.close(); }
+});

@@ -96,7 +96,6 @@ export default function LatexEditor({ project, initialName = "Untitled article",
         const bounds = page.getBoundingClientRect(); if (!bounds.width || !bounds.height) return;
         const [x, y, width, height] = point.rect;
         setPdfHighlight({page:point.page,x:x*zoom/bounds.width,y:y*zoom/bounds.height,width:Math.max(3,width)*zoom/bounds.width,height:Math.max(3,height)*zoom/bounds.height});
-        page.scrollIntoView({ block: "center" });
         clearTimeout(highlightTimer.current); highlightTimer.current = setTimeout(() => setPdfHighlight(undefined), 1400);
       });
     } catch (error) { toast.error(String(error)); }

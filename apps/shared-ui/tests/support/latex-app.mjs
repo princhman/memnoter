@@ -24,7 +24,8 @@ export function latexApp() {
     if(command==='latex_missing_blobs')return args.hashes.filter(hash=>!blobs.has(hash));
     if(command==='latex_put_blob'){blobs.set(options.headers['x-latex-hash'],args);return;}
     if(command==='latex_cancel')return;
-    if(command==='latex_sync_forward'||command==='latex_sync_inverse')return null;
+    if(command==='latex_sync_forward')return state.forwardPoint??null;
+    if(command==='latex_sync_inverse')return null;
     if(command==='latex_compile'){
       const {sampleCompiler}=await import(location.origin+'/src/lib/latex/stub-compiler.ts'),{memoryProject}=await import(location.origin+'/src/lib/latex/project.ts');
       const project=memoryProject(Object.entries(args.project.files).map(([name,hash])=>[name,blobs.get(hash)]),args.project.mainFile);
