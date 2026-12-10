@@ -12,9 +12,17 @@ export const wordDocumentSaveStatusStore = createStore<{ pending: number; failin
 function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null, attemptStartedAt: [...sessions.values()].reduce<number | null>((first, session) => session.attemptStartedAt === null ? first : first === null ? session.attemptStartedAt : Math.min(first, session.attemptStartedAt), null) })); }
 export async function retryWordDocumentSaves() { await Promise.all([...sessions.values()].map(session => session.flush(true))); }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const decodeWordBytes = (base64: string) => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+const base64Arrays: Uint8ArrayConstructor & { fromBase64?: (base64: string) => Uint8Array } = Uint8Array;
+function decodeWordBytes(base64: string) {
+  if (base64Arrays.fromBase64) return base64Arrays.fromBase64(base64);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 function encode(bytes: ArrayBuffer) {
-  const view = new Uint8Array(bytes);
+  const view: Uint8Array & { toBase64?: () => string } = new Uint8Array(bytes);
+  if (view.toBase64) return view.toBase64();
   let binary = "";
   for (let i = 0; i < view.length; i += 16384) binary += String.fromCharCode(...view.subarray(i, i + 16384));
   return btoa(binary);
