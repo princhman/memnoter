@@ -37,12 +37,12 @@ function TablesEditor() {
       },
       editor, importFolder, markdownToJSON, call, applySavedContent, Y, documentY: document, extractCards, extractFromDoc, extractFromYDoc, execEditor, editorState,
       stopCapture: () => yUndoPluginKey.getState(editor.state).undoManager.stopCapturing(),
-      cloneEditor: (legacy = false) => {
+      cloneEditor: (legacy: boolean | "alignment" = false) => {
         const clone = new Y.Doc();
         Y.applyUpdate(clone, Y.encodeStateAsUpdate(document));
         const initialBytes = Array.from(Y.encodeStateAsUpdate(clone));
         const extensions = noteExtensions({ document: clone });
-        const other = new Editor({ extensions: legacy
+        const other = new Editor({ extensions: legacy === "alignment" ? extensions.map(extension => extension.name === "table" ? extension.extend({ addAttributes() { return {}; } }) : extension) : legacy
           ? extensions.filter(extension => !["table", "tableRow", "tableCell", "tableHeader", "details", "detailsSummary", "detailsContent"].includes(extension.name))
           : extensions });
         return { editor: other, document: clone, initialBytes };
