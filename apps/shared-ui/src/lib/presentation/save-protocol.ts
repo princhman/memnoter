@@ -1,3 +1,2 @@
-import type { PackagePart } from "@pptx-editor.dev/core/store";
-export type PresentationSaveRequest = { id: number; parts: [string, PackagePart][] };
+export type PresentationSaveRequest = { id: number; entries: [string, Uint8Array<ArrayBuffer>][] };
 export type PresentationSaveResponse = { id: number; ok: true; bytes: ArrayBuffer } | { id: number; ok: false; error: string };

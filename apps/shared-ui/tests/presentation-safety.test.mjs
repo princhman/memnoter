@@ -123,3 +123,27 @@ test('remote loading makes the old deck read-only before any loading event', asy
     assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /Edit after loading/);
   } finally { await page.close(); }
 });
+
+test('worker saves retain imported timing exactly as the engine serializes it', async () => {
+  const source = await JSZip.loadAsync(sample);
+  const timing = '<p:timing><p:tnLst><p:par><p:cTn id="123" dur="indefinite"><p:childTnLst/></p:cTn></p:par></p:tnLst></p:timing>';
+  source.file('ppt/slides/slide1.xml', (await source.file('ppt/slides/slide1.xml').async('string')).replace('</p:sld>', `${timing}</p:sld>`));
+  const page = await open(await source.generateAsync({ type: 'nodebuffer' }));
+  try {
+    const capture = await page.evaluate(async () => {
+      const editor = window.safetyEditor;
+      editor.exec({ type: 'setNotes', index: 0, text: 'Unrelated notes edit' });
+      const expected = editor.save();
+      const { backgroundPresentationSave } = await import('/src/lib/presentation/background-save.ts');
+      const saver = backgroundPresentationSave(editor);
+      const actual = new Uint8Array(await saver.save()); saver.dispose();
+      const encode = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 16384) text += String.fromCharCode(...bytes.subarray(i, i + 16384)); return btoa(text); };
+      return { expected: encode(expected), actual: encode(actual) };
+    });
+    const expected = await JSZip.loadAsync(capture.expected, { base64: true });
+    const actual = await JSZip.loadAsync(capture.actual, { base64: true });
+    assert.match(await expected.file('ppt/slides/slide1.xml').async('string'), /<p:timing>/);
+    assert.match(await actual.file('ppt/slides/slide1.xml').async('string'), /<p:timing>/, 'worker must retain imported timing');
+    assert.equal(capture.actual, capture.expected, 'every ZIP byte must match engine.save');
+  } finally { await page.close(); }
+});

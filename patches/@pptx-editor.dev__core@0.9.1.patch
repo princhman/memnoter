@@ -186,3 +186,59 @@
      /** Host save seam: repaired immutable package parts for serialization in a worker. Copy binary buffers before transfer. */
      prepareSave(): ReadonlyMap<string, import("./store.js").PackagePart> | null;
      /**
+--- a/dist/chunk-BC6577EK.js
++++ b/dist/chunk-BC6577EK.js
+@@ -3137,7 +3137,13 @@
+   const folded = type === void 0 ? void 0 : asciiFold(type.trim());
+   return folded === SLIDE_TYPE ? "slide" : void 0;
+ }
+-function writePptx(pkg) {
++const savedXmlBytes = new WeakMap();
++function serializedSavePart(xml) {
++  let bytes = savedXmlBytes.get(xml.root);
++  if (!bytes) { bytes = new TextEncoder().encode(serializeXmlPart(xml)); savedXmlBytes.set(xml.root, bytes); }
++  return bytes;
++}
++function writePptx(pkg, entriesOnly = false) {
+   for (const part of pkg.parts.values()) {
+     if (isDeferredPending(part) && part.kind === "xml") void part.xml;
+     if (holdsStandIn(part)) throw new Error(`writePptx: ${part.partName} did not parse`);
+@@ -3151,12 +3157,11 @@
+   for (const part of ordered)
+     entries.set(
+       part.partName,
+-      part.kind === "xml" ? encoder2.encode(
+-        serializeXmlPart(
++      part.kind === "xml" ? serializedSavePart(
+           part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml
+-        )
+       ) : part.bytes
+     );
++  if (entriesOnly) return entries;
+   const zip = writeZip(entries);
+   return zip.buffer instanceof ArrayBuffer ? zip : new Uint8Array(zip);
+ }
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -30570,7 +30570,7 @@
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
+     commitComposition: () => surface?.commitComposition(),
+     hasPendingComposition: () => surface?.hasPendingComposition() ?? false,
+-    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null),
++    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
+     save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1402,8 +1402,8 @@
+ interface PptxEditorInstance extends Editor {
+     commitComposition(): void;
+     hasPendingComposition(): boolean;
+-    /** Host save seam: repaired immutable package parts for serialization in a worker. Copy binary buffers before transfer. */
+-    prepareSave(): ReadonlyMap<string, import("./store.js").PackagePart> | null;
++    /** Host save seam: serialized OPC bytes using the engine's own repair rules. Copy buffers before transfer. */
++    prepareSave(): ReadonlyMap<string, Uint8Array> | null;
+     /**
+      * Replace host font resources without replacing the document or its edit history, as DOCX
+      * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).

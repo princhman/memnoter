@@ -1,8 +1,8 @@
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { PresentationSaveRequest, PresentationSaveResponse } from "./save-protocol";
 
-// The engine repairs an immutable snapshot on a quiet session save. XML and ZIP
-// serialization run in a worker with owned binary copies, never canonical buffers.
+// Only the engine may serialize XML: imported timing provenance lives in private
+// weak collections. Unchanged XML is cached there; the worker receives bytes only.
 export function backgroundPresentationSave(editor: PptxEditorInstance) {
   let worker: Worker | null = null;
   let sequence = 0;
@@ -30,12 +30,12 @@ export function backgroundPresentationSave(editor: PptxEditorInstance) {
     async save(): Promise<ArrayBuffer | null> {
       try {
         const entries = editor.prepareSave(); if (!entries) return null;
-        const request: PresentationSaveRequest = { id: ++sequence, parts: [...entries].map(([name, part]) => [name, part.kind === "binary" ? { ...part, bytes: new Uint8Array(part.bytes) } : { ...part, xml: part.xml }]) };
+        const request: PresentationSaveRequest = { id: ++sequence, entries: [...entries].map(([name, bytes]) => [name, new Uint8Array(bytes)]) };
         const next = start();
         return await new Promise<ArrayBuffer>((resolve, reject) => {
           const timeout = setTimeout(() => fail(new Error("Background save timed out")), 15000);
           pending.set(request.id, { resolve, reject, timeout });
-          try { next.postMessage(request, request.parts.flatMap(([, part]) => part.kind === "binary" && part.bytes.buffer instanceof ArrayBuffer ? [part.bytes.buffer] : [])); }
+          try { next.postMessage(request, request.entries.map(([, bytes]) => bytes.buffer)); }
           catch (error) { fail(error instanceof Error ? error : new Error(String(error))); }
         });
       } catch {

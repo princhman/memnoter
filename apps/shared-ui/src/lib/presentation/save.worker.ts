@@ -1,9 +1,9 @@
-import { writePptx } from "@pptx-editor.dev/core/store";
+import { writeZip } from "@pptx-editor.dev/core/store";
 import type { PresentationSaveRequest, PresentationSaveResponse } from "./save-protocol";
 self.onmessage = (event: MessageEvent<PresentationSaveRequest>) => {
-  const { id, parts } = event.data;
+  const { id, entries } = event.data;
   try {
-    const bytes = new Uint8Array(writePptx({ parts: new Map(parts) }));
+    const bytes = new Uint8Array(writeZip(new Map(entries)));
     const response: PresentationSaveResponse = { id, ok: true, bytes: bytes.buffer };
     self.postMessage(response, { transfer: [bytes.buffer] });
   } catch (error) {
