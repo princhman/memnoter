@@ -97,7 +97,7 @@ test('PDF touch pinch/pan preserves the reading point and cancels a captured cro
     await touch('touchCancel');
     await page.waitForTimeout(280);
     assert.equal(await level.textContent(), '225%', 'cancelled pinch discards its preview');
-    await viewport.evaluate(element => { element.scrollTop = 0; element.scrollLeft = 0; });
+    await viewport.evaluate(element => { element.querySelector('[data-pdf-page="1"]').scrollIntoView({ block: 'start', inline: 'start' }); });
     await viewer.getByRole('button', { name: 'Quote region', exact: true }).click();
     const selection = viewer.getByLabel('Drag a region on this PDF page').first(); await selection.waitFor();
     const regionBox = await selection.boundingBox();

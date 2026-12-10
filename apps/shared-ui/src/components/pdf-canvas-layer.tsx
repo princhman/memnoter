@@ -1,5 +1,5 @@
-import { IS_IOS } from "@/lib/platform";
-import { useId, useRef, useState, type PointerEvent } from "react";
+import { IS_IOS, IS_IPAD } from "@/lib/platform";
+import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
 import { Move, Trash2 } from "lucide-react";
 import { ToolButton } from "./ui/tool-button";
 import { pdfInkColor, simplifyInk, type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
@@ -13,12 +13,20 @@ export type CanvasActions = {
 };
 export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
   const clipId = useId();
-  const gutter = IS_IOS ? 0 : PDF_CANVAS_MARGIN * zoom;
+  const gutter = IS_IOS && !IS_IPAD ? 0 : PDF_CANVAS_MARGIN * zoom;
   const host = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ pointer: number; points: InkPoint[]; erased: Set<string> } | null>(null);
+  const textTap = useRef<{ pointer: number; x: number; y: number } | null>(null);
   const [draft, setDraft] = useState<InkPoint[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const enabled = !disabled && (tool === "pen" || tool === "eraser" || tool === "text");
+  useEffect(() => {
+    if (!IS_IPAD || !editing) return;
+    const reveal = () => host.current?.querySelector<HTMLTextAreaElement>('textarea:focus')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    window.visualViewport?.addEventListener("resize", reveal);
+    reveal();
+    return () => window.visualViewport?.removeEventListener("resize", reveal);
+  }, [editing]);
   function position(event: PointerEvent): InkPoint {
     const bounds = host.current!.getBoundingClientRect();
     return { x: (event.clientX - bounds.left - gutter) / width, y: (event.clientY - bounds.top) / height };
@@ -37,9 +45,15 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     }
   }
   const path = (points: readonly InkPoint[]) => points.map((p, i) => `${i ? "L" : "M"}${gutter + p.x * width},${p.y * height}`).join(" ") + (points.length === 1 ? "l0.01,0" : "");
-  return <div ref={host} className="absolute top-0 z-10" style={{ overflow: IS_IOS ? "hidden" : undefined, left: -gutter, width: width + 2 * gutter, height, pointerEvents: enabled ? "auto" : "none", touchAction: enabled ? "none" : undefined, cursor: tool === "text" ? "text" : "crosshair" }}
+  return <div ref={host} className="absolute top-0 z-10" style={{ overflow: IS_IOS && !IS_IPAD ? "hidden" : undefined, left: -gutter, width: width + 2 * gutter, height, pointerEvents: enabled ? "auto" : "none", touchAction: enabled && !IS_IPAD ? "none" : undefined, cursor: tool === "text" ? "text" : "crosshair" }}
     onPointerDown={event => {
       if (!enabled || event.button !== 0) return;
+      if (IS_IPAD) {
+        if (gesture.current) return;
+        if (tool === "text") { textTap.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY }; return; }
+        if (event.pointerType !== "pen") return;
+        event.currentTarget.dataset.pdfPencilActive = "true";
+      }
       event.preventDefault(); event.stopPropagation();
       host.current?.closest<HTMLElement>(".pdf-viewport")?.focus({ preventScroll: true });
       const p = position(event);
@@ -51,17 +65,28 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
       if (tool === "eraser") erase(p); else setDraft([p]);
     }} onPointerMove={event => {
       const current = gesture.current;
+      if (textTap.current?.pointer === event.pointerId && Math.hypot(event.clientX - textTap.current.x, event.clientY - textTap.current.y) > 8) textTap.current = null;
       if (!current || current.pointer !== event.pointerId) return;
       const p = position(event);
       if (tool === "eraser") erase(p);
       else { current.points.push(p); setDraft([...current.points]); }
     }} onPointerUp={event => {
+      if (textTap.current?.pointer === event.pointerId) {
+        const tap = textTap.current; textTap.current = null;
+        if (enabled && tool === "text" && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= 8) setEditing(actions.create({ kind: "text", page, color, ...position(event), body: "" }));
+        return;
+      }
       const current = gesture.current;
       if (!current || current.pointer !== event.pointerId) return;
+      delete event.currentTarget.dataset.pdfPencilActive;
       gesture.current = null;
       if (tool === "pen" && !disabled) actions.create({ kind: "ink", page, color, width: 2.5 / width, points: simplifyInk([...current.points, position(event)]) });
       setDraft([]);
-    }} onPointerCancel={() => { gesture.current = null; setDraft([]); }}>
+    }} onPointerCancel={event => {
+      if (textTap.current?.pointer === event.pointerId) textTap.current = null;
+      if (IS_IPAD && gesture.current?.pointer !== event.pointerId) return;
+      delete event.currentTarget.dataset.pdfPencilActive; gesture.current = null; setDraft([]);
+    }}>
     <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
       <defs><clipPath id={clipId}><rect x={gutter} y={0} width={width} height={height} /></clipPath></defs>
       {[...marks.filter(mark => mark.kind === "ink").map(mark => ({ id: mark.id, points: mark.points, color: mark.color, width: mark.width * width })), ...(draft.length ? [{ id: "draft", points: draft, color, width: 2.5 }] : [])].map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={mark.width}>
@@ -71,8 +96,8 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     </svg>
     {/* Text inputs need an edge against the off-page workspace in both themes. */}
     {marks.map(mark => mark.kind === "text" && <div key={mark.id} className="absolute rounded border border-border bg-background text-foreground shadow-sm" style={{ left: gutter + mark.x * width, top: mark.y * height, width: 220 * zoom, pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}> {/* lint-allow: surface-outline, PDF text input contrast */}
-      {tool === "text" && <div className="flex justify-end" style={{ height: 24 }}>
-        <ToolButton size="icon-xs" label="Move text box" onPointerDown={event => {
+      {tool === "text" && <div className="flex justify-end" style={{ height: IS_IPAD ? 44 : 24 }}>
+        <ToolButton style={IS_IPAD ? { minWidth: 44, minHeight: 44, touchAction: "none" } : undefined} size="icon-xs" label="Move text box" onPointerDown={event => {
           event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
           const start = { x: event.clientX, y: event.clientY };
           const target = event.currentTarget;
@@ -80,7 +105,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
           const end = () => { target.removeEventListener("pointermove", move); target.removeEventListener("pointerup", end); target.removeEventListener("pointercancel", end); };
           target.addEventListener("pointermove", move); target.addEventListener("pointerup", end); target.addEventListener("pointercancel", end);
         }}><Move /></ToolButton>
-        <ToolButton size="icon-xs" label="Delete text box" onClick={() => actions.remove(mark)}><Trash2 /></ToolButton>
+        <ToolButton style={IS_IPAD ? { minWidth: 44, minHeight: 44 } : undefined} size="icon-xs" label="Delete text box" onClick={() => actions.remove(mark)}><Trash2 /></ToolButton>
       </div>}
       <textarea aria-label="PDF text box" maxLength={20000} autoFocus={editing === mark.id} readOnly={disabled || tool !== "text"} value={mark.body} onFocus={() => setEditing(mark.id)} onChange={event => actions.update(mark.id, { body: event.target.value })} className="block w-full resize-none bg-transparent p-2 outline-none" style={{ minHeight: 80 * zoom, height: Math.max(80, (mark.body.split("\n").length + 1) * 24) * zoom }} />
     </div>)}

@@ -1,3 +1,4 @@
+import type { PdfCanvasTool } from "@/components/pdf-canvas-layer";
 // The open reader's state and actions, for a host that draws the reader's
 // tools itself (the native iPad toolbar). Only one reader is native at a time.
 export interface PdfReaderViewState {
@@ -10,6 +11,11 @@ export interface PdfReaderViewState {
   canCropQuestion: boolean;
   canSelect: boolean;
   canAnnotate: boolean;
+  drawingTool: string;
+  drawingColor: string;
+  canDraw: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   canZoomIn: boolean;
   canZoomOut: boolean;
 }
@@ -18,6 +24,10 @@ export interface PdfReaderActions {
   zoomOut(): void;
   toggleSelect(): void;
   toggleAnnotate(): void;
+  setDrawingTool(tool: PdfCanvasTool): void;
+  setDrawingColor(color: string): void;
+  undo(): void;
+  redo(): void;
   toggleQuestionCrop(): void;
   toggleFind?(): void;
   goToPage(page: number): void;

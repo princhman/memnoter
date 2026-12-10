@@ -122,7 +122,7 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
   } finally { await browser?.close(); await server.close(); disk.destroy(); }
 });
 
-async function regression(run, ios = false) {
+async function regression(run, ios = false, engine = chromium) {
   let remoteBody;
   const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
@@ -130,8 +130,8 @@ async function regression(run, ios = false) {
   let saves = 0;
   try {
     await server.listen();
-    browser = await chromium.launch();
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, ...(ios ? { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' } : {}) });
+    browser = await engine.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, ...(ios ? { hasTouch: true, userAgent: typeof ios === 'string' ? ios : 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' } : {}) });
     await page.exposeFunction('annotationBackend', (command, args) => {
       if (command === 'save_annotation_update') { Y.applyUpdate(disk, new Uint8Array(args.bytes)); saves++; if (remoteBody) { updatePdfTextBox(disk, readPdfCanvasMarks(disk).find(mark => mark.kind === 'text').id, { body: remoteBody }); remoteBody = undefined; } }
       return { state: Array.from(Y.encodeStateAsUpdate(disk)), revision: saves, generation: 'test' };
@@ -152,7 +152,7 @@ async function regression(run, ios = false) {
     await run({ page, disk, url, remote: body => { remoteBody = body; } });
   } finally { await browser?.close(); await server.close(); disk.destroy(); }
 }
-test('iOS marks do not enlarge the PDF scroll width', async () => {
+test('iPhone marks do not enlarge the PDF scroll width', async () => {
   await regression(async ({ page, disk }) => {
     const width = () => page.locator('.pdf-viewport').evaluate(el => el.scrollWidth);
     const original = await page.locator('.pdf-viewport').evaluate(el => Math.max(el.clientWidth, 400));
@@ -161,7 +161,7 @@ test('iOS marks do not enlarge the PDF scroll width', async () => {
     createPdfCanvasMark(disk, { kind: 'ink', page: 1, color: '#9333ea', width: .004, points: [{ x: .9, y: .2 }, { x: 3, y: .4 }] });
     await page.reload(); await page.getByRole('textbox', { name: 'PDF text box' }).waitFor();
     assert.equal(await width(), original);
-  }, true);
+  }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)');
 });
 test('PDF reopen restores a vertical fraction across zoom and viewport changes', async () => {
   await regression(async ({ page, url }) => {
@@ -207,4 +207,107 @@ test('PDF undo and redo preserve merged text before removing a box', async () =>
     await button('Redo').click(); await button('Undo').click();
     assert.equal(await text.inputValue(), 'New remote text');
   });
+});
+
+for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, text taps and view restoration (${engineName})`, async () => {
+  const engine = engineName === 'webkit' ? browserHarness(import.meta.url).webkit : chromium;
+  await regression(async ({ page, disk, url }) => {
+    // Register the native reader through the same component used by the host.
+    await page.goto(new URL('/tests/browser/pdf-annotation-ui.html?nativeTools', url).href);
+    await page.locator('[data-pdf-page="1"] .textLayer span').first().waitFor();
+    const command = async (name, value) => { await page.evaluate(async ({ name, value }) => {
+      const { pdfReaderControls } = await import('/src/lib/pdf-reader-controls.ts');
+      pdfReaderControls.get().actions[name](value);
+    }, { name, value });
+      if (name === 'setDrawingTool') await page.waitForFunction(async value => (await import('/src/lib/pdf-reader-controls.ts')).pdfReaderControls.get().state.drawingTool === value, value);
+    };
+    await command('setDrawingTool', 'pen');
+    assert.deepEqual(await page.locator('.pdf-viewport').evaluate(el => {
+      const target = el.querySelector('[data-pdf-page="1"] > .absolute');
+      const contact = { identifier: 9, target, clientX: 100, clientY: 150 };
+      const dispatch = touchType => {
+        const event = new Event('touchstart', { bubbles: true, cancelable: true });
+        const touch = { ...contact, touchType };
+        Object.defineProperties(event, { touches: { value: [touch] }, changedTouches: { value: [touch] } });
+        target.dispatchEvent(event); return event.defaultPrevented;
+      };
+      return [dispatch('direct'), dispatch('stylus')];
+    }), [false, true], 'only stylus scrolling is suppressed before a stroke');
+    if (engineName === 'chromium') {
+      const cdp = await page.context().newCDPSession(page);
+      const bounds = await page.locator('.pdf-viewport').boundingBox();
+      const x = bounds.x + bounds.width / 2, y = bounds.y + 300;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      for (let dy = 20; dy <= 120; dy += 20) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - dy }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForFunction(() => document.querySelector('.pdf-viewport').scrollTop > 30);
+      await page.locator('.pdf-viewport').evaluate(async el => {
+        let last = el.scrollTop, stable = 0;
+        while (stable < 5) {
+          await new Promise(requestAnimationFrame);
+          const next = el.scrollTop; stable = next === last ? stable + 1 : 0; last = next;
+        }
+        el.scrollTop = 0;
+      });
+    }
+    // PointerEvents are synthetic: they test routing, not real Pencil hardware.
+    const point = await page.locator('[data-pdf-page="1"]').boundingBox();
+    const pointer = (type, pointerType, pointerId, x, y) => page.evaluate(({ type, pointerType, pointerId, x, y }) => {
+      const element = document.querySelector('[data-pdf-page="1"] > .absolute');
+      element.setPointerCapture = () => {}; // Synthetic Pencil has no browser-owned pointer to capture.
+      element.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerType, pointerId, clientX: x, clientY: y }));
+    }, { type, pointerType, pointerId, x, y });
+    const x = point.x + point.width - 30, y = point.y + 150;
+    await pointer('pointerdown', 'touch', 2, x, y); await pointer('pointerup', 'touch', 2, x + 40, y);
+    assert.equal(readPdfCanvasMarks(disk).length, 0);
+    await pointer('pointerdown', 'pen', 1, x, y);
+    await pointer('pointermove', 'pen', 1, x + 20, y);
+    await pointer('pointerdown', 'touch', 2, x, y);
+    await pointer('pointercancel', 'touch', 2, x, y);
+    await page.locator('.pdf-viewport').evaluate(el => {
+      for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'scale', { value: 1.5 }); el.dispatchEvent(event);
+      }
+    });
+    await pointer('pointermove', 'pen', 1, x + 40, y);
+    await pointer('pointerup', 'pen', 1, x + 60, y);
+    await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] svg path').length >= 2);
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(readPdfCanvasMarks(disk).length, 1, 'touch cancellation and palm gestures leave the Pencil stroke intact');
+    assert.ok(readPdfCanvasMarks(disk)[0].points.at(-1).x > 1, 'Pencil draws into the blank margin');
+    await command('setDrawingTool', 'eraser');
+    await pointer('pointerdown', 'touch', 5, x + 20, y); await pointer('pointerup', 'touch', 5, x + 20, y);
+    assert.equal(readPdfCanvasMarks(disk).length, 1, 'a finger does not erase');
+    await pointer('pointerdown', 'pen', 6, x + 20, y); await pointer('pointerup', 'pen', 6, x + 20, y);
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(readPdfCanvasMarks(disk).length, 0);
+    await command('undo');
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(readPdfCanvasMarks(disk).length, 1);
+    await command('redo');
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    assert.equal(readPdfCanvasMarks(disk).length, 0);
+    await command('setDrawingTool', 'text');
+    await pointer('pointerdown', 'touch', 3, x, y); await pointer('pointermove', 'touch', 3, x, y + 40); await pointer('pointerup', 'touch', 3, x, y + 40);
+    assert.equal(await page.getByRole('textbox', { name: 'PDF text box' }).count(), 0);
+    await pointer('pointerdown', 'touch', 4, x, y); await pointer('pointerup', 'touch', 4, x, y);
+    const text = page.getByRole('textbox', { name: 'PDF text box' }); await text.waitFor(); await text.fill('iPad text');
+    for (const name of ['Move text box', 'Delete text box']) {
+      const bounds = await page.getByRole('button', { name, exact: true }).boundingBox();
+      assert.ok(bounds.width >= 44 && bounds.height >= 44);
+    }
+    await page.setViewportSize({ width: 500, height: 300 });
+    await page.waitForFunction(() => {
+      const bounds = document.querySelector('textarea[aria-label="PDF text box"]').getBoundingClientRect();
+      return bounds.top >= 0 && bounds.bottom <= visualViewport.height;
+    });
+    await page.setViewportSize({ width: 500, height: 750 });
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page.locator('.pdf-viewport').evaluate(el => { el.scrollLeft = 730; el.scrollTop = 150; });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:text-pdf'))?.horizontal === 730);
+    await page.reload();
+    await page.waitForFunction(() => { const el = document.querySelector('.pdf-viewport'); return el && Math.abs(el.scrollLeft - 730) < 2 && Math.abs(el.scrollTop - 150) < 2; });
+    assert.equal(await page.getByRole('group', { name: 'PDF drawing tools' }).count(), 0);
+  }, true, engine);
 });
