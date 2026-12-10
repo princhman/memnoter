@@ -1,7 +1,25 @@
+diff --git a/dist/canonical/canonicalSession.d.ts b/dist/canonical/canonicalSession.d.ts
+index 00a6ca2791dea115e9906800f13f91a1844bbe54..d1280a5aaceb19f8bb71335717152600e6dc5646 100644
+--- a/dist/canonical/canonicalSession.d.ts
++++ b/dist/canonical/canonicalSession.d.ts
+@@ -599,3 +599,4 @@ export declare const measuredDeletionRange: (state: EditorState, measured: {
+ export declare const createCanonicalSession: (document: ReadonlyDocument, styles?: DeepReadonly<document_d_exports.StyleDefinitions> | null, options?: CanonicalSessionOptions) => Result<CanonicalSession, CanonicalSessionError>;
+ export declare const createCanonicalSessionTaking: (document: ReadonlyDocument, styles?: DeepReadonly<document_d_exports.StyleDefinitions> | null, options?: CanonicalSessionOptions) => Result<CanonicalSession, CanonicalSessionError>;
+ export { type CanonicalProjection, type CanonicalSession, project as projectCanonicalStory };
++export { DOCUMENT_OP_SCHEMA_VERSION } from "@stll/docx-core/ops";
 diff --git a/dist/canonical/canonicalSession.js b/dist/canonical/canonicalSession.js
-index 9fc5572cd34f106d294598a43e1d36d0844cb9a1..5df1d8ec91c81c0628a9873ad698c2f9d3b6d0b8 100644
+index 9fc5572cd34f106d294598a43e1d36d0844cb9a1..8f33b86fd3ba238e19da07df096e75540c82ccfb 100644
 --- a/dist/canonical/canonicalSession.js
 +++ b/dist/canonical/canonicalSession.js
+@@ -4,7 +4,7 @@ import { AllSelection, NodeSelection, Selection, TextSelection } from "prosemirr
+ import { CellSelection } from "prosemirror-tables";
+ import { hasIllegalXmlCharacters } from "@stll/docx-core";
+ import { lockedControlMessage, tableReviewGeometry, tableWithPhysicalColumns } from "@stll/docx-core/model";
+-import { DOCUMENT_OP_REFUSAL_REASONS, DOCUMENT_OP_TYPES, ID_LEASE_KINDS, OP_STORIES, combineRecordedRevisions, commentOpeningAtAcceptedCaret, documentStories, editorParagraphGroups, findStoryBody, formatParaId, freshLeasedIds, isBlockBoundary, normalizeForOps, packageParagraphIds, paragraphIdsIn, paragraphsThroughTextBoxes, sameStory, suggestedCommentIds, suggestionRevisionInfos, survivingComments, validateOpsDocument, withParagraphCopies } from "@stll/docx-core/ops";
++import { DOCUMENT_OP_SCHEMA_VERSION, DOCUMENT_OP_REFUSAL_REASONS, DOCUMENT_OP_TYPES, ID_LEASE_KINDS, OP_STORIES, combineRecordedRevisions, commentOpeningAtAcceptedCaret, documentStories, editorParagraphGroups, findStoryBody, formatParaId, freshLeasedIds, isBlockBoundary, normalizeForOps, packageParagraphIds, paragraphIdsIn, paragraphsThroughTextBoxes, sameStory, suggestedCommentIds, suggestionRevisionInfos, survivingComments, validateOpsDocument, withParagraphCopies } from "@stll/docx-core/ops";
+ import { splitsGraphemeCluster, splitsSurrogatePair } from "../ai-edits/character-boundaries.js";
+ import { getTrackedChangeGroupsForIds } from "../ai-edits/read.js";
+ import { CommentMarkerCache, paragraphCommentMarkers, positionedCommentGaps, visitCommentMarkerItems } from "../docx/commentAnchorIndex.js";
 @@ -2218,6 +2218,16 @@ var CanonicalSession = class {
  			},
  			patch: { styleId: nextStyle }
@@ -19,6 +37,12 @@ index 9fc5572cd34f106d294598a43e1d36d0844cb9a1..5df1d8ec91c81c0628a9873ad698c2f9
  		return this.prepareIntents(state, { intents });
  	}
  	/** Join the paragraph at the caret of the editor showing `story` with its neighbour. */
+@@ -3120,4 +3130,4 @@ const createCanonicalSessionTaking = (document, styles, options = {}) => createD
+ 	...options,
+ 	mutationOps: options.mutationOps ?? DEFAULT_CANONICAL_MUTATION_OPS
+ });
+-export { CANONICAL_PROJECTION_META, CanonicalSessionError, createCanonicalSession, createCanonicalSessionTaking, createDeferredCanonicalSession, createDeferredCanonicalSessionTaking, deletionRange, isCanonicalJoinBoundary, isCanonicalProjectionTransaction, measuredDeletionRange, newStoryProjectionCaches, project as projectCanonicalStory, publishCanonicalProjection };
++export { DOCUMENT_OP_SCHEMA_VERSION, CANONICAL_PROJECTION_META, CanonicalSessionError, createCanonicalSession, createCanonicalSessionTaking, createDeferredCanonicalSession, createDeferredCanonicalSessionTaking, deletionRange, isCanonicalJoinBoundary, isCanonicalProjectionTransaction, measuredDeletionRange, newStoryProjectionCaches, project as projectCanonicalStory, publishCanonicalProjection };
 diff --git a/dist/controller/canonicalClipboard.js b/dist/controller/canonicalClipboard.js
 index c85566cf572b44156ca224c31cad85dd1711a232..8fc550641b0640890677fd513637369b143a8081 100644
 --- a/dist/controller/canonicalClipboard.js
@@ -183,7 +207,7 @@ index 269cbf4fb1d8e6f03f76dc3faf02abde2ff62c67..1679df4db1fd3e9722f8cafad10ded70
  			const positions = paragraphPositions(projection, paragraphs);
  			if (positions.isErr()) return positions;
 diff --git a/dist/controller/folioEditor.js b/dist/controller/folioEditor.js
-index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..d8e92ac529d84c7b48830a6e3ec59eed7e3602c1 100644
+index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..571e509461d333e4637031ec9d23b2f8546a80eb 100644
 --- a/dist/controller/folioEditor.js
 +++ b/dist/controller/folioEditor.js
 @@ -20,14 +20,14 @@ const createFolioEditor = (deps) => {
@@ -203,6 +227,14 @@ index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..d8e92ac529d84c7b48830a6e3ec59eed
  		},
  		applyCanonicalOperations: (ops) => deps.getEditorApi()?.applyCanonicalOperations(ops) ?? false,
  		getCanonicalStorySelection: (story) => deps.getEditorApi()?.getCanonicalStorySelection(story) ?? null,
+@@ -45,6 +45,7 @@ const createFolioEditor = (deps) => {
+ 		},
+ 		hasCanonicalPendingChanges: () => deps.getEditorApi()?.hasCanonicalPendingChanges() ?? null,
+ 		captureCanonicalSave: () => deps.getEditorApi()?.captureCanonicalSave() ?? null,
++		observeCanonicalSaves: (listener) => deps.getEditorApi()?.observeCanonicalSaves(listener) ?? null,
+ 		applyCanonicalDocumentOperations: (options) => deps.getEditorApi()?.applyCanonicalDocumentOperations(options) ?? null,
+ 		undoCanonicalDocumentOperations: (handle) => deps.getEditorApi()?.undoCanonicalDocumentOperations(handle) ?? null,
+ 		getCanonicalComments: () => deps.getEditorApi()?.getCanonicalComments() ?? null,
 diff --git a/dist/controller/folioEditorEvents.d.ts b/dist/controller/folioEditorEvents.d.ts
 index b699f28808b36035567247702e5a681e175689cc..774bea631dc7ec223341616bea8af9ef4deca609 100644
 --- a/dist/controller/folioEditorEvents.d.ts
@@ -233,10 +265,27 @@ index 2a24d17880c450d44adb5c50e8eabcdb41611a30..b54b47ff0dbff25410c0b1c5d9c15cb5
  			for (const channel of Object.values(channels)) channel.clear();
  		}
 diff --git a/dist/controller/hiddenEditorApi.d.ts b/dist/controller/hiddenEditorApi.d.ts
-index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..e310f43ff66131359db21936d1ee5d20a93899d2 100644
+index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..aaa7bfa60fe5e346b1c79e89e5170c634be2d9c5 100644
 --- a/dist/controller/hiddenEditorApi.d.ts
 +++ b/dist/controller/hiddenEditorApi.d.ts
-@@ -114,7 +114,7 @@ export type HiddenEditorApi = {
+@@ -11,7 +11,7 @@ import { Command, EditorState, Transaction } from "prosemirror-state";
+ import { EditorView } from "prosemirror-view";
+ import { DocumentOp, FormattingPatch, OpStory, TextPosition } from "@stll/docx-core/ops";
+ import { CanonicalPublicOperationOptions } from "../canonical/canonicalPublicOperations.js";
+-import { CanonicalSessionMode } from "../canonical/canonicalSession.js";
++import { CanonicalCommittedBatch, CanonicalSessionMode } from "../canonical/canonicalSession.js";
+ import { FolioDocumentOperationResult, FolioDocumentOperationUndoHandle, FolioDocumentOperationUndoResult } from "../document-operations.js";
+ import { FolioAutocompleteApi, FolioAutocompleteState } from "../types/autocomplete.js";
+ import { CanonicalCommentRequest, CanonicalCommentResult } from "../types/canonicalComments.js";
+@@ -88,6 +88,7 @@ export type HiddenEditorApi = {
+   getCanonicalCommittedVersion: () => string | null;
+   getCanonicalDocument: () => document_d_exports.Document | null;
+   captureCanonicalSave: () => CanonicalSaveSnapshot | null;
++  observeCanonicalSaves: (listener: (batch: CanonicalCommittedBatch) => void) => { buffer: ArrayBuffer; version: number; isCurrent: (version: number) => boolean; dispose: () => void } | null;
+   /** A save cannot acknowledge newer edits or an unfinished composition. */
+   isCanonicalSaveCurrent: (version: number) => boolean;
+   /**
+@@ -114,7 +115,7 @@ export type HiddenEditorApi = {
    applyCanonicalOperations: (ops: readonly DocumentOp[]) => boolean;
    applyCanonicalComment: (request: CanonicalCommentRequest) => CanonicalCommentResult | null;
    /** Apply a final-section patch to the canonical session. */
@@ -245,11 +294,27 @@ index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..e310f43ff66131359db21936d1ee5d20
    /**
     * Where the editor of a header, footer or note shows its text selection in
     * the story's current projection: the selection it last reported or
+@@ -216,6 +217,7 @@ export type HiddenEditorApiDeps = {
+   insertField?: (field: FolioFieldInsertion) => boolean;
+   autocomplete?: HiddenEditorAutocomplete;
+   captureCanonicalSave?: HiddenEditorApi["captureCanonicalSave"];
++  observeCanonicalSaves?: HiddenEditorApi["observeCanonicalSaves"];
+   isCanonicalSaveCurrent?: HiddenEditorApi["isCanonicalSaveCurrent"];
+   markCanonicalSaved?: HiddenEditorApi["markCanonicalSaved"];
+   hasCanonicalPendingChanges?: HiddenEditorApi["hasCanonicalPendingChanges"];
 diff --git a/dist/controller/hiddenEditorApi.js b/dist/controller/hiddenEditorApi.js
-index 2a941e7b708471c9a73752a3fa6678418b16e041..8df24c1ead442bbf934053eb63252c644971ed62 100644
+index 2a941e7b708471c9a73752a3fa6678418b16e041..0a10de45f4dc946a073b0961a9fddf0f684885bc 100644
 --- a/dist/controller/hiddenEditorApi.js
 +++ b/dist/controller/hiddenEditorApi.js
-@@ -77,7 +77,7 @@ const createHiddenEditorApi = (deps) => {
+@@ -55,6 +55,7 @@ const createHiddenEditorApi = (deps) => {
+ 		getCanonicalComments: () => deps.getCanonicalComments?.() ?? null,
+ 		getCanonicalCommittedVersion: () => deps.getCanonicalCommittedVersion?.() ?? null,
+ 		captureCanonicalSave: () => deps.captureCanonicalSave?.() ?? null,
++		observeCanonicalSaves: (listener) => deps.observeCanonicalSaves?.(listener) ?? null,
+ 		isCanonicalSaveCurrent: (version) => deps.isCanonicalSaveCurrent?.(version) ?? false,
+ 		markCanonicalSaved: (version, saved) => {
+ 			deps.markCanonicalSaved?.(version, saved);
+@@ -77,7 +78,7 @@ const createHiddenEditorApi = (deps) => {
  		updateCanonicalInputLifecycle: (action) => deps.canonicalOperations?.updateCanonicalInputLifecycle(action) ?? false,
  		applyCanonicalStoryHistory: (options) => deps.canonicalOperations?.applyCanonicalStoryHistory(options) ?? false,
  		applyCanonicalComment: (request) => deps.canonicalOperations?.applyCanonicalComment(request) ?? null,
@@ -259,10 +324,25 @@ index 2a941e7b708471c9a73752a3fa6678418b16e041..8df24c1ead442bbf934053eb63252c64
  		getCanonicalStorySelection: (story) => deps.canonicalOperations?.getCanonicalStorySelection(story) ?? null,
  		getCanonicalStoryProjection: (story) => deps.canonicalOperations?.getCanonicalStoryProjection(story) ?? null,
 diff --git a/dist/controller/hiddenEditorManager.js b/dist/controller/hiddenEditorManager.js
-index 73a870cfefe846ffe80794c54c068d3279e2334f..6020b2bb838fa61af4f31cece22df5c3f672c970 100644
+index 73a870cfefe846ffe80794c54c068d3279e2334f..e6a13c60060cfe08a945266d49e8c3cd0d540c9d 100644
 --- a/dist/controller/hiddenEditorManager.js
 +++ b/dist/controller/hiddenEditorManager.js
-@@ -1242,7 +1242,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1190,6 +1190,14 @@ const createHiddenEditorManager = (hostDeps) => {
+ 				return canonicalSaved?.session !== session || session.version !== canonicalSaved.version;
+ 			},
+ 			captureCanonicalSave: () => editorSession.type === "canonical" ? editorSession.session.captureSaveSnapshot() : null,
++			observeCanonicalSaves: (listener) => {
++				if (editorSession.type !== "canonical") return null;
++				const { session } = editorSession;
++				// A mirror starts from the parsed source and consumes every committed
++				// operation. Refuse late observers rather than missing earlier edits.
++				if (session.version !== 0 || !session.document.originalBuffer) return null;
++				return { buffer: session.document.originalBuffer, version: session.version, isCurrent: (version) => editorSession.type === "canonical" && editorSession.session === session && !session.isComposing && session.version === version, dispose: session.onCommitted(listener) };
++			},
+ 			getCanonicalDocument: () => editorSession.type === "canonical" ? editorSession.session.document : null,
+ 			autocomplete: autocompleteApi,
+ 			insertField,
+@@ -1242,7 +1250,7 @@ const createHiddenEditorManager = (hostDeps) => {
  				canRedo: () => editorSession.type === "canonical" && editorSession.session.canRedo
  			} : null,
  			canonicalOperations: {
@@ -271,7 +351,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..6020b2bb838fa61af4f31cece22df5c3
  					ensureView();
  					const fail = (message, ground) => {
  						refuse(message, ground);
-@@ -1256,7 +1256,12 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1256,7 +1264,12 @@ const createHiddenEditorManager = (hostDeps) => {
  					if (!view || deps.getReadOnly() || isDestroying) return fail("The document is not editable.", { condition: CANONICAL_CONDITION.notEditable });
  					const session = editorSession.session;
  					if (session.isComposing) return fail("Section properties cannot change during composition.", { condition: CANONICAL_CONDITION.composing });
@@ -285,6 +365,83 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..6020b2bb838fa61af4f31cece22df5c3
  					if (prepared.isErr()) return fail(prepared.error.message, prepared.error.ground);
  					let failure = {
  						message: "The section projection could not publish.",
+diff --git a/dist/controller/layoutScheduler.d.ts b/dist/controller/layoutScheduler.d.ts
+index 2242e614548fdb8118830ecdc8a3e1ed4b85a3b2..68b6768ed143dc5acddbb6b18169d9ff2f6b8936 100644
+--- a/dist/controller/layoutScheduler.d.ts
++++ b/dist/controller/layoutScheduler.d.ts
+@@ -17,6 +17,8 @@ export type LayoutSchedulerConfig<TState> = {
+   runLayout: RunLayout<TState>;
+   /** Quiet-window debounce before an interactive layout pass. */
+   debounceMs: number;
++  /** Coalesce the current input event without postponing painting to another frame. */
++  microtask?: boolean;
+   /** Run the first edit after a max-delay-sized idle period on the next frame. */
+   leadingFrame?: boolean;
+   /** Hard cap on latency from the first edit in a burst. */
+@@ -30,8 +32,9 @@ export type LayoutSchedulerConfig<TState> = {
+ };
+ /** Interactive transaction layout timing shared by framework adapters. */
+ export declare const TRANSACTION_LAYOUT_TIMING: {
+-  readonly debounceMs: 32;
+-  readonly maxDelayMs: 96;
++  readonly debounceMs: 0;
++  readonly maxDelayMs: 0;
++  readonly microtask: true;
+   readonly leadingFrame: true;
+ };
+ export type LayoutScheduler = {
+diff --git a/dist/controller/layoutScheduler.js b/dist/controller/layoutScheduler.js
+index 5d205b9dd37fce312773f1b1b04e932620ae5af4..957ce47a64de52f76b38505d6dd373589f7ae044 100644
+--- a/dist/controller/layoutScheduler.js
++++ b/dist/controller/layoutScheduler.js
+@@ -9,14 +9,17 @@ const browserClock = {
+ };
+ /** Interactive transaction layout timing shared by framework adapters. */
+ const TRANSACTION_LAYOUT_TIMING = {
+-	debounceMs: 32,
+-	maxDelayMs: 96,
++	debounceMs: 0,
++	maxDelayMs: 0,
++	microtask: true,
+ 	leadingFrame: true
+ };
+ const createLayoutScheduler = (config) => {
+ 	const clock = config.clock;
+ 	let lastRunAt = null;
+ 	let pending = null;
++	let microtaskPending = false;
++	let microtaskGeneration = 0;
+ 	const flushPending = () => {
+ 		if (!pending || pending.rafId !== null) return;
+ 		pending.timerId = null;
+@@ -40,6 +43,18 @@ const createLayoutScheduler = (config) => {
+ 	};
+ 	return {
+ 		schedule() {
++			if (config.microtask) {
++				if (microtaskPending) return;
++				microtaskPending = true;
++				const generation = microtaskGeneration;
++				queueMicrotask(() => {
++					if (generation !== microtaskGeneration) return;
++					microtaskPending = false;
++					const state = config.readState();
++					if (state !== null) config.runLayout(state, { reason: "transaction", measure: LAYOUT_MEASURE.incremental });
++				});
++				return;
++			}
+ 			if (pending) {
+ 				armTimer(pending);
+ 				return;
+@@ -57,6 +72,8 @@ const createLayoutScheduler = (config) => {
+ 			armTimer(next);
+ 		},
+ 		dispose() {
++			microtaskGeneration++;
++			microtaskPending = false;
+ 			if (!pending) return;
+ 			if (pending.timerId !== null) clock.clearTimer(pending.timerId);
+ 			if (pending.rafId !== null) clock.cancelFrame(pending.rafId);
 diff --git a/dist/fields/bookmarkPages.js b/dist/fields/bookmarkPages.js
 index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db66d28a48 100644
 --- a/dist/fields/bookmarkPages.js
@@ -304,6 +461,25 @@ index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db
  		if (!fragmentContainsAnchor(fragment, anchor)) continue;
  		assignBookmarkPage(pageByBookmark, anchor.names, page.logicalNumber);
  	}
+diff --git a/dist/layout-painter/renderPage.js b/dist/layout-painter/renderPage.js
+index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..2f7c35e6684b3b4b13d5542d10ecc6bdba4eb8f9 100644
+--- a/dist/layout-painter/renderPage.js
++++ b/dist/layout-painter/renderPage.js
+@@ -1629,10 +1629,10 @@ function renderPages(pages, container, options = {}) {
+ 			if (!data.rendered) {
+ 				prev.fingerprint = null;
+ 				prev.renderFingerprint = null;
+-				applyPageStyles(prev.element, page.size.w, page.size.h, options);
+-				syncPageBorderOverlay(prev.element, page, options, options.document ?? document);
+-				syncPageMarginGuideOverlay(prev.element, page, options, options.document ?? document);
+-				prev.element.dataset["pageNumber"] = String(page.number);
++				if (oldPage.size.w !== page.size.w || oldPage.size.h !== page.size.h) applyPageStyles(prev.element, page.size.w, page.size.h, options);
++				if (options.pageBorders && (oldPage.size.w !== page.size.w || oldPage.size.h !== page.size.h || oldPage.number !== page.number || oldPage.margins.top !== page.margins.top || oldPage.margins.right !== page.margins.right || oldPage.margins.bottom !== page.margins.bottom || oldPage.margins.left !== page.margins.left)) syncPageBorderOverlay(prev.element, page, options, options.document ?? document);
++				if (options.showMarginGuides && (oldPage.margins.top !== page.margins.top || oldPage.margins.right !== page.margins.right || oldPage.margins.bottom !== page.margins.bottom || oldPage.margins.left !== page.margins.left)) syncPageMarginGuideOverlay(prev.element, page, options, options.document ?? document);
++				if (oldPage.number !== page.number) prev.element.dataset["pageNumber"] = String(page.number);
+ 				continue;
+ 			}
+ 			const pageFootnotes = options.footnotesByPage?.get(page.number);
 diff --git a/dist/layout-painter/renderParagraph.js b/dist/layout-painter/renderParagraph.js
 index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6afc5240f86 100644
 --- a/dist/layout-painter/renderParagraph.js

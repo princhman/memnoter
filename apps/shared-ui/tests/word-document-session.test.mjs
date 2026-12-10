@@ -257,3 +257,21 @@ test('a live session continues in its recovered copy after the original module i
   assert.equal(writes.at(-1).id, 'recovered');
   assert.equal(atob(writes.at(-1).bytesBase64), 'typing after recovery');
 });
+
+test('closing during background serialization captures newer typing before teardown', async t => {
+  const background = deferred();
+  const { session, record, writes } = setup(t);
+  await session.refresh(record);
+  let value = 'first';
+  const serialize = mode => mode === 'immediate' ? Promise.resolve(bytes(value)) : background.promise;
+  session.attach(serialize); session.change();
+  const saving = session.flush(false, 'background');
+  value = 'edit during background save'; session.change();
+  const closing = session.detach(serialize);
+  value = 'destroyed editor';
+  background.resolve(bytes('first'));
+  await saving;
+  assert.equal(await closing, true);
+  assert.equal(atob(writes.at(-1).bytesBase64), 'edit during background save');
+  assert.equal(session.getSnapshot().pending, false);
+});

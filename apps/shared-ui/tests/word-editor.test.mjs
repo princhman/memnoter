@@ -134,3 +134,126 @@ test('zero-delay typing survives navigation, document switch, and pane to fullsc
     }
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('a worker save cannot overwrite typing captured while leaving the document', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    await page.addInitScript(({ base64 }) => {
+      const record = { id: 'background', moduleId: 'module', moduleName: 'Notes', name: 'Background.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
+      const persisted = JSON.parse(localStorage.getItem('background-fixture') ?? 'null');
+      if (persisted) Object.assign(record, persisted.record);
+      window.backgroundFixture = { base64: persisted?.base64 ?? base64, saves: persisted?.saves ?? 0, captured: false, failures: [] };
+      const gate = new Promise(resolve => { window.releaseBackgroundSave = resolve; });
+      const NativeWorker = window.Worker;
+      window.Worker = class extends NativeWorker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('error', event => window.backgroundFixture.failures.push(event.message));
+        }
+        set onmessage(handler) {
+          super.onmessage = async event => {
+            if (event.data.type === 'failed') window.backgroundFixture.failures.push(event.data.message);
+            if (event.data.type === 'saved' && !window.backgroundFixture.captured) {
+              window.backgroundFixture.captured = true;
+              await gate;
+            }
+            handler?.call(this, event);
+          };
+        }
+      };
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+        if (command === 'list_documents') return [{ ...record }];
+        if (command === 'read_document_content') return { contentId: record.contentId, base64: window.backgroundFixture.base64 };
+        if (command === 'save_document_content') {
+          window.backgroundFixture.base64 = args.bytesBase64;
+          record.contentId = 'saved-' + ++window.backgroundFixture.saves;
+          localStorage.setItem('background-fixture', JSON.stringify({ record, base64: window.backgroundFixture.base64, saves: window.backgroundFixture.saves }));
+          return { ...record };
+        }
+        if (command === 'publish_document') return { ...record };
+        return [];
+      } } });
+    }, { base64: await docx() });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/background`);
+    await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
+    await page.keyboard.press('Home');
+    await page.keyboard.type('First snapshot ');
+    await page.waitForFunction(() => window.backgroundFixture.captured || window.backgroundFixture.failures.length > 0);
+    assert.deepEqual(await page.evaluate(() => window.backgroundFixture.failures), []);
+    await page.keyboard.type('Newer typing ');
+    await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+    await page.locator('.word-editor').waitFor({ state: 'detached' });
+    await page.evaluate(() => window.releaseBackgroundSave());
+    await page.waitForFunction(() => window.backgroundFixture.saves >= 2);
+    const { base64, failures } = await page.evaluate(() => window.backgroundFixture);
+    const saved = await JSZip.loadAsync(base64, { base64: true });
+    const xml = await saved.file('word/document.xml').async('string');
+    assert.match(xml, /First snapshot Newer typing Original paragraph/);
+    assert.deepEqual(failures, []);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/background`);
+    await page.locator('.layout-page').getByText('First snapshot Newer typing Original paragraph', { exact: true }).waitFor();
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('live reflow after Enter and Backspace matches a full layout on reopen', async () => {
+  const zip = await JSZip.loadAsync(await docx(), { base64: true });
+  const paragraphs = Array.from({ length: 10 }, (_, i) => `<w:p><w:r><w:t>Flow ${i + 1}. ${'A paragraph wraps across lines while the surrounding page flow stays consistent. '.repeat(4)}</w:t></w:r></w:p>`);
+  paragraphs.splice(5, 0, '<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Table beside the flow</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Second cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>');
+  zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace('<w:p><w:r><w:t>Original paragraph</w:t></w:r></w:p>', paragraphs.join('')).replace('w:h="15840"', 'w:h="7200"').replaceAll('1440', '720'));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    await page.addInitScript(({ base64 }) => {
+      const persisted = JSON.parse(localStorage.getItem('flow-fixture') ?? 'null');
+      const record = persisted?.record ?? { id: 'flow', moduleId: 'module', moduleName: 'Notes', name: 'Flow.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
+      window.flowFixture = { record, base64: persisted?.base64 ?? base64, saves: persisted?.saves ?? 0 };
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+        if (command === 'list_documents') return [{ ...record }];
+        if (command === 'read_document_content') return { contentId: record.contentId, base64: window.flowFixture.base64 };
+        if (command === 'save_document_content') {
+          window.flowFixture.base64 = args.bytesBase64;
+          record.contentId = 'saved-' + ++window.flowFixture.saves;
+          localStorage.setItem('flow-fixture', JSON.stringify(window.flowFixture));
+          return { ...record };
+        }
+        if (command === 'publish_document') return { ...record };
+        return [];
+      } } });
+    }, { base64: await zip.generateAsync({ type: 'base64' }) });
+    const url = `http://localhost:${server.httpServer.address().port}/files/flow`;
+    await page.goto(url);
+    await page.locator('.layout-page').getByText('Flow 3.', { exact: false }).first().click({ position: { x: 20, y: 10 } });
+    await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 8; i++) await page.keyboard.press('Enter');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace');
+    await page.keyboard.type('REFLOWMARKER');
+    await page.locator('.layout-page').getByText('REFLOWMARKER', { exact: false }).first().waitFor();
+    const geometry = () => page.locator('.word-editor .layout-page').evaluateAll(pages => pages.map(page => {
+      const bounds = page.getBoundingClientRect();
+      return { width: Math.round(bounds.width * 100), height: Math.round(bounds.height * 100), lines: [...page.querySelectorAll('.layout-line')].map(line => {
+        const rect = line.getBoundingClientRect();
+        return { text: line.textContent, x: Math.round((rect.x - bounds.x) * 100), y: Math.round((rect.y - bounds.y) * 100), width: Math.round(rect.width * 100), height: Math.round(rect.height * 100) };
+      }) };
+    }));
+    const incremental = await geometry();
+    assert.ok(incremental.length > 1 && incremental.length < 8, 'the fixture exercises page flow without virtual shells');
+    await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+    await page.waitForFunction(() => window.flowFixture.saves > 0);
+    await page.goto(url);
+    await page.locator('.layout-page').getByText('REFLOWMARKER', { exact: false }).first().waitFor();
+    assert.deepEqual(await geometry(), incremental, 'page count, line text, breaks, and positions match a fresh full layout');
+  } finally { await browser?.close(); await server.close(); }
+});

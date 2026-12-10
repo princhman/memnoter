@@ -3,6 +3,7 @@ import { DocxEditor, loadFolioMessages, type DocxEditorProps, type EditorMode, t
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
 import { IntlProvider } from "use-intl";
 import { downloadDocument, printDocument, type DocumentRecord } from "@/lib/documents";
+import { backgroundWordSave } from "@/lib/word-background-save";
 import { openWordDocument } from "@/lib/word-document-session";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
@@ -74,7 +75,16 @@ type Selection = Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0
 function selectionStore() {
   let selection: Selection = null;
   const listeners = new Set<() => void>();
-  return { getSnapshot: () => selection, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, update: (next: Selection) => { selection = next; listeners.forEach(listener => listener()); } };
+  let latestKey = "null";
+  return {
+    getSnapshot: () => selection,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    update: (next: Selection) => {
+      const key = JSON.stringify(next);
+      if (key === latestKey) return;
+      latestKey = key; selection = next; listeners.forEach(listener => listener());
+    },
+  };
 }
 function Chrome({ store, controls, header, tools, fullscreen, title }: { store: ReturnType<typeof selectionStore>; controls: Omit<WordControlsProps, "selection">; header: HTMLElement | null; tools: ReactNode; fullscreen?: boolean; title: string }) {
   const selection = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -102,7 +112,15 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const [password, setPassword] = useState<string>();
   const [passwordInput, setPasswordInput] = useState("");
   const [owned, setOwned] = useState(true);
-  const serializer = useCallback(async () => editor.current?.save() ?? null, []);
+  const backgroundSave = useRef<ReturnType<typeof backgroundWordSave>>(null);
+  const backgroundView = useRef<Parameters<NonNullable<DocxEditorProps["onEditorViewReady"]>>[0]>(null);
+  const serializer = useCallback(async (mode: "background" | "immediate") => {
+    if (mode === "background" && backgroundSave.current) {
+      try { return await backgroundSave.current.save(); }
+      catch { /* The canonical editor remains the lossless fallback. */ }
+    }
+    return editor.current?.save() ?? null;
+  }, []);
   const hasPendingChanges = useCallback(() => editor.current?.hasPendingChanges() ?? false, []);
   const fitPages = useCallback(() => {
     const instance = editor.current;
@@ -151,6 +169,12 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     connectImageTransactions(view, () => editor.current);
     void document.fonts.ready.then(() => requestAnimationFrame(() => {
       if (view.isDestroyed) return;
+      if (backgroundView.current !== view) {
+        const instance = editor.current;
+        backgroundSave.current?.dispose();
+        backgroundSave.current = instance && buffer ? backgroundWordSave(instance, buffer, password) : null;
+        backgroundView.current = view;
+      }
       fitPages();
       requestAnimationFrame(() => {
         if (view.isDestroyed) return;
@@ -161,7 +185,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
         setReady(true);
       });
     }));
-  }, [fitPages, fullscreen]);
+  }, [fitPages, fullscreen, buffer, password]);
   const [mode, setMode] = useState<EditorMode>("editing");
   const [comments, setComments] = useState(false);
   useEffect(() => {
@@ -201,7 +225,10 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     };
   }, [session, hasPendingChanges]);
   // Capture the canonical snapshot before the engine's passive cleanup destroys it.
-  useLayoutEffect(() => () => { void session.detach(serializer); }, [session, serializer]);
+  useLayoutEffect(() => () => {
+    void session.detach(serializer);
+    backgroundSave.current?.dispose(); backgroundSave.current = null; backgroundView.current = null;
+  }, [session, serializer]);
   const controls: Omit<WordControlsProps, "selection"> = {
     filename: doc.name, editor, mode, setMode, disabled: blocked || !owned || state.downloading,
     outline, setOutline, ruler, setRuler, comments,

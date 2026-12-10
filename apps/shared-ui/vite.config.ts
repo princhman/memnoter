@@ -87,6 +87,8 @@ export default defineConfig(async ({ mode }) => ({
       },
     },
   },
+  worker: { format: "es" },
+  optimizeDeps: { include: ["@stll/folio-core/canonical/canonicalSession", "@stll/folio-core/docx/parser", "@stll/folio-core/docx/canonicalSessionInput", "@stll/folio-core/docx/canonicalSave", "@tiptap/pm/state"] },
   esbuild: { jsx: "automatic" },
   resolve: {
     alias: {

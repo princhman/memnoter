@@ -5,7 +5,8 @@ import { assertWritable, registerWriteParticipant } from "./write-lifecycle";
 import { queryClient } from "./query-client";
 
 type Snapshot = { bytes: Uint8Array | null; revision: number; downloading: boolean; pending: boolean; error: string | null };
-type Serializer = () => Promise<ArrayBuffer | null>;
+type SaveMode = "background" | "immediate";
+type Serializer = (mode: SaveMode) => Promise<ArrayBuffer | null>;
 const sessions = new Map<string, WordDocumentSession>();
 export const wordDocumentSaveStatusStore = createStore<{ pending: number; failing: boolean; lastError: string | null }>({ pending: 0, failing: false, lastError: null });
 function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null })); }
@@ -52,21 +53,21 @@ class WordDocumentSession {
     this.quietIdle = this.hardIdle = undefined;
   }
   backgroundFlush(hard = false) {
-    if (typeof window.requestIdleCallback !== "function") { void this.flush(); return; }
+    if (typeof window.requestIdleCallback !== "function") { void this.flush(false, "background"); return; }
     const callback = () => {
       if (hard) this.hardIdle = undefined; else this.quietIdle = undefined;
-      void this.flush();
+      void this.flush(false, "background");
     };
     const handle = window.requestIdleCallback(callback, { timeout: 1000 });
     if (hard) this.hardIdle = handle; else this.quietIdle = handle;
   }
-  serialize(serializer: Serializer) {
+  serialize(serializer: Serializer, mode: SaveMode = "immediate") {
     const started = performance.now();
     // Start immediately: detach must capture before React destroys the view.
     try {
-      return Promise.resolve(serializer()).finally(() => { this.serializerDuration = performance.now() - started; });
+      return Promise.resolve(serializer(mode)).finally(() => { this.serializerDuration = mode === "background" ? 0 : performance.now() - started; });
     } catch (error) {
-      this.serializerDuration = performance.now() - started;
+      this.serializerDuration = mode === "background" ? 0 : performance.now() - started;
       return Promise.reject(error);
     }
   }
@@ -74,7 +75,12 @@ class WordDocumentSession {
   constructor(record: DocumentRecord) { this.record = record; this.originalId = record.id; }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); this.release(); }; };
-  update(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(fn => fn()); status(); }
+  update(patch: Partial<Snapshot>) {
+    const next = { ...this.snapshot, ...patch };
+    const before = this.snapshot;
+    if (next.bytes === before.bytes && next.revision === before.revision && next.downloading === before.downloading && next.pending === before.pending && next.error === before.error) return;
+    this.snapshot = next; this.listeners.forEach(fn => fn()); status();
+  }
   adopt(record: DocumentRecord) { this.record = record; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
     if (record.id !== this.record.id) return;
@@ -116,7 +122,7 @@ class WordDocumentSession {
     this.timer = setTimeout(() => this.backgroundFlush(), delay);
     // Leave one second for the idle callback's timeout, even under continuous typing.
     this.maximum ??= setTimeout(() => this.backgroundFlush(true), 29000);
-    this.idle = setTimeout(() => { void this.flush(true); }, 15000);
+    this.idle = setTimeout(() => { void this.flush(true, "background"); }, 15000);
   }
   // Start serialization before React destroys the editor; the session owns the
   // resulting bytes and write even after its view has gone away.
@@ -147,9 +153,9 @@ class WordDocumentSession {
       }
     }, 60000);
   }
-  flush(publish = false): Promise<boolean> {
+  flush(publish = false, mode: SaveMode = "immediate"): Promise<boolean> {
     clearTimeout(this.timer); clearTimeout(this.retry); clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle();
-    if (this.saving) return this.saving.then(ok => ok ? this.flush(publish) : false);
+    if (this.saving) return this.saving.then(ok => ok ? this.flush(publish, mode) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
     if (this.generation === this.savedGeneration && this.hasPendingChanges?.()) {
       this.generation++; this.update({ pending: true });
@@ -161,7 +167,7 @@ class WordDocumentSession {
     const capture = this.serializer;
     this.saving = (async () => {
       try {
-        const captured = detached?.promise ?? (generation > this.savedGeneration && capture ? this.serialize(capture) : null);
+        const captured = detached?.promise ?? (generation > this.savedGeneration && capture ? this.serialize(capture, mode) : null);
         if (captured) {
           const bytes = await captured;
           if (epoch !== this.epoch) return true;
