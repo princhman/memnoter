@@ -229,7 +229,7 @@ test('a failed quit freezes input during drain and restores editing without losi
     await page.waitForFunction(() => !!window.safetyFixture.releaseSave);
     await page.keyboard.type('MUST NOT APPEAR');
     assert.doesNotMatch(await page.locator('.presentation-canvas').textContent(), /MUST NOT APPEAR/);
-    await page.evaluate(async () => { window.safetyFixture.releaseSave(); await window.safetyQuit; });
+    await page.evaluate(async () => { window.safetyFixture.holdSave = false; window.safetyFixture.releaseSave(); await window.safetyQuit; });
     assert.equal(await page.evaluate(() => !!window.safetyExited), false);
     await page.waitForFunction(() => window.safetyEditor.snapshot().mode === 'edit');
     await page.evaluate(() => window.safetyEditor.focus()); await page.keyboard.type('After denied close');

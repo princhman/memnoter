@@ -3,7 +3,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "@/components/ui/dropdown-menu";
-import { WordFocus } from "./word-editor/toolbar/shared";
+import { DocumentEditorFocus as WordFocus } from "./document-editor-focus";
 
 export function Picker({
   label,

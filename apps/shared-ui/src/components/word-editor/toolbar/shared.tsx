@@ -1,4 +1,6 @@
-import { createContext, useContext, useRef, type ReactNode, type RefObject } from "react";
+import { useContext, useRef, type ReactNode, type RefObject } from "react";
+import { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
+export { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
 import { CanonicalSessionError } from "@stll/folio-core/canonical/canonicalSession";
 import type { DocxEditorRef, EditorMode, DocxEditorProps } from "@stll/folio-react";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -49,7 +51,6 @@ export function useWordModel(editor: WordControlsProps["editor"]) {
   }
   return model.current;
 }
-export const WordFocus = createContext<() => HTMLElement | false>(() => false);
 export function Menu({
   label,
   children,

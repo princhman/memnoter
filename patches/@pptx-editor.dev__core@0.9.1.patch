@@ -667,3 +667,298 @@
      readonly metafile?: (bytes: Uint8Array, fonts: readonly Uint8Array[], signal?: AbortSignal) => Promise<Uint8Array | null | undefined>;
      /** Host raster decoder. Display-only; original media bytes remain in the package. */
      readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
+--- a/dist/chunk-BC6577EK.js
++++ b/dist/chunk-BC6577EK.js
+@@ -3073,11 +3073,13 @@
+   ...DEFAULT_ZIP_LIMITS,
+   maxEntries: 4e4
+ });
+-function readPptx(bytes, limits = PPTX_ZIP_LIMITS) {
+-  return readPptxDeferred(bytes, limits);
++function readPptx(bytes, limits = PPTX_ZIP_LIMITS, inflated) {
++  return readPptxDeferred(bytes, limits, void 0, inflated);
+ }
+-function readPptxDeferred(bytes, limits, deferred) {
+-  const zip = readZip(bytes, limits);
++function readPptxDeferred(bytes, limits, deferred, inflated) {
++  performance.mark("pptx:inflate-start");
++  const zip = inflated ?? readZip(bytes, limits);
++  performance.mark("pptx:inflate-end");
+   if (!zip.ok) return { ok: false, error: { reason: "zip", detail: zip.reason } };
+   const ctBytes = zip.entries.get(CONTENT_TYPES_PART);
+   if (!ctBytes) return { ok: false, error: { reason: "no-content-types" } };
+--- a/dist/chunk-ZWEKMUYV.js
++++ b/dist/chunk-ZWEKMUYV.js
+@@ -3004,6 +3004,7 @@
+         svg(doc, "rect", {
+           width: num(w),
+           height: num(h),
++          "data-pptx-picture-pending": "",
+           fill: PICTURE_PLACEHOLDER,
+           stroke: "#b0b0b0",
+           "stroke-width": 9525
+@@ -3037,6 +3038,7 @@
+       out.push(
+         isolated(doc, [
+           fillElement(path, d, {
++            ...(lostPicture ? { "data-pptx-picture-pending": "" } : {}),
+             fill: fill.paint,
+             "fill-opacity": fill.opacity < 1 ? num(fill.opacity) : void 0,
+             "fill-rule": "evenodd"
+@@ -3061,6 +3063,7 @@
+       if (filled)
+         out.push(
+           fillElement(path, d, {
++            ...(lostPicture ? { "data-pptx-picture-pending": "" } : {}),
+             fill: own.paint,
+             "fill-opacity": own.opacity < 1 ? num(own.opacity) : void 0,
+             "fill-rule": "evenodd",
+@@ -3077,6 +3080,7 @@
+     out.push(
+       svg(doc, "path", {
+         d: strokeD,
++        ...(lostPicture ? { "data-pptx-picture-pending": "" } : {}),
+         fill: own.paint,
+         "fill-opacity": own.opacity < 1 ? num(own.opacity) : void 0,
+         "fill-rule": "evenodd",
+--- a/dist/contracts.d.ts
++++ b/dist/contracts.d.ts
+@@ -59,6 +59,8 @@
+     readonly defer?: boolean;
+     /** Host owns visibility and quiet-time scheduling. */
+     readonly managed?: boolean;
++    /** Raster preview edge in pixels, supplied from the host's observed thumbnail dimensions. */
++    readonly imageEdge?: number;
+ }
+ /** The editor contract adapters render. @public */
+ interface Editor {
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -230,5 +230,7 @@
+ /** Options for opening a presentation. */
+ interface OpenOptions {
++    /** Host worker uses this engine version's readZip validation and limits; no package is adopted before it resolves. */
++    readonly readZip?: (bytes: Uint8Array, limits: import('./store.js').ZipLimits) => Promise<ReturnType<typeof import('./store.js').readZip>>;
+     /** Extra faces (for example, local system fonts in the fidelity harness). Tried first. */
+     readonly fonts?: readonly FontSource[];
+     /** Load the metric-compatible substitutes from `@docx-editor.dev/fonts`. Default true. */
+@@ -1400,6 +1402,8 @@
+ }
+ /** The editor instance: the Editor contract plus engine extras. @public */
+ interface PptxEditorInstance extends Editor {
++    /** Prepare bounded rail image copies without mounting slides or touching stored parts. */
++    warmThumbnailPictures(imageEdge: number): void;
+     commitComposition(): void;
+     hasPendingComposition(): boolean;
+     /** Host save seam: serialized OPC bytes using the engine's own repair rules. Copy buffers before transfer. */
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1432,7 +1432,7 @@
+ // src/editor/scaled-pictures.ts
+ var PART_PIXEL_BUDGET = DEFAULT_IMAGE_RESOURCE_LIMITS.maxDecodedBytes / 4;
+ var PARALLEL = 2;
+-var REPAINT_INTERVAL_MS = 250;
++var REPAINT_INTERVAL_MS = 16;
+ var STEADY = 1.25;
+ var scaleByPackage = /* @__PURE__ */ new WeakMap();
+ function partPictureScale(pkg, part, budget = PART_PIXEL_BUDGET) {
+@@ -1592,18 +1592,26 @@
+     const fallback = [use.drawn, this.#latest.get(picture.bytes)].find((k) => {
+       if (!k || !sizes2?.get(k)) return false;
+       const [w, h] = k.split("x").map(Number);
+-      return w <= width && h <= height;
++      // A rail copy up to twice the requested edge is already cheap to decode.
++      const allowance = source.endsWith("#rail") ? 2 : 1;
++      return w <= width * allowance && h <= height * allowance;
+     });
+     const before2 = fallback ? { picture: { bytes: sizes2.get(fallback), mime: picture.mime }, key: fallback } : void 0;
+     if (before2) use.drawn = before2.key;
+     let pending = this.#pending.get(picture.bytes);
+     if (!pending) this.#pending.set(picture.bytes, pending = /* @__PURE__ */ new Map());
+     const job = pending.get(key);
+-    if (job) job.sources.add(source);
+-    else {
++    if (job) {
++      job.sources.add(source);
++      if (source !== "#rail-warm") {
++        const at = this.#queue.indexOf(job);
++        if (at >= 0) { this.#queue.splice(at, 1); this.#queue.unshift(job); }
++      }
++    } else {
+       const next = { picture, width, height, key, sources: /* @__PURE__ */ new Set([source]) };
+       pending.set(key, next);
+-      this.#queue.push(next);
++      const at = source === "#rail-warm" ? -1 : this.#queue.findIndex(job => job.sources.size === 1 && job.sources.has("#rail-warm"));
++      if (at < 0) this.#queue.push(next); else this.#queue.splice(at, 0, next);
+       this.#pump();
+     }
+     return before2;
+@@ -2874,7 +2882,7 @@
+     const picture = bytes && this.pictures.drawable(bytes, imageMime(target));
+     if (!picture) return void 0;
+     const size = imageSize(picture.bytes);
+-    const factor = size ? Math.min(1, edge / Math.max(size.width, size.height), partPictureScale(pkg, sourcePart, seat === "rail" ? 560 * 560 : PART_PIXEL_BUDGET)) : 1;
++    const factor = size ? Math.min(1, edge / Math.max(size.width, size.height), partPictureScale(pkg, sourcePart, seat === "rail" ? edge * edge : PART_PIXEL_BUDGET)) : 1;
+     const viewer = `${sourcePart}#${seat}`;
+     const shown = this.pictures.scaled.shown(picture, factor, viewer);
+     return shown ? this.pictures.url(target, shown.picture, shown.key, viewer) : void 0;
+@@ -2944,12 +2952,18 @@
+     if (made) made.markDamaged(rejection);
+     else early ??= rejection;
+   };
++  performance.mark("pptx:read-start");
+   const readAt = performance.now();
++  let inflated;
++  if (options.readZip) {
++    try { inflated = await options.readZip(bytes, PPTX_ZIP_LIMITS); } catch { /* Validated native fallback. */ }
++  }
+   const read2 = options.progressive ? readPptxDeferred(bytes, PPTX_ZIP_LIMITS, {
+     defer: () => true,
+     finish: partWithoutEditorMarks,
+     onReject
+-  }) : readPptx(bytes);
++  }, inflated) : readPptx(bytes, PPTX_ZIP_LIMITS, inflated);
++  performance.mark("pptx:package-ready");
+   if (!read2.ok) return { ok: false, error: read2.error };
+   if (options.progressive && performance.now() - readAt > OPEN_STEP_MS) await nextTask();
+   const opened = options.progressive ? firstSlideOnly(read2.pkg, options.progressive) : null;
+@@ -24083,5 +24097,8 @@
+ // src/editor/open-steps.ts
+ async function prepareDeck(bytes, options, hostFonts, stale, step) {
++  // Inflation is off-thread: overlap it with the loading view's first paint.
++  let inflation;
++  try { inflation = options.readZip?.(bytes, PPTX_ZIP_LIMITS).catch(() => void 0); } catch { /* Native fallback. */ }
+   await yieldToPaint();
+   if (stale()) return { kind: "stale" };
+   step("parse");
+@@ -24090,6 +24107,7 @@
+   const standIn = options.standIn ?? (() => createCanvasMeasurer());
+   const r = await openPresentation(bytes, {
+     ...options,
++    ...inflation ? { readZip: () => inflation } : {},
+     shapingWaitMs: 0,
+     firstSlideFonts,
+     standIn
+@@ -25617,6 +25635,7 @@
+       const steps2 = {
+         phase: "paint",
+         at: (step, slide) => {
++          performance.mark(`pptx:phase:${step}`);
+           steps2.phase = step;
+           if (!slide) return;
+           incoming = { width: slide.width, height: slide.height };
+@@ -29080,6 +29099,8 @@
+ var ThumbnailPainter = class {
+   #host;
+   #managedPending = new Set();
++  #imageEdges = new WeakMap();
++  #imageFunctions = new WeakMap();
+   #painted = /* @__PURE__ */ new WeakMap();
+   #layouts = /* @__PURE__ */ new WeakMap();
+   /** The layout of each gallery container, to repaint it when its pictures convert. */
+@@ -29123,7 +29144,8 @@
+    * the file comment). Returns a disposer that forgets the container (`release`), unless a later
+    * call asked for it again.
+    */
+-  render(index, container, defer = false, managed = false) {
++  render(index, container, defer = false, managed = false, imageEdge) {
++    this.#imageEdges.set(container, Number.isFinite(imageEdge) && imageEdge > 0 ? Math.max(64, Math.min(560, Math.ceil(imageEdge))) : 560);
+     const ask = (this.#asks.get(container) ?? 0) + 1;
+     this.#asks.set(container, ask);
+     if (managed) {
+@@ -29227,6 +29249,8 @@
+    */
+   release(container) {
+     this.#managedPending.delete(container);
++    this.#imageEdges.delete(container);
++    this.#imageFunctions.delete(container);
+     this.#painted.delete(container);
+     this.#painters.delete(container);
+     this.#shown.delete(container);
+@@ -29309,8 +29333,14 @@
+     const part = partOf2(session, index);
+     const lay = session.layout(index);
+     if (!key || !part || !lay) return true;
++    const edge = this.#imageEdges.get(container) ?? 560;
++    let imageFunction = this.#imageFunctions.get(container);
++    if (!imageFunction || imageFunction.session !== session || imageFunction.edge !== edge) {
++      imageFunction = { session, edge, images: (part, id) => session.previewImageUrl(part, id, edge, "rail") };
++      this.#imageFunctions.set(container, imageFunction);
++    }
+     const opts = {
+-      images: session.thumbnailImageUrl,
++      images: imageFunction.images,
+       imageSize: session.imageSize,
+       hitTargets: false,
+       frameLabel: this.#frameLabel
+@@ -30546,6 +30576,7 @@
+       hostFonts.awaitShaping(opened);
+       emit();
+       opening.start(opened);
++      performance.mark("pptx:adopt", { detail: { pendingSlides: opening.pending() } });
+       if (opened.fontGeneration !== r.generation) void refreshFaces(opened);
+       return { ok: true };
+     } catch (cause) {
+@@ -30615,8 +30646,8 @@
+       if (!owner || owner.damage || (owner.opening && !owner.opening.settled)) return;
+       yield* warmPptxSave(packageForSave(owner.store.package));
+     },
+-    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
+-    save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
++    prepareSave: () => (surface?.commitComposition(), status === "ready" && session && !session.damage && (!session.opening || session.opening.settled) && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
++    save: () => (surface?.commitComposition(), status === "ready" && session && !session.damage && (!session.opening || session.opening.settled) && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+       else zoom = clampZoom(value);
+@@ -30699,7 +30730,33 @@
+     },
+     setFonts: (next) => hostFonts.setFonts(next),
+     setFontFamilies: (next) => void (familySource.set(next) && emit()),
+-    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true, opts?.managed === true),
++    warmThumbnailPictures(imageEdge) {
++      const owner = session;
++      if (!owner || owner.damage || status !== "ready") return;
++      const edge = Math.max(64, Math.min(560, Math.ceil(imageEdge)));
++      if (!Number.isFinite(edge)) return;
++      let remaining = 32 * 1024 * 1024;
++      const warm = picture => {
++        if (!picture || owner !== session || owner.disposed) return;
++        const size = imageSize(picture.bytes);
++        if (size) owner.pictures.scaled.shown(picture, Math.min(1, edge / Math.max(size.width, size.height)), "#rail-warm");
++      };
++      for (const part of owner.store.package.parts.values()) {
++        if (part.kind !== "binary" || part.bytes.length > remaining) continue;
++        const mime = drawableImageMime(part.bytes, imageMime(part.partName));
++        if (mime === "image/png" || mime === "image/jpeg") {
++          remaining -= part.bytes.length;
++          warm({ bytes: part.bytes, mime });
++        } else if (metafileFormat(part.bytes)) {
++          remaining -= part.bytes.length;
++          void owner.pictures.convert(part.bytes).then(() => {
++            if (owner === session && owner.store.package.parts.get(part.partName) === part)
++              warm(owner.pictures.drawable(part.bytes, imageMime(part.partName)));
++          });
++        }
++      }
++    },
++    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true, opts?.managed === true, opts?.imageEdge),
+     renderLayoutThumbnail: (layoutId, container) => thumbnails.renderLayout(layoutId, container),
+     finishOpening: () => !session || !session.damage && opening.finish() && !session?.damage,
+     reject: refuse2,
+--- a/dist/package-3xkrVpb1.d.ts
++++ b/dist/package-3xkrVpb1.d.ts
+@@ -265,12 +265,12 @@
+     readonly onReject?: DeferredPartReject;
+ }
+ /** Read a `.pptx` at the trust boundary. Never throws. */
+-declare function readPptx(bytes: Uint8Array, limits?: ZipLimits): PackageResult;
++declare function readPptx(bytes: Uint8Array, limits?: ZipLimits, inflated?: ZipReadResult): PackageResult;
+ /**
+  * `readPptx`, where the slides and notes slides that `deferred` names stay unparsed until
+  * first read (`deferred-parts.ts`), for a progressive open. @internal
+  */
+-declare function readPptxDeferred(bytes: Uint8Array, limits: ZipLimits, deferred?: DeferredReadOptions): PackageResult;
++declare function readPptxDeferred(bytes: Uint8Array, limits: ZipLimits, deferred?: DeferredReadOptions, inflated?: ZipReadResult): PackageResult;
+ /**
+  * Write the package back to `.pptx` bytes. XML parts re-emit normalized; binaries verbatim. The
+  * bytes own an `ArrayBuffer`, so they are a valid `BlobPart` as they are. A deferred part that

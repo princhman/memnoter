@@ -97,6 +97,7 @@ test('a converted picture invalidates its slide without invalidating unrelated t
       const editor = createPptxEditor({ fixedMeasurer: true }); if (!(await editor.load(Uint8Array.from(source))).ok) throw Error('Open failed');
       const host = document.createElement('div'); document.body.append(host); const dispose = editor.renderThumbnail(1, host);
       const before = editor.snapshot().slides.map(slide => slide.key);
+      const pendingBefore = !!host.querySelector('[data-pptx-picture-pending]');
       if (!complete) throw Error('Picture conversion did not start'); complete(png);
       const deadline = performance.now() + 3000;
       while (editor.snapshot().slides[1].key === before[1] && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
@@ -115,10 +116,14 @@ test('a converted picture invalidates its slide without invalidating unrelated t
         }
         await new Promise(resolve => setTimeout(resolve, 20));
       }
+      const pendingAfter = !!host.querySelector('[data-pptx-picture-pending]');
+      editor.renderThumbnail(1, host, { managed: true, imageEdge: 300 });
+      const reusedLargerPreview = !!host.querySelector('image') && !host.querySelector('[data-pptx-picture-pending]');
       dispose(); editor.destroy(); host.remove();
-      return { unrelatedUnchanged: before[0] === after[0], pictureChanged: before[1] !== after[1], thumbnailSize, thumbnailPixel };
+      return { pendingBefore, pendingAfter, reusedLargerPreview, unrelatedUnchanged: before[0] === after[0], pictureChanged: before[1] !== after[1], thumbnailSize, thumbnailPixel };
 
     }, { source: [...source], emf: [...emf] });
+    assert.equal(result.pendingBefore, true); assert.equal(result.pendingAfter, false); assert.equal(result.reusedLargerPreview, true);
     assert.equal(result.pictureChanged, true); assert.equal(result.unrelatedUnchanged, true);
     assert.deepEqual(result.thumbnailSize, { width: 560, height: 373 });
     assert.deepEqual(result.thumbnailPixel, [255, 0, 0, 255]);
@@ -144,7 +149,7 @@ test('a released thumbnail paints again when its scrolled container is reused', 
 });
 
 
-test('rail paints wait for pointer and key bursts, then fill one per frame', async () => {
+test('rail paints wait for pointer and key bursts, then fill within a bounded frame slice', async () => {
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' }); let browser;
   try {
@@ -169,6 +174,56 @@ test('rail paints wait for pointer and key bursts, then fill one per frame', asy
     await page.waitForFunction(() => window.railPaints.length === 8);
     const paints = await page.evaluate(() => { window.railQueue.dispose(); return window.railPaints; });
     assert.ok(paints[0].at - releasedAt >= 90, 'work waits for the final key quiet period');
-    assert.equal(new Set(paints.map(paint => paint.frame)).size, 8, 'one paint per animation frame');
+    assert.ok(paints.every(paint => paints.filter(other => other.frame === paint.frame).length <= 2), 'at most two cheap paints per animation frame');
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('worker package opening preserves bytes and refuses saving while another package is loading', async () => {
+  const zip = await (await import('jszip')).default.loadAsync(await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url)));
+  const opaque = Uint8Array.from({ length: 262144 }, (_, i) => (i * 73 + (i >> 7)) % 256);
+  zip.file('ppt/media/opaque.bin', opaque);
+  const source = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' }); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage();
+    await page.goto(`http://localhost:${server.httpServer.address().port}`);
+    const result = await page.evaluate(async source => {
+      const { createPptxEditor } = await import('/node_modules/@pptx-editor.dev/core/dist/editor.js');
+      const { readZip, PPTX_ZIP_LIMITS } = await import('/node_modules/@pptx-editor.dev/core/dist/store.js');
+      const { readPresentationZip, preloadPresentationBytes } = await import('/src/lib/presentation/open-worker.ts');
+      const bytes = Uint8Array.from(source), referenceZip = readZip(bytes, PPTX_ZIP_LIMITS);
+      preloadPresentationBytes(bytes);
+      const workerZip = await readPresentationZip(bytes, PPTX_ZIP_LIMITS);
+      if (!referenceZip.ok || !workerZip.ok) throw Error('Fixture rejected');
+      const zipEqual = referenceZip.entries.size === workerZip.entries.size && [...referenceZip.entries].every(([name, content]) => {
+        const actual = workerZip.entries.get(name); return actual?.length === content.length && actual.every((value, i) => value === content[i]);
+      });
+      const malformed = Uint8Array.of(1, 2, 3);
+      const invalidEqual = JSON.stringify(await readPresentationZip(malformed, PPTX_ZIP_LIMITS)) === JSON.stringify(readZip(malformed, PPTX_ZIP_LIMITS));
+      const small = { ...PPTX_ZIP_LIMITS, maxTotalBytes: 10 };
+      const limitedEqual = JSON.stringify(await readPresentationZip(bytes, small)) === JSON.stringify(readZip(bytes, small));
+      let hold = false, release, started;
+      const gate = new Promise(resolve => { release = resolve; });
+      const waiting = new Promise(resolve => { started = resolve; });
+      const editor = createPptxEditor({ fixedMeasurer: true, readZip: async (bytes, limits) => {
+        const result = await readPresentationZip(bytes, limits);
+        if (hold) { started(); await gate; } return result;
+      } });
+      if (!(await editor.load(bytes)).ok || !editor.finishOpening()) throw Error('Initial open failed');
+      const revision = editor.snapshot().revision; editor.warmThumbnailPictures(236);
+      const warmReadOnly = editor.snapshot().revision === revision;
+      hold = true;
+      const opening = editor.load(bytes); await waiting;
+      const refusedWhileLoading = editor.save() === null && editor.prepareSave() === null;
+      release(); if (!(await opening).ok || !editor.finishOpening()) throw Error('Worker open failed');
+      const expected = createPptxEditor({ fixedMeasurer: true });
+      if (!(await expected.load(bytes)).ok || !expected.finishOpening()) throw Error('Reference open failed');
+      const actual = editor.save(), native = expected.save();
+      const saveEqual = actual.length === native.length && actual.every((value, i) => value === native[i]);
+      editor.destroy(); expected.destroy();
+      return { zipEqual, invalidEqual, limitedEqual, refusedWhileLoading, saveEqual, warmReadOnly, sourceIntact: bytes.length === source.length && bytes.every((value, i) => value === source[i]) };
+    }, [...source]);
+    assert.deepEqual(result, { zipEqual: true, invalidEqual: true, limitedEqual: true, refusedWhileLoading: true, saveEqual: true, warmReadOnly: true, sourceIntact: true });
   } finally { await browser?.close(); await server.close(); }
 });

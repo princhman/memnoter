@@ -60,10 +60,15 @@ async function init(page,deck){
   };
   window.__TAURI_INTERNALS__={transformCallback:()=>++cb,unregisterCallback(){},metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},convertFileSrc:p=>p,invoke};
   window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(){}};
-  window.bench={frames:[],keys:[],clicks:[],workers:[],metafiles:[],phases:[]};
+  window.bench={lastRailWheel:null,lastRailScroll:null,thumbnails:[],bitmaps:[],frames:[],keys:[],clicks:[],workers:[],metafiles:[],phases:[],firstSlide:null};
+  new PerformanceObserver(list=>{for(const entry of list.getEntries())if(entry.name.startsWith('pptx:thumbnail:'))window.bench.thumbnails.push({name:entry.name,at:entry.startTime,detail:entry.detail});}).observe({entryTypes:['mark']});
+  let firstQueued=false;
+  new MutationObserver(()=>{if(firstQueued||!document.querySelector('.presentation-canvas .pptx-surface__slide text'))return;firstQueued=true;const dom=performance.now();requestAnimationFrame(()=>setTimeout(()=>window.bench.firstSlide={dom,paint:performance.now()},0));}).observe(document,{childList:true,subtree:true});
   if(phases){for(const [object,name]of [[DOMParser.prototype,'parseFromString'],[HTMLCanvasElement.prototype,'toDataURL']]){const original=object[name];object[name]=function(...args){const start=performance.now();try{return original.apply(this,args)}finally{const end=performance.now();if(end-start>5)window.bench.phases.push({name,start,end});}}}}
-  const WorkerClass=window.Worker;window.Worker=class extends WorkerClass {postMessage(message,...rest){if(message?.entries){const receipt={start:performance.now(),end:null,entries:message.entries.length};window.bench.workers.push(receipt);this.addEventListener('message',()=>receipt.end=performance.now(),{once:true});}if(message?.type==='convert'){const receipt={id:message.id,start:performance.now(),end:null,ok:false};window.bench.metafiles.push(receipt);const done=e=>{if(e.data.id!==message.id)return;receipt.end=performance.now();receipt.ok=e.data.ok&&!!e.data.png;this.removeEventListener('message',done);};this.addEventListener('message',done);}return super.postMessage(message,...rest);}};let last=performance.now();
+  const WorkerClass=window.Worker;window.Worker=class extends WorkerClass {postMessage(message,...rest){if(message?.mime&&message?.width){const receipt={id:message.id,start:performance.now(),end:null,width:message.width,height:message.height};window.bench.bitmaps.push(receipt);const done=e=>{if(e.data.id!==message.id)return;receipt.end=performance.now();this.removeEventListener('message',done);};this.addEventListener('message',done);}if(message?.entries){const receipt={start:performance.now(),end:null,entries:message.entries.length};window.bench.workers.push(receipt);this.addEventListener('message',()=>receipt.end=performance.now(),{once:true});}if(message?.type==='convert'){const receipt={id:message.id,start:performance.now(),end:null,ok:false};window.bench.metafiles.push(receipt);const done=e=>{if(e.data.id!==message.id)return;receipt.end=performance.now();receipt.ok=e.data.ok&&!!e.data.png;this.removeEventListener('message',done);};this.addEventListener('message',done);}return super.postMessage(message,...rest);}};let last=performance.now();
   const frame=t=>{window.bench.frames.push({at:t,gap:t-last});last=t;requestAnimationFrame(frame);};requestAnimationFrame(frame);
+  document.addEventListener('wheel',e=>{if(e.target instanceof Element&&e.target.closest('.presentation-slide-list'))window.bench.lastRailWheel=performance.now();},{capture:true,passive:true});
+  document.addEventListener('scroll',e=>{if(e.target instanceof Element&&e.target.matches('.presentation-slide-list'))window.bench.lastRailScroll=performance.now();},{capture:true,passive:true});
   document.addEventListener('keydown',e=>{const start=performance.now();requestAnimationFrame(()=>setTimeout(()=>window.bench.keys.push({key:e.key,at:start,ms:performance.now()-start}),0));},true);
   document.addEventListener('click',()=>window.bench.clicks.push(performance.now()),true);
  },{deck,phases:process.env.PHASE_PROFILE==='1'});
@@ -74,12 +79,23 @@ async function timed(page,name,action,verify){
  return page.evaluate(({start,name})=>{const end=performance.now(),frames=window.bench.frames.filter(f=>f.at>=start&&f.at<=end).map(f=>f.gap);return {name,start,end,ms:end-start,gap:Math.max(0,...frames)};},{start,name});
 }
 async function railReceipt(page,name,strict=true){
+ // Scroll timing ends before this receipt. Wait for actual pictures after scroll quiet, outside the timed wheel burst.
+ await page.waitForFunction(()=>{const rail=document.querySelector('.presentation-slide-list');if(!rail)return false;const box=rail.getBoundingClientRect();return [...rail.querySelectorAll('.presentation-thumbnail')].filter(n=>{const r=n.getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom&&r.height>20;}).every(n=>n.querySelector('svg')&&!n.querySelector('[data-pptx-picture-pending], [fill="#e8e8e8"][stroke="#b0b0b0"]'));});
+ const domAt=await page.evaluate(()=>performance.now());
+ const decodedAt=await page.evaluate(async()=>{
+   const rail=document.querySelector('.presentation-slide-list'),box=rail.getBoundingClientRect();
+   const thumbs=[...rail.querySelectorAll('.presentation-thumbnail')].filter(n=>{const r=n.getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom&&r.height>20;});
+   const urls=[...new Set(thumbs.flatMap(n=>[...n.querySelectorAll('image')].map(image=>image.getAttribute('href')).filter(Boolean)))];
+   await Promise.all(urls.map(async url=>{const image=new Image();image.src=url;await image.decode();}));return performance.now();
+ });
+ await painted(page);
+ const fill=await page.evaluate(()=>({at:performance.now(),lastWheel:window.bench.lastRailWheel,lastScroll:window.bench.lastRailScroll,ms:window.bench.lastRailWheel===null?null:performance.now()-Math.max(window.bench.lastRailWheel,window.bench.lastRailScroll??0)}));
  const rail=page.locator('.presentation-rail');
  const boxes=await rail.evaluate(el=>{const outer=el.getBoundingClientRect();return {outer:outer.toJSON(),thumbs:[...el.querySelectorAll('.presentation-thumbnail')].map(n=>({slide:n.closest('button').getAttribute('aria-label'),text:n.textContent,rect:n.getBoundingClientRect().toJSON()})).filter(n=>n.rect.top>=outer.top&&n.rect.bottom<=outer.bottom&&n.rect.height>20)};});
  await mkdir(join(root,'rail'),{recursive:true});const file='rail/'+name+'.png';const png=await rail.screenshot({path:join(root,file)});
  const pixels=await page.evaluate(async({base64,boxes})=>{const image=await createImageBitmap(await(await fetch('data:image/png;base64,'+base64)).blob());const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);image.close();const scale=canvas.width/boxes.outer.width;return boxes.thumbs.map(n=>{const x=Math.round((n.rect.x-boxes.outer.x+4)*scale),y=Math.round((n.rect.y-boxes.outer.y+4)*scale),w=Math.max(1,Math.floor((n.rect.width-8)*scale)),h=Math.max(1,Math.floor((n.rect.height-8)*scale));const data=ctx.getImageData(x,y,w,h).data;let ink=0;for(let i=0;i<data.length;i+=4)if(data[i]+data[i+1]+data[i+2]<650&&data[i+3]>0)ink++;return {slide:n.slide,textLength:n.text.length,ink};});},{base64:png.toString('base64'),boxes});
  if(!pixels.length||pixels.some(p=>p.ink<5)){const diagnostic=await rail.evaluate(el=>[...el.querySelectorAll('.presentation-thumbnail')].filter(n=>n.getBoundingClientRect().top>=el.getBoundingClientRect().top).map(n=>({slide:n.closest('button').getAttribute('aria-label'),svg:n.innerHTML,text:[...n.querySelectorAll('text')].slice(0,3).map(t=>({text:t.textContent,box:t.getBoundingClientRect().toJSON(),fill:getComputedStyle(t).fill,font:getComputedStyle(t).fontFamily}))})));await writeFile(join(root,'rail',name+'.json'),JSON.stringify(diagnostic,null,2));if(strict)throw Error('Blank rail thumbnail pixels '+JSON.stringify(pixels));}
- return {file,pixels,pass:pixels.length>0&&pixels.every(p=>p.ink>=5)};
+ return {file,pixels,fill:{...fill,domAt,decodedAt},pass:pixels.length>0&&pixels.every(p=>p.ink>=5)};
 }
 async function selectSlide(page,n){await page.getByRole('button',{name:`Slide ${n}`,exact:true}).click();await page.waitForFunction(n=>document.querySelector(`button[aria-label="Slide ${n}"]`)?.getAttribute('aria-current')==='true',n);await painted(page);}
 async function typeText(page,slide,which,name){
@@ -116,7 +132,12 @@ try{
   try{
    await page.goto(origin+'/files?module=module');await page.getByRole('button',{name:'Add file',exact:true}).click();
    const open=await timed(page,'open',()=>page.getByRole('link',{name:/Lecture/}).click(),()=>page.locator('.presentation-canvas .pptx-surface__slide text').first().waitFor());
-   open.ms=await page.evaluate(end=>end-window.bench.clicks.at(-1),open.end);
+   open.observedMs=await page.evaluate(end=>end-window.bench.clicks.at(-1),open.end);
+   await page.waitForFunction(()=>window.bench.firstSlide!==null);
+   const openingReceipt=await page.evaluate(()=>window.bench.firstSlide);
+   open.start=await page.evaluate(()=>window.bench.clicks.at(-1));
+   open.ms=await page.evaluate(paint=>paint-window.bench.clicks.at(-1),openingReceipt.paint);open.end=openingReceipt.paint;open.receipt=openingReceipt;
+   open.gap=await page.evaluate(({start,end})=>Math.max(0,...window.bench.frames.filter(f=>f.at>=start&&f.at<=end).map(f=>f.gap)),open);
    await page.waitForFunction(()=>!document.querySelector('button[aria-label="Text box"]')?.disabled);
    if(await page.locator('.presentation-slide').count()!==(deck==='54'?54:100))throw Error('Wrong slide count');
    measurements=[open];
@@ -151,7 +172,7 @@ try{
     await page.waitForFunction(expected=>document.querySelector('button[aria-label="Slide 1"] .presentation-thumbnail svg text')?.textContent===expected,expectedReorder);}
    }
    if(errors.length)throw Error(errors.join(';'));
-   if(run>=0)results.push({deck:variant==='current'?deck:deck+' '+variant,run,measurements,railProof,errors,wasm,metafiles:await page.evaluate(()=>window.bench.metafiles),phases:await page.evaluate(()=>window.bench.phases),freezes:await page.evaluate(()=>window.bench.frames.filter(f=>f.gap>50))});
+   if(run>=0)results.push({deck:variant==='current'?deck:deck+' '+variant,run,measurements,railProof,errors,wasm,metafiles:await page.evaluate(()=>window.bench.metafiles),phases:await page.evaluate(()=>window.bench.phases),thumbnails:await page.evaluate(()=>window.bench.thumbnails),bitmaps:await page.evaluate(()=>window.bench.bitmaps),openingMarks:await page.evaluate(()=>performance.getEntriesByType("mark").map(m=>({name:m.name,at:m.startTime,detail:m.detail}))),resources:await page.evaluate(()=>performance.getEntriesByType("resource").map(r=>({name:r.name,start:r.startTime,ms:r.duration,bytes:r.transferSize}))),freezes:await page.evaluate(()=>window.bench.frames.filter(f=>f.gap>50))});
    console.error(`${deck} ${variant} run ${run<0?'warmup':run+1} complete`);
   }catch(e){failures.push({deck,variant,run,error:String(e),stack:e.stack,pageErrors:errors});await page.screenshot({path:join(root,'failure-'+deck+'.png')});console.error(failures.at(-1));break;}
   finally{if(profile){const p=await profile.send('Profiler.stop');const {metrics}=await profile.send('Performance.getMetrics');p.profile.navigationStart=metrics.find(m=>m.name==='NavigationStart')?.value*1000000;p.profile.measurements=measurements;await writeFile(join(root,`profile-${deck}-${run}.json`),JSON.stringify(p.profile));}await page.close();await heldLock();heldLock=null;}

@@ -104,13 +104,17 @@ class WordDocumentSession {
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
+        performance.mark("document:read-start");
         const content = await readDocumentContent({ id: record.id });
+        performance.mark("document:read-end");
         if (epoch !== this.epoch) return;
         if (this.snapshot.pending) { this.deferredRecord = { ...record, contentId: content.contentId }; this.update({ downloading: false }); return; }
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
         this.bytesContentId = content.contentId;
-        this.update(unchanged ? { downloading: false, error: null } : { bytes: decodeWordBytes(content.base64), revision: this.snapshot.revision + 1, downloading: false, error: null });
+        const bytes = unchanged ? null : decodeWordBytes(content.base64);
+        performance.mark("document:decode-end");
+        this.update(unchanged ? { downloading: false, error: null } : { bytes, revision: this.snapshot.revision + 1, downloading: false, error: null });
       } catch (error) { if (epoch === this.epoch) this.update({ downloading: false, error: message(error) }); }
     })().finally(() => { this.loading = null; });
     await this.loading;

@@ -1,3 +1,4 @@
+import { preloadPresentation, schedulePresentationPreload, startPresentationRead } from "@/lib/presentation/preload";
 import { DocumentIcon, documentLabel } from "@/lib/document-kinds";
 import { useCallback, useEffect, useLayoutEffect, useState, type DragEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -97,12 +98,15 @@ function FileRow({ doc, showModule, disabled, indent, onMove, onNewFolder }: {
   doc: DocumentRecord; showModule: boolean; disabled: boolean; indent: number;
   onMove?: () => void; onNewFolder?: () => void;
 }) {
+  useEffect(() => { if (doc.kind === "pptx") schedulePresentationPreload(); }, [doc.kind]);
   const { setNodeRef, listeners, isDragging } = useDraggable({ id: `document:${doc.id}`, disabled });
   return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId || undefined)}>
     <div ref={setNodeRef} className={`relative ${isDragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} onMove={onMove} onNewFolder={onNewFolder}>
         <Link to="/files/$documentId" params={{ documentId: doc.id }} draggable={false}
-          onPointerDown={event => listeners?.onPointerDown?.(event)}
+          onPointerEnter={() => { if (doc.kind === "pptx") preloadPresentation(); }} onFocus={() => { if (doc.kind === "pptx") preloadPresentation(); }}
+          onPointerDown={event => { if (event.button === 0) startPresentationRead(doc); listeners?.onPointerDown?.(event); }}
+          onKeyDown={event => { if (event.key === "Enter") startPresentationRead(doc); }}
           className={`${rowClass} ${rowInteraction}`}>
           <FileLabel doc={doc} showModule={showModule} />
         </Link>

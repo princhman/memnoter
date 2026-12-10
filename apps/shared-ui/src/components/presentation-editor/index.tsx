@@ -28,6 +28,8 @@ import { PresentationFind } from "./find";
 import "@pptx-editor.dev/core/styles/editor.css";
 import "./presentation-editor.css";
 
+export { preloadPresentationEngine, preloadPresentationBytes } from "@/lib/presentation";
+
 type Props = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
 export default function PresentationEditor(props: Props) { return <ShapeDrawing key={props.doc.id}><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
 function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
@@ -85,11 +87,12 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     editor.commitComposition();
     editor.setMode("view"); setOwned(false); loadedBytes.current = null;
     const source = state.bytes;
+    performance.mark("pptx:host-load");
     if (state.bytes) void editor.load(state.bytes, { startSlide: Math.max(0, Number(localStorage.getItem(`presentation-slide-${doc.id}`)) || 0) }).then(result => {
       if (cancelled) return;
       if (!result.ok) { setError("This presentation could not be opened."); return; }
       savedRevision.current = editor.snapshot().revision; loadedBytes.current = source; loadedRevision.current = state.revision;
-      const claim = () => { if (host.current?.isConnected) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
+      const claim = () => { if (host.current?.isConnected && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
       claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
@@ -107,8 +110,9 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     });
   }, [editor, session, serializer, doc.id]);
   useEffect(() => {
-    const claim = () => { if (host.current?.isConnected && loadedBytes.current && editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
-    return session.subscribe(claim);
+    const claim = () => { if (host.current?.isConnected && loadedBytes.current && editor.snapshot().status === "ready" && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
+    const offSession = session.subscribe(claim), offEditor = editor.subscribe(claim);
+    return () => { offSession(); offEditor(); };
   }, [editor, session, serializer]);
   useLayoutEffect(() => { editor.setMode(owned && !blocked && !state.downloading && loadedBytes.current !== null && loadedRevision.current === state.revision ? "edit" : "view"); }, [editor, owned, blocked, state.downloading, state.revision]);
   useEffect(() => {

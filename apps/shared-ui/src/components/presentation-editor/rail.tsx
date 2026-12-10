@@ -13,23 +13,38 @@ function Thumbnail({ editor, index, queue }: { editor: PptxEditorInstance; index
     let visible = false;
     let paintedKey: string | undefined;
     let priority = 0;
+    let imageEdge = 256;
     const paintNow = () => {
       if (!visible) return;
       const key = editor.snapshot().slides[index]?.key;
       if (!key || key === paintedKey) return;
       paintedKey = key;
       const previous = dispose;
-      dispose = editor.renderThumbnail(index, element, { managed: true });
+      const started = performance.now();
+      dispose = editor.renderThumbnail(index, element, { managed: true, imageEdge });
       previous?.();
+      const mark = `pptx:thumbnail:${index}`;
+      performance.clearMarks(mark);
+      performance.mark(mark, { detail: { ms: performance.now() - started, pending: element.querySelectorAll('[data-pptx-picture-pending]').length } });
     };
     const paint = () => {
       if (!visible || editor.snapshot().slides[index]?.key === paintedKey) return;
       const previous = dispose;
-      dispose = editor.renderThumbnail(index, element, { managed: true, defer: true });
+      dispose = editor.renderThumbnail(index, element, { managed: true, defer: true, imageEdge });
       previous?.();
       queue.enqueue(element, paintNow, priority);
     };
     const off = editor.subscribe(paint);
+    const size = new ResizeObserver(entries => {
+      const width = entries[entries.length - 1]?.contentRect.width;
+      if (!width) return;
+      const next = Math.max(64, Math.min(560, Math.ceil(width * 2)));
+      if (next === imageEdge) return;
+      imageEdge = next; paintedKey = undefined;
+      queue.enqueue(editor, () => editor.warmThumbnailPictures(imageEdge), -1);
+      paint();
+    });
+    size.observe(element);
     const observer = new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1];
       visible = entry.isIntersecting;
@@ -38,7 +53,7 @@ function Thumbnail({ editor, index, queue }: { editor: PptxEditorInstance; index
       else { queue.cancel(element); dispose?.(); dispose = undefined; paintedKey = undefined; element.replaceChildren(); }
     }, { root: element.closest(".presentation-slide-list"), rootMargin: "0px" });
     observer.observe(element);
-    return () => { queue.cancel(element); off(); observer.disconnect(); dispose?.(); };
+    return () => { queue.cancel(element); off(); size.disconnect(); observer.disconnect(); dispose?.(); };
   }, [editor, index, queue]);
   return <div ref={ref} className="presentation-thumbnail" />;
 }
