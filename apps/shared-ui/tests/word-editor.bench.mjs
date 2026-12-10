@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { writeFile, mkdir } from 'node:fs/promises';
+import { loadavg } from 'node:os';
 import { preview } from 'vite';
 import { chromium, webkit } from 'playwright';
 import JSZip from 'jszip';
@@ -49,6 +50,7 @@ const results = [];
 try {
   browser = await (process.env.BROWSER === 'webkit' ? webkit : chromium).launch();
   for (const size of sizes) for (let run = 0; run < runs; run++) for (const { side, server } of servers) {
+    const hostLoadAtStart = loadavg();
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(30000);
     await page.route('**/files/assets/**', route => route.continue({ url: route.request().url().replace('/files/assets/', '/assets/') }));
@@ -299,7 +301,7 @@ try {
     const original = await JSZip.loadAsync(originalBytes, { base64: true });
     for (const name of ['word/comments.xml', 'word/styles.xml', 'word/numbering.xml', 'word/media/pixel.png']) assert.deepEqual(await saved.file(name).async('uint8array'), await original.file(name).async('uint8array'), `${name} survives editing unchanged`);
     assert.deepEqual(errors, []); assert.deepEqual(await page.evaluate(() => wordBench.errors), []);
-    const result = { side, size, pages, run, opening, interactions, loadPhases: await page.evaluate(() => wordBench.loadPhases), hiddenPhases: await page.evaluate(() => wordBench.hiddenPhases), openingLongestTask: Math.max(0, ...openingTasks.map(t => t.duration)), openingTasks, openingLayoutPhases, scenarios, saves: await page.evaluate(() => wordBench.saves), workerMessages: await page.evaluate(() => wordBench.workerMessages), workerStarts: await page.evaluate(() => wordBench.workerStarts), workerSaves: await page.evaluate(() => wordBench.workerSaves), workerErrors: await page.evaluate(() => wordBench.workerErrors) };
+    const result = { side, size, pages, run, hostLoadAtStart, hostLoadAtEnd: loadavg(), opening, interactions, loadPhases: await page.evaluate(() => wordBench.loadPhases), hiddenPhases: await page.evaluate(() => wordBench.hiddenPhases), openingLongestTask: Math.max(0, ...openingTasks.map(t => t.duration)), openingTasks, openingLayoutPhases, scenarios, saves: await page.evaluate(() => wordBench.saves), workerMessages: await page.evaluate(() => wordBench.workerMessages), workerStarts: await page.evaluate(() => wordBench.workerStarts), workerSaves: await page.evaluate(() => wordBench.workerSaves), workerErrors: await page.evaluate(() => wordBench.workerErrors) };
     if (process.env.WORD_REQUIRE_WORKER === '1' && side === 'after') {
       assert.deepEqual(result.workerErrors, []);
       assert.ok(result.workerSaves > 0, 'the measured autosave really ran in the worker');
