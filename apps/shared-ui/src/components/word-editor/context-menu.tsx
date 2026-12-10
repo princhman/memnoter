@@ -12,8 +12,8 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from "@/compon
 import { WordImageMenuItems, tableCommands } from "./toolbar/context-tools";
 import type { WordControlsProps } from "./toolbar/shared";
 
-export function WordContextMenu({ editor, selection, disabled, run, onImage, onLink, onComment, onImageSize, onImageProperties }: Pick<WordControlsProps, "editor" | "selection" | "disabled" | "onComment"> & {
-  run: (command: Command) => void; onImage: () => void; onLink: () => void; onImageSize: () => void; onImageProperties: () => void;
+export function WordContextMenu({ editor, selection, disabled, run, onImage, onLink, onComment, onImageSize, onImageProperties, onReplaceImage }: Pick<WordControlsProps, "editor" | "selection" | "disabled" | "onComment"> & {
+  run: (command: Command) => void; onImage: () => void; onLink: () => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
 }) {
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const [query, setQuery] = useState("");
@@ -77,7 +77,7 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
       {row.group !== filtered[index - 1]?.group && <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{row.group}</p>}
       <button data-context-action type="button" disabled={disabled || ("disabled" in row && row.disabled === true)} className="mx-1 flex w-[calc(100%-8px)] items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent focus-visible:bg-accent outline-none disabled:opacity-40 [&>svg]:size-4 [&>svg]:text-muted-foreground" onMouseDown={event => event.preventDefault()} onClick={() => perform(row.action)}>{row.icon}<span className="flex-1">{row.label}</span>{"hint" in row && row.hint && <span className="pl-4 text-xs text-muted-foreground">{formatKeys(row.hint)}</span>}</button>
     </div>)}
-    {state.selection.$from.nodeAfter?.type.name === "image" && !query && <DropdownMenu><DropdownMenuTrigger className="px-3 py-1 text-left text-sm">Image actions</DropdownMenuTrigger><DropdownMenuContent><WordImageMenuItems editor={editor} disabled={disabled} run={command => { close(); run(command); }} onImageSize={() => perform(onImageSize)} onImageProperties={() => perform(onImageProperties)} onReplaceImage={() => perform(onImage)} /></DropdownMenuContent></DropdownMenu>}
+    {state.selection.$from.nodeAfter?.type.name === "image" && !query && <DropdownMenu><DropdownMenuTrigger className="px-3 py-1 text-left text-sm">Image actions</DropdownMenuTrigger><DropdownMenuContent><WordImageMenuItems editor={editor} disabled={disabled} run={command => { close(); run(command); }} onImageSize={() => perform(onImageSize)} onImageProperties={() => perform(onImageProperties)} onReplaceImage={() => perform(onReplaceImage)} /></DropdownMenuContent></DropdownMenu>}
     {!filtered.length && <p className="px-3 py-2 text-sm text-muted-foreground">No matching commands</p>}
   </EditorContextSurface>, document.body);
 }

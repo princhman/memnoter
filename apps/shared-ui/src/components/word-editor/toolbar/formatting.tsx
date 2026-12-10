@@ -116,6 +116,10 @@ export function WordToolbar(props: WordControlsProps) {
       : null;
   const replacingImage = useRef(false);
   const imageTarget = useRef<typeof image>(null);
+  const openImage = () => { replacingImage.current = false; imageTarget.current = null; imageInput.current?.click(); };
+  const replaceImage = () => { imageTarget.current = image; replacingImage.current = true; imageInput.current?.click(); };
+  const imageProperties = () => { imageTarget.current = image; setDialog("image"); };
+  const imageSize = () => { imageTarget.current = image; setDialog("image-size"); };
   const dialogImage = imageTarget.current;
   const size = (selection?.textFormatting.fontSize ?? 24) / 2;
   const model = editor.current?.getEditor()?.getDocument();
@@ -328,12 +332,12 @@ export function WordToolbar(props: WordControlsProps) {
             <div className="word-tool-group">
               {!compactInsert && <>
                 <ToolButton label="Link" hint={formatKeys("Mod-l")} disabled={readonly} onClick={openLink}><Link /></ToolButton>
-                <ToolButton label="Image" disabled={readonly} onClick={() => imageInput.current?.click()}><Image /></ToolButton>
+                <ToolButton label="Image" disabled={readonly} onClick={openImage}><Image /></ToolButton>
                 <TablePicker disabled={readonly} icon={<Table className="size-4" />} insert={(rows, columns) => run(commands.insertTable(rows, columns))} />
               </>}
               <InsertLayoutMenus editor={editor} disabled={readonly} onComment={onComment} run={run}
                 openDialog={setDialog} scope={sectionScope} setScope={setSectionScope}
-                collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={() => imageInput.current?.click()} />
+                collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={openImage} />
               {compactSpacing && <Menu label="More tools" icon={<MoreHorizontal className="size-4" />} chevron={false} disabled={readonly}>
                 {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
                 {compactSize && <SubMenu label="Font size" value={String(size)}>{sizeItems}</SubMenu>}
@@ -343,26 +347,16 @@ export function WordToolbar(props: WordControlsProps) {
               </Menu>}
             </div>
           </div>
-          <WordContextMenu editor={editor} selection={selection} disabled={readonly} run={run} onImage={() => imageInput.current?.click()} onLink={openLink} onComment={onComment} onImageSize={() => setDialog("image-size")} onImageProperties={() => setDialog("image")} />
+          <WordContextMenu editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
           <WordLinkMenu editor={editor} selection={selection} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
           <ContextTools
             editor={editor}
             selection={selection}
             disabled={readonly}
             run={run}
-            onImageProperties={() => {
-              imageTarget.current = image;
-              setDialog("image");
-            }}
-            onReplaceImage={() => {
-              imageTarget.current = image;
-              replacingImage.current = true;
-              imageInput.current?.click();
-            }}
-            onImageSize={() => {
-              imageTarget.current = image;
-              setDialog("image-size");
-            }}
+            onImageProperties={imageProperties}
+            onReplaceImage={replaceImage}
+            onImageSize={imageSize}
           />
           <input
             ref={imageInput}
