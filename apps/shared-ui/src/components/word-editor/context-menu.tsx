@@ -1,9 +1,10 @@
+import { toast } from "sonner";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Image, Table, Link, MessageSquarePlus, Pilcrow, Heading, FilePlus2, Footprints } from "lucide-react";
 import * as commands from "@stll/folio-core/prosemirror";
 import type { Command } from "@tiptap/pm/state";
-import { EditorContextSurface } from "@/components/editor-context-surface";
+import { EditorContextSurface, pasteClipboard } from "@/components/editor-context-surface";
 import { tableActions } from "@/components/table-bubble-actions";
 import { formatKeys } from "@/lib/shortcuts";
 import { findMisspelling } from "@/components/editor-context-menu";
@@ -56,7 +57,11 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
     }) : []),
   ];
   const filtered = rows.filter(row => row.label.toLowerCase().includes(query.toLowerCase()));
-  return createPortal(<EditorContextSurface {...position} query={query} setQuery={setQuery} input={input} hasSelection={!state.selection.empty} clipboard={command => { close(); document.execCommand(command); }} onKeyDown={event => {
+  return createPortal(<EditorContextSurface {...position} query={query} setQuery={setQuery} input={input} hasSelection={!state.selection.empty} clipboard={command => { close();
+      const view = editor.current?.getEditorRef()?.getActiveView();
+      if (command === "paste" && view) void pasteClipboard(view).catch(() => toast.error("Couldn't paste. Use the keyboard paste shortcut."));
+      else document.execCommand(command);
+    }} onKeyDown={event => {
     if (event.key === "Escape") { event.preventDefault(); close(); }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-context-action]:not(:disabled)'));

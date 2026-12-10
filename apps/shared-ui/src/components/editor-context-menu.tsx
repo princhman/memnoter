@@ -7,7 +7,7 @@ import { useRef, useState } from "react";
 import { BookPlus } from "lucide-react";
 import { toast } from "sonner";
 import { call, capabilities } from "../lib/backend.ts";
-import { EditorContextSurface } from "./editor-context-surface";
+import { EditorContextSurface, pasteClipboard } from "./editor-context-surface";
 import { InsertMenu, filterItems, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
 
 type Misspelling = { word: string; from: number; to: number; suggestions: string[] };
@@ -109,7 +109,8 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close }: Contex
   const clipboard = (command: "cut" | "copy" | "paste") => {
     dismiss();
     // Use the native clipboard event so ProseMirror keeps rich text and images.
-    editor.view.dom.ownerDocument.execCommand(command);
+    if (command === "paste") void pasteClipboard(editor.view).catch(() => toast.error("Couldn't paste. Use the keyboard paste shortcut."));
+    else editor.view.dom.ownerDocument.execCommand(command);
   };
   return (
     <EditorContextSurface x={x} y={y} query={query} setQuery={setQuery} input={input} hasSelection={!editor.state.selection.empty} clipboard={clipboard} before={misspelling && <SpellingSection editor={editor} misspelling={misspelling} dismiss={dismiss} />}

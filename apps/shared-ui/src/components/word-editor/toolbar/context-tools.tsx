@@ -177,9 +177,9 @@ export function WordImageMenuItems({editor, disabled, run, onImageSize, onImageP
             const view = editor.current?.getEditorRef()?.getActiveView(); if (view && image !== null) { applyImageWrapType(view, image, wrap.value); view.focus(); }
           }))}
         </DropdownMenuSubContent></DropdownMenuSub>
-        <DropdownMenuSub><DropdownMenuSubTrigger><AlignLeft />Alignment</DropdownMenuSubTrigger><DropdownMenuSubContent>
+        {(!state?.selection.$from.nodeAfter?.attrs.wrapType || state.selection.$from.nodeAfter.attrs.wrapType === "inline") && <DropdownMenuSub><DropdownMenuSubTrigger><AlignLeft />Alignment</DropdownMenuSubTrigger><DropdownMenuSubContent>
           {item("Left", () => run(commands.alignLeft))}{item("Centre", () => run(commands.alignCenter))}{item("Right", () => run(commands.alignRight))}
-        </DropdownMenuSubContent></DropdownMenuSub>
+        </DropdownMenuSubContent></DropdownMenuSub>}
         <DropdownMenuItem disabled={disabled} onClick={onImageProperties}><Captions />Alt text and title</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem disabled={disabled} onClick={onReplaceImage}><ImagePlus />Replace image</DropdownMenuItem>

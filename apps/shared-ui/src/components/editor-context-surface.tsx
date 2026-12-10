@@ -35,3 +35,20 @@ export function EditorContextSurface({ x, y, query, setQuery, input, hasSelectio
     {children}
   </div>;
 }
+
+export async function pasteClipboard(view: import("@tiptap/pm/view").EditorView) {
+  if (view.dom.ownerDocument.execCommand("paste")) return;
+  const transfer = new DataTransfer();
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      for (const type of item.types) {
+        const blob = await item.getType(type);
+        if (type === "text/html" || type === "text/plain") transfer.setData(type, await blob.text());
+        else if (type.startsWith("image/")) transfer.items.add(new File([blob], "Pasted image", { type }));
+      }
+    }
+  } catch {
+    transfer.setData("text/plain", await navigator.clipboard.readText());
+  }
+  if (!view.isDestroyed) view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+}
