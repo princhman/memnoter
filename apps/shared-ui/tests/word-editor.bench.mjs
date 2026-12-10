@@ -55,7 +55,7 @@ try {
     page.setDefaultTimeout(30000);
     await page.route('**/files/assets/**', route => route.continue({ url: route.request().url().replace('/files/assets/', '/assets/') }));
     page.on('console', m => { if (m.type() === 'error') console.error(m.text()); });
-    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    const errors = []; page.on('pageerror', e => { errors.push(e.message); console.error(e.stack); });
     const originalBytes = await fixture(size);
     const initialize = ({ base64 }) => {
       const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Benchmark.docx', kind: 'docx', size: base64.length, createdAt: 0, available: true, contentId: 'base' };
@@ -239,12 +239,16 @@ try {
       await page.waitForTimeout(200);
       await page.evaluate(() => {
         wordBench.scrollFrames = []; wordBench.blankPages = []; wordBench.scrolling = true;
+        wordBench.scrollRoot = document.querySelector('[data-folio-scroll]');
         let previous;
         const frame = now => {
           if (!wordBench.scrolling) return;
           if (previous !== undefined) wordBench.scrollFrames.push(now - previous);
           previous = now;
-          const root = document.querySelector('[data-folio-scroll]'), viewport = root.getBoundingClientRect();
+          const root = document.querySelector('[data-folio-scroll]') ?? wordBench.scrollRoot;
+          if (!root?.isConnected) { wordBench.blankPages.push('scroll-container-detached'); requestAnimationFrame(frame); return; }
+          wordBench.scrollRoot = root;
+          const viewport = root.getBoundingClientRect();
           for (const page of root.querySelectorAll('.layout-page')) {
             const rect = page.getBoundingClientRect();
             if (rect.top < viewport.bottom && rect.bottom > viewport.top && !page.querySelector('.layout-line')) wordBench.blankPages.push(page.dataset.pageIndex);
@@ -264,7 +268,7 @@ try {
       const scrolling = await page.evaluate(() => { wordBench.scrolling = false; return { frames: wordBench.scrollFrames, blankPages: [...new Set(wordBench.blankPages)] }; });
       interactions.scrolling = { ...summary(scrolling.frames), blankPages: scrolling.blankPages };
       const anchor = await page.evaluate(() => {
-        const root = document.querySelector('[data-folio-scroll]'), bounds = root.getBoundingClientRect();
+        const root = document.querySelector('[data-folio-scroll]') ?? wordBench.scrollRoot, bounds = root.getBoundingClientRect();
         const lines = [...root.querySelectorAll('.layout-line')];
         const line = lines.find(line => { const r = line.getBoundingClientRect(); return r.top >= bounds.top + bounds.height * .3 && r.bottom <= bounds.bottom; });
         wordBench.readingAnchor = line;
@@ -273,7 +277,7 @@ try {
       await page.setViewportSize({ width: 900, height: 1000 });
       await page.waitForTimeout(300);
       interactions.resize = await page.evaluate(text => {
-        const line = wordBench.readingAnchor, root = document.querySelector('[data-folio-scroll]');
+        const line = wordBench.readingAnchor, root = document.querySelector('[data-folio-scroll]') ?? wordBench.scrollRoot;
         const rect = line?.getBoundingClientRect(), viewport = root.getBoundingClientRect();
         return { text, visible: !!line?.isConnected && rect.bottom >= viewport.top && rect.top <= viewport.bottom };
       }, anchor);

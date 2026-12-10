@@ -61,7 +61,9 @@ async function confirmExitAfterRestore(discard = false, retryImages = false) {
 // Shown once saving has failed repeatedly. Editing carries on meanwhile and
 // the queue keeps retrying in the background.
 const SaveStatus = () => {
-  const wordDocuments = useSelector(wordDocumentSaveStatusStore, state => state);
+  const wordFailing = useSelector(wordDocumentSaveStatusStore, state => state.failing);
+  const wordLastError = useSelector(wordDocumentSaveStatusStore, state => state.lastError);
+  const wordAttemptStartedAt = useSelector(wordDocumentSaveStatusStore, state => state.attemptStartedAt);
   const annotations = useSelector(pdfAnnotationSaveStatusStore, state => state);
   const imageErrors = useSelector(imageStatusStore, state => state.errors);
   const showingImageError = useRef(false);
@@ -88,17 +90,17 @@ const SaveStatus = () => {
 
   useEffect(() => {
     const id = "word-document-saves";
-    if (wordDocuments.failing) {
+    if (wordFailing) {
       toast("Document not saved", {
-        id, duration: Infinity, description: wordDocuments.lastError ?? undefined,
+        id, duration: Infinity, description: wordLastError ?? undefined,
         action: { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } },
       });
       return;
     }
-    if (wordDocuments.attemptStartedAt == null) { toast.dismiss(id); return; }
-    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity }), Math.max(0, 15_000 - (Date.now() - wordDocuments.attemptStartedAt)));
+    if (wordAttemptStartedAt == null) { toast.dismiss(id); return; }
+    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity }), Math.max(0, 15_000 - (Date.now() - wordAttemptStartedAt)));
     return () => clearTimeout(timer);
-  }, [wordDocuments, blocked]);
+  }, [wordFailing, wordLastError, wordAttemptStartedAt, blocked]);
 
   // Both messages stay for as long as the problem does. Their actions keep
   // the toast open (preventDefault): it goes away only when the cause does.

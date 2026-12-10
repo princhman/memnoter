@@ -99,7 +99,19 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const [header, setHeader] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeader(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const session = useMemo(() => openWordDocument(doc), [doc.id]);
-  const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  // Saves replace reopening bytes; this mounted editor changes input on revision.
+  const readDisplayState = useMemo(() => {
+    let previous = session.getSnapshot();
+    return () => {
+      const next = session.getSnapshot();
+      if (next.revision === previous.revision && next.downloading === previous.downloading &&
+        (next.bytes === null) === (previous.bytes === null) &&
+        (next.bytes ? null : next.error) === (previous.bytes ? null : previous.error)) return previous;
+      previous = next;
+      return next;
+    };
+  }, [session]);
+  const state = useSyncExternalStore(session.subscribe, readDisplayState);
   const editor = useRef<DocxEditorRef>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const store = useMemo(selectionStore, [session]);
