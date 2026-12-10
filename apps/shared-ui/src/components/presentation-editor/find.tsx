@@ -13,12 +13,13 @@ export function PresentationFind({ editor }: { editor: PptxEditorInstance }) {
   const search = useRef<HTMLInputElement>(null);
   const replace = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    const listener = (e: KeyboardEvent) => {
-      const root = anchor.current?.closest(".presentation-editor");
+    const root = anchor.current?.closest(".presentation-editor");
+    const listener = (e: Event) => {
+      if (!(e instanceof KeyboardEvent)) return;
       if (!(e.ctrlKey || e.metaKey) || e.key !== "f" || !root?.contains(document.activeElement)) return;
-      e.preventDefault(); setOpen(true); requestAnimationFrame(() => search.current?.focus());
+      e.preventDefault(); e.stopPropagation(); setOpen(true); requestAnimationFrame(() => search.current?.focus());
     };
-    window.addEventListener("keydown", listener); return () => window.removeEventListener("keydown", listener);
+    root?.addEventListener("keydown", listener); return () => root?.removeEventListener("keydown", listener);
   }, []);
   if (!open) return <span ref={anchor} hidden />;
   const options = { matchCase, wholeWord };

@@ -58,6 +58,12 @@ test('presentation edits, slide operations and immediate close preserve the deck
     const bounds = await outline.boundingBox(); assert.ok(bounds);
     await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down(); await page.mouse.move(bounds.x + bounds.width / 2 + 70, bounds.y + bounds.height / 2 + 40, { steps: 10 }); await page.mouse.up();
     await page.getByRole('button', { name: 'Slide 1', exact: true }).click();
+    await page.keyboard.press('Control+c');
+    await page.keyboard.press('Control+v');
+    await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 3);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 2);
+    await page.getByRole('button', { name: 'Slide 1', exact: true }).click();
     await page.keyboard.press('Control+d');
     await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 3);
     const third = page.getByRole('button', { name: 'Slide 3', exact: true });
@@ -108,6 +114,14 @@ test('presentation edits, slide operations and immediate close preserve the deck
       return { messages, workerErrors, workerEqual: equal(actual), fallbackEqual: equal(fallbackBytes) };
     }, source.toString('base64'));
     assert.deepEqual(workerProof, { messages: 1, workerErrors: 0, workerEqual: true, fallbackEqual: true });
+    if (process.env.BROWSER === 'chromium') {
+      await page.getByRole('button', { name: 'More presentation actions', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Print / Save as PDF', exact: true }).click();
+      await page.locator('#presentation-print section').first().waitFor({ state: 'attached' });
+      const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+      assert.equal((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length, 2);
+      await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+    }
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); }
 });

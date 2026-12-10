@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
@@ -27,7 +28,7 @@ export function PresentationControls({ editor, doc, flush, present, beside }: { 
   return <div className="ml-auto flex shrink-0 items-center gap-1">
     <Menu label={state.fit ? "Fit" : `${Math.round(state.zoom * 100)}%`} ariaLabel="Zoom"><DropdownMenuItem onClick={() => editor.setZoom("fit")}>Fit</DropdownMenuItem>{[50, 75, 100, 125, 150, 200].map(value => <DropdownMenuItem key={value} onClick={() => editor.setZoom(value / 100)}>{value}%</DropdownMenuItem>)}</Menu>
     <Button variant="ghost" size="sm" disabled={!state.ready} onClick={() => present("current")}><Play className="size-3.5" />Present</Button>{beside}
-    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => present("start")}>Present from beginning</DropdownMenuItem><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => { void printPresentation(editor); }}>Print</DropdownMenuItem><DropdownMenuItem disabled={editor.snapshot().mode === "view"} onClick={() => setFooter(true)}>Slide numbers and footer</DropdownMenuItem></Menu>
+    <Menu label="More presentation actions" icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => present("start")}>Present from beginning</DropdownMenuItem><DropdownMenuItem onClick={async () => { if (await flush()) await downloadDocument({ id: doc.id }); }}>Download PowerPoint</DropdownMenuItem><DropdownMenuItem onClick={() => { void printPresentation(editor).catch(error => toast.error(String(error instanceof Error ? error.message : error))); }}>Print / Save as PDF</DropdownMenuItem><DropdownMenuItem disabled={editor.snapshot().mode === "view"} onClick={() => setFooter(true)}>Slide numbers and footer</DropdownMenuItem></Menu>
     {footer && <PresentationFooter editor={editor} close={() => setFooter(false)} />}
   </div>;
 }

@@ -18,6 +18,7 @@ import { SlideNavigation } from "./navigation";
 import { SpeakerNotes } from "./notes";
 import { PresentationContextMenu } from "./context-menu";
 import { PresentationShow } from "./slideshow";
+import { printPresentation } from "./print";
 import { ShapeDrawing, ShapeDrawingLayer } from "./drawing";
 import { PresentationTableControls } from "./table-controls";
 import { PresentationFind } from "./find";
@@ -136,6 +137,8 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={from => setPresenting(from)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
   return <div className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
       activity.current = performance.now();
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "p") { event.preventDefault(); event.stopPropagation(); void printPresentation(editor).catch(error => toast.error(String(error))); return; }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") { event.preventDefault(); event.stopPropagation(); void session.flush(true); return; }
       const from = slideshowShortcut(event); if (from) { event.preventDefault(); event.stopPropagation(); setPresenting(from); return; }
       plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v";
       if (plainPaste.current && event.target instanceof Element && event.target.closest(".presentation-canvas")) event.stopPropagation();
