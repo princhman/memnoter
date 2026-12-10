@@ -45,6 +45,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const [railOpen, setRailOpen] = useState(false);
   const activity = useRef(performance.now());
   const interacting = useRef(false);
+  const plainPaste = useRef(false);
   const [presenting, setPresenting] = useState(false);
   const [header, setHeader] = useState<HTMLElement | null>(null);
   const [history, setHistory] = useState<HTMLElement | null>(null);
@@ -131,13 +132,22 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     return () => { element.removeEventListener("wheel", onWheel, true); element.removeEventListener("touchstart", start); element.removeEventListener("touchend", end); };
   }, [editor]);
   const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={() => setPresenting(true)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
-  return <div className="presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={() => { activity.current = performance.now(); }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
+  return <div className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
+      activity.current = performance.now();
+      plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v";
+      if (plainPaste.current && event.target instanceof Element && event.target.closest(".presentation-canvas")) event.stopPropagation();
+    }} onPasteCapture={event => {
+      if (!plainPaste.current || !(event.target instanceof Element) || !event.target.closest(".presentation-canvas")) return;
+      plainPaste.current = false; event.preventDefault(); event.stopPropagation();
+      const text = event.clipboardData.getData("text/plain");
+      if (text) editor.input("text", text);
+    }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
     {header ? createPortal(<>{leading}{trailing}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{trailing}{controls}</div>}
     <PresentationToolbar editor={editor} />
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
     {opened && !owned && state.bytes && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
-    <div className="presentation-body"><SlideRail editor={editor} close={() => setRailOpen(false)} /><div className="presentation-main">
+    <div className="presentation-body"><div className="pptx-rail presentation-rail-marker"><SlideRail editor={editor} close={() => setRailOpen(false)} /></div><div className="presentation-main">
       <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
         const image = [...event.dataTransfer.files].find(file => file.type.startsWith("image/"));
         if (!image || editor.snapshot().mode === "view") return;
