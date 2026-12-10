@@ -212,6 +212,7 @@ impl Compiler {
     ) -> Result<()> {
         let cancel = self.begin(request_id)?;
         let _gate = self.gate.lock().unwrap();
+        self.stop_background();
         cancel.check()?;
         self.bundle.install(&cancel, progress)?;
         self.initialize_formats(&cancel)?;
@@ -361,6 +362,10 @@ impl Compiler {
             hashes,
         };
         let _gate = self.gate.lock().unwrap();
+        // A preceding request can schedule its dump after begin() cancelled it
+        // but before releasing this gate. Reap it before replacing the stable
+        // macOS source path or touching its cached format.
+        self.stop_background();
         cancel.check()?;
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();

@@ -124,18 +124,48 @@ pub(crate) async fn latex_sync_inverse(
         .await
         .map_err(|e| e.to_string())
 }
-// Binary frame: three LE u32 lengths (metadata, PDF, SyncTeX), then their raw bytes.
+// Binary frame: three LE u32 lengths (metadata, PDF, reserved zero), then raw bytes.
 // PDF/image bytes never go through JSON arrays or base64.
 fn pack(result: &CompileOutput) -> Result<Vec<u8>, String> {
     let json = serde_json::to_vec(result).map_err(|e| e.to_string())?;
     let pdf = result.pdf.as_deref().unwrap_or_default();
-    let synctex = result.synctex.as_deref().unwrap_or_default();
-    let mut bytes = Vec::with_capacity(12 + json.len() + pdf.len() + synctex.len());
-    for n in [json.len(), pdf.len(), synctex.len()] {
+    // Source navigation uses the compiler's native map. Sending its compressed
+    // source records to WebKit duplicates work and retains an unused IPC buffer.
+    let mut bytes = Vec::with_capacity(12 + json.len() + pdf.len());
+    for n in [json.len(), pdf.len(), 0] {
         bytes.extend_from_slice(&(u32::try_from(n).map_err(|e| e.to_string())?).to_le_bytes());
     }
     bytes.extend_from_slice(&json);
     bytes.extend_from_slice(pdf);
-    bytes.extend_from_slice(synctex);
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_response_keeps_synctex_native() {
+        let result = CompileOutput {
+            pdf: Some(b"%PDF-preview".to_vec()),
+            synctex: Some(vec![7; 1024 * 1024]),
+            diagnostics: vec![],
+            ms: 42,
+            sandboxed: true,
+            final_pass: false,
+        };
+        let bytes = pack(&result).unwrap();
+        let length =
+            |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let metadata = length(0);
+        assert_eq!(length(4), result.pdf.as_ref().unwrap().len());
+        assert_eq!(
+            length(8),
+            0,
+            "navigation records must not cross the preview IPC boundary"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&bytes[12..12 + metadata]).unwrap();
+        assert_eq!(json["ms"], 42);
+        assert_eq!(&bytes[12 + metadata..], result.pdf.as_ref().unwrap());
+    }
 }

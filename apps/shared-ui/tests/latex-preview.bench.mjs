@@ -53,6 +53,15 @@ try{
   await page.waitForFunction(count=>pdfProfiles.length>count&&pdfProfiles.slice(count).some(m=>m.firstPaint),count);
   await page.waitForFunction(()=>activeEdit.final&&pdfProfiles.at(-1)?.firstPaint);await page.waitForTimeout(200);console.log('EDIT',length,JSON.stringify(await page.evaluate(count=>({edit:activeEdit,profiles:pdfProfiles.slice(count)}),count)));await page.evaluate(()=>{activeEdit=null;tracking=false;});
  }
+ const navigation=await page.evaluate(async()=>{
+  const id=compilerRequests.at(-1).projectId,line=view.state.doc.lineAt(view.state.selection.main.head).number;
+  const point=await __TAURI_INTERNALS__.invoke('latex_sync_forward',{id,file:'main.tex',line});
+  if(!point)return {line,point};
+  const [x,y,width,height]=point.rect;
+  const source=await __TAURI_INTERNALS__.invoke('latex_sync_inverse',{id,page:point.page,x:x+Math.min(1,width/2),y:y+Math.min(1,height/2)});
+  return {line,point,source};
+ });
+ assert.ok(navigation.point);assert.equal(navigation.source.file,'main.tex');
  if(Number(process.env.LATEX_TYPING_COUNT??300)>0){
   const count=await page.evaluate(()=>{
     frameGaps=[];typing=[];activeEdit=null;blankFrames=0;
@@ -91,7 +100,7 @@ try{
  const reopenCount=await page.evaluate(()=>{tracking=false;activeEdit=null;return pdfProfiles.length;});await leaveLatex(page);await page.getByText(name,{exact:true}).last().evaluate(button=>button.addEventListener('click',()=>window.reopenStarted=performance.now(),{capture:true,once:true}));await page.getByText(name,{exact:true}).last().click();await page.waitForFunction(count=>pdfProfiles.length>count&&pdfProfiles.at(-1)?.firstPaint,reopenCount);await page.waitForTimeout(500);
  console.log('REOPEN',length,JSON.stringify(await page.evaluate(()=>({...pdfProfiles.at(-1),reopen:pdfProfiles.at(-1).firstPaint-reopenStarted}))));
  const result=await page.evaluate(()=>({build:'production',backend:'release',firstOpen:pdfProfiles.find(m=>m.firstPaint).firstPaint-firstOpenStarted,reopenStarted,dpr:devicePixelRatio,blankFrames,compilerRequests,typingProgress:window.typingProgress,reopen:pdfProfiles.at(-1).firstPaint-reopenStarted,profiles:pdfProfiles,edits,received,frameGaps,typing,compile:lastRealCompile,lines:view.state.doc.lines}));
- result.preamble={state:preamble,warmWait};result.memory=memory;result.summary=summarizePreview(result);await writeFile(`${out}/${length}.json`,JSON.stringify(result,null,2));
+ result.navigation=navigation;result.preamble={state:preamble,warmWait};result.memory=memory;result.summary=summarizePreview(result);await writeFile(`${out}/${length}.json`,JSON.stringify(result,null,2));
  console.log('SUMMARY',length,JSON.stringify(result.summary));
  if(process.env.LATEX_PERF_ASSERT==='1'){
   assert.ok(result.summary.bytesToPaint<(length==='15'?60:150),`visible paint ${result.summary.bytesToPaint} ms`);

@@ -13,14 +13,13 @@ fn output(result: &CompileOutput) -> Value {
 fn packet(result: &CompileOutput) -> Vec<u8> {
     let json = serde_json::to_vec(result).unwrap();
     let pdf = result.pdf.as_deref().unwrap_or_default();
-    let sync = result.synctex.as_deref().unwrap_or_default();
-    let mut bytes = Vec::with_capacity(12 + json.len() + pdf.len() + sync.len());
-    for length in [json.len(), pdf.len(), sync.len()] {
+    // Match the desktop packet. SyncTeX stays native for forward/inverse calls.
+    let mut bytes = Vec::with_capacity(12 + json.len() + pdf.len());
+    for length in [json.len(), pdf.len(), 0] {
         bytes.extend_from_slice(&(length as u32).to_le_bytes());
     }
     bytes.extend_from_slice(&json);
     bytes.extend_from_slice(pdf);
-    bytes.extend_from_slice(sync);
     bytes
 }
 fn main() -> Result<()> {
