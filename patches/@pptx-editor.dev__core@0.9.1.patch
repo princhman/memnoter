@@ -465,3 +465,14 @@
    }
    get fontReport() {
      return {
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -29193,6 +29193,8 @@
+    * and no observer watches it.
+    */
+   release(container) {
++    this.#painted.delete(container);
++    this.#painters.delete(container);
+     this.#shown.delete(container);
+     this.#pending.delete(container);
+     this.#queue.drop(container);

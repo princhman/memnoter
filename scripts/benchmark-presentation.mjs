@@ -98,7 +98,7 @@ async function typeText(page,slide,which,name){
 try{
  for(const deck of ['54','100','200mb'].filter(d=>!only||d===only))for(let run=deck==='200mb'?0:-1;run<(deck==='200mb'?1:count);run++)for(const variant of process.env.COMPARE?['before','after']:['current']){
   activeDist=variant==='before'?'dist-before':'dist';
-  const page=await browser.newPage({viewport:{width:1440,height:900}});page.setDefaultTimeout(60000);const wasm=[];if(process.env.CHECK_OPEN)page.on('response',async r=>{if(r.url().includes('.wasm')){const b=await r.body();wasm.push({url:r.url(),status:r.status(),type:r.headers()['content-type'],bytes:b.length,magic:[...b.subarray(0,4)]});}});const errors=[];let railProof;page.on('pageerror',e=>errors.push(e.message));await init(page,deck);
+  const page=await browser.newPage({viewport:{width:1440,height:900}});page.setDefaultTimeout(15000);const wasm=[];if(process.env.CHECK_OPEN)page.on('response',async r=>{if(r.url().includes('.wasm')){const b=await r.body();wasm.push({url:r.url(),status:r.status(),type:r.headers()['content-type'],bytes:b.length,magic:[...b.subarray(0,4)]});}});const errors=[];let railProof;page.on('pageerror',e=>errors.push(e.message));await init(page,deck);
   let profile;let measurements=[];
   if(process.env.PROFILE==='1'&&process.env.BROWSER==='chromium'){profile=await page.context().newCDPSession(page);await profile.send('Performance.enable');await profile.send('Profiler.enable');await profile.send('Profiler.start');}
   try{

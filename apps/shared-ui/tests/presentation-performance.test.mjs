@@ -102,3 +102,21 @@ test('a converted picture invalidates its slide without invalidating unrelated t
     assert.equal(result.pictureChanged, true); assert.equal(result.unrelatedUnchanged, true);
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('a released thumbnail paints again when its scrolled container is reused', async () => {
+  const source = await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' }); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage(); await page.goto(`http://localhost:${server.httpServer.address().port}`);
+    const result = await page.evaluate(async source => {
+      const { createPptxEditor } = await import('/node_modules/@pptx-editor.dev/core/dist/editor.js');
+      const editor = createPptxEditor({ fixedMeasurer: true }); if (!(await editor.load(Uint8Array.from(source))).ok || !editor.finishOpening()) throw Error('Open failed');
+      const host = document.createElement('div'); document.body.append(host);
+      const first = editor.renderThumbnail(0, host); const before = host.textContent; first(); host.replaceChildren();
+      const second = editor.renderThumbnail(0, host); const after = host.textContent; second(); editor.destroy(); host.remove();
+      return { before, after };
+    }, [...source]);
+    assert.ok(result.before.length > 0); assert.equal(result.after, result.before);
+  } finally { await browser?.close(); await server.close(); }
+});
