@@ -219,7 +219,7 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     await page.reload(); await page.getByRole('button', { name: '@Life science › Living cells', exact: true }).waitFor();
     await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.type(' @Field');
     await page.getByRole('option', { name: 'Field guide', exact: true }).click();
-    await page.getByRole('button', { name: '@Field guide', exact: true }).click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+    await page.getByRole('button', { name: '@Field guide', exact: true }).click({ modifiers: ['Meta'] });
     await page.waitForURL(`${origin}/files/pdf1`);
     await page.locator('.textLayer span').first().waitFor();
     await page.getByRole('button', { name: /^1 incoming reference/, exact: false }).click();
