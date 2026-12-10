@@ -4,6 +4,46 @@ import JSZip from 'jszip';
 import { browserHarness } from './support/browser.mjs';
 import { latexApp, newLatex, leaveLatex, projectAction } from './support/latex-app.mjs';
 import { blankProject, importProject, packProject, unpackProject } from '../src/lib/latex/archive.ts';
+test('PDF refreshes reuse bitmap surfaces while retaining ink, scroll and zoom', {timeout:120000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}}), errors = [], modules = [];
+    page.on('request', request => {if(request.url().includes('/pdfjs-dist.js'))modules.push(request.url());});
+    page.on('pageerror', error => errors.push(error.message));
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    await page.waitForFunction(() => document.querySelector('.pdf-page .textLayer span'));
+    await page.getByRole('button',{name:'Zoom',exact:true}).click(); await page.getByRole('menuitem',{name:'150%',exact:true}).click();
+    await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 800);
+    await page.evaluate(() => {
+      const viewport = document.querySelector('.latex-preview .pdf-viewport'); viewport.scrollTop = 150;
+      window.pdfRefresh = {draws:0, surfaces:new Set(), blankFrames:0, running:true, scrollTop:viewport.scrollTop, width:document.querySelector('.pdf-page canvas').width};
+      const canvas = document.querySelector('.pdf-page canvas'), context = canvas.getContext('2d');
+      const pixels = context.getImageData(0,0,canvas.width,canvas.height).data;
+      let point;
+      for (let i=0;i<pixels.length;i+=4) if(pixels[i]<80 && pixels[i+1]<80 && pixels[i+2]<80 && pixels[i+3]===255) {point={x:(i/4)%canvas.width,y:Math.floor(i/4/canvas.width)};break;}
+      if(!point) throw new Error('PDF has no rendered ink');
+      const frame = () => { if(!pdfRefresh.running)return;const pixel=context.getImageData(point.x,point.y,1,1).data;if(pixel[3]!==255 || pixel[0]>180)pdfRefresh.blankFrames++;requestAnimationFrame(frame); };requestAnimationFrame(frame);
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function(source,...args) {const result=draw.call(this,source,...args);if(this.canvas===canvas){pdfRefresh.draws++;pdfRefresh.surfaces.add(source);}return result;};
+    });
+    await page.evaluate(async url => {
+      const {PagesMapper}=await import(url), mapper=PagesMapper.instance, add=mapper.addListener.bind(mapper);
+      pdfRefresh.documents=[];mapper.addListener=listener=>{pdfRefresh.documents.push(new WeakRef(listener));add(listener);};
+    }, modules[0]);
+    await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
+    for(let edit=0;edit<8;edit++) {
+      const previous = await page.evaluate(() => pdfRefresh.draws);
+      await page.keyboard.press('a');
+      await page.waitForFunction(previous => pdfRefresh.draws > previous, previous);
+    }
+    await page.requestGC(); await page.waitForTimeout(1000); await page.requestGC();
+    const result = await page.evaluate(() => {pdfRefresh.running=false;return {documents:pdfRefresh.documents.filter(ref=>ref.deref()).length,surfaces:pdfRefresh.surfaces.size,blankFrames:pdfRefresh.blankFrames,scroll:document.querySelector('.latex-preview .pdf-viewport').scrollTop-pdfRefresh.scrollTop,width:document.querySelector('.pdf-page canvas').width,expectedWidth:pdfRefresh.width};});
+    assert.ok(result.documents<=3,`retired PDFs remain collectible across refreshes: ${result.documents} retained`);
+    assert.equal(result.surfaces,1,'refreshes retain one staging bitmap per visible page');
+    assert.equal(result.blankFrames,0,'the previous PDF stays painted until its replacement is ready');
+    assert.equal(result.scroll,0);assert.equal(result.width,result.expectedWidth);assert.deepEqual(errors,[]);
+  } finally {await browser?.close();await server.close();}
+});
 test('destroyed PDF documents release their global page-map listeners', {timeout:60000}, async () => {
   const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
   try {
