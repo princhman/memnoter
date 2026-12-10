@@ -2482,6 +2482,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "unicode-normalization",
  "zip 2.6.1",
 ]
 

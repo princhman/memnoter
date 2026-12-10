@@ -17,13 +17,33 @@ use std::sync::{
 pub use synctex::{SourceLocation, SyncPoint, SyncTex};
 
 #[derive(Clone, Default)]
-pub struct Cancellation(Arc<AtomicBool>);
+pub struct Cancellation {
+    cancelled: Arc<AtomicBool>,
+    deadline: Option<std::time::Instant>,
+}
 impl Cancellation {
+    pub fn with_timeout(mut self, duration: std::time::Duration) -> Self {
+        self.deadline = Some(std::time::Instant::now() + duration);
+        self
+    }
+
+    pub(crate) fn timeout(&self, fallback: std::time::Duration) -> std::time::Duration {
+        self.deadline
+            .map(|d| {
+                d.saturating_duration_since(std::time::Instant::now())
+                    .min(fallback)
+                    .max(std::time::Duration::from_millis(1))
+            })
+            .unwrap_or(fallback)
+    }
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.cancelled.store(true, Ordering::Release);
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.cancelled.load(Ordering::Acquire)
+            || self
+                .deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
     pub fn check(&self) -> Result<()> {
         if self.is_cancelled() {

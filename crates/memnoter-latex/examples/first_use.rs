@@ -14,7 +14,9 @@ fn main() -> anyhow::Result<()> {
         counts.lock().unwrap(),
         compiler.status()
     );
-    let text=b"\\documentclass{article}\\begin{document}Downloaded resources work offline.\\end{document}";
+    let default_text=b"\\documentclass{article}\\begin{document}Downloaded resources work offline.\\end{document}";
+    let supplied = std::env::args().nth(2).map(std::fs::read).transpose()?;
+    let text = supplied.as_deref().unwrap_or(default_text);
     let hash = content_hash(text);
     compiler.put_blob(&hash, text)?;
     let p = Project {

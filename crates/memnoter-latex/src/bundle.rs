@@ -47,7 +47,7 @@ impl BundleStore {
         self.root.join("support.zip")
     }
     fn client(&self) -> Result<Client> {
-        Ok(Client::builder().timeout(Duration::from_secs(45)).build()?)
+        Ok(Client::builder().timeout(Duration::from_secs(15)).build()?)
     }
     fn index(&self, cancel: &Cancellation) -> Result<Vec<Entry>> {
         let path = self.root.join("index");
@@ -56,12 +56,16 @@ impl BundleStore {
             let response = self
                 .client()?
                 .get(format!("{}.index.gz", self.url))
+                .timeout(cancel.timeout(Duration::from_secs(15)))
                 .send()?
                 .error_for_status()?;
             let mut bytes = Vec::new();
             GzDecoder::new(response)
                 .take(32 * 1024 * 1024)
                 .read_to_end(&mut bytes)?;
+            if bytes.len() >= 32 * 1024 * 1024 {
+                bail!("Bundle index exceeds limit");
+            }
             cancel.check()?;
             atomic_write(&path, &bytes)?;
         }
@@ -70,8 +74,11 @@ impl BundleStore {
             .map(|line| {
                 let mut parts = line.split_whitespace();
                 let name = parts.next().context("Missing bundle name")?.to_owned();
-                let offset = parts.next().context("Missing offset")?.parse()?;
-                let length = parts.next().context("Missing size")?.parse()?;
+                let offset: u64 = parts.next().context("Missing offset")?.parse()?;
+                let length: u64 = parts.next().context("Missing size")?.parse()?;
+                if offset.checked_add(length).is_none() {
+                    bail!("Invalid bundle index offset");
+                }
                 Ok(Entry {
                     name,
                     offset,
@@ -106,16 +113,27 @@ impl BundleStore {
                 );
             }
         }
+        if needed.is_empty() && self.path().is_file() {
+            return Ok(());
+        }
         self.fetch(needed, &manifest, cancel, progress)?;
         self.pack(cancel)
     }
     /// The upstream index has offsets and sizes, but no per-file digests for new packages.
-    /// HTTPS and a persisted SHA-256 protect subsequent use; bootstrap has pinned digests.
+    /// Additional files rely on HTTPS and indexed sizes; bootstrap has pinned digests.
     pub fn hydrate(&self, name: &str, cancel: &Cancellation) -> Result<bool> {
         let _lock = self.gate.lock().unwrap();
         validate_name(name)?;
         if self.root.join("files").join(name).exists() {
-            return Ok(false);
+            let packed = fs::File::open(self.path())
+                .ok()
+                .and_then(|f| zip::ZipArchive::new(f).ok())
+                .is_some_and(|mut z| z.by_name(name).is_ok());
+            if packed {
+                return Ok(false);
+            }
+            self.pack(cancel)?;
+            return Ok(true);
         }
         let index = self.index(cancel)?;
         let Some(entry) = index.iter().find(|e| e.name == name) else {
@@ -136,7 +154,9 @@ impl BundleStore {
             .cloned()
             .collect();
         let _ = entry;
-        self.fetch(entries, &BTreeMap::new(), cancel, &|_| {})?;
+        let manifest: BTreeMap<String, Integrity> =
+            serde_json::from_str(include_str!("../manifest.json"))?;
+        self.fetch(entries, &manifest, cancel, &|_| {})?;
         self.pack(cancel)?;
         Ok(true)
     }
@@ -172,7 +192,7 @@ impl BundleStore {
         let queue = Mutex::new(groups.into_iter());
         let client = self.client()?;
         std::thread::scope(|scope| -> Result<()> {
-            let handles: Vec<_> = (0..4)
+            let handles: Vec<_> = (0..16)
                 .map(|_| {
                     scope.spawn(|| -> Result<()> {
                         loop {
@@ -184,6 +204,7 @@ impl BundleStore {
                             let end = g.last().unwrap().offset + g.last().unwrap().length;
                             let mut response = client
                                 .get(&self.url)
+                                .timeout(cancel.timeout(Duration::from_secs(15)))
                                 .header("Range", format!("bytes={start}-{}", end - 1))
                                 .send()?
                                 .error_for_status()?;
@@ -193,10 +214,7 @@ impl BundleStore {
                                     .get("content-range")
                                     .and_then(|v| v.to_str().ok())
                                     .is_none_or(|v| {
-                                        !v.starts_with(
-                                            &format!("bytes {start}-{} /", end - 1)
-                                                .replace(" /", "/"),
-                                        )
+                                        !v.starts_with(&format!("bytes {start}-{}/", end - 1))
                                     })
                             {
                                 bail!("Bundle server did not honor byte range");

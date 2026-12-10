@@ -13,6 +13,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+use unicode_normalization::UnicodeNormalization;
 const LIMIT: u64 = 100 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +38,12 @@ pub struct CompileOutput {
     pub ms: u64,
     pub sandboxed: bool,
     pub final_pass: bool,
+}
+struct Workspace<'a> {
+    input: &'a Path,
+    out: &'a Path,
+    neutral: &'a Path,
+    cache: &'a Path,
 }
 pub struct Compiler {
     root: PathBuf,
@@ -127,6 +134,7 @@ impl Compiler {
         let cancel = self.begin();
         let _gate = self.gate.lock().unwrap();
         cancel.check()?;
+        let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
         validate_project(project)?;
         if !self.status().sandboxed {
@@ -172,21 +180,19 @@ impl Compiler {
                 fs::copy(entry.path(), out.join(entry.file_name()))?;
             }
         }
-        let resources = self.root.join("engine-cache");
+        let resources = cache.join("engine-cache");
         fs::create_dir_all(&resources)?;
+        let workspace = Workspace {
+            input: &input,
+            out: &out,
+            neutral: &neutral,
+            cache: &resources,
+        };
         let mut result = None;
         for attempt in 0..=3 {
             cancel.check()?;
-            let (console, success) = self.run(
-                &input,
-                &out,
-                &neutral,
-                &resources,
-                &project.main_file,
-                true,
-                &cancel,
-                start,
-            )?;
+            let (console, success) =
+                self.run(&workspace, &project.main_file, true, &cancel, start)?;
             let missing = missing_files(&console);
             if attempt < 3 && !missing.is_empty() {
                 let mut hydrated = false;
@@ -210,6 +216,7 @@ impl Compiler {
             first.diagnostics.sort();
             first.diagnostics.dedup();
             cancel.check()?;
+            self.update_map(project, &first, &input)?;
             preview(&first);
             let needs_full = first.pdf.is_some()
                 && !first
@@ -222,16 +229,8 @@ impl Compiler {
                     || project.files.keys().any(|n| n.ends_with(".bib"))
                     || references_changed(&cache, &out)?);
             if needs_full {
-                let (console, success) = self.run(
-                    &input,
-                    &out,
-                    &neutral,
-                    &resources,
-                    &project.main_file,
-                    false,
-                    &cancel,
-                    start,
-                )?;
+                let (console, success) =
+                    self.run(&workspace, &project.main_file, false, &cancel, start)?;
                 result = Some(self.output(&out, project, &console, success, start, true)?);
             } else {
                 first.final_pass = true;
@@ -241,16 +240,7 @@ impl Compiler {
         }
         cancel.check()?;
         let result = result.context("No compilation result")?;
-        if let Some(bytes) = &result.synctex {
-            let files = project.files.keys().cloned().collect::<Vec<_>>();
-            if let Ok(map) = SyncTex::parse_gzip(bytes, &files) {
-                let mut maps = self.maps.lock().unwrap();
-                if maps.len() >= 32 {
-                    maps.clear();
-                }
-                maps.insert(project.id.clone(), map);
-            }
-        }
+        self.update_map(project, &result, &input)?;
         for entry in fs::read_dir(&cache)? {
             let entry = entry?;
             if entry.file_type()?.is_file() {
@@ -267,6 +257,21 @@ impl Compiler {
         prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
         prune(&self.root.join("blobs"), 500 * 1024 * 1024)?;
         Ok(result)
+    }
+    fn update_map(&self, project: &Project, result: &CompileOutput, input: &Path) -> Result<()> {
+        if let Some(bytes) = &result.synctex {
+            let files = project.files.keys().cloned().collect::<Vec<_>>();
+            if let Ok(map) =
+                SyncTex::parse_gzip_with_root(bytes, &files, Some(&fs::canonicalize(input)?))
+            {
+                let mut maps = self.maps.lock().unwrap();
+                if maps.len() >= 32 {
+                    maps.clear();
+                }
+                maps.insert(project.id.clone(), map);
+            }
+        }
+        Ok(())
     }
     pub fn forward(&self, id: &str, file: &str, line: u32) -> Option<crate::SyncPoint> {
         self.maps.lock().unwrap().get(id)?.forward(file, line)
@@ -307,9 +312,17 @@ impl Compiler {
             .to_string_lossy();
         let files = project.files.keys().cloned().collect::<Vec<_>>();
         let mut diagnostics = parse_diagnostics(console, &project.main_file, &files);
-        if !success && !diagnostics.iter().any(|d| d.severity == Severity::Error) {
-            diagnostics.push(Diagnostic{severity:Severity::Error,file:project.main_file.clone(),line:1,message:if console.contains("MEMNOTER_ENGINE_CRASH") { "The LaTeX engine crashed. A system font or font package (e.g. fontawesome5) is the usual cause.".into() } else { "LaTeX could not complete this document".into() }});
+        if console.contains("MEMNOTER_ENGINE_CRASH") {
+            diagnostics.push(Diagnostic{severity:Severity::Error,file:project.main_file.clone(),line:1,message:"The LaTeX engine crashed. A system font or font package (e.g. fontawesome5) is the usual cause.".into()});
+        } else if !success && !diagnostics.iter().any(|d| d.severity == Severity::Error) {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Error,
+                file: project.main_file.clone(),
+                line: 1,
+                message: "LaTeX could not complete this document".into(),
+            });
         }
+
         if console.contains("MEMNOTER_ENGINE_CRASH") {
             if let Some((file, line)) = crash_line {
                 if let Some(d) = diagnostics
@@ -321,6 +334,8 @@ impl Compiler {
                 }
             }
         }
+        diagnostics.sort();
+        diagnostics.dedup();
         Ok(CompileOutput {
             pdf: read_limited(&out.join(format!("{stem}.pdf")))?,
             synctex: read_limited(&out.join(format!("{stem}.synctex.gz")))?,
@@ -334,7 +349,12 @@ impl Compiler {
         let temp = tempfile::tempdir()?;
         let resources = self.root.join("engine-cache");
         fs::create_dir_all(&resources)?;
-        let mut cmd = self.command(temp.path(), temp.path(), temp.path(), &resources)?;
+        let mut cmd = self.command(&Workspace {
+            input: temp.path(),
+            out: temp.path(),
+            neutral: temp.path(),
+            cache: &resources,
+        })?;
         Ok(cmd
             .arg("--help")
             .stdout(Stdio::null())
@@ -344,16 +364,16 @@ impl Compiler {
     }
     fn run(
         &self,
-        input: &Path,
-        out: &Path,
-        neutral: &Path,
-        cache: &Path,
+        workspace: &Workspace<'_>,
         main: &str,
         single: bool,
         cancel: &Cancellation,
         start: Instant,
     ) -> Result<(String, bool)> {
-        let mut cmd = self.command(input, out, neutral, cache)?;
+        let Workspace {
+            input, out, cache, ..
+        } = workspace;
+        let mut cmd = self.command(workspace)?;
         let (bundle, input_path, output_path) = if cfg!(target_os = "linux") {
             (
                 "/bundle.zip".to_string(),
@@ -394,6 +414,11 @@ impl Compiler {
             cmd.process_group(0);
             unsafe {
                 cmd.pre_exec(|| {
+                    let core = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    libc::setrlimit(libc::RLIMIT_CORE, &core);
                     let file = libc::rlimit {
                         rlim_cur: LIMIT,
                         rlim_max: LIMIT,
@@ -423,18 +448,38 @@ impl Compiler {
         let b = std::thread::spawn(move || drain(stderr));
         let mut stopped = None;
         let status = loop {
-            if cancel.is_cancelled() || start.elapsed() > Duration::from_secs(60) {
+            let oversized =
+                dir_size(out) > 500 * 1024 * 1024 || dir_size(cache) > 500 * 1024 * 1024;
+            if cancel.is_cancelled() || start.elapsed() > Duration::from_secs(60) || oversized {
+                #[cfg(target_os = "linux")]
+                let descendants = descendant_pids(pid);
                 #[cfg(unix)]
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
                 let _ = child.kill();
-                stopped = Some(if cancel.is_cancelled() {
-                    "Compilation cancelled"
-                } else {
+                stopped = Some(if oversized {
+                    "LaTeX intermediate files exceed 500 MB"
+                } else if start.elapsed() > Duration::from_secs(60) {
                     "Compilation exceeded 60 seconds"
+                } else {
+                    "Compilation cancelled"
                 });
-                break child.wait()?;
+                let status = child.wait()?;
+                #[cfg(target_os = "linux")]
+                {
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    while descendants
+                        .iter()
+                        .any(|pid| Path::new(&format!("/proc/{pid}")).exists())
+                    {
+                        if Instant::now() >= deadline {
+                            bail!("Cancelled sandbox processes have not exited");
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                break status;
             }
             if let Some(status) = child.try_wait()? {
                 break status;
@@ -450,8 +495,9 @@ impl Compiler {
             format!(
                 "{}\n{}\n{}",
                 String::from_utf8_lossy(&stdout),
-                String::from_utf8_lossy(&stderr),
-                if status.code().is_none() {
+                String::from_utf8_lossy(&stderr)
+                    .replace(&format!("{}/", input.display()), "/project/"),
+                if status.code().is_none_or(|code| (128..160).contains(&code)) {
                     "MEMNOTER_ENGINE_CRASH"
                 } else {
                     ""
@@ -460,7 +506,13 @@ impl Compiler {
             status.success(),
         ))
     }
-    fn command(&self, input: &Path, out: &Path, neutral: &Path, cache: &Path) -> Result<Command> {
+    fn command(&self, workspace: &Workspace<'_>) -> Result<Command> {
+        let Workspace {
+            input,
+            out,
+            neutral,
+            cache,
+        } = workspace;
         #[cfg(target_os = "linux")]
         {
             let bwrap = if Path::new("/usr/bin/bwrap").exists() {
@@ -516,6 +568,8 @@ impl Compiler {
         }
         #[cfg(target_os = "macos")]
         {
+            let tmp = out.join("tmp");
+            fs::create_dir_all(&tmp)?;
             let q = |p: &Path| {
                 serde_json::to_string(
                     &fs::canonicalize(p)
@@ -524,14 +578,14 @@ impl Compiler {
                 )
                 .unwrap()
             };
-            let profile=format!("(version 1)(allow default)(deny network*)(deny process-exec)(deny file-read-data)(deny file-write*)(allow file-read-metadata)(allow process-fork)(allow process-exec (literal {}))(allow sysctl-read)(allow mach-lookup)(allow file-read* (subpath \"/System\") (subpath \"/usr/lib\") (subpath \"/dev\") (literal {}) (literal {}) (subpath {}) (subpath {}) (subpath {}))(allow file-write* (subpath {}) (subpath {}) (subpath {}))",q(&self.engine),q(&self.engine),q(&self.bundle.path()),q(input),q(out),q(cache),q(out),q(cache),q(neutral));
+            let profile=format!("(version 1)(allow default)(deny network*)(deny process-exec)(deny file-read-data)(deny file-write*)(allow file-read-metadata)(allow process-fork)(allow process-exec (literal {}))(allow sysctl-read)(allow mach-lookup)(allow file-read* (subpath \"/System\") (subpath \"/usr/lib\") (subpath \"/dev\") (literal {}) (literal {}) (subpath {}) (subpath {}) (subpath {}))(allow file-write* (subpath {}) (subpath {}))",q(&self.engine),q(&self.engine),q(&self.bundle.path()),q(input),q(out),q(cache),q(out),q(cache));
             let mut cmd = Command::new("/usr/bin/sandbox-exec");
             cmd.args(["-p", &profile])
                 .arg(&self.engine)
                 .env_clear()
                 .env("PATH", "/empty")
                 .env("HOME", neutral)
-                .env("TMPDIR", neutral)
+                .env("TMPDIR", &tmp)
                 .env("TECTONIC_CACHE_DIR", cache)
                 .current_dir(neutral);
             Ok(cmd)
@@ -562,9 +616,24 @@ pub fn validate_project(project: &Project) -> Result<()> {
         bail!("Project exceeds limits");
     }
     let mut paths = BTreeSet::new();
+    let mut components = BTreeMap::new();
     for name in project.files.keys() {
         validate_name(name)?;
-        let folded = name.to_lowercase();
+        let normalized: String = name.nfc().collect();
+        let mut prefix = String::new();
+        for part in normalized.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let key = prefix.to_lowercase();
+            if let Some(previous) = components.insert(key, prefix.clone()) {
+                if previous != prefix {
+                    bail!("Case-colliding project paths");
+                }
+            }
+        }
+        let folded: String = name.nfc().flat_map(char::to_lowercase).collect();
         if !paths.insert(folded) {
             bail!("Case-colliding project paths");
         }
@@ -583,15 +652,23 @@ pub fn validate_project(project: &Project) -> Result<()> {
 fn drain(mut pipe: impl Read) -> Vec<u8> {
     let mut result = Vec::new();
     let mut buf = [0; 8192];
+    let mut truncated = false;
     loop {
         match pipe.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 if result.len() < 4 * 1024 * 1024 {
                     result.extend_from_slice(&buf[..n]);
+                } else {
+                    truncated = true;
                 }
             }
         }
+    }
+    if truncated {
+        result.extend_from_slice(
+            b"\nerror: LaTeX produced too many messages. Some diagnostics were omitted.\n",
+        );
     }
     result
 }
@@ -613,6 +690,12 @@ fn read_limited(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 fn intermediate(path: &Path) -> bool {
+    if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".run.xml"))
+    {
+        return true;
+    }
     path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
         [
             "aux", "toc", "out", "bbl", "bcf", "run.xml", "nav", "snm", "vrb",
@@ -672,4 +755,26 @@ fn prune(root: &Path, cap: u64) -> Result<()> {
         total -= size;
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn descendant_pids(pid: u32) -> Vec<u32> {
+    let mut pending = vec![pid];
+    let mut i = 0;
+    while i < pending.len() {
+        let pid = pending[i];
+        if let Ok(children) = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
+            for child in children
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u32>().ok())
+            {
+                if !pending.contains(&child) {
+                    pending.push(child);
+                }
+            }
+        }
+        i += 1;
+    }
+    pending.remove(0);
+    pending
 }

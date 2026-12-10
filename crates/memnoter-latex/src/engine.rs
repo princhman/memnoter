@@ -55,7 +55,8 @@ pub fn install_engine(
     let (asset, pin) = release()?;
     let url=format!("https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.16.0/tectonic-0.16.0-{asset}");
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
         .build()?;
     let mut response = client.get(url).send()?.error_for_status()?;
     let total = response.content_length().unwrap_or(0);
@@ -88,14 +89,19 @@ pub fn install_engine(
             .read_to_end(&mut executable)?;
     } else {
         for entry in tar::Archive::new(GzDecoder::new(Cursor::new(data))).entries()? {
-            let mut entry = entry?;
+            let entry = entry?;
             if entry.path()?.file_name().is_some_and(|n| n == "tectonic")
                 && entry.header().entry_type().is_file()
             {
-                entry.read_to_end(&mut executable)?;
+                entry
+                    .take(100 * 1024 * 1024 + 1)
+                    .read_to_end(&mut executable)?;
                 break;
             }
         }
+    }
+    if executable.len() > 100 * 1024 * 1024 {
+        bail!("Tectonic executable too large");
     }
     if executable.is_empty() {
         bail!("Tectonic executable missing from release");

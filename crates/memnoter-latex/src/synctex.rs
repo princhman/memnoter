@@ -24,6 +24,13 @@ pub struct SyncTex {
 }
 impl SyncTex {
     pub fn parse_gzip(bytes: &[u8], files: &[String]) -> Result<Self> {
+        Self::parse_gzip_with_root(bytes, files, None)
+    }
+    pub fn parse_gzip_with_root(
+        bytes: &[u8],
+        files: &[String],
+        root: Option<&std::path::Path>,
+    ) -> Result<Self> {
         let mut text = String::new();
         GzDecoder::new(bytes)
             .take(64 * 1024 * 1024 + 1)
@@ -31,6 +38,11 @@ impl SyncTex {
         if text.len() > 64 * 1024 * 1024 {
             bail!("SyncTeX exceeds limit");
         }
+        let text = if let Some(root) = root {
+            text.replace(&format!("{}/", root.display()), "/project/")
+        } else {
+            text
+        };
         Self::parse(&text, files)
     }
     pub fn parse(text: &str, allowed: &[String]) -> Result<Self> {
@@ -43,6 +55,7 @@ impl SyncTex {
             pages: BTreeMap::new(),
         };
         let mut inputs = BTreeMap::new();
+        let mut boxes: Vec<(f64, f64)> = Vec::new();
         let mut page = 0;
         let mut unit = 1.0;
         let mut mag = 1000.0;
@@ -85,27 +98,49 @@ impl SyncTex {
                 page = 0;
                 continue;
             }
-            if page == 0 || !line.starts_with('(') {
+            if page == 0 {
+                continue;
+            }
+            if line == ")" || line == "]" {
+                boxes.pop();
+                continue;
+            }
+            let kind = line.as_bytes().first().copied().unwrap_or_default();
+            if !b"[(vhkg$x".contains(&kind) {
                 continue;
             }
             let numbers: Vec<_> = line[1..].split([':', ',']).collect();
-            if numbers.len() < 7 {
+            if numbers.len() < 4 {
+                continue;
+            }
+            let source_line = numbers[1].parse()?;
+            let values: Vec<f64> = numbers[2..]
+                .iter()
+                .map(|s| s.parse())
+                .collect::<std::result::Result<_, _>>()?;
+            let (parent_height, parent_depth) = boxes.last().copied().unwrap_or((655360.0, 0.0));
+            let width = values.get(2).copied().unwrap_or(131563.52).abs();
+            let height = values
+                .get(3)
+                .copied()
+                .filter(|v| *v != 0.0)
+                .unwrap_or(parent_height);
+            let depth = values.get(4).copied().unwrap_or(parent_depth);
+            if kind == b'[' || kind == b'(' {
+                boxes.push((height, depth));
+            }
+            if kind == b'[' {
                 continue;
             }
             let Some(file) = inputs.get(numbers[0]) else {
                 continue;
             };
-            let source_line = numbers[1].parse()?;
-            let values: Vec<f64> = numbers[2..7]
-                .iter()
-                .map(|s| s.parse())
-                .collect::<std::result::Result<_, _>>()?;
             let scale = unit * mag / 1000.0 / 65781.76;
             let rect = [
                 (values[0] + x_offset) * scale,
-                (values[1] - values[3] + y_offset) * scale,
-                values[2].abs() * scale,
-                (values[3] + values[4]).abs() * scale,
+                (values[1] - height + y_offset) * scale,
+                width * scale,
+                (height + depth).abs() * scale,
             ];
             if !rect.iter().all(|v| v.is_finite()) {
                 continue;
@@ -144,11 +179,13 @@ impl SyncTex {
             return None;
         }
         let index = self.pages.get(&page)?.iter().min_by(|a, b| {
-            distance(&self.records[**a].point.rect, x, y).total_cmp(&distance(
-                &self.records[**b].point.rect,
-                x,
-                y,
-            ))
+            distance(&self.records[**a].point.rect, x, y)
+                .total_cmp(&distance(&self.records[**b].point.rect, x, y))
+                .then_with(|| {
+                    let a = &self.records[**a].point.rect;
+                    let b = &self.records[**b].point.rect;
+                    (a[2] * a[3]).total_cmp(&(b[2] * b[3]))
+                })
         })?;
         Some(self.records[*index].source.clone())
     }

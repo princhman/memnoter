@@ -49,7 +49,21 @@ fn rejects_paths_and_collisions() {
     let compiler = Compiler::new(temp.path().into());
     let mut p = project(&compiler, "x");
     p.files.insert("MAIN.tex".into(), content_hash(b"x"));
-    assert!(compiler.compile(&p, &|_| {}).is_err());
+    assert!(compiler
+        .compile(&p, &|_| {})
+        .unwrap_err()
+        .to_string()
+        .contains("Case-colliding"));
+    for (a, b) in [("A/first.tex", "a/second.tex"), ("É.tex", "e\u{301}.tex")] {
+        let mut p = project(&compiler, "x");
+        p.files.insert(a.into(), content_hash(b"x"));
+        p.files.insert(b.into(), content_hash(b"x"));
+        assert!(compiler
+            .compile(&p, &|_| {})
+            .unwrap_err()
+            .to_string()
+            .contains("Case-colliding"));
+    }
     assert!(compiler.put_blob(&"a".repeat(64), b"wrong").is_err());
 }
 #[test]
@@ -82,7 +96,7 @@ fn synctex_keeps_distinct_input_paths_and_coordinates() {
 }
 #[test]
 fn real_engine_offline_security_cancel_and_synctex() {
-    let Some((_temp, c)) = resources() else {
+    let Some((temp, c)) = resources() else {
         eprintln!("SKIP real Tectonic: set MEMNOTER_LATEX_ENGINE and MEMNOTER_LATEX_BUNDLE");
         return;
     };
@@ -111,15 +125,19 @@ fn real_engine_offline_security_cancel_and_synctex() {
     let result = c.compile(&p, &|_| {}).unwrap();
     assert!(result.pdf.is_some());
     eprintln!("offline second API compile {}ms", result.ms);
+    fs::write(
+        temp.path().join("outside-secret.tex"),
+        "MEMNOTER OUTSIDE PROJECT SECRET",
+    )
+    .unwrap();
     for body in [
         "\\input{/etc/passwd}",
-        "\\input{../outside-secret.tex}",
+        "\\input{../../../outside-secret.tex}",
         "\\undefinedcommand",
-        "\\usepackage{nonexistent-memnoter-package}",
     ] {
         let p = project(
             &c,
-            &format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}"),
+            &format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\nVisible fallback text.\n\\end{{document}}"),
         );
         let r = c.compile(&p, &|_| {}).unwrap();
         assert!(
@@ -128,6 +146,55 @@ fn real_engine_offline_security_cancel_and_synctex() {
             r.diagnostics
         );
     }
+    for (preamble, body, expected) in [
+        ("", "\\undefinedcommand", "Undefined control sequence"),
+        (
+            "\\usepackage{nonexistent-memnoter-package}",
+            "x",
+            "isn't available",
+        ),
+        (
+            "\\usepackage{graphicx}",
+            "\\includegraphics{absent-photo.png}",
+            "absent-photo",
+        ),
+        ("", "\\begin{itemize}x\\end{enumerate}", "ended by"),
+    ] {
+        let p=project(&c,&format!("\\documentclass{{article}}\n{preamble}\n\\begin{{document}}\n{body}\nVisible fallback text.\n\\end{{document}}"));
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error && d.message.contains(expected)),
+            "{expected}: {:?}",
+            result.diagnostics
+        );
+        if expected == "Undefined control sequence" {
+            assert!(
+                result.pdf.is_some(),
+                "Recoverable errors must preserve a PDF"
+            );
+        }
+    }
+    let p=project(&c,"\\documentclass{article}\n\\begin{document}\n\\hbox to 1pt{A deliberately overfull box}\n\\end{document}");
+    assert!(c
+        .compile(&p, &|_| {})
+        .unwrap()
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Info));
+
+    let crash=project(&c,"\\documentclass{article}\n\\usepackage{fontawesome5}\n\\begin{document}\\faGithub\\end{document}");
+    let crashed = c.compile(&crash, &|_| {}).unwrap();
+    assert!(
+        crashed
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("engine crashed") && d.line == 2),
+        "{:?}",
+        crashed.diagnostics
+    );
     let marker = tempfile::tempdir().unwrap();
     let marker_path = marker.path().join("ESCAPED");
     let p=project(&c,&format!("\\documentclass{{article}}\\begin{{document}}\\immediate\\write18{{touch {}}}Safe\\end{{document}}",marker_path.display()));
@@ -151,7 +218,7 @@ fn real_engine_offline_security_cancel_and_synctex() {
     let _ = c.compile(&p, &|_| {});
     assert!(!marker_path.exists(), "project biber executed");
     let mut text = "\\documentclass{article}\n\\begin{document}\n".to_string();
-    for n in 1..=15 {
+    for n in 1..=30 {
         text.push_str(&format!("Page {n}. A line to map.\\newpage\n"));
     }
     text.push_str("\\end{document}");
@@ -168,28 +235,80 @@ fn real_engine_offline_security_cancel_and_synctex() {
         assert_eq!(source.line, 9);
     }
     assert!(start.elapsed() < Duration::from_millis(20));
-    let p = project(
+    let mut p = project(
         &c,
-        "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}",
+        "\\documentclass{article}\n\\begin{document}\n\\input{chapters/part.tex}\n\\end{document}",
     );
-    let cc = c.clone();
-    let handle = std::thread::spawn(move || cc.compile(&p, &|_| {}));
-    std::thread::sleep(Duration::from_millis(250));
-    let start = Instant::now();
-    c.cancel();
-    assert!(handle.join().unwrap().is_err());
-    assert!(start.elapsed() < Duration::from_secs(3));
-    assert!(c
-        .compile(
-            &project(
-                &c,
-                "\\documentclass{article}\\begin{document}After cancel\\end{document}"
-            ),
-            &|_| {}
-        )
-        .unwrap()
-        .pdf
-        .is_some());
+    let chapter = b"Included chapter.\nSecond source line.\n";
+    let digest = content_hash(chapter);
+    c.put_blob(&digest, chapter).unwrap();
+    p.files.insert("chapters/part.tex".into(), digest);
+    let result = c
+        .compile(&p, &|r| {
+            if r.pdf.is_some() {
+                assert!(c.forward(&p.id, "chapters/part.tex", 1).is_some());
+            }
+        })
+        .unwrap();
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
+        "{:?}",
+        result.diagnostics
+    );
+    let point = c.forward(&p.id, "chapters/part.tex", 1).unwrap();
+    assert_eq!(
+        c.inverse(&p.id, point.page, point.rect[0] + 1.0, point.rect[1] + 1.0)
+            .unwrap()
+            .file,
+        "chapters/part.tex"
+    );
+    for replacement in [false, true] {
+        let p = project(
+            &c,
+            "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}",
+        );
+        let successor = project(
+            &c,
+            "\\documentclass{article}\\begin{document}After cancel\\end{document}",
+        );
+        let cc = c.clone();
+        let handle = std::thread::spawn(move || cc.compile(&p, &|_| {}));
+        #[cfg(target_os = "linux")]
+        let pids = {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let pids = job_pids(temp.path());
+                if !pids.is_empty() {
+                    break pids;
+                }
+                assert!(Instant::now() < deadline, "Infinite compile never started");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        std::thread::sleep(Duration::from_millis(250));
+        let start = Instant::now();
+        if replacement {
+            assert!(c.compile(&successor, &|_| {}).unwrap().pdf.is_some());
+        } else {
+            c.cancel();
+        }
+        assert!(handle.join().unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        #[cfg(target_os = "linux")]
+        for pid in pids {
+            assert!(
+                !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+                "Cancelled process {pid} survived"
+            );
+        }
+        if !replacement {
+            assert!(c.compile(&successor, &|_| {}).unwrap().pdf.is_some());
+        }
+    }
 }
 
 #[test]
@@ -217,6 +336,9 @@ fn hydration_ranges_resume_integrity_and_offline_install() {
         index.push_str(&format!("{name} {} {}\n", data.len(), bytes.len()));
         data.extend(bytes);
     }
+    let dynamic = b"\\ProvidesPackage{dynamic}\n";
+    index.push_str(&format!("dynamic.sty {} {}\n", data.len(), dynamic.len()));
+    data.extend_from_slice(dynamic);
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gzip.write_all(index.as_bytes()).unwrap();
     let index = gzip.finish().unwrap();
@@ -319,10 +441,101 @@ fn hydration_ranges_resume_integrity_and_offline_install() {
         content_hash(&bytes),
         manifest["article.cls"]["sha256"].as_str().unwrap()
     );
+    let bootstrap = fs::read(store.path()).unwrap();
+    assert!(store
+        .hydrate("dynamic.sty", &Cancellation::default())
+        .unwrap());
+    assert_eq!(
+        fs::read(temp.path().join("store/files/dynamic.sty")).unwrap(),
+        dynamic
+    );
+    fs::write(store.path(), bootstrap).unwrap(); // Completed files survive a cancelled ZIP replacement.
     assert!(requests.load(Ordering::Relaxed) > 1);
     let before = requests.load(Ordering::Relaxed);
     stop.store(true, Ordering::Release);
     server.join().unwrap();
+    assert!(store
+        .hydrate("dynamic.sty", &Cancellation::default())
+        .unwrap());
+    let mut packed = zip::ZipArchive::new(fs::File::open(store.path()).unwrap()).unwrap();
+    assert!(packed.by_name("dynamic.sty").is_ok());
     store.install(&Cancellation::default(), &|_| {}).unwrap();
     assert_eq!(requests.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn sample_fifteen_page_synctex_roundtrip() {
+    use std::io::Read;
+    let bytes = include_bytes!("../../../apps/shared-ui/src/lib/latex/sample/main.synctex.gz");
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&bytes[..])
+        .read_to_string(&mut text)
+        .unwrap();
+    let source = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Input:1:"))
+        .unwrap();
+    let root = std::path::Path::new(source).parent().unwrap();
+    let map = SyncTex::parse_gzip_with_root(
+        bytes,
+        &["main.tex".into(), "chapter.tex".into()],
+        Some(root),
+    )
+    .unwrap();
+    let start = Instant::now();
+    for _ in 0..100 {
+        let point = map.forward("main.tex", 17).unwrap();
+        assert_eq!(point.page, 1);
+        let source = map
+            .inverse(point.page, point.rect[0] + 1.0, point.rect[1] + 1.0)
+            .unwrap();
+        assert_eq!(source.file, "main.tex");
+        assert_eq!(source.line, 17);
+        let chapter = map.forward("chapter.tex", 5).unwrap();
+        assert!(chapter.page >= 9);
+        assert_eq!(
+            map.inverse(chapter.page, chapter.rect[0] + 1.0, chapter.rect[1] + 1.0)
+                .unwrap()
+                .file,
+            "chapter.tex"
+        );
+    }
+    eprintln!(
+        "15-page SyncTeX 100 forward/inverse pairs {:?}",
+        start.elapsed()
+    );
+    assert!(start.elapsed() < Duration::from_millis(20));
+}
+
+#[cfg(target_os = "linux")]
+fn job_pids(root: &std::path::Path) -> Vec<u32> {
+    let marker = root.join("jobs").to_string_lossy().into_owned();
+    let mut pids = Vec::new();
+    for entry in fs::read_dir("/proc").unwrap().filter_map(Result::ok) {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if let Ok(cmd) = fs::read(entry.path().join("cmdline")) {
+            let cmd = String::from_utf8_lossy(&cmd);
+            if cmd.contains(&marker) && cmd.contains("--untrusted") {
+                pids.push(pid);
+            }
+        }
+    }
+    let mut i = 0;
+    while i < pids.len() {
+        let pid = pids[i];
+        if let Ok(children) = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
+            for child in children
+                .split_whitespace()
+                .filter_map(|v| v.parse::<u32>().ok())
+            {
+                if !pids.contains(&child) {
+                    pids.push(child);
+                }
+            }
+        }
+        i += 1;
+    }
+    pids
 }
