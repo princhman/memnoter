@@ -3250,6 +3250,9 @@ mod tests {
                 .base64,
             bytes
         );
+        // A loaded editor can keep working if the receipt's asset is no longer local.
+        std::fs::remove_file(crate::files::assets::path(&dir, &second.content_id).unwrap())
+            .unwrap();
         let next = crate::save_document_content(
             &dir,
             &core.db,

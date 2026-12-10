@@ -669,10 +669,12 @@ fn save_content(
         }
         // Identical concurrent edits need neither a new asset nor a conflict copy.
         // Return the durable receipt before making any transactional changes.
-        let previous =
-            std::fs::read(files::assets::path(data_dir, &original.content_id)?).map_err(db_err)?;
-        if previous == bytes {
-            return Ok(original);
+        if original.available {
+            let previous = std::fs::read(files::assets::path(data_dir, &original.content_id)?)
+                .map_err(db_err)?;
+            if previous == bytes {
+                return Ok(original);
+            }
         }
         if original.content_id != expected_content_id {
             if !resolve_conflict {
