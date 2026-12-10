@@ -22,7 +22,7 @@ function installed(family: string) {
 // Declare the substitutes as the requested families so browser paint and shaped
 // measurement use the same local bytes. No CDN or relative prebundle URLs.
 export const presentationFonts = defineFontResolver(async request => {
-  const families = [...new Set([request.defaultFamily, ...request.families])].filter(family => /^(calibri(?: light)?|cambria)$/i.test(family) && !installed(family));
+  const families = [...new Set([request.defaultFamily, ...request.families])].filter(family => /^(calibri(?: light)?|cambria|corbel)$/i.test(family) && !installed(family));
   return loadFonts({ signal: request.signal, sources: families.flatMap(family => {
     const urls = /^cambria$/i.test(family) ? [caladea, caladeaBold, caladeaItalic, caladeaBoldItalic] : [carlito, carlitoBold, carlitoItalic, carlitoBoldItalic];
     return urls.map((url, index) => ({ url, family, weight: index % 2 ? 700 : 400, style: index >= 2 ? "italic" as const : "normal" as const }));

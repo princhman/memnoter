@@ -5,7 +5,6 @@ import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight, PanelRight } from "lucide-react";
 import { installPresentationEngine } from "@/lib/presentation";
 import { backgroundPresentationSave } from "@/lib/presentation/background-save";
-import { presentationFonts } from "@/lib/presentation/fonts";
 import { openDocument } from "@/lib/word-document-session";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
@@ -36,8 +35,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     };
   }, [session]);
   const state = useSyncExternalStore(session.subscribe, read);
-  installPresentationEngine();
-  const editor = useMemo(() => createPptxEditor({ fonts: presentationFonts, zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key }), []);
+  const editor = useMemo(() => createPptxEditor({ ...installPresentationEngine(), zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key }), []);
   const host = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
   const [owned, setOwned] = useState(false);

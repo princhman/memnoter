@@ -16,9 +16,12 @@ export const renderChart: ChartRenderer = input => {
   const plot = child(root, 'c:plotArea');
   const groups = elements(plot).filter(node => node.local.endsWith('Chart'));
   const width = frame.xfrm.cx, height = frame.xfrm.cy;
-  if (!groups.length || groups.some(node => !supported.has(node.local))) {
+  const logarithmic = descendants(plot,'logBase').length > 0;
+  const combination = groups.length > 1;
+  if (!groups.length || combination || logarithmic || groups.some(node => !supported.has(node.local))) {
+    if (frame.fallbackPicture) return [{ ...frame.fallbackPicture, xfrm: { ...frame.xfrm, x: 0, y: 0, rot: 0 } }];
     rect(0, 0, width, height, rgb(245,245,245));
-    label(`${groups.map(node => node.local.replace(/Chart$/, '')).join(' / ') || 'Unsupported'} chart`, 0, 0, width, height);
+    label(`${logarithmic ? 'Logarithmic ' : ''}${combination ? 'Combination ' : ''}${groups.map(node => node.local.replace(/Chart$/, '')).join(' / ') || 'Unsupported'} chart`, 0, 0, width, height);
     return items;
   }
   const colors = (node: Element | undefined, index: number) => {
@@ -39,8 +42,7 @@ export const renderChart: ChartRenderer = input => {
       categories: cache(child(node, 'c:cat')), name: cache(child(node, 'c:tx'))[0] ?? textOf(child(child(node, 'c:tx'), 'c:v')) };
   }));
   const count = Math.max(1, ...series.map(item => item.values.length));
-  const fontSize = number(descendants(chart.chartSpace, 'defRPr')[0], '', 1200);
-  const defaultSize = Number(attr(descendants(chart.chartSpace, 'defRPr')[0], 'sz')) || fontSize;
+  const defaultSize = Number(attr(descendants(chart.chartSpace, 'defRPr')[0], 'sz')) || 1200;
   const textHeight = defaultSize * 127 * 1.5;
   const legendRight = !!legend && ['r', 'tr', 'l'].includes(legendPosition);
   const legendBottom = !!legend && !legendRight;
@@ -49,7 +51,10 @@ export const renderChart: ChartRenderer = input => {
   const pw = width - left - width * (legendRight ? .23 : .05);
   const ph = height - top - (isRound ? height * .06 : textHeight * 2) - (legendBottom ? textHeight * 1.5 : 0);
   if (title) label(title, width * .05, 0, width * .9, top, defaultSize * 1.4);
-  const valueAxis = elements(plot).find(node => node.local === 'valAx');
+  const numericX = groups.every(group => ['scatterChart','bubbleChart'].includes(group.local));
+  const axes = elements(plot).filter(node => node.local === 'valAx');
+  const valueAxis = axes.find(node => ['l','r'].includes(value(node,'axPos'))) ?? axes[0];
+  const xAxis = axes.find(node => ['b','t'].includes(value(node,'axPos'))) ?? axes[1];
   const catAxis = elements(plot).find(node => node.local === 'catAx');
   const format = attr(child(valueAxis, 'c:numFmt'), 'formatCode') ?? 'General';
   const percent = groups.some(group => value(group, 'grouping') === 'percentStacked');
@@ -87,20 +92,38 @@ export const renderChart: ChartRenderer = input => {
     }
     path([{x:left,y:top+ph},{x:left+pw,y:top+ph}], grid, false,9525);
     const cats = series.find(s => s.categories.length)?.categories ?? [];
-    if (value(catAxis, 'delete') !== '1') for (let i=0;i<count;i++) {
+    if (!numericX && value(catAxis, 'delete') !== '1') for (let i=0;i<count;i++) {
       const p = categoryPoint(i), name = cats[i] ?? String(i+1);
       if (horizontal) label(name,0,p-textHeight/2,left-textHeight*.2,textHeight,defaultSize,'r');
       else label(name,p-pw/count/2,top+ph,pw/count,textHeight,defaultSize);
     }
   }
-  const positive = Array(count).fill(0), negative = Array(count).fill(0);
+  const axisTitle = (axis: Element | undefined) => descendants(child(axis,'c:title'),'t').map(textOf).join('');
+  const yTitle = axisTitle(valueAxis), xTitle = axisTitle(numericX ? xAxis : catAxis);
+  if (xTitle) label(xTitle,left,top+ph+textHeight,pw,textHeight,defaultSize);
+  if (yTitle) label(yTitle,0,top-textHeight,left,textHeight,defaultSize);
+  const xs = series.flatMap(s => s.xs).filter(Number.isFinite);
+  const xmin = number(child(xAxis,'c:scaling'),'min',Math.min(0,...xs));
+  const xmax = number(child(xAxis,'c:scaling'),'max',Math.max(1,...xs));
+  if (numericX) for (let i=0;i<=5;i++) {
+    const x=left+pw*i/5;
+    label(formatNumber(xmin+(xmax-xmin)*i/5,attr(child(xAxis,'c:numFmt'),'formatCode')),x-textHeight,top+ph,textHeight*2,textHeight,defaultSize);
+  }
+  if (isRadar) {
+    const center={x:left+pw/2,y:top+ph/2},radius=Math.min(pw,ph)*.45;
+    const at=(i:number,r:number)=>({x:center.x+Math.cos(i/count*Math.PI*2-Math.PI/2)*r,y:center.y+Math.sin(i/count*Math.PI*2-Math.PI/2)*r});
+    for(let ring=1;ring<=5;ring++) {const points=Array.from({length:count+1},(_,i)=>at(i%count,radius*ring/5));path(points,grid,false,9525);}
+    for(let i=0;i<count;i++){const end=at(i,radius);path([center,end],grid,false,9525);const p=at(i,radius+textHeight*.7);label(series[0]?.categories[i]??String(i+1),p.x-textHeight*1.5,p.y-textHeight/2,textHeight*3,textHeight,defaultSize);}
+  }
+  const positive: number[] = Array(count).fill(0), negative: number[] = Array(count).fill(0);
+  const dataLabels: (()=>void)[] = [];
   series.forEach((s, si) => {
     const color = colors(s.node, si), kind = s.group.local;
     const mode = value(s.group, 'grouping');
     const isStacked = ['stacked', 'percentStacked'].includes(mode);
     const labels = child(s.node, 'c:dLbls') ?? child(s.group, 'c:dLbls');
     const showLabels = value(labels, 'showVal') === '1' || value(labels,'showPercent') === '1' || value(labels,'showCatName') === '1';
-    const numberCode = attr(child(labels, 'c:numFmt'), 'formatCode') ?? textOf(descendants(s.node, 'formatCode')[0]) ?? format;
+    const numberCode = attr(child(labels, 'c:numFmt'), 'formatCode') ?? (textOf(descendants(s.node, 'formatCode')[0]) || format);
     const pts: {x:number;y:number}[] = [], bases: {x:number;y:number}[] = [];
     const categorySeries = series.filter(other => other.group === s.group);
     const groupIndex = categorySeries.indexOf(s);
@@ -134,10 +157,8 @@ export const renderChart: ChartRenderer = input => {
         p={x:cx+Math.cos(angle+sweep/2)*radius*.72,y:cy+Math.sin(angle+sweep/2)*radius*.72};
         angle=finish;
       } else if (kind === 'scatterChart' || kind === 'bubbleChart') {
-        const xs=series.flatMap(s=>s.xs).filter(Number.isFinite);
-        const xmin=Math.min(0,...xs), xmax=Math.max(1,...xs);
-        p={x:left+((s.xs[i] ?? i+1)-xmin)/(xmax-xmin)*pw,y:valuePoint(raw)};
-        const size=kind==='bubbleChart'?Math.sqrt(Math.abs(s.sizes[i] ?? 1)/Math.max(1,...s.sizes))*Math.min(pw,ph)*.13:45000;
+        p={x:left+((s.xs[i] ?? i+1)-xmin)/(xmax-xmin||1)*pw,y:valuePoint(raw)};
+        const size=kind==='bubbleChart'?Math.sqrt(Math.abs(s.sizes[i] ?? 1)/Math.max(1,...s.sizes.filter(Number.isFinite)))*Math.min(pw,ph)*.13:45000;
         rect(p.x-size/2,p.y-size/2,size,size,pointColor,true);
         pts.push(p);
       } else if (kind==='radarChart') {
@@ -147,7 +168,8 @@ export const renderChart: ChartRenderer = input => {
       if (showLabels) {
         const text = value(labels,'showPercent')==='1'?formatNumber(Math.abs(raw)/(total||1),'0%'):
           value(labels,'showCatName')==='1'?(s.categories[i]??''):formatNumber(raw,numberCode);
-        label(text,p.x-textHeight*1.5,p.y-textHeight,textHeight*3,textHeight,defaultSize);
+        const position=p;
+        dataLabels.push(()=>label(text,position.x-textHeight*1.5,position.y-textHeight,textHeight*3,textHeight,defaultSize));
       }
     });
     if (kind==='areaChart') path([...pts,...bases.reverse()],color,true);
@@ -155,6 +177,7 @@ export const renderChart: ChartRenderer = input => {
     else if (kind==='lineChart' || (kind==='scatterChart' && !['marker','none'].includes(value(s.group,'scatterStyle','marker')))) path(pts,color);
     if (kind==='lineChart' && value(child(s.node,'c:marker'),'symbol','none')!=='none') for (const p of pts) rect(p.x-24000,p.y-24000,48000,48000,color,true);
   });
+  for (const drawLabel of dataLabels) drawLabel();
   if (legend) {
     const entries = isRound ? (series[0]?.categories ?? []).map((name,i)=>({name:name??String(i+1),color:colors(series[0]?.node,i)})) : series.map((s,i)=>({name:s.name||`Series ${i+1}`,color:colors(s.node,i)}));
     entries.forEach((entry,i)=>{
