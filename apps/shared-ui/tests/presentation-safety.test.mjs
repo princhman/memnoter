@@ -13,7 +13,7 @@ test.before(async () => {
     name: 'presentation-safety-host', enforce: 'pre',
     transform(code, id) {
       if (!id.endsWith('/presentation-editor/index.tsx')) return;
-      return code.replace('return <PresentationSession key={props.doc.id} {...props} />;', 'const [closed, setClosed] = useState(false); globalThis.safetyCloseOwner = () => setClosed(true); return location.search.includes("twoViews") ? <>{!closed && <PresentationSession key={props.doc.id} {...props} />}<PresentationSession key={"viewer-" + props.doc.id} {...props} /></> : <PresentationSession key={props.doc.id} {...props} />;')
+      return code.replace('return <PresentationSession key={props.doc.id} {...props} />;', 'const [closed, setClosed] = useState(-1); globalThis.safetyCloseOwner = () => setClosed([...globalThis.safetyEditors].indexOf(globalThis.safetyEditor)); return location.search.includes("twoViews") ? <>{closed !== 0 && <PresentationSession key={props.doc.id} {...props} />}{closed !== 1 && <PresentationSession key={"viewer-" + props.doc.id} {...props} />}</> : <PresentationSession key={props.doc.id} {...props} />;')
         .replace('const host = useRef', 'globalThis.safetyEditors ??= new Set(); globalThis.safetyEditors.add(editor); const host = useRef');
     },
   }] });

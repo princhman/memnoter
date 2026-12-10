@@ -81,7 +81,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (cancelled) return;
       if (!result.ok) { setError("This presentation could not be opened."); return; }
       savedRevision.current = editor.snapshot().revision; loadedBytes.current = source; loadedRevision.current = state.revision;
-      const claim = () => setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition()));
+      const claim = () => { if (host.current?.isConnected) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
       claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
@@ -99,7 +99,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     });
   }, [editor, session, serializer, doc.id]);
   useEffect(() => {
-    const claim = () => { if (loadedBytes.current && editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
+    const claim = () => { if (host.current?.isConnected && loadedBytes.current && editor.snapshot().status === "ready") setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
     return session.subscribe(claim);
   }, [editor, session, serializer]);
   useLayoutEffect(() => { editor.setMode(owned && !blocked && !state.downloading && loadedBytes.current !== null && loadedRevision.current === state.revision ? "edit" : "view"); }, [editor, owned, blocked, state.downloading, state.revision]);

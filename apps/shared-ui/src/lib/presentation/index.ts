@@ -1,4 +1,5 @@
-import { installDrawingRenderers } from '@pptx-editor.dev/core/layout';
+import harfBuzzWasmUrl from '@pptx-editor.dev/core/harfbuzz.wasm?url';
+import { installDrawingRenderers, setHarfBuzzWasmUrl } from '@pptx-editor.dev/core/layout';
 import { convertMetafileInWorker } from './metafile-worker';
 import { renderRasterImage } from './raster-images';
 import type { PptxEditorOptions } from '@pptx-editor.dev/core';
@@ -9,6 +10,7 @@ let installed = false;
 /** Call once before creating or loading any presentation editor. */
 export function installPresentationEngine(): Pick<PptxEditorOptions, 'fonts'> {
   if (installed) return { fonts: presentationFonts };
+  setHarfBuzzWasmUrl(harfBuzzWasmUrl);
   installDrawingRenderers({ chart: renderChart, picture: renderRasterImage, metafile: convertMetafileInWorker });
   installed = true;
   return { fonts: presentationFonts };
