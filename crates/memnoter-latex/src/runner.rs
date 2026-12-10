@@ -1,0 +1,675 @@
+use crate::{
+    bundle::atomic_write, diagnostics::missing_files, engine::engine_path, parse_diagnostics,
+    validate_name, BundleStore, Cancellation, Diagnostic, Progress, Severity, SyncTex,
+};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+const LIMIT: u64 = 100 * 1024 * 1024;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub main_file: String,
+    pub files: BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Status {
+    pub installed: bool,
+    pub sandboxed: bool,
+    pub reason: Option<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct CompileOutput {
+    #[serde(skip)]
+    pub pdf: Option<Vec<u8>>,
+    #[serde(skip)]
+    pub synctex: Option<Vec<u8>>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub ms: u64,
+    pub sandboxed: bool,
+    pub final_pass: bool,
+}
+pub struct Compiler {
+    root: PathBuf,
+    engine: PathBuf,
+    bundle: BundleStore,
+    gate: Mutex<()>,
+    current: Mutex<Cancellation>,
+    maps: Mutex<BTreeMap<String, SyncTex>>,
+}
+impl Compiler {
+    pub fn new(root: PathBuf) -> Self {
+        let engine = engine_path(&root);
+        let bundle = BundleStore::new(root.join("bundle"), crate::BUNDLE_URL.into());
+        Self::with_resources(root, engine, bundle)
+    }
+    /// Explicit resource paths support offline installations and integration tests.
+    pub fn with_resources(root: PathBuf, engine: PathBuf, bundle: BundleStore) -> Self {
+        Self {
+            root,
+            engine,
+            bundle,
+            gate: Mutex::new(()),
+            current: Mutex::new(Cancellation::default()),
+            maps: Mutex::new(BTreeMap::new()),
+        }
+    }
+    pub fn status(&self) -> Status {
+        let installed = self.engine.is_file() && self.bundle.path().is_file();
+        let sandboxed = installed && self.sandbox_probe().unwrap_or(false);
+        Status {
+            installed,
+            sandboxed,
+            reason: if !installed {
+                Some("Compile resources have not been downloaded".into())
+            } else if !sandboxed {
+                Some(
+                    "A working OS sandbox is required; compilation is unavailable on this system"
+                        .into(),
+                )
+            } else {
+                None
+            },
+        }
+    }
+    pub fn cancel(&self) {
+        self.current.lock().unwrap().cancel();
+    }
+    fn begin(&self) -> Cancellation {
+        let mut current = self.current.lock().unwrap();
+        current.cancel();
+        *current = Cancellation::default();
+        current.clone()
+    }
+    pub fn install(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<()> {
+        let cancel = self.begin();
+        let _gate = self.gate.lock().unwrap();
+        cancel.check()?;
+        crate::install_engine(&self.root, &cancel, progress)?;
+        self.bundle.install(&cancel, progress)
+    }
+    pub fn missing_blobs(&self, hashes: &[String]) -> Result<Vec<String>> {
+        if hashes.len() > 4096 {
+            bail!("Too many project blobs");
+        }
+        let mut missing = Vec::new();
+        for hash in hashes {
+            check_hash(hash)?;
+            if !self.root.join("blobs").join(hash).is_file() {
+                missing.push(hash.clone());
+            }
+        }
+        Ok(missing)
+    }
+    pub fn put_blob(&self, hash: &str, bytes: &[u8]) -> Result<()> {
+        check_hash(hash)?;
+        if bytes.len() as u64 > LIMIT || crate::content_hash(bytes) != hash {
+            bail!("Invalid project blob");
+        }
+        let dir = self.root.join("blobs");
+        fs::create_dir_all(&dir)?;
+        atomic_write(&dir.join(hash), bytes)
+    }
+    pub fn compile(
+        &self,
+        project: &Project,
+        preview: &dyn Fn(&CompileOutput),
+    ) -> Result<CompileOutput> {
+        let cancel = self.begin();
+        let _gate = self.gate.lock().unwrap();
+        cancel.check()?;
+        let start = Instant::now();
+        validate_project(project)?;
+        if !self.status().sandboxed {
+            bail!("A working OS sandbox is required. This document was not compiled.");
+        }
+        let jobs = self.root.join("jobs");
+        fs::create_dir_all(&jobs)?;
+        let temp = tempfile::tempdir_in(&jobs)?;
+        let input = temp.path().join("project");
+        let out = temp.path().join("output");
+        let neutral = temp.path().join("neutral");
+        for dir in [&input, &out, &neutral] {
+            fs::create_dir(dir)?;
+        }
+        let mut total = 0;
+        for (name, hash) in &project.files {
+            cancel.check()?;
+            check_hash(hash)?;
+            let data = fs::read(self.root.join("blobs").join(hash))
+                .with_context(|| format!("Missing project blob: {name}"))?;
+            fs::File::open(self.root.join("blobs").join(hash))?
+                .set_modified(std::time::SystemTime::now())?;
+            total += data.len() as u64;
+            if total > LIMIT || crate::content_hash(&data) != *hash {
+                bail!("Project exceeds size limit or blob integrity failed");
+            }
+            let dest = input.join(name);
+            fs::create_dir_all(dest.parent().unwrap())?;
+            fs::write(&dest, data)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(dest, fs::Permissions::from_mode(0o600))?;
+            }
+        }
+        let key = crate::content_hash(project.id.as_bytes());
+        let cache = self.root.join("projects").join(&key);
+        fs::create_dir_all(&cache)?;
+        // Copy only known intermediates. Project content is always a fresh byte-only snapshot.
+        for entry in fs::read_dir(&cache)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() && intermediate(&entry.path()) {
+                fs::copy(entry.path(), out.join(entry.file_name()))?;
+            }
+        }
+        let resources = self.root.join("engine-cache");
+        fs::create_dir_all(&resources)?;
+        let mut result = None;
+        for attempt in 0..=3 {
+            cancel.check()?;
+            let (console, success) = self.run(
+                &input,
+                &out,
+                &neutral,
+                &resources,
+                &project.main_file,
+                true,
+                &cancel,
+                start,
+            )?;
+            let missing = missing_files(&console);
+            if attempt < 3 && !missing.is_empty() {
+                let mut hydrated = false;
+                for file in &missing {
+                    cancel.check()?;
+                    hydrated |= self.bundle.hydrate(file, &cancel).unwrap_or(false);
+                }
+                if hydrated {
+                    continue;
+                }
+            }
+            let mut first = self.output(&out, project, &console, success, start, false)?;
+            for file in missing {
+                first.diagnostics.push(Diagnostic {
+                    severity: Severity::Error,
+                    file: project.main_file.clone(),
+                    line: 1,
+                    message: format!("Package {file} isn't available"),
+                });
+            }
+            first.diagnostics.sort();
+            first.diagnostics.dedup();
+            cancel.check()?;
+            preview(&first);
+            let needs_full = first.pdf.is_some()
+                && !first
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error)
+                && (console.contains("Rerun")
+                    || console.contains("rerun")
+                    || console.contains("undefined references")
+                    || project.files.keys().any(|n| n.ends_with(".bib"))
+                    || references_changed(&cache, &out)?);
+            if needs_full {
+                let (console, success) = self.run(
+                    &input,
+                    &out,
+                    &neutral,
+                    &resources,
+                    &project.main_file,
+                    false,
+                    &cancel,
+                    start,
+                )?;
+                result = Some(self.output(&out, project, &console, success, start, true)?);
+            } else {
+                first.final_pass = true;
+                result = Some(first);
+            }
+            break;
+        }
+        cancel.check()?;
+        let result = result.context("No compilation result")?;
+        if let Some(bytes) = &result.synctex {
+            let files = project.files.keys().cloned().collect::<Vec<_>>();
+            if let Ok(map) = SyncTex::parse_gzip(bytes, &files) {
+                let mut maps = self.maps.lock().unwrap();
+                if maps.len() >= 32 {
+                    maps.clear();
+                }
+                maps.insert(project.id.clone(), map);
+            }
+        }
+        for entry in fs::read_dir(&cache)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        for entry in fs::read_dir(&out)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() && intermediate(&entry.path()) {
+                fs::copy(entry.path(), cache.join(entry.file_name()))?;
+            }
+        }
+        fs::write(cache.join("used"), [])?;
+        prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
+        prune(&self.root.join("blobs"), 500 * 1024 * 1024)?;
+        Ok(result)
+    }
+    pub fn forward(&self, id: &str, file: &str, line: u32) -> Option<crate::SyncPoint> {
+        self.maps.lock().unwrap().get(id)?.forward(file, line)
+    }
+    pub fn inverse(&self, id: &str, page: u32, x: f64, y: f64) -> Option<crate::SourceLocation> {
+        self.maps.lock().unwrap().get(id)?.inverse(page, x, y)
+    }
+    fn output(
+        &self,
+        out: &Path,
+        project: &Project,
+        console: &str,
+        success: bool,
+        start: Instant,
+        final_pass: bool,
+    ) -> Result<CompileOutput> {
+        let crash_line = project
+            .files
+            .iter()
+            .filter(|(name, _)| name.ends_with(".tex"))
+            .find_map(|(name, hash)| {
+                fs::read_to_string(self.root.join("blobs").join(hash))
+                    .ok()
+                    .and_then(|text| {
+                        text.lines()
+                            .enumerate()
+                            .find(|(_, line)| {
+                                line.contains("\\setmainfont")
+                                    || line.contains("\\usepackage{fontspec}")
+                                    || line.contains("fontawesome")
+                            })
+                            .map(|(index, _)| (name.clone(), index as u32 + 1))
+                    })
+            });
+        let stem = Path::new(&project.main_file)
+            .file_stem()
+            .context("Missing main stem")?
+            .to_string_lossy();
+        let files = project.files.keys().cloned().collect::<Vec<_>>();
+        let mut diagnostics = parse_diagnostics(console, &project.main_file, &files);
+        if !success && !diagnostics.iter().any(|d| d.severity == Severity::Error) {
+            diagnostics.push(Diagnostic{severity:Severity::Error,file:project.main_file.clone(),line:1,message:if console.contains("MEMNOTER_ENGINE_CRASH") { "The LaTeX engine crashed. A system font or font package (e.g. fontawesome5) is the usual cause.".into() } else { "LaTeX could not complete this document".into() }});
+        }
+        if console.contains("MEMNOTER_ENGINE_CRASH") {
+            if let Some((file, line)) = crash_line {
+                if let Some(d) = diagnostics
+                    .iter_mut()
+                    .find(|d| d.message.contains("engine crashed"))
+                {
+                    d.file = file;
+                    d.line = line;
+                }
+            }
+        }
+        Ok(CompileOutput {
+            pdf: read_limited(&out.join(format!("{stem}.pdf")))?,
+            synctex: read_limited(&out.join(format!("{stem}.synctex.gz")))?,
+            diagnostics,
+            ms: start.elapsed().as_millis() as u64,
+            sandboxed: true,
+            final_pass,
+        })
+    }
+    fn sandbox_probe(&self) -> Result<bool> {
+        let temp = tempfile::tempdir()?;
+        let resources = self.root.join("engine-cache");
+        fs::create_dir_all(&resources)?;
+        let mut cmd = self.command(temp.path(), temp.path(), temp.path(), &resources)?;
+        Ok(cmd
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?
+            .success())
+    }
+    fn run(
+        &self,
+        input: &Path,
+        out: &Path,
+        neutral: &Path,
+        cache: &Path,
+        main: &str,
+        single: bool,
+        cancel: &Cancellation,
+        start: Instant,
+    ) -> Result<(String, bool)> {
+        let mut cmd = self.command(input, out, neutral, cache)?;
+        let (bundle, input_path, output_path) = if cfg!(target_os = "linux") {
+            (
+                "/bundle.zip".to_string(),
+                format!("/project/{main}"),
+                "/output".to_string(),
+            )
+        } else {
+            (
+                self.bundle.path().to_string_lossy().into_owned(),
+                input.join(main).to_string_lossy().into_owned(),
+                out.to_string_lossy().into_owned(),
+            )
+        };
+        cmd.args([
+            "--bundle",
+            &bundle,
+            "--only-cached",
+            "--untrusted",
+            "--synctex",
+            "-k",
+            "--keep-logs",
+            "--color",
+            "never",
+            "-Z",
+            "continue-on-errors",
+            "-o",
+            &output_path,
+        ]);
+        if single {
+            cmd.args(["-r", "0"]);
+        }
+        cmd.arg(input_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+            unsafe {
+                cmd.pre_exec(|| {
+                    let file = libc::rlimit {
+                        rlim_cur: LIMIT,
+                        rlim_max: LIMIT,
+                    };
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &file) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let memory = libc::rlimit {
+                        rlim_cur: 2 * 1024 * 1024 * 1024,
+                        rlim_max: 2 * 1024 * 1024 * 1024,
+                    };
+                    #[cfg(target_os = "linux")]
+                    if libc::setrlimit(libc::RLIMIT_AS, &memory) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let _ = memory;
+                    Ok(())
+                });
+            }
+        }
+        // Never return before reaping: a new request holds the same gate and cannot race writers.
+        let mut child = cmd.spawn().context("Start sandboxed Tectonic")?;
+        let pid = child.id();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let a = std::thread::spawn(move || drain(stdout));
+        let b = std::thread::spawn(move || drain(stderr));
+        let mut stopped = None;
+        let status = loop {
+            if cancel.is_cancelled() || start.elapsed() > Duration::from_secs(60) {
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+                let _ = child.kill();
+                stopped = Some(if cancel.is_cancelled() {
+                    "Compilation cancelled"
+                } else {
+                    "Compilation exceeded 60 seconds"
+                });
+                break child.wait()?;
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let stdout = a.join().unwrap_or_default();
+        let stderr = b.join().unwrap_or_default();
+        if let Some(reason) = stopped {
+            bail!(reason);
+        }
+        Ok((
+            format!(
+                "{}\n{}\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+                if status.code().is_none() {
+                    "MEMNOTER_ENGINE_CRASH"
+                } else {
+                    ""
+                }
+            ),
+            status.success(),
+        ))
+    }
+    fn command(&self, input: &Path, out: &Path, neutral: &Path, cache: &Path) -> Result<Command> {
+        #[cfg(target_os = "linux")]
+        {
+            let bwrap = if Path::new("/usr/bin/bwrap").exists() {
+                "/usr/bin/bwrap"
+            } else {
+                "/bin/bwrap"
+            };
+            let mut cmd = Command::new(bwrap);
+            cmd.args([
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--ro-bind",
+            ])
+            .arg(&self.engine)
+            .arg("/engine")
+            .arg("--ro-bind")
+            .arg(self.bundle.path())
+            .arg("/bundle.zip")
+            .arg("--ro-bind")
+            .arg(input)
+            .arg("/project")
+            .arg("--bind")
+            .arg(out)
+            .arg("/output")
+            .arg("--bind")
+            .arg(cache)
+            .arg("/cache")
+            .args([
+                "--dir",
+                "/neutral",
+                "--chdir",
+                "/neutral",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--setenv",
+                "HOME",
+                "/tmp",
+                "--setenv",
+                "TECTONIC_CACHE_DIR",
+                "/cache",
+                "--setenv",
+                "PATH",
+                "/empty",
+                "/engine",
+            ]);
+            cmd.env_clear().current_dir(neutral);
+            Ok(cmd)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let q = |p: &Path| {
+                serde_json::to_string(
+                    &fs::canonicalize(p)
+                        .unwrap_or_else(|_| p.to_path_buf())
+                        .to_string_lossy(),
+                )
+                .unwrap()
+            };
+            let profile=format!("(version 1)(allow default)(deny network*)(deny process-exec)(deny file-read-data)(deny file-write*)(allow file-read-metadata)(allow process-fork)(allow process-exec (literal {}))(allow sysctl-read)(allow mach-lookup)(allow file-read* (subpath \"/System\") (subpath \"/usr/lib\") (subpath \"/dev\") (literal {}) (literal {}) (subpath {}) (subpath {}) (subpath {}))(allow file-write* (subpath {}) (subpath {}) (subpath {}))",q(&self.engine),q(&self.engine),q(&self.bundle.path()),q(input),q(out),q(cache),q(out),q(cache),q(neutral));
+            let mut cmd = Command::new("/usr/bin/sandbox-exec");
+            cmd.args(["-p", &profile])
+                .arg(&self.engine)
+                .env_clear()
+                .env("PATH", "/empty")
+                .env("HOME", neutral)
+                .env("TMPDIR", neutral)
+                .env("TECTONIC_CACHE_DIR", cache)
+                .current_dir(neutral);
+            Ok(cmd)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (input, out, neutral, cache);
+            bail!("No working sandbox on this platform");
+        }
+    }
+}
+fn check_hash(hash: &str) -> Result<()> {
+    if hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        bail!("Invalid content hash");
+    }
+    Ok(())
+}
+pub fn validate_project(project: &Project) -> Result<()> {
+    validate_name(&project.main_file)?;
+    if !project.files.contains_key(&project.main_file) {
+        bail!("Main file is missing");
+    }
+    if project.files.len() > 4096 || project.id.len() > 256 {
+        bail!("Project exceeds limits");
+    }
+    let mut paths = BTreeSet::new();
+    for name in project.files.keys() {
+        validate_name(name)?;
+        let folded = name.to_lowercase();
+        if !paths.insert(folded) {
+            bail!("Case-colliding project paths");
+        }
+    }
+    for name in &paths {
+        let mut parent = Path::new(name).parent();
+        while let Some(p) = parent {
+            if paths.contains(&p.to_string_lossy().to_string()) {
+                bail!("File overlaps a project folder");
+            }
+            parent = p.parent();
+        }
+    }
+    Ok(())
+}
+fn drain(mut pipe: impl Read) -> Vec<u8> {
+    let mut result = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if result.len() < 4 * 1024 * 1024 {
+                    result.extend_from_slice(&buf[..n]);
+                }
+            }
+        }
+    }
+    result
+}
+fn read_limited(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::File::open(path) {
+        Ok(file) => {
+            if file.metadata()?.len() > LIMIT {
+                bail!("LaTeX output exceeds 100 MB");
+            }
+            let mut bytes = Vec::new();
+            file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > LIMIT {
+                bail!("LaTeX output exceeds 100 MB");
+            }
+            Ok(Some(bytes))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn intermediate(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
+        [
+            "aux", "toc", "out", "bbl", "bcf", "run.xml", "nav", "snm", "vrb",
+        ]
+        .contains(&e)
+    })
+}
+fn references_changed(cache: &Path, out: &Path) -> Result<bool> {
+    for entry in fs::read_dir(out)? {
+        let entry = entry?;
+        if intermediate(&entry.path())
+            && fs::read(entry.path()).ok() != fs::read(cache.join(entry.file_name())).ok()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+fn dir_size(path: &Path) -> u64 {
+    if path.is_file() {
+        return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    fs::read_dir(path)
+        .map(|i| i.filter_map(Result::ok).map(|e| dir_size(&e.path())).sum())
+        .unwrap_or(0)
+}
+fn prune(root: &Path, cap: u64) -> Result<()> {
+    if !root.exists() {
+        return Ok(());
+    }
+    let mut entries = fs::read_dir(root)?
+        .filter_map(Result::ok)
+        .map(|e| {
+            let p = e.path();
+            let size = dir_size(&p);
+            let stamp = fs::metadata(if p.is_dir() {
+                p.join("used")
+            } else {
+                p.clone()
+            })
+            .and_then(|m| m.modified())
+            .ok();
+            (stamp, p, size)
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|e| e.0);
+    let mut total: u64 = entries.iter().map(|e| e.2).sum();
+    for (_, path, size) in entries {
+        if total <= cap {
+            break;
+        }
+        if path.is_dir() {
+            fs::remove_dir_all(path)?
+        } else {
+            fs::remove_file(path)?
+        }
+        total -= size;
+    }
+    Ok(())
+}

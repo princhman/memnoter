@@ -1,0 +1,19 @@
+[package]
+name = "memnoter-latex"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Isolated external LaTeX compilation for Memnoter"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tar = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+tempfile = "3"
+regex = "1"
+libc = "0.2"
