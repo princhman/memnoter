@@ -863,7 +863,7 @@ export function FileBrowser({
         <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
           {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
           {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
-          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
+          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{canCreate && isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
           <div className="relative">
             {moduleId ? <div className="relative">
               <ul aria-label="Files">{itemRows(null, 0, moduleId)}

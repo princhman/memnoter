@@ -339,7 +339,7 @@ html .image-preview-dialog [data-slot="dialog-close"] {
 /* Only the tapped crop shows its "…"; an open menu keeps it visible. */
 .native-questions .group\/crop:not([data-selected]) > div:has(> .note-image-menu-button):not(:has([data-popup-open], [data-open])) { opacity: 0; pointer-events: none; }
 .native-questions .group\/crop[data-selected] > div:has(> .note-image-menu-button) { opacity: 1; }
-.native-questions .group\/crop[data-selected] img { outline: 2px solid var(--primary); outline-offset: 2px; }
+.native-questions .group\/crop[data-selected] .question-sheet-crop { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* Answers reuse the note editor: its fold chevrons stay one line tall, as in notes. */
 .native-questions .tiptap :is(.foldable-block-toggle, .heading-fold-toggle) { min-height: 0; }
 

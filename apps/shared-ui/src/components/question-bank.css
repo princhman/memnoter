@@ -113,6 +113,9 @@
   .question-bank-page:not(.native-questions *) .question-sheet-body .bank-crop-actions { right: -3rem; top: 0; }
   /* A narrow pane keeps room for that menu. */
   .note-with-pdfs .question-bank-page:not(.native-questions *) { max-width: min(48rem, 100% - 4rem); }
+  @media (width < 70rem) {
+    .questions-all .question-bank-page:not(.native-questions *) { max-width: calc(100% - 4rem); }
+  }
   .question-bank-page:not(.bank-reorder-outline, .native-questions *) .bank-disclosure { opacity: 0; }
   .question-bank-page:not(.bank-reorder-outline, .native-questions *) :is(.bank-drag-row, .worksheet-question-heading):is(:hover, :focus-within) .bank-disclosure { opacity: 1; }
 }

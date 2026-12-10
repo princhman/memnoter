@@ -138,6 +138,9 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
       observer.disconnect();
     };
     const restore = () => {
+      // Opening the side pane moves the worksheet into its own scroller.
+      const scroller = editorHost.scrollContainer(content);
+      if (!scroller) return;
       scroller.scrollTop = top;
       if (Math.abs(scroller.scrollTop - top) < 1) stop();
     };
@@ -146,11 +149,11 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
     observer.observe(content);
     observer.observe(scroller);
     const input = ["pointerdown", "touchstart", "wheel", "keydown"] as const;
-    for (const event of input) scroller.addEventListener(event, stop, { passive: true });
+    for (const event of input) document.addEventListener(event, stop, { passive: true });
     restore();
     return () => {
       stop();
-      for (const event of input) scroller.removeEventListener(event, stop);
+      for (const event of input) document.removeEventListener(event, stop);
     };
   }, [currentIndex]);
   const lastScroll = useRef(() => {});
