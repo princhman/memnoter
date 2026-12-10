@@ -16,8 +16,10 @@ export function PresentationFind({ editor }: { editor: PptxEditorInstance }) {
     const root = anchor.current?.closest(".presentation-editor");
     const listener = (e: Event) => {
       if (!(e instanceof KeyboardEvent)) return;
-      if (!(e.ctrlKey || e.metaKey) || e.key !== "f" || !root?.contains(document.activeElement)) return;
-      e.preventDefault(); e.stopPropagation(); setOpen(true); requestAnimationFrame(() => search.current?.focus());
+      const key = e.key.toLowerCase();
+      const replace = (key === "h" && e.ctrlKey && !e.metaKey) || (key === "f" && e.altKey);
+      if (!(e.ctrlKey || e.metaKey) || (key !== "f" && !replace) || !root?.contains(document.activeElement)) return;
+      e.preventDefault(); e.stopPropagation(); setShowReplace(replace); setOpen(true); requestAnimationFrame(() => search.current?.focus());
     };
     root?.addEventListener("keydown", listener); return () => root?.removeEventListener("keydown", listener);
   }, []);
