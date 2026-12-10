@@ -28,7 +28,7 @@ function viewModel(loaded: Loaded, session: Session) {
     } catch {
       // Keep a lossless canonical capture when the worker is unavailable.
       worker?.dispose(); worker = undefined;
-      const promise = packProject(project, { bytes, ...initial }); captured = changes; return promise;
+      const promise = packProject(project, { original: { bytes, ...initial }, draft: true }); captured = changes; return promise;
     }
   };
   const change = () => { changes++; session.change(save); };
@@ -63,7 +63,7 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
     setError(undefined);
     let disposed = false;
     const { bytes, revision } = snapshot;
-    void unpackProject(bytes).then(project => {
+    void unpackProject(bytes, false, { draft: snapshot.pending }).then(project => {
       if (!disposed && session.getSnapshot().revision === revision) setLoaded({ project, bytes, revision });
     }).catch(reason => { if (!disposed) setError(String(reason)); });
     return () => { disposed = true; };

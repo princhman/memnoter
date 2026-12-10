@@ -43,6 +43,7 @@ export function latexApp() {
     if (command === 'read_document_content') return { contentId: state.records.find(record => record.id === args.id).contentId, base64: state.content[args.id] };
     if (command === 'save_document_content') {
       if (state.failSaves) throw new Error('Disk full');
+      if (args.bytesBase64.length > Math.ceil(50*1024*1024/3)*4) throw new Error('Document exceeds the 50 MB limit');
       if (state.holdSaves) { state.saveStarted = true; await new Promise(resolve => { window.releaseLatexSave = resolve; }); }
       const record = state.records.find(record => record.id === args.id);
       if (record.contentId !== args.expectedContentId) throw new Error('STALE_DOCUMENT_CONTENT');

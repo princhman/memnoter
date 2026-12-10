@@ -6,7 +6,7 @@ export type Batch = { version: number; main: string; changes: [string, string | 
 type Session = { project: LatexProject; version: number; original: { bytes: ArrayBuffer; files: LatexProject["files"]; main: string } };
 const receive = createDocumentSaveReceiver<Session, Batch>({
   open: async bytes => {
-    const project = await unpackProject(bytes);
+    const project = await unpackProject(bytes, false, { draft: true });
     return { project, version: 0, original: { bytes, files: new Map(project.files), main: project.mainFile } };
   },
   commit: (session, batch) => {
@@ -15,6 +15,6 @@ const receive = createDocumentSaveReceiver<Session, Batch>({
     session.project = memoryProject(files, batch.main); session.version = batch.version;
   },
   version: session => session.version,
-  save: session => packProject(session.project, session.original),
+  save: session => packProject(session.project, { original: session.original, draft: true }),
 }, (message, transfer = []) => self.postMessage(message, { transfer }));
 installDocumentSaveWorker(self, Promise.resolve(receive), error => ({ type: "failed", message: error instanceof Error ? error.message : String(error) }));

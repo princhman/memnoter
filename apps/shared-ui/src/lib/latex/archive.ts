@@ -8,14 +8,14 @@ export function validPath(path: string) {
   return !!path && !/[\\:\x00-\x1f]/.test(path) && !path.startsWith("/") && path.split("/").every(part => !!part && part !== "." && part !== "..");
 }
 export function junk(path: string) { return path.split("/").some(part => ["__MACOSX", ".DS_Store", ".git"].includes(part)) || /\.(aux|log|out|toc|fls|fdb_latexmk|synctex(\.gz)?)$/i.test(path); }
-export function validateProject(project: LatexProject) {
+export function validateProject(project: LatexProject, maximum = limit) {
   if (project.files.size > 500) throw new Error("LaTeX projects allow at most 500 files");
   const names = new Set<string>(); let total = 0;
   for (const [path, value] of project.files) {
     if (!validPath(path) || path.toLowerCase() === markerName || names.has(path.toLowerCase())) throw new Error(`Invalid or duplicate project path: ${path}`);
     names.add(path.toLowerCase()); total += typeof value === "string" ? new TextEncoder().encode(value).byteLength : value.byteLength;
   }
-  if (total > limit) throw new Error("LaTeX project exceeds 50 MB");
+  if (total > maximum) throw new Error("LaTeX project exceeds 50 MB");
   if (!project.mainFile.toLowerCase().endsWith(".tex") || !project.files.has(project.mainFile)) throw new Error("Choose an existing .tex main file");
 }
 type OriginalProject = { bytes: ArrayBuffer | Uint8Array; files: ReadonlyMap<string, string | Uint8Array>; main: string };
@@ -32,20 +32,24 @@ function unchanged(project: LatexProject, original: OriginalProject) {
   }
   return true;
 }
-export async function packProject(project: LatexProject, original?: OriginalProject): Promise<ArrayBuffer> {
-  validateProject(project);
+export async function packProject(project: LatexProject, options: { original?: OriginalProject; draft?: boolean } = {}): Promise<ArrayBuffer> {
+  // Capture a refused draft before storage policy is applied, so it can be corrected.
+  validateProject(project, options.draft ? Infinity : limit);
+  const original = options.original;
   // Imported ZIP metadata is not an edit. Return a copy because worker replies transfer it.
   if (original && unchanged(project, original)) return original.bytes instanceof Uint8Array ? original.bytes.slice().buffer : original.bytes.slice(0);
   const archive = new JSZip();
   const files = new Map(project.files); files.set(markerName, JSON.stringify({ version: 1, main: project.mainFile }));
   for (const name of [...files.keys()].sort()) archive.file(name, files.get(name) ?? "", { date: new Date("1980-01-01T00:00:00Z"), createFolders: false, compression: "STORE" });
   const bytes = await archive.generateAsync({ type: "arraybuffer", compression: "STORE", platform: "DOS" });
-  if (bytes.byteLength > limit) throw new Error("LaTeX project exceeds 50 MB");
+  if (!options.draft && bytes.byteLength > limit) throw new Error("LaTeX project exceeds 50 MB");
   return bytes;
 }
-export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing = false): Promise<LatexProject> {
-  if (bytes.byteLength > limit) throw new Error("LaTeX project exceeds 50 MB");
-  validateZipDirectory(bytes);
+export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing = false, options: { draft?: boolean } = {}): Promise<LatexProject> {
+  // Internal drafts are STORED ZIPs. Their existing byte length bounds unpacking.
+  const maximum = options.draft ? Math.max(limit, bytes.byteLength) : limit;
+  if (bytes.byteLength > maximum) throw new Error("LaTeX project exceeds 50 MB");
+  validateZipDirectory(bytes, maximum);
   const archive = await JSZip.loadAsync(bytes);
   if (Object.keys(archive.files).length > 1000) throw new Error("Too many project entries");
   const files = new Map<string, string | Uint8Array>(); let total = 0; const names = new Set<string>();
@@ -55,8 +59,8 @@ export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing =
     if (!validPath(entry.unsafeOriginalName ?? name) || !validPath(name) || names.has(name.toLowerCase()) || (typeof entry.unixPermissions === "number" && (entry.unixPermissions & 0o170000) === 0o120000)) throw new Error(`Invalid project path: ${name}`);
     names.add(name.toLowerCase());
     if (importing && junk(name)) continue;
-    const data = await boundedEntry(entry, limit - total); total += data.byteLength;
-    if (total > limit) throw new Error("Unpacked LaTeX project exceeds 50 MB");
+    const data = await boundedEntry(entry, maximum - total); total += data.byteLength;
+    if (total > maximum) throw new Error("Unpacked LaTeX project exceeds 50 MB");
     files.set(name, data);
   }
   const marker = files.get(markerName); files.delete(markerName);
@@ -67,7 +71,7 @@ export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing =
     main = parsed.main;
   } else if (importing) main = chooseMain(files);
   else throw new Error("Missing LaTeX project marker");
-  const project = memoryProject(files, main); validateProject(project); return project;
+  const project = memoryProject(files, main); validateProject(project, maximum); return project;
 }
 export function chooseMain(files: ReadonlyMap<string, string | Uint8Array>) {
   const tex = [...files.keys()].filter(path => /\.tex$/i.test(path));
@@ -103,7 +107,7 @@ E = mc^2
 `]]); }
 
 // Inspect names before JSZip normalises paths or collapses duplicate entries.
-function validateZipDirectory(source: ArrayBuffer | Uint8Array) {
+function validateZipDirectory(source: ArrayBuffer | Uint8Array, maximum: number) {
   const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = bytes.length - 22;
@@ -116,7 +120,7 @@ function validateZipDirectory(source: ArrayBuffer | Uint8Array) {
   for (let i = 0; i < count; i++) {
     if (offset + 46 > end || data.getUint32(offset, true) !== 0x02014b50) throw new Error("Invalid project directory");
     total += data.getUint32(offset + 24, true);
-    if (total > limit) throw new Error("Unpacked LaTeX project exceeds 50 MB");
+    if (total > maximum) throw new Error("Unpacked LaTeX project exceeds 50 MB");
     const length = data.getUint16(offset + 28, true);
     const name = new TextDecoder("utf-8", {fatal:true}).decode(bytes.subarray(offset + 46, offset + 46 + length)).replace(/\/$/, "");
     if (!validPath(name) || names.has(name.toLowerCase())) throw new Error("Invalid or duplicate project path");

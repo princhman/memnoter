@@ -165,3 +165,26 @@ test('source navigation keeps the PDF destination visible at enlarged zoom', {ti
     await page.waitForFunction(() => document.querySelector('[data-pdf-page="9"] canvas')?.width > 300);
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('a size-refused archive retains its editable draft across leaving, reopening and removing the oversized asset', {timeout:120000}, async () => {
+  const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    await page.addInitScript(() => { Object.defineProperty(navigator,'platform',{value:'Win32'}); });
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    const original = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
+    const source = await original.file('main.tex').async('uint8array');
+    const chooser = page.waitForEvent('filechooser'); await projectAction(page, 'Add images or files');
+    await (await chooser).setFiles({name:'large.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(50*1024*1024-source.byteLength)});
+    await page.getByRole('button',{name:'large.bin',exact:true}).waitFor();
+    const savedBeforeRemoval = await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); try { await flushAll(); return true; } catch { return false; } });
+    assert.equal(savedBeforeRemoval, false, 'the storage size limit refuses this archive');
+    await leaveLatex(page); await page.getByText('Untitled article',{exact:true}).last().click(); await page.locator('.cm-content').waitFor();
+    assert.equal(await page.getByRole('button',{name:'large.bin',exact:true}).isVisible(), true, 'the size-refused draft is reopened rather than the last saved ZIP');
+    await page.getByRole('button',{name:'Actions for large.bin',exact:true}).click(); await page.getByRole('menuitem',{name:'Delete',exact:true}).click(); await page.getByRole('dialog').getByRole('button',{name:'Delete',exact:true}).click();
+    await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
+    const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
+    assert.equal(saved.file('large.bin'),null); assert.deepEqual(await saved.file('main.tex').async('uint8array'),source);
+    assert.ok(await page.evaluate(() => window.latexApp.saves > 0));
+  } finally { await browser?.close(); await server.close(); }
+});
