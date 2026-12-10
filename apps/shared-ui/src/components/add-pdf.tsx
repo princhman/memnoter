@@ -1,4 +1,5 @@
 import { documentKinds } from "@/lib/document-kinds";
+import blankPresentationUrl from "@/assets/blank.pptx?url";
 import blankDocumentUrl from "@/assets/blank.docx?url";
 import { documentName } from "@/lib/pdf-state";
 import { MiddleTruncate } from "./middle-truncate";
@@ -25,8 +26,8 @@ export function pickPdfs(moduleId?: string) {
   window.dispatchEvent(new CustomEvent(PICK_PDFS_EVENT, { detail: { moduleId } }));
 }
 const NEW_DOCUMENT_EVENT = "memnoter:new-document";
-export function newDocument(moduleId?: string) {
-  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId } }));
+export function newDocument(moduleId?: string, kind: "docx" | "pptx" = "docx") {
+  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId, kind } }));
 }
 let blankDocument: Promise<ArrayBuffer> | undefined;
 function blankBytes() {
@@ -44,7 +45,7 @@ export function AddPdf() {
     const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), keywords: [doc.moduleName, documentKinds[doc.kind].label, "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
     return () => unregister.forEach(remove => remove());
   }, [documents, navigate]);
-  const [pending, setPending] = useState<{ files: File[]; create?: boolean } | null>(null);
+  const [pending, setPending] = useState<{ files: File[]; create?: "docx" | "pptx" } | null>(null);
   const [busy, setBusy] = useState(false);
   const match = matches.find(match => "moduleId" in match.params);
   const reader = matches.find(match => "documentId" in match.params);
@@ -52,7 +53,7 @@ export function AddPdf() {
   const readerModule = documents.find(doc => doc.id === readerId)?.moduleId;
   const moduleId = "module" in location.search && typeof location.search.module === "string" ? location.search.module
     : match && "moduleId" in match.params ? String(match.params.moduleId) : readerModule;
-  async function add(target: string, files: File[], create = false) {
+  async function add(target: string, files: File[], create?: "docx" | "pptx") {
     setBusy(true);
     try {
       async function store(name: string, bytes: Uint8Array) {
@@ -67,7 +68,8 @@ export function AddPdf() {
         return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
       }
       if (create) {
-        const doc = await store("Untitled document.docx", new Uint8Array(await blankBytes()));
+        const bytes = create === "pptx" ? await fetch(blankPresentationUrl).then(response => { if (!response.ok) throw new Error("Could not create presentation"); return response.arrayBuffer(); }) : await blankBytes();
+        const doc = await store(create === "pptx" ? "Untitled presentation.pptx" : "Untitled document.docx", new Uint8Array(bytes));
         client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
         await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
       } else if (files.length) {
@@ -93,16 +95,17 @@ export function AddPdf() {
     setPending({ files: [] });
   }
   useCommand({ id: "pdf.add", title: "Add file…", run: () => pick() });
-  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined)) {
+  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: "docx" | "pptx" = "docx") {
     void import("@/components/word-editor");
-    if (target) void add(target, [], true);
-    else setPending({ files: [], create: true });
+    if (target) void add(target, [], kind);
+    else setPending({ files: [], create: kind });
   }
   useCommand({ id: "document.new", title: "New document", run: () => create() });
+  useCommand({ id: "presentation.new", title: "New presentation", run: () => create(undefined, "pptx") });
   const latestCreate = useRef(create);
   latestCreate.current = create;
   useEffect(() => {
-    const receive = (event: Event) => latestCreate.current((event as CustomEvent<{ moduleId?: string }>).detail.moduleId);
+    const receive = (event: Event) => latestCreate.current((event as CustomEvent<{ moduleId?: string; kind?: "docx" | "pptx" }>).detail.moduleId, (event as CustomEvent<{ kind?: "docx" | "pptx" }>).detail.kind);
     window.addEventListener(NEW_DOCUMENT_EVENT, receive);
     return () => window.removeEventListener(NEW_DOCUMENT_EVENT, receive);
   }, []);

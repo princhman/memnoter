@@ -6,6 +6,7 @@ import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { isTauri } from "@/lib/backend";
 import { newDocument, pickPdfs } from "./add-pdf";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { ToolButton } from "./ui/tool-button";
 
 // The reader portals its page and zoom controls here, at the right end of the
@@ -23,7 +24,7 @@ export function PdfHeaderActions() {
     <div id={PDF_TOOLBAR_ID} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} className={reader ? "flex items-center gap-1" : "hidden"} />
     {files && !reader && <div className="flex items-center gap-1">
       <div id={FILES_ACTIONS_ID} className="contents" />
-      <ToolButton label="New document" onClick={() => newDocument(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>
+      <DropdownMenu><DropdownMenuTrigger render={<ToolButton label="New document" />}><FilePlus /></DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem onClick={() => newDocument(typeof scope === "string" ? scope : undefined)}>Word document</DropdownMenuItem><DropdownMenuItem onClick={() => newDocument(typeof scope === "string" ? scope : undefined, "pptx")}>PowerPoint presentation</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
       {isTauri() && <ToolButton label="Add file" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><Upload /></ToolButton>}
     </div>}
   </>;
