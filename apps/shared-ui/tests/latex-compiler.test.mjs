@@ -26,11 +26,13 @@ function deferred() {
   const promise = new Promise(done => { resolve = done; });
   return { promise, resolve };
 }
-function frame() {
+function frame(pdf = [], synctex = []) {
   const metadata = new TextEncoder().encode(JSON.stringify({ diagnostics: [], ms: 1 }));
-  const bytes = new Uint8Array(12 + metadata.length);
+  const bytes = new Uint8Array(12 + metadata.length + pdf.length + synctex.length);
   new DataView(bytes.buffer).setUint32(0, metadata.length, true);
-  bytes.set(metadata, 12);
+  const header = new DataView(bytes.buffer);
+  header.setUint32(4, pdf.length, true);header.setUint32(8, synctex.length, true);
+  bytes.set(metadata, 12);bytes.set(pdf, 12 + metadata.length);bytes.set(synctex, 12 + metadata.length + pdf.length);
   return bytes.buffer;
 }
 
@@ -67,9 +69,14 @@ test("two compiler windows correlate install, compile and abort by request id", 
   abortA.abort();
   assert.deepEqual(calls.filter(call => call.command === "latex_cancel").map(call => call.args.requestId), [callA.args.requestId]);
   const rejected = assert.rejects(first, { name: "AbortError" });
-  for (const call of pending) call.result.resolve(frame());
+  const response = frame([1,2,3],[4,5]);
+  for (const call of pending) call.result.resolve(response);
   await rejected;
-  assert.equal((await second).ms, 1);
+  const result = await second;
+  assert.equal(result.ms, 1);
+  assert.deepEqual([...result.pdf],[1,2,3]);assert.deepEqual([...result.synctex],[4,5]);
+  assert.equal(result.pdf.buffer,response,'PDF bytes borrow the owned IPC buffer');
+  assert.equal(result.synctex.buffer,response,'SyncTeX bytes share that buffer without another copy');
 });
 
 test("install progress reaches only the compiler that owns its request", async t => {

@@ -28,7 +28,9 @@ function unpack(value: unknown): CompileResult {
   if (12 + jsonLength + pdfLength + syncLength !== bytes.byteLength) throw new Error("Truncated LaTeX response");
   const result = metadata(JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + jsonLength))));
   const pdfStart = 12 + jsonLength, syncStart = pdfStart + pdfLength;
-  return { ...result, pdf: pdfLength ? bytes.slice(pdfStart, syncStart) : undefined, synctex: syncLength ? bytes.slice(syncStart) : undefined };
+  // IPC owns this packet. Keep views until PDF.js transfers its own working
+  // buffer, rather than copying the PDF and SyncTeX payloads during unpacking.
+  return { ...result, pdf: pdfLength ? bytes.subarray(pdfStart, syncStart) : undefined, synctex: syncLength ? bytes.subarray(syncStart) : undefined };
 }
 async function hash(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
