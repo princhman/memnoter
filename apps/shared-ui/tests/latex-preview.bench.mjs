@@ -47,7 +47,7 @@ try{
  const ownedPids=new Set(webContents().filter(process=>!existingPids.has(process.pid)).map(process=>process.pid));
  console.log('OWNED_PIDS',JSON.stringify([...ownedPids]));
  console.log('OPEN',length,JSON.stringify(await page.evaluate(()=>({profiles:pdfProfiles,compile:lastRealCompile}))));
- await page.evaluate(async ({marker,offset})=>{const {EditorView}=await import('/assets/bench.js');window.view=EditorView.findFromDOM(document.querySelector('.cm-editor'));const text=view.state.doc.toString(),pos=text.indexOf(marker)+offset;if(pos<offset)throw new Error('Edit marker absent');view.dispatch({selection:{anchor:pos}});view.focus();},{marker:fixture.marker,offset:fixture.offset});
+ await page.evaluate(async ({marker,offset})=>{const {EditorView}=await import('/assets/bench.js');window.CMView=EditorView;window.view=EditorView.findFromDOM(document.querySelector('.cm-editor'));const text=view.state.doc.toString(),pos=text.indexOf(marker)+offset;if(pos<offset)throw new Error('Edit marker absent');view.dispatch({selection:{anchor:pos}});view.focus();},{marker:fixture.marker,offset:fixture.offset});
  for(let run=0;run<Number(process.env.LATEX_RUNS??3);run++){
   const count=await page.evaluate(()=>{activeEdit={start:performance.now()};edits.push(activeEdit);tracking=true;return pdfProfiles.length;});await page.keyboard.press('a');
   await page.waitForFunction(count=>pdfProfiles.length>count&&pdfProfiles.slice(count).some(m=>m.firstPaint),count);
@@ -74,7 +74,7 @@ try{
   });
   for(let i=0;i<Number(process.env.LATEX_TYPING_COUNT??300);i++){await page.keyboard.press('b');await page.waitForTimeout(8);}
   const during=await page.evaluate(count=>pdfProfiles.slice(count).filter(m=>m.firstDraw).length,count);
-  const expected=await page.evaluate(()=>new TextEncoder().encode(view.state.doc.toString()).byteLength);
+  const expected=await page.evaluate(()=>{view=CMView.findFromDOM(document.querySelector('.cm-editor'));return new TextEncoder().encode(view.state.doc.toString()).byteLength;});
   await page.waitForFunction(expected=>compilerRequests.at(-1)?.sourceBytes===expected&&compilerRequests.at(-1)?.finished&&pdfProfiles.at(-1)?.firstPaint,expected);
   await page.waitForTimeout(1500);
   await page.evaluate(during=>{tracking=false;window.typingProgress=during;},during);
@@ -84,13 +84,19 @@ try{
  if(Number(process.env.LATEX_MEMORY_EDITS??0)>0){
   const sample=async edit=>{
    const processes=webContents().filter(process=>ownedPids.has(process.pid));
-   memory.push({edit,processes,...await page.evaluate(()=>({canvases:document.querySelectorAll('.pdf-page canvas').length,liveDocuments:pdfProfiles.filter(m=>!m.destroyed).length}))});
+   memory.push({edit,processes,...await page.evaluate(()=>({canvases:document.querySelectorAll('.pdf-page canvas').length,liveDocuments:pdfProfiles.filter(m=>!m.destroyed).length,callbacks:liveCallbackCount()}))});
    await writeFile(`${out}/${length}-memory.json`,JSON.stringify(memory,null,2));
+   if(process.env.LATEX_HEAP&&(process.env.LATEX_HEAP==='1'&&edit===0||edit==='collected')){
+    const delegate=page._connection.toImpl(page).delegate;
+    const sessions=[['main',delegate._session],...[...delegate._workers._workerSessions.values()].map((session,index)=>[`worker-${index}`,session])];
+    for(const [name,session] of sessions){try{await session.send('Heap.enable').catch(error=>{if(!error.message.includes('already enabled'))throw error;});const heap=await session.send('Heap.snapshot');await writeFile(`${out}/${length}-${edit}-${name}-heap.json`,JSON.stringify(heap));console.log('HEAP',edit,name,Object.keys(heap));}catch(error){console.log('HEAP_ERROR',name,error.message,Object.keys(delegate));}}
+    for(const process of processes){try{await writeFile(`${out}/${length}-${edit}-${process.pid}-vmmap.txt`,execFileSync('/usr/bin/vmmap',['-summary',String(process.pid)],{encoding:'utf8'}));}catch(error){console.log('VMMAP_ERROR',error.message);}}
+   }
   };
   await sample(0);
   for(let edit=1;edit<=Number(process.env.LATEX_MEMORY_EDITS);edit++){
-   await page.evaluate(()=>{activeEdit=null;view.focus();});await page.keyboard.press('a');
-   const expected=await page.evaluate(()=>new TextEncoder().encode(view.state.doc.toString()).byteLength);
+   await page.evaluate(({marker,offset})=>{activeEdit=null;view=CMView.findFromDOM(document.querySelector('.cm-editor'));const prefix=marker.slice(0,offset),pos=view.state.doc.toString().indexOf(prefix)+offset;if(pos<offset)throw new Error('Memory edit marker absent');view.dispatch({selection:{anchor:pos}});view.focus();},{marker:fixture.marker,offset:fixture.offset});await page.keyboard.press('a');
+   const expected=await page.evaluate(()=>{view=CMView.findFromDOM(document.querySelector('.cm-editor'));return new TextEncoder().encode(view.state.doc.toString()).byteLength;});
    await page.waitForFunction(expected=>compilerRequests.at(-1)?.sourceBytes===expected&&compilerRequests.at(-1)?.finished&&pdfProfiles.at(-1)?.firstPaint,expected).catch(async error=>{console.log('MEMORY_TIMEOUT',edit,expected,JSON.stringify(await page.evaluate(()=>({requests:compilerRequests.slice(-3),profiles:pdfProfiles.slice(-3),compile:lastRealCompile,body:document.body.innerText}))));throw error;});
    if(edit%10===0)await sample(edit);
   }

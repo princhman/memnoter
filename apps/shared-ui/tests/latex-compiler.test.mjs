@@ -5,6 +5,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
+import { installBinaryLatexBridge } from "./support/latex-host.mjs";
 
 globalThis.window = { crypto: globalThis.crypto };
 // Node strips types but does not lower constructor parameter properties.
@@ -35,6 +36,22 @@ function frame(pdf = [], synctex = []) {
   bytes.set(metadata, 12);bytes.set(pdf, 12 + metadata.length);bytes.set(synctex, 12 + metadata.length + pdf.length);
   return bytes.buffer;
 }
+
+test('binary test bridge releases response readers on success and error', async t => {
+  const original=window.__TAURI_INTERNALS__;
+  t.after(()=>{window.__TAURI_INTERNALS__=original;});
+  window.__TAURI_INTERNALS__={invoke(){},unregisterCallback(){}};
+  const packet=(kind,value)=>{const body=new TextEncoder().encode(JSON.stringify(value)),bytes=new Uint8Array(5+body.length);bytes[0]=kind;new DataView(bytes.buffer).setUint32(1,body.length,true);bytes.set(body,5);return bytes;};
+  const success=new Response(packet(2,{installed:true}));let cancelled=false;
+  const failed=new Response(new ReadableStream({start(controller){controller.enqueue(packet(3,'Download failed'));},cancel(){cancelled=true;}}));
+  const responses=[success,failed];t.mock.method(globalThis,'fetch',async()=>responses.shift());
+  installBinaryLatexBridge('http://compiler.test');
+  assert.deepEqual(await window.__TAURI_INTERNALS__.invoke('latex_status',{}),{installed:true});
+  assert.equal(success.body.locked,false,'EOF must release the native response reader');
+  await assert.rejects(window.__TAURI_INTERNALS__.invoke('latex_status',{}),/Download failed/);
+  assert.equal(cancelled,true,'errors must cancel unread response bytes');
+  assert.equal(failed.body.locked,false);
+});
 
 test("two compiler windows correlate install, compile and abort by request id", async t => {
   t.after(clearMocks);

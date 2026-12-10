@@ -1,6 +1,10 @@
 // Serialized into the real app entry by the production benchmark. All hooks
 // live in the benchmark build or at browser/IPC boundaries.
 export function installPreviewProfiler() {
+  const callbacks=new Set(),register=__TAURI_INTERNALS__.transformCallback,unregister=__TAURI_INTERNALS__.unregisterCallback;
+  __TAURI_INTERNALS__.transformCallback=(...args)=>{const id=register(...args);callbacks.add(id);return id;};
+  __TAURI_INTERNALS__.unregisterCallback=id=>{callbacks.delete(id);return unregister(id);};
+  window.liveCallbackCount=()=>callbacks.size;
   window.pdfProfiles=[];window.edits=[];window.frameGaps=[];window.typing=[];window.received=[];window.compilerRequests=[];const payloadSizes=new Map();window.tracking=false;window.activeEdit=null;window.blankFrames=0;
   let previous;
   const frame=now=>{if(tracking&&previous){frameGaps.push({at:now,gap:now-previous});window.inspectPreviewFrame?.();}previous=now;requestAnimationFrame(frame);};requestAnimationFrame(frame);

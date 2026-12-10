@@ -4,7 +4,8 @@ export function latexApp() {
   const persist = () => localStorage.setItem('latex-app', JSON.stringify(state));
   window.latexApp = state;
   const blobs = new Map(),callbacks = new Map(),eventListeners=new Map();let callbackId=0,listenerId=0;
-  window.addEventListener('latex-host-progress',event=>{for(const callback of eventListeners.values())callback({event:'latex-install-progress',payload:event.detail,id:0});});
+  const progress=payload=>{for(const [id,listener] of eventListeners)if(listener.event==='latex-install-progress')listener.callback({event:listener.event,payload,id});};
+  window.addEventListener('latex-host-progress',event=>progress(event.detail));
   function packet(result) {
     const metadata = new TextEncoder().encode(JSON.stringify({diagnostics:result.diagnostics,ms:result.ms})), pdf = new Uint8Array(result.pdf ?? []), synctex = new Uint8Array(result.synctex ?? []);
     const bytes = new Uint8Array(12+metadata.length+pdf.length+synctex.length), header = new DataView(bytes.buffer);
@@ -16,9 +17,11 @@ export function latexApp() {
       const payload = command === 'latex_put_blob' ? {hash:options.headers['x-latex-hash'],bytes:Array.from(args)} : args;
       const response = await fetch(window.latexHostUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command,args:payload ?? {}})});
       const reader = response.body.getReader(), decoder = new TextDecoder();let pending='',result;
-      while(true){const chunk=await reader.read();if(chunk.done)break;pending+=decoder.decode(chunk.value,{stream:true});let end;while((end=pending.indexOf('\n'))>=0){const item=JSON.parse(pending.slice(0,end));pending=pending.slice(end+1);if(item.type==='error')throw new Error(item.result);if(item.type==='preview'){window.realPreviewCount=(window.realPreviewCount??0)+1;args.onPreview?.onmessage(packet(item.result));}else if(item.type==='progress'){for(const callback of eventListeners.values())callback({event:'latex-install-progress',payload:item.result,id:0});}else result=item.result;}}
+      try {
+      while(true){const chunk=await reader.read();if(chunk.done)break;pending+=decoder.decode(chunk.value,{stream:true});let end;while((end=pending.indexOf('\n'))>=0){const item=JSON.parse(pending.slice(0,end));pending=pending.slice(end+1);if(item.type==='error')throw new Error(item.result);if(item.type==='preview'){window.realPreviewCount=(window.realPreviewCount??0)+1;args.onPreview?.onmessage(packet(item.result));}else if(item.type==='progress'){progress(item.result);}else result=item.result;}}
       if(command==='latex_sync_inverse')window.lastSourceLocation=result;
       if(command==='latex_compile'){window.realCompileCount=(window.realCompileCount??0)+1;window.lastRealCompile={ms:result.ms,diagnostics:result.diagnostics,pdfBytes:result.pdf?.length??0};return packet(result);}return result;
+      } finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
     }
     // Explicit fixture compiler for unit/browser tests; demos set latexHostUrl.
     if(command==='latex_status')return {installed:true,sandboxed:true,reason:null};
@@ -32,8 +35,8 @@ export function latexApp() {
       const project=memoryProject(Object.entries(args.project.files).map(([name,hash])=>[name,blobs.get(hash)]),args.project.mainFile);
       return packet(await sampleCompiler.compile(project,new AbortController().signal));
     }
-    if(command==='plugin:event|listen'&&args.event==='latex-install-progress'){const id=++listenerId;eventListeners.set(id,callbacks.get(args.handler));return id;}
-    if(command==='plugin:event|unlisten'){eventListeners.delete(args.eventId);return;}
+    if(command==='plugin:event|listen'){const id=++listenerId;eventListeners.set(id,{event:args.event,handler:args.handler,callback:callbacks.get(args.handler)});return id;}
+    if(command==='plugin:event|unlisten'){const listener=eventListeners.get(args.eventId);if(listener)window.__TAURI_INTERNALS__.unregisterCallback(listener.handler);eventListeners.delete(args.eventId);return;}
     if (command.startsWith('plugin:')) return 1;
     if (command === 'modules') return [{ id: 'module', name: 'Research' }];
     if (command === 'list_documents') return structuredClone(state.records);

@@ -59,9 +59,10 @@ export function installBinaryLatexBridge(url) {
   const invoke=window.__TAURI_INTERNALS__.invoke;
   window.__TAURI_INTERNALS__.invoke=async(command,args,options)=>{
     if(!command.startsWith('latex_'))return invoke(command,args,options);
+    let reader;
     try {
       const response=await fetch(`${url}/${command}`,{method:'POST',headers:{'Content-Type':command==='latex_put_blob'?'application/octet-stream':'application/json',...(options?.headers??{})},body:command==='latex_put_blob'?args:JSON.stringify(args??{})});
-      const reader=response.body.getReader(),decoder=new TextDecoder();
+      reader=response.body.getReader();const decoder=new TextDecoder();
       let header=new Uint8Array(5),headerRead=0,body,bodyRead=0,result;
       for(;;){
         const {done,value}=await reader.read();if(done)break;
@@ -86,6 +87,11 @@ export function installBinaryLatexBridge(url) {
       }
       if(command==='latex_sync_inverse')window.lastSourceLocation=result;
       return result;
-    } finally { if(command==='latex_compile')window.__TAURI_INTERNALS__.unregisterCallback(args.onPreview.id); }
+    } finally {
+      // Retire the reader even after EOF. Otherwise WebKit can keep its native
+      // response buffers rooted after the Response itself becomes collectible.
+      if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}
+      if(command==='latex_compile')window.__TAURI_INTERNALS__.unregisterCallback(args.onPreview.id);
+    }
   };
 }
