@@ -13,6 +13,14 @@ fn resources() -> Option<(tempfile::TempDir, Arc<Compiler>)> {
     let store = BundleStore::new(temp.path().join("bundle"), BUNDLE_URL.into());
     fs::create_dir_all(store.path().parent().unwrap()).unwrap();
     fs::copy(bundle, store.path()).unwrap();
+    // Mirror an installed store, including its unpacked files, so hydration
+    // repacks the bootstrap alongside newly downloaded packages.
+    let files = store.path().parent().unwrap().join("files");
+    zip::ZipArchive::new(fs::File::open(store.path()).unwrap())
+        .unwrap()
+        .extract(&files)
+        .unwrap();
+    fs::remove_file(files.join("SHA256SUM")).unwrap();
     let compiler = Arc::new(Compiler::with_resources(
         temp.path().to_path_buf(),
         PathBuf::from(engine),
@@ -357,6 +365,8 @@ fn hydration_ranges_resume_integrity_and_offline_install() {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             };
+            // BSD sockets inherit O_NONBLOCK from the listener.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

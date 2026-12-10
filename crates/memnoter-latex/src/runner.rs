@@ -14,6 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 use unicode_normalization::UnicodeNormalization;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "macos_tests.rs"]
+mod macos_tests;
 const LIMIT: u64 = 100 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,7 +265,7 @@ impl Compiler {
         if let Some(bytes) = &result.synctex {
             let files = project.files.keys().cloned().collect::<Vec<_>>();
             if let Ok(map) =
-                SyncTex::parse_gzip_with_root(bytes, &files, Some(&fs::canonicalize(input)?))
+                SyncTex::parse_gzip_with_root(bytes, &files, Some(input))
             {
                 let mut maps = self.maps.lock().unwrap();
                 if maps.len() >= 32 {
@@ -578,7 +581,28 @@ impl Compiler {
                 )
                 .unwrap()
             };
-            let profile=format!("(version 1)(allow default)(deny network*)(deny process-exec)(deny file-read-data)(deny file-write*)(allow file-read-metadata)(allow process-fork)(allow process-exec (literal {}))(allow sysctl-read)(allow mach-lookup)(allow file-read* (subpath \"/System\") (subpath \"/usr/lib\") (subpath \"/dev\") (literal {}) (literal {}) (subpath {}) (subpath {}) (subpath {}))(allow file-write* (subpath {}) (subpath {}))",q(&self.engine),q(&self.engine),q(&self.bundle.path()),q(input),q(out),q(cache),q(out),q(cache));
+            let profile = format!(
+                r#"(version 1)
+                (deny default)
+                (allow file-read-metadata)
+                (allow process-exec (literal {}))
+                (allow sysctl-read)
+                (allow file-read*
+                    (literal "/") (literal {})
+                    (subpath "/System/Library") (subpath "/usr/lib") (subpath "/dev")
+                    (literal {}) (literal {})
+                    (subpath {}) (subpath {}) (subpath {}))
+                (allow file-write* (subpath {}) (subpath {}))"#,
+                q(&self.engine),
+                q(neutral),
+                q(&self.engine),
+                q(&self.bundle.path()),
+                q(input),
+                q(out),
+                q(cache),
+                q(out),
+                q(cache)
+            );
             let mut cmd = Command::new("/usr/bin/sandbox-exec");
             cmd.args(["-p", &profile])
                 .arg(&self.engine)
