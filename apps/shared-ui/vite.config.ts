@@ -89,6 +89,7 @@ export default defineConfig(async ({ mode }) => ({
   },
   worker: { format: "es" },
   optimizeDeps: {
+    exclude: ["@docx-editor.dev/fonts"],
     include: [
       "@pptx-editor.dev/core/editor", "@pptx-editor.dev/core/store", "@pptx-editor.dev/core/layout", "@pptx-editor.dev/core/output", "@stll/folio-react", "@stll/folio-react/dialogs", "@stll/folio-core/prosemirror", "use-intl", "jszip", "cfb",
       "@stll/folio-core/canonical/canonicalSession", "@stll/folio-core/docx/parser", "@stll/folio-core/docx/canonicalSessionInput",

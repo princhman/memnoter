@@ -9,12 +9,25 @@ function Thumbnail({ editor, index }: { editor: PptxEditorInstance; index: numbe
   useLayoutEffect(() => {
     const element = ref.current; if (!element) return;
     let dispose: (() => void) | undefined;
+    let visible = false;
+    let paintedKey: string | undefined;
+    const paint = () => {
+      if (!visible) return;
+      const key = editor.snapshot().slides[index]?.key;
+      if (!key || key === paintedKey) return;
+      paintedKey = key;
+      const previous = dispose;
+      dispose = editor.renderThumbnail(index, element, { defer: true });
+      previous?.();
+    };
+    const off = editor.subscribe(paint);
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) dispose ??= editor.renderThumbnail(index, element, { defer: true });
-      else { dispose?.(); dispose = undefined; element.replaceChildren(); }
+      visible = entries.some(entry => entry.isIntersecting);
+      if (visible) paint();
+      else { dispose?.(); dispose = undefined; paintedKey = undefined; element.replaceChildren(); }
     }, { rootMargin: "120px" });
     observer.observe(element);
-    return () => { observer.disconnect(); dispose?.(); };
+    return () => { off(); observer.disconnect(); dispose?.(); };
   }, [editor, index]);
   return <div ref={ref} className="presentation-thumbnail" />;
 }
