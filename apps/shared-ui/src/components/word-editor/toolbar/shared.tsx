@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useRef, type ReactNode, type RefObject } from "react";
+import { CanonicalSessionError } from "@stll/folio-core/canonical/canonicalSession";
 import type { DocxEditorRef, EditorMode, DocxEditorProps } from "@stll/folio-react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
@@ -34,6 +35,20 @@ export type WordControlsProps = {
   onDownload: () => Promise<void>;
   onPrint: () => void;
 };
+// A toolbar redraw must not request a canonical snapshot during native IME.
+// Keep its last committed model until the composition becomes a document edit.
+export function useWordModel(editor: WordControlsProps["editor"]) {
+  const model = useRef<ReturnType<NonNullable<ReturnType<DocxEditorRef["getEditor"]>>["getDocument"]>>(null);
+  const engine = editor.current?.getEditor();
+  if (!engine) model.current = null;
+  else if (!editor.current?.getEditorRef()?.getActiveView()?.composing) {
+    try { model.current = engine.getDocument(); }
+    catch (error) {
+      if (!(error instanceof CanonicalSessionError) || error.ground.condition !== "composing") throw error;
+    }
+  }
+  return model.current;
+}
 export const WordFocus = createContext<() => HTMLElement | false>(() => false);
 export function Menu({
   label,

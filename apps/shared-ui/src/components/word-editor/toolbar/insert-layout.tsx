@@ -6,7 +6,7 @@ import { caretSectionIndex } from "./section";
 import { insertHorizontalLine } from "./horizontal-line";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
-import { Menu, MenuItem, MenuGap, SubMenu, type WordControlsProps } from "./shared";
+import { Menu, MenuItem, useWordModel, MenuGap, SubMenu, type WordControlsProps } from "./shared";
 export function InsertLayoutMenus({
   editor,
   disabled,
@@ -49,7 +49,7 @@ export function InsertLayoutMenus({
       orientation,
     });
   };
-  const model = engine?.getDocument();
+  const model = useWordModel(editor);
   const properties = model?.package.document.sections?.[sectionIndex]?.properties ?? model?.package.document.finalSectionProperties;
   const multiSection = (model?.package.document.sections?.length ?? 0) > 1;
   const margins = [{name:"Normal", value:1440}, {name:"Narrow",value:720}, {name:"Wide",value:2880}];
