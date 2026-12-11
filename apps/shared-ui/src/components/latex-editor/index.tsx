@@ -6,10 +6,10 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { EditorView } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import { setDiagnostics } from "@codemirror/lint";
-import { Undo2, Redo2, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, FolderOpen, ArrowLeft, Columns2, Code, FileText, ImageIcon } from "lucide-react";
+import { Undo2, Redo2, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, FolderOpen, ArrowLeft, Columns2, Code, FileText, ImageIcon, FilePlus2, Upload, Pencil, Star, Trash2, Download, FileArchive } from "lucide-react";
 import { Menu, WordFocus } from "@/components/word-editor/toolbar/shared";
 import { ToolButton } from "@/components/ui/tool-button";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { PdfViewer } from "@/components/latex-pdf-viewer";
 import type { DocumentRecord } from "@/lib/documents";
 import { packProject, validateProject, validPath, markerName } from "@/lib/latex/archive";
@@ -192,10 +192,18 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       <Menu label="View" icon={visible === "both" ? <Columns2 /> : visible === "pdf" ? <FileText /> : <Code />} >{(["source", "both", "pdf"] satisfies Layout[]).filter(mode => !narrow || mode !== "both").map(mode => <DropdownMenuItem key={mode} className={visible === mode ? "bg-accent" : ""} onClick={() => setLayout(mode)}>{mode === "both" ? "Source and PDF" : mode === "source" ? "Source" : "PDF"}</DropdownMenuItem>)}</Menu>
       <ToolButton label="Open PDF beside source" disabled={!state.result.pdf || visible === "both"} onClick={() => { if (onOpenBeside) onOpenBeside(); else setLayout(narrow ? "pdf" : "both"); }}><PanelRightOpen /></ToolButton>
       <DropdownMenu><DropdownMenuTrigger render={<ToolButton label="More options" />}><MoreHorizontal /></DropdownMenuTrigger><DropdownMenuContent>
-        <DropdownMenuItem disabled={blocked} onClick={() => action("new")}>New file</DropdownMenuItem>
-        <DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem>
-        <DropdownMenuItem disabled={blocked} onClick={() => setRenaming(true)}>Rename project</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => download(path, project.files.get(path) ?? "")}>Download {path}</DropdownMenuItem><DropdownMenuItem onClick={() => { void zip().catch(error => toast.error(String(error))); }}>Download project .zip</DropdownMenuItem><DropdownMenuItem disabled={!exactPdf} onClick={() => { if (exactPdf) download(name.replace(/\.tex$/i, "") + ".pdf", exactPdf); }}>Download PDF</DropdownMenuItem>
+        <DropdownMenuGroup>
+          <DropdownMenuItem disabled={blocked} onClick={() => action("new")}><FilePlus2 />New file</DropdownMenuItem>
+          <DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}><Upload />Add images or files</DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem disabled={blocked} onClick={() => setRenaming(true)}><Pencil />Rename project</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuItem title={`Download ${path}`} onClick={() => download(path, project.files.get(path) ?? "")}><Download /><span className="min-w-0 truncate">Download {path}</span></DropdownMenuItem>
+          <DropdownMenuItem onClick={() => { void zip().catch(error => toast.error(String(error))); }}><FileArchive />Download project .zip</DropdownMenuItem>
+          <DropdownMenuItem disabled={!exactPdf} onClick={() => { if (exactPdf) download(name.replace(/\.tex$/i, "") + ".pdf", exactPdf); }}><FileText />Download PDF</DropdownMenuItem>
+        </DropdownMenuGroup>
       </DropdownMenuContent></DropdownMenu>
   </>;
   return <WordFocus.Provider value={() => visible !== "pdf" ? view.current?.contentDOM ?? false : false}><div ref={root} className="latex-editor flex h-full min-h-0 flex-col bg-background text-foreground" data-latex-editor onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files), true); } }} onClickCapture={event => { if ((event.metaKey || event.ctrlKey) && event.target instanceof Element && event.target.closest(".cm-content")) { event.preventDefault(); const editor = view.current; const position = editor?.posAtCoords({ x: event.clientX, y: event.clientY }); if (editor && position !== null && position !== undefined) editor.dispatch({selection:{anchor:position}}); void showInPdf(); } }} onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); void addFiles(files, true); } }}>
@@ -209,9 +217,26 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       <div className="flex gap-1"><Menu disabled={blocked} label="Heading">{["section", "subsection", "subsubsection"].map((command, i) => <DropdownMenuItem key={command} onClick={() => { if (view.current) wrap(view.current, command); }}>Heading {i + 1}</DropdownMenuItem>)}</Menu><ToolButton disabled={blocked} label="Bold" hint="⌘B" onClick={() => { if (view.current) wrap(view.current, "textbf"); }}><Bold /></ToolButton><ToolButton disabled={blocked} label="Italic" hint="⌘I" onClick={() => { if (view.current) wrap(view.current, "textit"); }}><Italic /></ToolButton></div>
       <div className="flex gap-1">{width < 520 ? <Menu disabled={blocked} label="More formatting" icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => insert("\\[\n  \n\\]")}>Math</DropdownMenuItem><DropdownMenuItem onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}>List</DropdownMenuItem>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu> : <><ToolButton disabled={blocked} label="Math" onClick={() => insert("\\[\n  \n\\]")}><Sigma /></ToolButton><ToolButton disabled={blocked} label="List" onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}><List /></ToolButton><Menu disabled={blocked} label="Insert" icon={<Plus />}>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu></>}</div>
       <div className="ml-auto flex gap-1"><ToolButton label="Find and replace" onClick={openFind}><Search /></ToolButton><Menu label="Project files" icon={<FolderOpen />}>
-        {[...project.files.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(file => <DropdownMenuItem key={file} onClick={() => setPath(file)}>{/\.(png|jpe?g|gif|webp|svg)$/i.test(file) ? <ImageIcon /> : /\.pdf$/i.test(file) ? <FileText /> : <FileCode2 />}{file}</DropdownMenuItem>)}
-        <DropdownMenuGroup><DropdownMenuItem disabled={blocked} onClick={() => action("new")}>New file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem></DropdownMenuGroup>
-        <DropdownMenuGroup><DropdownMenuItem disabled={blocked} onClick={() => action("rename", path)}>Rename current file</DropdownMenuItem><DropdownMenuItem disabled={blocked || !/\.tex$/i.test(path) || path === project.mainFile} onClick={() => { if (!isWriteAdmitted() || readOnly) return; project.mainFile = path; refreshFiles(value => value + 1); changed(); }}>Set current file as main</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => action("delete", path)}>Delete current file</DropdownMenuItem></DropdownMenuGroup>
+        <DropdownMenuGroup aria-label="Files">
+          {[...project.files.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(file => (
+            <DropdownMenuItem key={file} title={file} className={file === path ? "bg-accent text-accent-foreground" : ""} onClick={() => setPath(file)}>
+              {/\.(png|jpe?g|gif|webp|svg)$/i.test(file) ? <ImageIcon /> : /\.pdf$/i.test(file) ? <FileText /> : <FileCode2 />}
+              <span className="min-w-0 truncate">{file}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuItem disabled={blocked} onClick={() => action("new")}><FilePlus2 />New file</DropdownMenuItem>
+          <DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}><Upload />Add images or files</DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuItem disabled={blocked} onClick={() => action("rename", path)}><Pencil />Rename current file</DropdownMenuItem>
+          <DropdownMenuItem disabled={blocked || !/\.tex$/i.test(path) || path === project.mainFile} onClick={() => { if (!isWriteAdmitted() || readOnly) return; project.mainFile = path; refreshFiles(value => value + 1); changed(); }}><Star />Set current file as main</DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" disabled={blocked} onClick={() => action("delete", path)}><Trash2 />Delete current file</DropdownMenuItem>
       </Menu></div>
     </div>
     <div className="relative flex min-h-0 flex-1">
