@@ -1,5 +1,5 @@
 .latex-editor { container-type: inline-size; }
-.latex-toolbar svg, .latex-editor header svg { width: 15px; height: 15px; }
+.latex-toolbar svg, .latex-editor header svg, .latex-header-controls svg { width: 15px; height: 15px; }
 .latex-preview .pdf-reader-tools { display: none; }
 .latex-preview .pdf-page { box-shadow: 0 2px 12px #0000000d; }
 .latex-splitter { background: color-mix(in srgb, var(--muted) 65%, var(--background)); }
