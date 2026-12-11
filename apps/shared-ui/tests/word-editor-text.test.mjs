@@ -394,18 +394,18 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
 });
 
 
-test('Word native input preserves whole-document clipboard, Unicode composition and undo', { timeout: 120000 }, async () => {
+test('Word native input preserves whole-document clipboard, Unicode input and undo', { timeout: 120000 }, async () => {
   const zip = await JSZip.loadAsync(await docx(), { base64: true });
   const texts = Array.from({ length: 40 }, (_, page) => Array.from({ length: 4 }, (_, paragraph) => `Page ${page + 1} original paragraph ${paragraph + 1}.`)).flat();
   const body = texts.map((text, index) => `<w:p><w:pPr>${index && index % 4 === 0 ? '<w:pageBreakBefore/>' : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
   zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace(/<w:body>.*?<w:sectPr>/s, `<w:body>${body}<w:sectPr>`));
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
-  const requested = process.env.BROWSER; process.env.BROWSER = 'chromium';
+  const requested = process.env.BROWSER; const useWebKit = requested === 'webkit'; if (!useWebKit) process.env.BROWSER = 'chromium';
   let browser;
   try {
     await server.listen(); browser = await harness.webkit.launch();
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, ...(useWebKit ? {} : { permissions: ['clipboard-read', 'clipboard-write'] }) });
     await page.addInitScript(({ base64 }) => {
       const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Native input.docx', kind: 'docx', size: 100, available: true, createdAt: 0, contentId: 'v1' };
       window.nativeSaved = base64;
@@ -430,9 +430,23 @@ test('Word native input preserves whole-document clipboard, Unicode composition 
     await page.locator('.layout-page').first().getByText(texts[0], { exact: true }).waitFor({ state: 'visible' });
     const scrolledText = await page.locator('.word-editor').ariaSnapshot();
     for (const text of texts.slice(0, 4)) assert.ok(scrolledText.includes(text), 'scrolling away from the caret keeps the visible page readable');
+    await page.keyboard.press(`${nativeModifier}+f`);
+    await page.getByRole('textbox', { name: 'Find', exact: true }).fill(texts[80]);
     await middle.scrollIntoViewIfNeeded();
-    await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
-    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    await middle.getByText(texts[80], { exact: true }).click();
+    await page.locator('.word-editor').getByRole('button', { name: 'Close', exact: true }).click();
+    if (useWebKit) assert.ok((await page.locator('.ProseMirror').first().textContent()).length < texts.join('').length / 4, 'WebKit bounds native text DOM while retaining the whole document');
+    const copyAll = async () => {
+      await page.keyboard.press(`${nativeModifier}+a`);
+      if (useWebKit) return page.evaluate(() => {
+        const clipboardData = new DataTransfer();
+        document.activeElement.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+        return clipboardData.getData('text/plain');
+      });
+      await page.keyboard.press(`${nativeModifier}+c`);
+      return page.evaluate(() => navigator.clipboard.readText());
+    };
+    const copied = await copyAll();
     assert.deepEqual(copied.trim().split(/\n+/), texts, 'select-all and native copy retain every model paragraph, including unmounted ones');
     await middle.getByText(texts[80], { exact: true }).click();
     await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('Page 21'));
@@ -446,16 +460,38 @@ test('Word native input preserves whole-document clipboard, Unicode composition 
       return range.toString() === '';
     });
     const beforeComposition = await page.evaluate(() => window.nativeSaved);
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
-    await cdp.send('Input.insertText', { text: '日本' });
+    if (useWebKit) await page.keyboard.insertText('日本');
+    else {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+      await cdp.send('Input.insertText', { text: '日本' });
+    }
     await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('日本')));
     await page.waitForFunction(before => window.nativeSaved !== before, beforeComposition);
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('café naïve ')) && ![...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('日本')));
-    await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
-    const after = await page.evaluate(() => navigator.clipboard.readText());
+    const after = await copyAll();
     assert.ok(after.includes(texts[0]) && after.includes(texts.at(-1)), 'undo preserves the unmounted ends of the document');
     assert.ok(after.includes('café naïve ') && !after.includes('日本'), 'undo removes only the committed composition');
+    // The browser's spelling/autocorrect replacement carries a DOM target
+    // range. It must still address the correct model text in a native window.
+    await middle.locator('.layout-line').filter({ hasText: 'café naïve ' }).first().click();
+    await page.evaluate(() => {
+      const root = document.querySelector('.ProseMirror');
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const offset = node.textContent.indexOf('café');
+        if (offset < 0) continue;
+        const event = new InputEvent('beforeinput', { inputType: 'insertReplacementText', data: 'cafe', bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'getTargetRanges', { value: () => [new StaticRange({ startContainer: node, startOffset: offset, endContainer: node, endOffset: offset + 4 })] });
+        root.dispatchEvent(event);
+        return;
+      }
+      throw new Error('Accented text was not present in the native input window');
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('cafe naïve ')));
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('café naïve ')));
   } finally { process.env.BROWSER = requested ?? ''; await browser?.close(); await server.close(); }
 });
