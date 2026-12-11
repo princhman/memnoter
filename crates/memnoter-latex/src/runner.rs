@@ -785,26 +785,52 @@ impl Compiler {
                 }
             }
             let mut first = self.output(&out, project, &main, &console, success, start)?;
-            if !missing.is_empty() {
-                first.diagnostics.retain(|d| d.severity != Severity::Error);
-            }
             for file in missing {
+                // The engine already reports the caller and line for missing
+                // project files. Only add a package fallback without that error.
+                if let Some(diagnostic) = first
+                    .diagnostics
+                    .iter_mut()
+                    .find(|d| d.severity == Severity::Error && d.message.contains(&file))
+                {
+                    if file.ends_with(".sty") || file.ends_with(".cls") {
+                        diagnostic.message = format!("Package {file} isn't available");
+                    }
+                    continue;
+                }
                 let stem = Path::new(&file)
                     .file_stem()
                     .unwrap_or_default()
                     .to_string_lossy();
-                let line = primary_source
-                    .lines()
-                    .position(|line| {
-                        line.contains(&file) || (!stem.is_empty() && line.contains(stem.as_ref()))
-                    })
-                    .map_or(1, |line| line as u32 + 1);
+                let location = project
+                    .files
+                    .iter()
+                    .filter(|(name, _)| name.ends_with(".tex"))
+                    .find_map(|(name, hash)| {
+                        let source = fs::read_to_string(self.root.join("blobs").join(hash)).ok()?;
+                        source
+                            .lines()
+                            .position(|line| {
+                                line.contains(&file)
+                                    || (!stem.is_empty() && line.contains(stem.as_ref()))
+                            })
+                            .map(|line| (name.clone(), line as u32 + 1))
+                    });
+                let (file_name, line) = location.unwrap_or_else(|| (project.main_file.clone(), 1));
                 first.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
-                    file: project.main_file.clone(),
+                    file: file_name,
                     line,
                     message: format!("Package {file} isn't available"),
                 });
+            }
+            if first.diagnostics.iter().any(|d| {
+                d.severity == Severity::Error
+                    && d.message != "LaTeX could not complete this document"
+            }) {
+                first
+                    .diagnostics
+                    .retain(|d| d.message != "LaTeX could not complete this document");
             }
             first.diagnostics.sort();
             first.diagnostics.dedup();
@@ -817,7 +843,14 @@ impl Compiler {
                     message.contains("undefined")
                         && (message.contains("reference") || message.contains("citation"))
                 });
-            if !unresolved {
+            // A real error is actionable on the first failed pass, even when
+            // citation warnings also need convergence. Never wait on PhiTeX's
+            // optional cold preparation to show pdfTeX's source diagnostic.
+            let failed = first
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error);
+            if failed || !unresolved {
                 if let Some(pending) = instant {
                     pending.deliver(self);
                     pending.exact_seen.set(true);
@@ -1268,22 +1301,23 @@ impl Compiler {
             .context("Missing main stem")?
             .to_string_lossy();
         let files = project.files.keys().cloned().collect::<Vec<_>>();
-        let mut diagnostics = parse_diagnostics(console, &project.main_file, &files);
         let log = fs::read_to_string(out.join(format!("{stem}.log"))).unwrap_or_default();
-        let undefined =
-            regex::Regex::new(r"(?s)Undefined control sequence.*?l\.(\d+)\s*([^\r\n]*)").unwrap();
-        let commands = regex::Regex::new(r"\\[a-zA-Z]+").unwrap();
-        for capture in undefined.captures_iter(&log) {
-            let line = capture[1].parse::<u32>().unwrap_or(1);
-            if let Some(command) = commands.find_iter(&capture[2]).last() {
-                if let Some(d) = diagnostics
-                    .iter_mut()
-                    .find(|d| d.line == line && d.message.contains("Undefined control sequence"))
-                {
-                    d.message = format!("Undefined command {}", command.as_str());
-                }
-            }
-        }
+        let mut diagnostics = parse_diagnostics(
+            if log.is_empty() { console } else { &log },
+            &project.main_file,
+            &files,
+        );
+        let sources = project
+            .files
+            .iter()
+            .filter(|(name, _)| name.ends_with(".tex"))
+            .filter_map(|(name, hash)| {
+                fs::read_to_string(self.root.join("blobs").join(hash))
+                    .ok()
+                    .map(|source| (name.clone(), source))
+            })
+            .collect();
+        crate::diagnostics::locate_incomplete(&mut diagnostics, &sources);
         if console.contains("MEMNOTER_ENGINE_CRASH") {
             diagnostics.push(Diagnostic{severity:Severity::Error,file:project.main_file.clone(),line:1,message:"The LaTeX engine crashed. A system font or font package (e.g. fontawesome5) is the usual cause.".into()});
         } else if !success && !diagnostics.iter().any(|d| d.severity == Severity::Error) {

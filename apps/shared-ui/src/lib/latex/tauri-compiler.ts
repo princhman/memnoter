@@ -14,10 +14,8 @@ function metadata(value: unknown): Metadata {
   const diagnostics: LatexDiagnostic[] = [];
   for (const row of value.diagnostics) {
     if (typeof row !== "object" || row === null || !("severity" in row) || !("file" in row) || typeof row.file !== "string" || !("line" in row) || typeof row.line !== "number" || !("message" in row) || typeof row.message !== "string") throw new Error("Invalid LaTeX diagnostic");
-    // Overfull/underfull boxes are intentionally hidden by default.
-    if (row.severity === "info") continue;
-    if (row.severity !== "error" && row.severity !== "warning") throw new Error("Invalid diagnostic severity");
-    diagnostics.push({ severity: row.severity, file: row.file, line: row.line, message: row.message });
+    if (row.severity !== "error" && row.severity !== "warning" && row.severity !== "info") throw new Error("Invalid diagnostic severity");
+    diagnostics.push({ severity: row.severity === "info" ? "warning" : row.severity, file: row.file, line: row.line, message: row.message });
   }
   return { diagnostics, ms: value.ms, finalPass: "final_pass" in value && value.final_pass === true, instant: "instant" in value && value.instant === true, instantDisabled: "instant_disabled" in value && value.instant_disabled === true };
 }

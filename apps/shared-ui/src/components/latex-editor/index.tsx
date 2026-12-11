@@ -9,7 +9,7 @@ import { setDiagnostics } from "@codemirror/lint";
 import { Undo2, Redo2, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, ListTree, ArrowLeft, Columns2, Code, FileText, ImageIcon } from "lucide-react";
 import { Menu, WordFocus } from "@/components/word-editor/toolbar/shared";
 import { ToolButton } from "@/components/ui/tool-button";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { PdfViewer } from "@/components/pdf-viewer";
 import type { DocumentRecord } from "@/lib/documents";
@@ -40,16 +40,10 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   const [path, setPath] = useState(project.mainFile), [layout, setLayout] = useState<Layout>("both"), [width, setWidth] = useState(1440), [split, setSplit] = useState(50), [navigation, setNavigation] = useState(true), [zoom, setZoom] = useState(1), [finding, setFinding] = useState(false), [state, setState] = useState<CompileState>({ compiling: false, result: { diagnostics: [], ms: 0 } }), [entries, setEntries] = useState(() => outline(String(project.read(project.mainFile) ?? "")));
   const editorStates = useRef(new Map<string, EditorState>());
   const [selectionLine, setSelectionLine] = useState(1);
-  const [editingCommand, setEditingCommand] = useState("");
-  const selectedLine = useCallback((line: number) => {
-    setSelectionLine(line);
-    const editor = view.current;
-    if (!editor) return;
-    const head = editor.state.selection.main.head, current = editor.state.doc.lineAt(head);
-    const command = [...current.text.matchAll(/\\[a-zA-Z]+/g)].find(match => head > current.from + match.index && head <= current.from + match.index + match[0].length);
-    setEditingCommand(command ? `${line}:${command.index}` : "");
-  }, []);
-  const diagnostics = useMemo(() => state.result.diagnostics.filter(d => !(d.file === path && d.message.startsWith("Undefined command ") && editingCommand.startsWith(`${d.line}:`))), [state.result.diagnostics, path, editingCommand]);
+  // Errors are actionable immediately. Citation/reference/box warnings belong
+  // to the settled exact pass, never a speculative or unconverged preview.
+  const diagnostics = useMemo(() => state.result.diagnostics.filter(d => d.severity === "error" || (state.result.finalPass && !state.result.instant)), [state.result]);
+  const errors = diagnostics.filter(d => d.severity === "error"), warnings = diagnostics.filter(d => d.severity !== "error");
   const activeEntry = [...entries].reverse().find(entry => entry.line <= selectionLine);
   const [exactPdf, setExactPdf] = useState<Uint8Array>();
   const settledResult = useCallback((next: CompileState) => { setState(next); if (!next.compiling && next.result.pdf && !next.result.instant && !next.result.diagnostics.some(diagnostic => diagnostic.severity === "error")) setExactPdf(next.result.pdf); }, []);
@@ -172,7 +166,16 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   const inserts = [ ["Image", "\\includegraphics[width=\\linewidth]{}"], ["Table", "\\begin{tabular}{ll}\n  Heading & Value \\\\\n  A & B\n\\end{tabular}"], ["Citation", "\\cite{}"], ["Reference", "\\ref{}"], ["Link", "\\href{}{Link}"] ];
   const headerControls = <>
       {visible !== "source" && <Menu label="Zoom" icon={<span className="text-xs tabular-nums">{Math.round(zoom * 100)}%</span>}>{[0.75, 1, 1.25, 1.5].map(zoom => <DropdownMenuItem key={zoom} onClick={() => setZoom(zoom)}>{Math.round(zoom * 100)}%</DropdownMenuItem>)}</Menu>}
-      <div className="latex-compile-state w-32 shrink-0 text-right text-xs text-muted-foreground">{packageProgress ? "Downloading package" : diagnostics.length ? <Menu label={`${diagnostics.length} ${diagnostics.length === 1 ? "error" : "errors"}`}>{diagnostics.map((d, index) => <DropdownMenuItem key={index} onClick={() => { setPath(d.file); setLayout(narrow ? "source" : "both"); setTimeout(() => jump(d.line), 0); }}><span className="flex flex-col"><span>{d.message}</span><span className="text-xs text-muted-foreground">{d.file}, line {d.line}</span></span></DropdownMenuItem>)}</Menu> : compilingVisible ? "Compiling…" : null}</div>
+      <div className="latex-compile-state w-32 shrink-0 text-right text-xs text-muted-foreground">{packageProgress ? "Downloading package" : diagnostics.length ? <Menu label={errors.length ? `${errors.length} ${errors.length === 1 ? "error" : "errors"}` : `${warnings.length} ${warnings.length === 1 ? "warning" : "warnings"}`}>
+        {([["Errors", errors], ["Warnings", warnings]] as const).map(([label, rows]) => rows.length > 0 && <DropdownMenuGroup key={label} aria-label={label}>
+          <div className="px-1.5 py-1 text-xs font-medium text-muted-foreground">{label}</div>
+          {rows.map((d, index) => <DropdownMenuItem key={index} onClick={() => {
+            setLayout(narrow ? "source" : "both");
+            if (d.file === path) jump(d.line);
+            else { sourceJump.current = {file: d.file, line: d.line}; setPath(d.file); }
+          }}><span className="flex flex-col"><span>{d.message}</span><span className="text-xs text-muted-foreground">{d.file}, line {d.line}</span></span></DropdownMenuItem>)}
+        </DropdownMenuGroup>)}
+      </Menu> : compilingVisible ? "Compiling…" : null}</div>
       <Menu label="View" icon={visible === "both" ? <Columns2 /> : visible === "pdf" ? <FileText /> : <Code />} >{(["source", "both", "pdf"] satisfies Layout[]).filter(mode => !narrow || mode !== "both").map(mode => <DropdownMenuItem key={mode} className={visible === mode ? "bg-accent" : ""} onClick={() => setLayout(mode)}>{mode === "both" ? "Source and PDF" : mode === "source" ? "Source" : "PDF"}</DropdownMenuItem>)}</Menu>
       <ToolButton label="Open PDF beside source" disabled={!state.result.pdf || visible === "both"} onClick={() => { if (onOpenBeside) onOpenBeside(); else setLayout(narrow ? "pdf" : "both"); }}><PanelRightOpen /></ToolButton>
       <DropdownMenu><DropdownMenuTrigger render={<ToolButton label="More options" />}><MoreHorizontal /></DropdownMenuTrigger><DropdownMenuContent>
@@ -201,7 +204,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       </aside>}
       <div className="flex min-w-0 flex-1">
         <section className="relative min-h-0 min-w-0" style={{ display: visible === "pdf" ? "none" : "block", width: visible === "both" ? `${split}%` : "100%" }} aria-label="LaTeX source">
-          {text ? <SourceEditor readOnly={readOnly} selectPlaceholder={selectPlaceholder} onOpened={onOpened} states={editorStates.current} onSelection={selectedLine} project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
+          {text ? <SourceEditor readOnly={readOnly} selectPlaceholder={selectPlaceholder} onOpened={onOpened} states={editorStates.current} onSelection={setSelectionLine} project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
           {finding && <LatexFind view={view} close={() => { setFinding(false); view.current?.focus(); }} />}
           {sourceNotice && <p role="status" className="absolute inset-x-4 bottom-3 rounded-lg bg-background/95 p-3 text-xs text-muted-foreground">{sourceNotice}</p>}
         </section>

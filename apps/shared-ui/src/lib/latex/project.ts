@@ -111,6 +111,9 @@ export class LatexSession {
         const failed = !preview.instant && preview.diagnostics.some(d => d.severity === "error");
         if (preview.finalPass && !preview.instant && !failed && preview.pdf) this.lastGoodPdf = preview.pdf;
         this.publish({ compiling: true, result: { ...preview,
+          // finalPass below can describe the retained PDF. Warning settlement
+          // belongs to this engine packet, never to that older painted PDF.
+          diagnostics: preview.diagnostics.filter(d => d.severity === "error" || (preview.finalPass && !preview.instant)),
           pdf: failed ? this.lastGoodPdf : preview.pdf ?? this.state.result.pdf,
           finalPass: failed ? !!this.lastGoodPdf : preview.pdf ? preview.finalPass : this.state.result.finalPass,
         } });
