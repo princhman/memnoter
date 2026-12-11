@@ -279,7 +279,8 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     if (root) return connectChecklist(root, () => editor.current, () => !blocked && owned && mode !== "viewing");
   }, [blocked, owned, mode]);
 
-  useEffect(() => { void session.refresh(doc); }, [session, doc]);
+  // Only content receipts affect the loaded bytes; names and other list metadata do not.
+  useEffect(() => { void session.refresh(doc); }, [session, doc.id, doc.contentId, doc.available]);
   useEffect(() => { if (state.downloading) requestSyncedFile(doc.contentId); }, [state.downloading, doc.contentId]);
   useEffect(() => {
     const hide = () => { if (document.hidden) void session.flush(true); };

@@ -129,14 +129,15 @@ test('a stale query after autosave does not reopen the current editing snapshot'
   assert.equal(session.getSnapshot().revision, revision, 'the live editor keeps its input and reading position');
   assert.equal(session.getSnapshot().downloading, false);
   assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'latest typing');
-  const reading = session.refresh(record);
+  text = 'second save'; session.change(); await session.flush();
+  const reading = session.refresh({ ...record, contentId: 'saved-1' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(session.getSnapshot().downloading, true, 'receipt validation blocks replacement input until the read finishes');
+  assert.equal(session.getSnapshot().downloading, false, 'a superseded receipt must leave typing admitted during validation');
   text = 'edit during receipt check'; session.change();
   gate.resolve(); await reading;
   await session.flush(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'edit during receipt check');
-  assert.equal(writes.at(-1).expectedContentId, 'saved-1');
+  assert.equal(writes.at(-1).expectedContentId, 'saved-2');
   assert.equal(session.getSnapshot().revision, revision);
 });
 test('close during a save captures the newest generation before destroying the editor', async t => {
@@ -417,4 +418,52 @@ test('a detached canonical capture drains even when an older worker capture fail
   assert.equal(await leaving, true, 'a failed worker does not strand the newer canonical capture');
   assert.equal(atob(writes.at(-1).bytesBase64), 'latest before leaving');
   assert.equal(session.getSnapshot().pending, false);
+});
+
+test('a superseded hash that really returns remotely takes the blocking load path', async t => {
+  const gate = deferred(); let reads = 0; let remote = false;
+  const { session, record } = setup(t, async command => {
+    if (command === 'read_document_content' && remote) {
+      if (++reads === 2) await gate.promise;
+      return { contentId: 'base', base64: btoa('returned remote') };
+    }
+  });
+  t.after(() => gate.resolve());
+  await session.refresh(record);
+  session.attach(() => Promise.resolve(bytes('saved locally')));
+  session.change(); await session.flush();
+  remote = true;
+  const reading = session.refresh(record);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(session.getSnapshot().downloading, true);
+  gate.resolve(); await reading;
+  assert.equal(session.getSnapshot().downloading, false);
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'returned remote');
+});
+
+test('canonical edits arriving during a quiet receipt check survive in a conflicted copy', async t => {
+  const gate = deferred(); let remote = false; let dirty = false;
+  const { session, record, writes } = setup(t, async (command, args, current) => {
+    if (command === 'read_document_content' && remote) {
+      await gate.promise;
+      return { contentId: 'remote', base64: btoa('remote bytes') };
+    }
+    if (command === 'save_document_content' && remote) throw new Error('STALE_DOCUMENT_CONTENT');
+    if (command === 'resolve_document_conflict') {
+      writes.push(args); return { ...current, id: 'conflicted', contentId: 'copy' };
+    }
+  });
+  await session.refresh(record);
+  let value = 'first save';
+  session.attach(() => { dirty = false; return Promise.resolve(bytes(value)); }, () => dirty);
+  session.change(); await session.flush();
+  remote = true;
+  const reading = session.refresh(record);
+  value = 'canonical typing'; dirty = true;
+  gate.resolve(); await reading;
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'first save');
+  assert.equal(session.getSnapshot().downloading, false);
+  await session.flush(true);
+  assert.equal(atob(writes.at(-1).bytesBase64), 'canonical typing');
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'remote bytes');
 });
