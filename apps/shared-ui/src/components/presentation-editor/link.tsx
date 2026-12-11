@@ -7,6 +7,7 @@ import { openPresentationLink } from "@/lib/presentation/links";
 import { normalizeHref } from "@/lib/link-editor";
 import { usePresentationValue } from "./state";
 import type { EditorSnapshot } from "@pptx-editor.dev/core/contracts";
+import { surfaceClass } from "../ui/surface";
 import { ToolButton } from "../ui/tool-button";
 import { presentationHint } from "./shortcuts";
 const linkSelection = (snapshot: EditorSnapshot) => snapshot.selection;
@@ -39,7 +40,7 @@ export function PresentationLinkEditor({ editor }: { editor: PptxEditorInstance 
   }, [editor, state]);
   const close = () => { setState(null); editor.focus(); };
   const remove = () => { editor.exec({ type: "setLink", url: null }); close(); };
-  return <><span ref={anchor} hidden />{state && createPortal(<div ref={popup} className="floating-surface fixed z-50 max-w-[calc(100vw-16px)] rounded-lg p-2 shadow-md" style={{ left: Math.max(8, state.x), top: state.y }} onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") close(); }}>{state.edit ? <LinkField initial={editor.snapshot().format?.link ?? ""} canRemove={!!editor.snapshot().format?.link} onRemove={remove} onCancel={close} onLeave={close} onApply={input => { if (editor.exec({ type: "setLink", url: normalizeHref(input) }).ok) close(); }} /> : <LinkPreview onOpen={href => openPresentationLink(href, target => {
+  return <><span ref={anchor} hidden />{state && createPortal(<div ref={popup} className={`${surfaceClass} fixed z-50 max-w-[calc(100vw-16px)] p-1`} style={{ left: Math.max(8, state.x), top: state.y }} onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") close(); }}>{state.edit ? <LinkField initial={editor.snapshot().format?.link ?? ""} canRemove={!!editor.snapshot().format?.link} onRemove={remove} onCancel={close} onLeave={close} onApply={input => { if (editor.exec({ type: "setLink", url: normalizeHref(input) }).ok) close(); }} /> : <LinkPreview onOpen={href => openPresentationLink(href, target => {
     const snapshot = editor.snapshot();
     const numbered = /^#slide-(\d+)$/.exec(target);
     const index = numbered ? Number(numbered[1]) - 1 : target === "#first-slide" ? 0 : target === "#last-slide" ? snapshot.slides.length - 1 : snapshot.currentSlide + (target === "#next-slide" ? 1 : -1);

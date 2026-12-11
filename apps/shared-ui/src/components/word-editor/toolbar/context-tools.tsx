@@ -138,7 +138,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
 
   const command = (action: TableAction) => commands.singletonManager.requireCommand(tableCommands[action])();
   const enabled = (action: TableAction) => !disabled && !!state && command(action)(state);
-  const item = (label: string, Icon: LucideIcon, action: () => void, hint?: string) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}><Icon aria-hidden="true" className="size-3.5 shrink-0" />{label}{hint && <Kbd className="ml-auto">{formatKeys(hint)}</Kbd>}</DropdownMenuItem>;
+  const item = (label: string, Icon: LucideIcon, action: () => void, hint?: string) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}><Icon aria-hidden="true" className="size-4 shrink-0" />{label}{hint && <Kbd className="ml-auto">{formatKeys(hint)}</Kbd>}</DropdownMenuItem>;
   const append = (column: boolean) => {
     if (placement?.kind !== "table") return;
     const view = editor.current?.getEditorRef()?.getActiveView();
@@ -157,9 +157,9 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
         <DropdownMenuContent finalFocus={finalFocus}>
           <DropdownMenuGroup>
 
-            <ColourPicker submenu label="Cell shading" icon={<PaintBucket aria-hidden="true" className="size-3.5 shrink-0" />} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => { run(commands.setCellFillColor(value)); setTableMenuOpen(false); }} />
-            <ColourPicker submenu label="Border colour" icon={<Pipette aria-hidden="true" className="size-3.5 shrink-0" />} disabled={disabled} none="Automatic" onChange={value => { run(commands.setTableBorderColor(value ?? "000000")); setTableMenuOpen(false); }} />
-            <DropdownMenuSub><DropdownMenuSubTrigger><Grid2x2 aria-hidden="true" className="size-3.5 shrink-0" />Table borders</DropdownMenuSubTrigger><DropdownMenuSubContent>
+            <ColourPicker submenu label="Cell shading" icon={<PaintBucket aria-hidden="true" className="size-4 shrink-0" />} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => { run(commands.setCellFillColor(value)); setTableMenuOpen(false); }} />
+            <ColourPicker submenu label="Border colour" icon={<Pipette aria-hidden="true" className="size-4 shrink-0" />} disabled={disabled} none="Automatic" onChange={value => { run(commands.setTableBorderColor(value ?? "000000")); setTableMenuOpen(false); }} />
+            <DropdownMenuSub><DropdownMenuSubTrigger><Grid2x2 aria-hidden="true" className="size-4 shrink-0" />Table borders</DropdownMenuSubTrigger><DropdownMenuSubContent>
               {item("All borders", Grid3x3, () => run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } })))}
               {item("Outside borders", Square, () => run(commands.setTableBorders("outside")))}
               {item("Inside borders", Columns3, () => run(commands.setTableBorders("inside")))}
@@ -202,29 +202,29 @@ export function wordImageActions({ editor, run, onCaption, onImageSize, onImageP
   const state = editor.current?.getEditorRef()?.getActiveView()?.state;
   const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
   const actions: WordImageAction[] = [
-    { kind: "action", label: "Size", icon: <Scaling aria-hidden="true" className="size-3.5 shrink-0" />, action: onImageSize },
-    { kind: "submenu", label: "Text wrapping", icon: <WrapText aria-hidden="true" className="size-3.5 shrink-0" />, children:
+    { kind: "action", label: "Size", icon: <Scaling aria-hidden="true" className="size-4 shrink-0" />, action: onImageSize },
+    { kind: "submenu", label: "Text wrapping", icon: <WrapText aria-hidden="true" className="size-4 shrink-0" />, children:
       [
         { label: "In line", value: "inline", Icon: TextCursorInput },
         { label: "Wrap text", value: "square", Icon: WrapText },
         { label: "Top and bottom", value: "topAndBottom", Icon: AlignVerticalSpaceBetween },
         { label: "Behind text", value: "behind", Icon: SendToBack },
         { label: "In front of text", value: "inFront", Icon: BringToFront },
-      ].map(({ label, value, Icon }) => ({ label, icon: <Icon aria-hidden="true" className="size-3.5 shrink-0" />, action: () => {
+      ].map(({ label, value, Icon }) => ({ label, icon: <Icon aria-hidden="true" className="size-4 shrink-0" />, action: () => {
         const view = editor.current?.getEditorRef()?.getActiveView();
         if (view && image !== null) { applyImageWrapType(view, image, value); view.focus(); }
       } })) },
   ];
-  if (!state?.selection.$from.nodeAfter?.attrs.wrapType || state.selection.$from.nodeAfter.attrs.wrapType === "inline") actions.push({ kind: "submenu", label: "Alignment", icon: <AlignLeft aria-hidden="true" className="size-3.5 shrink-0" />, children: [
-    { label: "Left", icon: <AlignLeft aria-hidden="true" className="size-3.5 shrink-0" />, action: () => run(commands.alignLeft) },
-    { label: "Centre", icon: <AlignCenter aria-hidden="true" className="size-3.5 shrink-0" />, action: () => run(commands.alignCenter) },
-    { label: "Right", icon: <AlignRight aria-hidden="true" className="size-3.5 shrink-0" />, action: () => run(commands.alignRight) },
+  if (!state?.selection.$from.nodeAfter?.attrs.wrapType || state.selection.$from.nodeAfter.attrs.wrapType === "inline") actions.push({ kind: "submenu", label: "Alignment", icon: <AlignLeft aria-hidden="true" className="size-4 shrink-0" />, children: [
+    { label: "Left", icon: <AlignLeft aria-hidden="true" className="size-4 shrink-0" />, action: () => run(commands.alignLeft) },
+    { label: "Centre", icon: <AlignCenter aria-hidden="true" className="size-4 shrink-0" />, action: () => run(commands.alignCenter) },
+    { label: "Right", icon: <AlignRight aria-hidden="true" className="size-4 shrink-0" />, action: () => run(commands.alignRight) },
   ] });
   actions.push(
-    { kind: "action", label: "Insert caption…", icon: <TextInitial aria-hidden="true" className="size-3.5 shrink-0" />, action: () => onCaption(), hint: wordKeys.caption },
-    { kind: "action", label: "Alt text and title", icon: <Captions aria-hidden="true" className="size-3.5 shrink-0" />, action: onImageProperties },
-    { kind: "action", label: "Replace image", icon: <ImagePlus aria-hidden="true" className="size-3.5 shrink-0" />, action: onReplaceImage },
-    { kind: "action", label: "Remove image", icon: <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />, destructive: true, action: () => {
+    { kind: "action", label: "Insert caption…", icon: <TextInitial aria-hidden="true" className="size-4 shrink-0" />, action: () => onCaption(), hint: wordKeys.caption },
+    { kind: "action", label: "Alt text and title", icon: <Captions aria-hidden="true" className="size-4 shrink-0" />, action: onImageProperties },
+    { kind: "action", label: "Replace image", icon: <ImagePlus aria-hidden="true" className="size-4 shrink-0" />, action: onReplaceImage },
+    { kind: "action", label: "Remove image", icon: <Trash2 aria-hidden="true" className="size-4 shrink-0" />, destructive: true, action: () => {
       const view = editor.current?.getEditorRef()?.getActiveView();
       if (image !== null && view?.state.doc.nodeAt(image)?.type.name === "image") { replaceWordText(editor, { from: image, to: image + 1, text: "" }); view.focus(); }
     } },

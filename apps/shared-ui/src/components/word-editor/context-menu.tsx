@@ -16,9 +16,11 @@ import { tableActions } from "@/components/table-bubble-actions";
 import { Kbd } from "@/components/ui/kbd";
 import { openLink } from "@/lib/link-editor";
 import { selectWordLink } from "./link-menu";
+import { cn } from "@/lib/utils";
 import { formatKeys } from "@/lib/shortcuts";
 import { findMisspelling } from "@/components/editor-context-menu";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { menuRowClass } from "@/components/ui/surface";
 import { replaceWordText } from "./story-edit";
 import { wordImageActions, tableCommands } from "./toolbar/context-tools";
 import type { WordControlsProps } from "./toolbar/shared";
@@ -76,7 +78,7 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   if (table.tablePos !== undefined) add("Table", "Insert caption…", <Captions />, () => onCaption(table.tablePos), wordKeys.caption);
   if (table.isInTable) rows.push(...tableActions.map(([label, name, icon]): ContextRow => {
     const command = commands.singletonManager.requireCommand(tableCommands[name])();
-    return { kind: "action", group: "Table", label, icon, action: () => run(command), disabled: !command(state) };
+    return { kind: "action", group: "Table", label, icon, action: () => run(command), disabled: !command(state), destructive: name === "deleteRow" || name === "deleteColumn" };
   }));
   if (isTableOfContentsPosition(editor.current, state.selection.from)) {
     add("Contents", "Update table of contents", <ListTree />, () => updateTableOfContents(editor.current, state.selection.from));
@@ -98,7 +100,6 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   });
   const matches = (label: string) => label.toLowerCase().includes(query.toLowerCase());
   const filtered = rows.filter(row => matches(row.label) || row.kind === "submenu" && row.children.some(child => matches(child.label)));
-  const rowClass = "mx-1 flex w-[calc(100%-8px)] items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-sm hover:bg-accent focus-visible:bg-accent outline-none disabled:opacity-40";
   return createPortal(<EditorContextSurface {...position} query={query} setQuery={setQuery} input={input} hasSelection={!state.selection.empty} clipboard={command => { close();
       const view = editor.current?.getEditorRef()?.getActiveView();
       if (command === "paste" && view) void pasteClipboard(view).catch(() => toast.error("Couldn't paste. Use the keyboard paste shortcut."));
@@ -115,14 +116,14 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
     event.stopPropagation();
   }}>
     <div className={editorContextListClass}>
-    {spelling && <div className="px-1 pb-1">{spelling.suggestions.map(suggestion => <button key={suggestion} className="flex w-full items-center gap-3 rounded-md px-2 py-1 text-left text-sm hover:bg-accent" onClick={() => perform(() => { const current = editor.current?.getEditorRef()?.getActiveView()?.state; if (current?.doc.textBetween(spelling.from, spelling.to) === spelling.word) replaceWordText(editor, { from: spelling.from, to: spelling.to, text: suggestion }); })}><SpellCheck aria-hidden="true" className="size-3.5 shrink-0" />{suggestion}</button>)}</div>}
+    {spelling && <div>{spelling.suggestions.map(suggestion => <button key={suggestion} type="button" className={menuRowClass} onClick={() => perform(() => { const current = editor.current?.getEditorRef()?.getActiveView()?.state; if (current?.doc.textBetween(spelling.from, spelling.to) === spelling.word) replaceWordText(editor, { from: spelling.from, to: spelling.to, text: suggestion }); })}><SpellCheck aria-hidden="true" className="size-4 shrink-0" />{suggestion}</button>)}</div>}
     {filtered.map((row, index) => <div key={`${row.group}-${row.label}`}>
-      {row.group !== filtered[index - 1]?.group && <p className={`mx-1 px-2 pb-0.5 text-xs text-muted-foreground ${index === 0 ? "pt-1" : "mt-1 border-t pt-1.5"}`}>{row.group}</p>}
-      {row.kind === "submenu" ? <DropdownMenu><DropdownMenuTrigger render={<button data-context-action type="button" disabled={disabled} className={rowClass} />}>
-        <ContextIcon>{row.icon}</ContextIcon><span className="flex-1 text-left">{row.label}</span><ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
-      </DropdownMenuTrigger><DropdownMenuContent>
+      {row.group !== filtered[index - 1]?.group && <>{(index > 0 || !!spelling?.suggestions.length) && <DropdownMenuSeparator />}<p className="px-1.5 py-1 text-xs text-muted-foreground">{row.group}</p></>}
+      {row.kind === "submenu" ? <DropdownMenu><DropdownMenuTrigger render={<button data-context-action type="button" disabled={disabled} className={menuRowClass} />}>
+        <ContextIcon>{row.icon}</ContextIcon><span className="flex-1 text-left">{row.label}</span><ChevronRight aria-hidden="true" className="size-4 shrink-0" />
+      </DropdownMenuTrigger><DropdownMenuContent side="right">
         {row.children.filter(child => matches(row.label) || matches(child.label)).map(child => <DropdownMenuItem key={child.label} disabled={disabled} onClick={() => perform(child.action)}><ContextIcon>{child.icon}</ContextIcon>{child.label}</DropdownMenuItem>)}
-      </DropdownMenuContent></DropdownMenu> : <button data-context-action type="button" disabled={disabled || row.disabled} className={`${rowClass} ${row.destructive ? "text-destructive" : ""}`} onMouseDown={event => event.preventDefault()} onClick={() => perform(row.action)}><ContextIcon>{row.icon}</ContextIcon><span className="flex-1">{row.label}</span>{row.hint && <Kbd className="min-w-0 shrink truncate">{formatKeys(row.hint)}</Kbd>}</button>}
+      </DropdownMenuContent></DropdownMenu> : <button data-context-action type="button" disabled={disabled || row.disabled} className={cn(menuRowClass, row.destructive && "text-destructive enabled:hover:bg-destructive/10 enabled:hover:text-destructive focus-visible:bg-destructive/10 focus-visible:text-destructive dark:enabled:hover:bg-destructive/20 dark:focus-visible:bg-destructive/20")} onMouseDown={event => event.preventDefault()} onClick={() => perform(row.action)}><ContextIcon>{row.icon}</ContextIcon><span className="flex-1">{row.label}</span>{row.hint && <Kbd className="ml-auto">{formatKeys(row.hint)}</Kbd>}</button>}
     </div>)}
     {!filtered.length && <p className="px-3 py-2 text-sm text-muted-foreground">No matching commands</p>}
     </div>
@@ -130,5 +131,5 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
 }
 
 function ContextIcon({ children }: { children: ReactNode }) {
-  return <span aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center [&>svg]:size-3.5 [&_.table-delete-icon>svg:first-child]:size-3.5">{children}</span>;
+  return <span aria-hidden="true" className="inline-flex size-4 shrink-0 items-center justify-center [&>svg]:size-4 [&_.table-delete-icon>svg:first-child]:size-4">{children}</span>;
 }

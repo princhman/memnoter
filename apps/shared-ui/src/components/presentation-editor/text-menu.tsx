@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import { Baseline, Highlighter, AlignCenter, AlignJustify, AlignLeft, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, AlignVerticalSpaceAround, ArrowDownToLine, ArrowUpToLine, CaseLower, CaseSensitive, CaseUpper, Circle, CircleDot, IndentDecrease, IndentIncrease, ListOrdered, Maximize, Minimize, MoveVertical, PaintRoller, RemoveFormatting, Scaling, Square, Strikethrough, Subscript, Superscript } from "lucide-react";
 import { DropdownMenuSeparator } from "../ui/dropdown-menu";
-import { Button } from "../ui/button";
+import { menuRowClass } from "../ui/surface";
 import { IconTooltip } from "../icon-tooltip";
 import { ColourPicker } from "../document-pickers";
 import { CommandItems, CommandSubmenu, MenuIcon } from "./command-menu";
@@ -15,14 +15,14 @@ export function PresentationTextColour({ editor, disabled, colour }: TextMenuPro
   return <ColourPicker className="presentation-text-colour" label="Text colour" icon={<Baseline className="size-4" />} disabled={disabled} colour={colour} highlight={highlight} none={highlight ? "No highlight" : "Automatic"}
     onOpenChange={open => { if (!open) setHighlight(false); }}
     onChange={color => { editor.exec(highlight ? { type: "setHighlight", color } : { type: "setTextColor", color }); editor.focus(); }}
-    beforePalette={close => highlight ? <Button variant="ghost" size="sm" className="mb-2 w-full justify-start px-0" onClick={() => setHighlight(false)}><MenuIcon icon={Baseline} />Text colour</Button> : <>
+    beforePalette={close => highlight ? <button type="button" className={`${menuRowClass} mb-2`} onClick={() => setHighlight(false)}><MenuIcon icon={Baseline} />Text colour</button> : <>
       <p className="mb-2 text-xs text-muted-foreground">Theme colours</p>
       <div className="mb-2 grid grid-cols-10 gap-1">{editor.snapshot().themeColors.flat().map(swatch => {
         const label = `${themeNames[swatch.slot] ?? swatch.slot}${swatch.shift ? `, ${swatch.shift > 0 ? "lighter" : "darker"} ${Math.abs(swatch.shift)}%` : ""}`;
         return <IconTooltip key={`${swatch.slot}-${swatch.shift}`} label={label}><button type="button" aria-label={label} className="size-5 rounded-sm shadow-sm outline-none hover:ring-2 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" style={{ background: swatch.color }} onClick={() => { editor.exec({ type: "setTextColor", color: { theme: swatch.slot, shift: swatch.shift } }); close(); editor.focus(); }} /></IconTooltip>;
       })}</div>
     </>}
-    afterPalette={() => !highlight && <Button variant="ghost" size="sm" className="mt-2 w-full justify-start px-0" onClick={() => setHighlight(true)}><MenuIcon icon={Highlighter} />Highlight</Button>}
+    afterPalette={() => !highlight && <button type="button" className={`${menuRowClass} mt-2`} onClick={() => setHighlight(true)}><MenuIcon icon={Highlighter} />Highlight</button>}
   />;
 }
 

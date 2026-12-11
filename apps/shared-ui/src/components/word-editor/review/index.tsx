@@ -66,9 +66,9 @@ function CommentControls({ target, comment, author, disabled, apply }: {
             <DropdownMenuItem onClick={() => {
               editingFromMenu.current = true;
               setEdit(wordText(comment.content));
-            }}><Pencil aria-hidden="true" className="size-3.5" />Edit</DropdownMenuItem>
+            }}><Pencil aria-hidden="true" />Edit</DropdownMenuItem>
             <DropdownMenuItem variant="destructive" onClick={() => apply({ type: "delete", id: comment.id })}>
-              <Trash2 aria-hidden="true" className="size-3.5" />Delete
+              <Trash2 aria-hidden="true" />Delete
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

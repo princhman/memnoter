@@ -5,8 +5,7 @@ import { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
 export { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
 import { CanonicalSessionError } from "@stll/folio-core/canonical/canonicalSession";
 import type { DocxEditorRef, EditorMode, DocxEditorProps } from "@stll/folio-react";
-import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
-import { Menu as MenuPrimitive } from "@base-ui/react/menu";
+import { ChevronDown, type LucideIcon } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,6 +13,9 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 
 export type WordControlsProps = {
@@ -121,7 +123,7 @@ export function MenuItem({
 }) {
   return (
     <DropdownMenuItem disabled={disabled} onClick={action} style={style} className={checked ? "bg-accent text-accent-foreground" : undefined}>
-      <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+      <Icon aria-hidden="true" className="size-4 shrink-0" />
       {label}
       {hint && <Kbd className="ml-auto">{formatKeys(hint)}</Kbd>}
     </DropdownMenuItem>
@@ -131,13 +133,12 @@ export function MenuItem({
 
 export function SubMenu({ label, icon: Icon, value, children }: { label: string; icon: LucideIcon; value?: string; children: ReactNode }) {
   const finalFocus = useContext(WordFocus);
-  return <MenuPrimitive.SubmenuRoot>
-    <MenuPrimitive.SubmenuTrigger render={<DropdownMenuItem closeOnClick={false} />}>
-      <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+  return <DropdownMenuSub>
+    <DropdownMenuSubTrigger>
+      <Icon aria-hidden="true" className="size-4 shrink-0" />
       {label}
       {value && <span className="ml-auto pl-6 text-xs text-muted-foreground">{value}</span>}
-      <ChevronRight className={value ? "size-3" : "ml-auto size-3"} />
-    </MenuPrimitive.SubmenuTrigger>
-    <DropdownMenuContent side="right" finalFocus={finalFocus}>{children}</DropdownMenuContent>
-  </MenuPrimitive.SubmenuRoot>;
+    </DropdownMenuSubTrigger>
+    <DropdownMenuSubContent finalFocus={finalFocus}>{children}</DropdownMenuSubContent>
+  </DropdownMenuSub>;
 }

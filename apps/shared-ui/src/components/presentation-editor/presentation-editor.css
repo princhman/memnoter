@@ -46,9 +46,6 @@
 .presentation-layout { padding:6px; border-radius:6px; font-size:11px; text-align:left; }
 .presentation-layout:hover { background:var(--accent); }
 .presentation-layout-preview { aspect-ratio:16/9; background:white; margin-bottom:6px; box-shadow:0 1px 4px #00000020; overflow:hidden; }
-.presentation-context-action { display:flex; align-items:center; gap:6px; width:100%; border-radius:6px; padding:4px 12px; text-align:left; font-size:13px; }
-.presentation-context-action:hover { background:var(--accent); }
-.presentation-context-action:disabled { opacity:.4; }
 .presentation-show { position:fixed; inset:0; z-index:1000; background:black; color:white; display:grid; place-items:center; outline:none; }
 .presentation-show-slide { position:absolute; }
 .presentation-show-slide svg { width:100%; height:100%; display:block; }
