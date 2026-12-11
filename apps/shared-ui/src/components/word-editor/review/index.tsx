@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { DocxEditorRef } from "@stll/folio-react";
 import type { CanonicalCommentRequest } from "@stll/folio-core/types/canonicalComments";
 import { Button } from "@/components/ui/button";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
 
@@ -31,7 +31,7 @@ function EditComment({ comment, card, apply }: { comment: Comment; card: HTMLEle
     const paragraph = comment.content.find(block => block.type === "paragraph");
     if (!paragraph) return;
     if (apply({ type: "update", id: comment.id, content: [{ ...paragraph, content: [{ type: "run", content: [{ type: "text", text }] }] }] })) setEditing(false);
-  }}><textarea aria-label="Edit comment" autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="flex justify-end gap-1"><Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" size="sm" disabled={!text.trim()}>Save</Button></div></form>}{comment.parentId !== undefined && <div className="word-reply-menu" onClick={event => event.stopPropagation()}><DropdownMenu><DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Reply options"><MoreHorizontal /></Button>} /><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => { setText(wordText(comment.content)); setEditing(true); }}>Edit</DropdownMenuItem><DropdownMenuItem variant="destructive" onClick={() => apply({ type: "delete", id: comment.id })}>Delete</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>}</>;
+  }}><textarea aria-label="Edit comment" autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="flex justify-end gap-1"><Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" size="sm" disabled={!text.trim()}>Save</Button></div></form>}{comment.parentId !== undefined && <div className="word-reply-menu" onClick={event => event.stopPropagation()}><DropdownMenu><DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Reply options"><MoreHorizontal /></Button>} /><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => { setText(wordText(comment.content)); setEditing(true); }}><Pencil aria-hidden="true" className="size-3.5 shrink-0" />Edit</DropdownMenuItem><DropdownMenuItem variant="destructive" onClick={() => apply({ type: "delete", id: comment.id })}><Trash2 aria-hidden="true" className="size-3.5 shrink-0" />Delete</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>}</>;
 }
 function ChangeCards({ editor, sidebar, changes, disabled, resolve }: { editor: RefObject<DocxEditorRef | null>; sidebar: HTMLElement; changes: ReturnType<DocxEditorRef["getTrackedChanges"]>; disabled: boolean; resolve: (id: number, accept: boolean) => void }) {
   const container = useRef<HTMLDivElement>(null);
