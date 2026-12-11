@@ -3,6 +3,7 @@ import { useEditorState, type Editor } from "@tiptap/react";
 import { AlignLeft, AlignCenter, AlignRight, Columns3, Rows3, Minus, BetweenHorizontalStart, BetweenHorizontalEnd, BetweenVerticalStart, BetweenVerticalEnd, Merge, Split, Trash2 } from "lucide-react";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { Button } from "@/components/ui/button";
+import { action, formatKeys } from "@/lib/shortcuts";
 import { IconTooltip } from "@/components/icon-tooltip";
 
 // Each "between" icon draws two blocks; the filled one is where the new row
@@ -19,7 +20,19 @@ export const tableActions = [
   ["Delete table", "deleteTable", <Trash2 />],
 ] as const;
 
-export function TableBubbleActions({ editor, embedded = false }: { editor: Editor; embedded?: boolean }) {
+export const tableAlignments = [["left", "Align left", AlignLeft], ["center", "Align center", AlignCenter], ["right", "Align right", AlignRight]] as const;
+
+export function alignTable(editor: Editor, value: typeof tableAlignments[number][0]) {
+  const history = yUndoPluginKey.getState(editor.state)?.undoManager;
+  history?.stopCapturing();
+  const ran = editor.chain().focus().updateAttributes("table", { alignment: value === "left" ? null : value }).run();
+  history?.stopCapturing();
+  return ran;
+}
+
+export function TableBubbleActions({ editor, embedded = false, notesShortcuts = false }: {
+  editor: Editor; embedded?: boolean; notesShortcuts?: boolean;
+}) {
   const alignment = useEditorState({ editor, selector: ({ editor }) => editor.getAttributes("table").alignment ?? "left" });
   const [fullWidth, setFullWidth] = useState(true);
   useEffect(() => {
@@ -60,12 +73,6 @@ export function TableBubbleActions({ editor, embedded = false }: { editor: Edito
       cancelAnimationFrame(frame);
     };
   }, [editor]);
-  const align = (value: string) => {
-    const history = yUndoPluginKey.getState(editor.state)?.undoManager;
-    history?.stopCapturing();
-    editor.chain().focus().updateAttributes("table", { alignment: value === "left" ? null : value }).run();
-    history?.stopCapturing();
-  };
   const enabled = useEditorState({ editor, selector: ({ editor }) =>
     tableActions.map(([, command]) => editor.can()[command]()),
   });
@@ -73,8 +80,8 @@ export function TableBubbleActions({ editor, embedded = false }: { editor: Edito
   return <div className={embedded ? "contents" : "min-w-0 max-w-full overflow-hidden py-1 -my-1"}><div className={embedded ? "table-action-groups contents" : "flex flex-wrap items-center gap-0.5 -ml-[11px]"}>
     <div role="group" aria-label="Table alignment" className="flex items-center gap-0.5">
       <span aria-hidden="true" className="h-4 w-px bg-border mx-1" />
-      {([["left", "Align left", AlignLeft], ["center", "Align center", AlignCenter], ["right", "Align right", AlignRight]] as const).map(([value, label, Icon]) => <IconTooltip key={value} label={label}>
-        <Button size="icon-sm" variant="ghost" aria-label={label} aria-pressed={alignment === value} disabled={fullWidth} className={alignment === value ? "bg-accent text-accent-foreground" : ""} onClick={() => align(value)}><Icon /></Button>
+      {tableAlignments.map(([value, label, Icon]) => <IconTooltip key={value} label={label} hint={notesShortcuts ? formatKeys(action(`table.align.${value}`).keys) : undefined}>
+        <Button size="icon-sm" variant="ghost" aria-label={label} aria-pressed={alignment === value} disabled={fullWidth} className={alignment === value ? "bg-accent text-accent-foreground" : ""} onClick={() => alignTable(editor, value)}><Icon /></Button>
       </IconTooltip>)}
     </div>
     {[tableActions.slice(0, 2), tableActions.slice(2, 6), tableActions.slice(6)].map((group, groupIndex) => {
@@ -82,7 +89,7 @@ export function TableBubbleActions({ editor, embedded = false }: { editor: Edito
       if (!visible.length) return null;
       return <div key={groupIndex} className="flex items-center gap-0.5">
         <span aria-hidden="true" className="h-4 w-px bg-border mx-1" />
-        {visible.map(([label, command, icon]) => <IconTooltip key={command} label={label}>
+        {visible.map(([label, command, icon]) => <IconTooltip key={command} label={label} hint={notesShortcuts ? formatKeys(action(`table.${command}`).keys) : undefined}>
           <Button size="icon-sm" variant="ghost" aria-label={label}
             disabled={!enabled[tableActions.findIndex(action => action[1] === command)]} onClick={() => editor.chain().focus()[command]().run()}>
             {icon}

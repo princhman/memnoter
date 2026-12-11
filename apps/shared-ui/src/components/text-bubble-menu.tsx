@@ -1,4 +1,4 @@
-import { groupCardActions } from "./insert-menu";
+import { groupCardActions, insertItemHint } from "./insert-menu";
 import { ToolButton } from "./ui/tool-button";
 import { surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { HIGHLIGHT_COLORS, highlightColor } from "@/lib/highlight";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
+import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { isLinkEditorOpen, TEXT_BUBBLE_MENU_KEY } from "@/lib/link-editor";
 
@@ -37,9 +38,9 @@ import { isLinkEditorOpen, TEXT_BUBBLE_MENU_KEY } from "@/lib/link-editor";
 const RAW_TEXT_NODES = new Set(["codeBlock", "mathBlock", "inlineMath"]);
 
 const BLOCK_TYPES = [
-  { label: "Text", type: "paragraph", attrs: {} },
+  { label: "Text", type: "paragraph", attrs: {}, shortcut: "block.text" },
   ...[1, 2, 3, 4, 5, 6].map(level => ({
-    label: `Heading ${level}`, type: "heading", attrs: { level },
+    label: `Heading ${level}`, type: "heading", attrs: { level }, shortcut: `heading.${level}`,
   })),
 ];
 
@@ -83,10 +84,11 @@ const IDLE_STATE = {
   canMathBlock: false, canMakeCard: false, canJoinClozes: false, canMakeClozeNote: false, inCloze: false, inMathBlock: false,
 };
 
-export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
+export function TextBubbleMenu({ editor, flashcards = true, compact = false, notesShortcuts = false }: {
   editor: Editor | null;
   flashcards?: boolean;
   compact?: boolean;
+  notesShortcuts?: boolean;
 }) {
   const pickerOpen = useRef(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -227,7 +229,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
 
   return (
     <>
-    {!compact && <TableControls editor={editor} />}
+    {!compact && <TableControls editor={editor} notesShortcuts={notesShortcuts} />}
     <BubbleMenu
       editor={editor}
       ref={menu}
@@ -314,7 +316,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
       }}
     >
       <div className={active.inTable ? "table-selection-groups" : "contents"}>
-      {active.cells ? <TableBubbleActions editor={editor} embedded /> : active.inMathBlock ? clozeButton : <>
+      {active.cells ? <TableBubbleActions editor={editor} embedded notesShortcuts={notesShortcuts} /> : active.inMathBlock ? clozeButton : <>
       {!compact && <>
       <div className="flex items-center gap-0.5">
       <DropdownMenu onOpenChange={open => { pickerOpen.current = open; }}>
@@ -334,6 +336,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
                   if (choice.label !== active.blockType) editor.commands.command(setSelectedBlockType(choice.type, choice.attrs));
                 }}>
                 {choice.label}
+                {notesShortcuts && <Kbd className="ml-auto">{formatKeys(action(choice.shortcut).keys)}</Kbd>}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
@@ -446,11 +449,11 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
       {flashcards && <span aria-hidden="true" className="h-4 w-px bg-border" />}
       {flashcards && <div role="group" aria-label="Flashcards" className="flex items-center gap-0.5">
         {clozeButton}
-        {groupCardActions.filter(item => active.groupActions.includes(item.title)).map(item => <button key={item.title} type="button" className="rounded-md px-2 py-1 text-xs hover:bg-accent" title={item.hint} onClick={() => item.run(editor, editor.state.selection, { insertImages: () => {} })}>{item.title}</button>)}
+        {groupCardActions.filter(item => active.groupActions.includes(item.title)).map(item => <button key={item.title} type="button" className="rounded-md px-2 py-1 text-xs hover:bg-accent" title={notesShortcuts ? `${item.hint} (${insertItemHint(item, true)})` : item.hint} onClick={() => item.run(editor, editor.state.selection, { insertImages: () => {} })}>{item.title}</button>)}
         {!compact && active.canJoinClozes && (
           <MarkButton
             label="Join clozes"
-            hint="Hide selected answers together on one card"
+            hint={notesShortcuts ? formatKeys(action("card.joinClozes").keys) : "Hide selected answers together on one card"}
             pressed={false}
             onToggle={() => editor.chain().focus().joinClozes().run()}
           >
@@ -460,7 +463,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
         {!compact && active.canMakeClozeNote && (
           <MarkButton
             label="Make one note"
-            hint="Show these blocks together on each of their cloze cards"
+            hint={notesShortcuts ? formatKeys(action("card.makeNote").keys) : "Show these blocks together on each of their cloze cards"}
             pressed={false}
             onToggle={() => editor.chain().focus().makeClozeNote().run()}
           >
@@ -468,7 +471,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false }: {
           </MarkButton>
         )}
       </div>}
-      {!compact && active.inTable && <TableBubbleActions editor={editor} embedded />}
+      {!compact && active.inTable && <TableBubbleActions editor={editor} embedded notesShortcuts={notesShortcuts} />}
       </>}
       </div>
     </BubbleMenu>

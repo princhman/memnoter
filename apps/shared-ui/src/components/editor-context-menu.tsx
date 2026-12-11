@@ -124,7 +124,7 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close }: Contex
         }
         event.stopPropagation();
       }}>
-      <InsertMenu embedded focusTarget={input} ref={menu} editor={editor} items={items} command={item => {
+      <InsertMenu embedded notesShortcuts={options.notesShortcuts} focusTarget={input} ref={menu} editor={editor} items={items} command={item => {
         if (!editor.isEditable) { dismiss(); return; }
         // The selection may be a retained text range. Insert at its caret without
         // deleting selected content; slash commands delete only their trigger.

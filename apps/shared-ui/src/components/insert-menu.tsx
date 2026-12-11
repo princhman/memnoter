@@ -23,6 +23,7 @@ export type InsertCommandOptions = {
   nativeDrawing?: boolean;
   allowedActions?: readonly string[];
   flashcards?: boolean;
+  notesShortcuts?: boolean;
 };
 
 export type InsertItem = {
@@ -38,6 +39,7 @@ export type InsertItem = {
   title: string;
   keywords: string[];
   hint: string;
+  notesShortcut?: string;
   when?: (editor: Editor, options?: InsertCommandOptions) => boolean;
   run: (editor: Editor, range: Range, options: InsertCommandOptions) => void;
 };
@@ -64,13 +66,14 @@ function pickImages(onPick: (files: File[]) => void) {
 
 // Listed in display order; a group label shows above its first item.
 export const groupCardActions: InsertItem[] = (["list", "block"] as const).flatMap(kind => ([
-  { group: "Flashcards", title: `Make ${kind} card`, icon: BookPlus, keywords: [], hint: kind === "list" ? "Reveal one by one" : "Reveal together", retainSelection: true, when: editor => editor.can().makeGroupCard(kind), run: editor => { editor.chain().focus().makeGroupCard(kind).run(); } },
-  { group: "Flashcards", title: `Remove ${kind} card`, icon: BookMinus, keywords: [], hint: "Keep question and answer", retainSelection: true, when: editor => editor.can().removeGroupCard(kind), run: editor => { editor.chain().focus().removeGroupCard(kind).run(); } },
+  { group: "Flashcards", title: `Make ${kind} card`, notesShortcut: `card.make.${kind}`, icon: BookPlus, keywords: [], hint: kind === "list" ? "Reveal one by one" : "Reveal together", retainSelection: true, when: editor => editor.can().makeGroupCard(kind), run: editor => { editor.chain().focus().makeGroupCard(kind).run(); } },
+  { group: "Flashcards", title: `Remove ${kind} card`, notesShortcut: `card.remove.${kind}`, icon: BookMinus, keywords: [], hint: "Keep question and answer", retainSelection: true, when: editor => editor.can().removeGroupCard(kind), run: editor => { editor.chain().focus().removeGroupCard(kind).run(); } },
 ]));
 
 const ITEMS: InsertItem[] = [
   ...(["list", "block"] as const).map((kind): InsertItem => ({
     group: "Flashcards", title: kind === "list" ? "List card" : "Block card",
+    notesShortcut: `card.insert.${kind}`,
     icon: kind === "list" ? ListOrdered : BookPlus,
     keywords: kind === "list" ? ["list card", "list flashcard", "sequential", "reveal one by one", "::list"] : ["block card", "block flashcard", "multiline", "multi line", "multi-line", "::block"],
     hint: kind === "list" ? "Reveal one by one" : "Reveal together",
@@ -79,7 +82,7 @@ const ITEMS: InsertItem[] = [
   })),
   {
     group: "Sections",
-    title: "Parent section",
+    title: "Parent section", notesShortcut: "section.parent",
     icon: CornerLeftUp,
     keywords: ["parent", "section", "heading"],
     hint: "",
@@ -107,7 +110,7 @@ const ITEMS: InsertItem[] = [
   },
   {
     group: "Sections",
-    title: "Insert heading above",
+    title: "Insert heading above", notesShortcut: "section.headingAbove",
     icon: ArrowUpToLine,
     keywords: ["insert title", "insert heading above", "parent", "adopt"],
     hint: "",
@@ -135,7 +138,7 @@ const ITEMS: InsertItem[] = [
   ),
   {
     group: "Blocks",
-    title: "Table",
+    title: "Table", notesShortcut: "block.table",
     icon: Table2,
     keywords: ["table", "grid", "cells"],
     hint: "3 × 3",
@@ -171,7 +174,7 @@ const ITEMS: InsertItem[] = [
   },
   {
     group: "Blocks",
-    title: "Mermaid diagram",
+    title: "Mermaid diagram", notesShortcut: "block.mermaid",
     icon: Network,
     keywords: ["mermaid", "diagram", "flowchart", "chart", "graph", "sequence"],
     hint: "",
@@ -188,7 +191,7 @@ const ITEMS: InsertItem[] = [
       editor.chain().focus().deleteRange(range).toggleBlockquote().run(),
   },
   {
-    group: "Blocks", title: "Drawing", icon: Pencil, keywords: ["drawing", "draw", "ink", "pen", "sketch"], hint: "",
+    group: "Blocks", title: "Drawing", notesShortcut: "block.drawing", icon: Pencil, keywords: ["drawing", "draw", "ink", "pen", "sketch"], hint: "",
     when: (_editor, options) => !!options?.insertDrawing && (capabilities.drawing || !!options.nativeDrawing),
     run: (editor, range, options) => { editor.chain().deleteRange(range).run(); options.insertDrawing?.(editor); },
   },
@@ -203,7 +206,7 @@ const ITEMS: InsertItem[] = [
   },
   {
     group: "Blocks",
-    title: "Image",
+    title: "Image", notesShortcut: "block.image",
     icon: Image,
     keywords: ["image", "picture", "photo", "upload", "file"],
     hint: "",
@@ -238,16 +241,25 @@ const ITEMS: InsertItem[] = [
     ["Delete row", "deleteRow", Rows3], ["Delete column", "deleteColumn", Columns3],
     ["Toggle header row", "toggleHeaderRow", Heading1], ["Delete table", "deleteTable", Trash2],
   ] as const).map(([title, command, icon]): InsertItem => ({
-    group: "Table", title, icon, keywords: ["table", ...title.toLowerCase().split(" ")], hint: "",
+    group: "Table", title, icon, notesShortcut: `table.${command}`, keywords: ["table", ...title.toLowerCase().split(" ")], hint: "",
     when: (editor) => editor.isActive("table"),
     run: (editor, range) => editor.chain().focus().deleteRange(range)[command]().run(),
   })),
 ];
 
+export function insertItemHint(item: InsertItem, notesShortcuts = false) {
+  return notesShortcuts && item.notesShortcut ? formatKeys(action(item.notesShortcut).keys) : item.hint;
+}
+
+// These commands need the note's image/drawing callbacks and insert at the caret.
+export const noteInsertShortcuts = ITEMS.filter((item): item is InsertItem & { notesShortcut: string } =>
+  item.notesShortcut?.startsWith("block.") === true,
+);
+
 export function filterItems(query: string, editor: Editor, options?: InsertCommandOptions) {
   const q = query.toLowerCase().trim();
-  const items: InsertItem[] = options?.allowedActions?.includes("Text") ? [{
-    group: "Blocks", title: "Text", icon: Type, keywords: ["text", "paragraph"], hint: "",
+  const items: InsertItem[] = (options?.notesShortcuts || options?.allowedActions?.includes("Text")) ? [{
+    group: "Blocks", title: "Text", notesShortcut: "block.text", icon: Type, keywords: ["text", "paragraph"], hint: "",
     run: (editor, range) => { editor.chain().focus().deleteRange(range).setParagraph().run(); },
   }, ...ITEMS] : ITEMS;
   return items.filter(item => (!options?.allowedActions || options.allowedActions.includes(item.title)) && (!item.when || item.when(editor, options))).filter(
@@ -259,6 +271,7 @@ export function filterItems(query: string, editor: Editor, options?: InsertComma
 
 export type InsertMenuProps = {
   embedded?: boolean;
+  notesShortcuts?: boolean;
   wide?: boolean;
   focusTarget?: RefObject<HTMLElement | null>;
   items: InsertItem[];
@@ -279,7 +292,7 @@ export type InsertMenuHandle = {
 };
 
 export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
-  ({ items, command, editor, embedded = false, wide = false, focusTarget, header, preview, onHighlight, empty, onKey, initialIndex = 0, rangeSelectable }, ref) => {
+  ({ items, command, editor, embedded = false, notesShortcuts = false, wide = false, focusTarget, header, preview, onHighlight, empty, onKey, initialIndex = 0, rangeSelectable }, ref) => {
     const [selected, setSelected] = useState(initialIndex);
     const [anchor, setAnchor] = useState<number | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
@@ -339,7 +352,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
 
     return (
       <div
-        className={cn(!embedded && surfaceClass, wide ? (side ? "w-[min(30rem,calc(100vw-1rem))]" : "w-[min(18rem,calc(100vw-1rem))]") : !embedded && "w-56", wide ? "p-1" : "py-1 pl-1", embedded && "flex min-h-0 flex-col")}
+        className={cn(!embedded && surfaceClass, wide ? (side ? "w-[min(30rem,calc(100vw-1rem))]" : "w-[min(18rem,calc(100vw-1rem))]") : !embedded && (notesShortcuts ? "w-max max-w-[calc(100vw-1rem)]" : "w-56"), wide ? "p-1" : "py-1 pl-1", embedded && "flex min-h-0 flex-col")}
         // Keep the editor focused while clicking items.
         onMouseDown={(event) => event.preventDefault()}
       >
@@ -381,7 +394,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                   aria-selected={isSelected(index)}
                   className={cn(
                     "flex w-full items-center justify-between rounded-md py-1 text-left text-sm",
-                    wide ? "gap-1.5 px-1.5 whitespace-nowrap" : "gap-3 px-2",
+                    wide ? "gap-1.5 px-1.5 whitespace-nowrap" : cn("gap-3 px-2", notesShortcuts && "whitespace-nowrap"),
                     isSelected(index) && "bg-accent text-accent-foreground",
                     index === selected && anchor !== null && anchor !== selected && "bg-primary/15",
                   )}
@@ -405,9 +418,9 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                   </span>
                   {item.detail && <span className={cn("min-w-0 truncate text-xs text-muted-foreground", wide && "max-w-[45%]")}>{item.detail}</span>}
                   {item.expandable && index === selected && <Kbd aria-hidden="true">Tab</Kbd>}
-                  {item.hint && (
-                    <Kbd className="min-w-0 shrink truncate">
-                      {item.hint}
+                  {insertItemHint(item, notesShortcuts) && (
+                    <Kbd className={notesShortcuts ? "shrink-0" : "min-w-0 shrink truncate"}>
+                      {insertItemHint(item, notesShortcuts)}
                     </Kbd>
                   )}
                 </button>
