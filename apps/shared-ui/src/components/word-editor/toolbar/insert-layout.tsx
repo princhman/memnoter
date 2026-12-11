@@ -1,5 +1,5 @@
 import {
-  ArrowDownToLine, BookOpenText, CalendarDays, Columns2, Columns3, File, FilePlus,
+  ArrowDownToLine, BookOpenText, CalendarDays, Captions, Columns2, Columns3, File, FilePlus,
   Files, FileText, Hash, Image, Link, ListTree, Maximize2, MessageSquare, Minimize2, Minus,
   Omega, PanelBottom, PanelTop, RectangleHorizontal, RectangleVertical, RefreshCw,
   RotateCw, Scan, SeparatorHorizontal, Settings2, Split, Table2, type LucideIcon,
@@ -26,12 +26,14 @@ export function InsertLayoutMenus({
   narrow,
   onLink,
   onImage,
+  onCaption,
 }: Pick<WordControlsProps, "editor" | "disabled" | "onComment"> & {
   run: (command: Command) => void;
   collapsed: boolean;
   narrow: boolean;
   onLink: () => void;
   onImage: () => void;
+  onCaption: () => void;
   scope: "all" | "section";
   setScope: (scope: "all" | "section") => void;
   openDialog: (dialog: "symbol" | "page") => void;
@@ -138,6 +140,7 @@ export function InsertLayoutMenus({
           const notes = model?.package.endnotes ?? [];
           run(commands.singletonManager.requireCommand("insertEndnote")(Math.max(0,...notes.map(note => note.id))+1));
         })}
+        {item("Insert caption…", Captions, onCaption)}
         {item("Table of contents", ListTree, () => run(commands.generateTableOfContents({title:"Contents"})))}
         {hasContents && item("Update table of contents", RefreshCw, () => updateTableOfContents(editor.current))}
         <DropdownMenuSeparator />

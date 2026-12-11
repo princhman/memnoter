@@ -43,6 +43,7 @@ import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Menu, MenuItem, useWordModel, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
+import { CaptionDialog, captionTarget } from "../caption";
 import { WordContextMenu } from "../context-menu";
 import { WordLinkMenu } from "../link-menu";
 import { ContextTools } from "./context-tools";
@@ -58,6 +59,11 @@ import { StyleFontControls } from "./style-font";
 export function WordToolbar(props: WordControlsProps) {
   const { editor, selection, mode, disabled, onComment } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
+  const [caption, setCaption] = useState<ReturnType<typeof captionTarget>>(null);
+  const openCaption = (tablePos?: number) => {
+    const target = captionTarget(editor.current, tablePos);
+    if (target) setCaption(target);
+  };
   const [sectionScope, setSectionScope] = useState<"all" | "section">("all");
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -356,7 +362,7 @@ export function WordToolbar(props: WordControlsProps) {
                 <TablePicker disabled={readonly} icon={<Table className="size-4" />} insert={(rows, columns) => run(commands.insertTable(rows, columns))} />
               </>}
               <InsertLayoutMenus editor={editor} disabled={readonly} onComment={onComment} run={run}
-                openDialog={setDialog} scope={sectionScope} setScope={setSectionScope}
+                openDialog={setDialog} onCaption={openCaption} scope={sectionScope} setScope={setSectionScope}
                 collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={openImage} />
               {compactSpacing && <Menu label="More tools" icon={<MoreHorizontal className="size-4" />} chevron={false} disabled={readonly}>
                 {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
@@ -368,9 +374,10 @@ export function WordToolbar(props: WordControlsProps) {
               </Menu>}
             </div>
           </div>
-          <WordContextMenu editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
+          <WordContextMenu onCaption={openCaption} editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
           <WordLinkMenu editor={editor} selection={selection} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
           <ContextTools
+            onCaption={openCaption}
             editor={editor}
             selection={selection}
             disabled={readonly}
@@ -379,6 +386,7 @@ export function WordToolbar(props: WordControlsProps) {
             onReplaceImage={replaceImage}
             onImageSize={imageSize}
           />
+          {caption && !readonly && <CaptionDialog instance={editor.current} target={caption} close={() => setCaption(null)} />}
           <input
             ref={imageInput}
             hidden

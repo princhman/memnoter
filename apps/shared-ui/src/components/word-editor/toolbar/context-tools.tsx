@@ -10,7 +10,7 @@ import { TablePropertiesDialog } from "@stll/folio-react/dialogs";
 import {
   AlignCenter, AlignLeft, AlignRight, AlignVerticalSpaceBetween, ArrowLeftRight, BringToFront,
   Captions, Columns3, FoldHorizontal, Grid2x2, Grid2x2X, Grid3x3, ImagePlus, MoreHorizontal,
-  PaintBucket, PanelTop, Pipette, Scaling, SendToBack, Square, TableProperties, TextCursorInput,
+  PaintBucket, PanelTop, Pipette, Scaling, SendToBack, Square, TableProperties, TextCursorInput, TextInitial,
   Trash2, WrapText, type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -30,8 +30,9 @@ export const tableCommands = {
 
 type Placement = { kind: "table"; rect: TablePlacement; tablePos: number; caret: boolean; toolbar: { left: number; top: number; maxWidth: number } | null } | { kind: "image"; left: number; top: number };
 
-export function ContextTools({ editor, selection, disabled, run, onImageProperties, onReplaceImage, onImageSize }: Pick<WordControlsProps, "editor" | "selection" | "disabled"> & {
+export function ContextTools({ editor, selection, disabled, run, onCaption, onImageProperties, onReplaceImage, onImageSize }: Pick<WordControlsProps, "editor" | "selection" | "disabled"> & {
   run: (command: Command) => void;
+  onCaption: (tablePos?: number) => void;
   onImageProperties: () => void;
   onReplaceImage: () => void;
   onImageSize: () => void;
@@ -166,6 +167,7 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
             {item("Distribute columns", ArrowLeftRight, () => run(commands.distributeColumns()))}
             {item("Fit columns to content", FoldHorizontal, () => run(commands.autoFitContents()))}
             {item("Repeat header row", PanelTop, () => run(commands.toggleHeaderRow()))}
+            {item("Insert caption…", Captions, () => onCaption(placement.tablePos))}
             {item("Table properties", TableProperties, () => {
               tableSelection.current = editor.current?.getEditorRef()?.getActiveView()?.state.selection ?? null;
               tableProperties.current = table?.table ? expectTableAttrs(table.table) : undefined; setProperties(true);
@@ -175,7 +177,7 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
       </DropdownMenu>
     </TableControlsView> : <div ref={overlay} className="fixed z-40" style={{ left: placement.left, top: placement.top }} onMouseDown={event => event.preventDefault()}>
       <ImageActionsMenu label="Image actions" finalFocus={finalFocus}>
-        <WordImageMenuItems editor={editor} disabled={disabled} run={run} onImageSize={onImageSize} onImageProperties={onImageProperties} onReplaceImage={onReplaceImage} />
+        <WordImageMenuItems onCaption={() => onCaption()} editor={editor} disabled={disabled} run={run} onImageSize={onImageSize} onImageProperties={onImageProperties} onReplaceImage={onReplaceImage} />
       </ImageActionsMenu>
     </div>, document.body)}
     <Suspense fallback={null}>{properties && <TablePropertiesDialog isOpen currentProps={tableProperties.current} onClose={() => setProperties(false)} onApply={value => {
@@ -186,13 +188,14 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
 }
 
 type WordImageActionsProps = Pick<WordControlsProps, "editor" | "disabled"> & {
+  onCaption: () => void;
   run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
 };
 export type WordImageAction = { kind: "action"; label: string; icon: ReactNode; action: () => void; destructive?: boolean } | {
   kind: "submenu"; label: string; icon: ReactNode; children: { label: string; icon: ReactNode; action: () => void }[];
 };
 
-export function wordImageActions({ editor, run, onImageSize, onImageProperties, onReplaceImage }: WordImageActionsProps): WordImageAction[] {
+export function wordImageActions({ editor, run, onCaption, onImageSize, onImageProperties, onReplaceImage }: WordImageActionsProps): WordImageAction[] {
   const state = editor.current?.getEditorRef()?.getActiveView()?.state;
   const image = state?.selection.$from.nodeAfter?.type.name === "image" ? state.selection.from : null;
   const actions: WordImageAction[] = [
@@ -215,6 +218,7 @@ export function wordImageActions({ editor, run, onImageSize, onImageProperties, 
     { label: "Right", icon: <AlignRight aria-hidden="true" className="size-3.5 shrink-0" />, action: () => run(commands.alignRight) },
   ] });
   actions.push(
+    { kind: "action", label: "Insert caption…", icon: <TextInitial aria-hidden="true" className="size-3.5 shrink-0" />, action: onCaption },
     { kind: "action", label: "Alt text and title", icon: <Captions aria-hidden="true" className="size-3.5 shrink-0" />, action: onImageProperties },
     { kind: "action", label: "Replace image", icon: <ImagePlus aria-hidden="true" className="size-3.5 shrink-0" />, action: onReplaceImage },
     { kind: "action", label: "Remove image", icon: <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />, destructive: true, action: () => {

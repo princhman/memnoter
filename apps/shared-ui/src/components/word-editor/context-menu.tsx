@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  ChevronRight, ExternalLink, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
+  Captions, ChevronRight, ExternalLink, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
   Image, Link, ListTree, MessageSquarePlus, NotebookPen, PanelTopClose, Pencil, Pilcrow,
   SpellCheck, Table2, Unlink,
 } from "lucide-react";
@@ -26,7 +26,8 @@ type ContextRow = { group: string; icon: ReactNode } & (
   { kind: "submenu"; label: string; children: { label: string; icon: ReactNode; action: () => void }[] }
 );
 
-export function WordContextMenu({ editor, selection, disabled, run, onImage, onLink, onComment, onImageSize, onImageProperties, onReplaceImage }: Pick<WordControlsProps, "editor" | "selection" | "disabled" | "onComment"> & {
+export function WordContextMenu({ editor, selection, disabled, run, onImage, onLink, onComment, onCaption, onImageSize, onImageProperties, onReplaceImage }: Pick<WordControlsProps, "editor" | "selection" | "disabled" | "onComment"> & {
+  onCaption: (tablePos?: number) => void;
   run: (command: Command) => void; onImage: () => void; onLink: () => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
 }) {
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
@@ -63,13 +64,15 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   const followingHref: unknown = state.selection.$from.nodeAfter?.marks.find(mark => mark.type.name === "hyperlink")?.attrs.href;
   const link = commands.getHyperlinkAttrs(state) ?? (typeof followingHref === "string" ? { href: followingHref } : null);
   const textSelected = state.selection instanceof TextSelection && !state.selection.empty;
-  if (image) rows.push(...wordImageActions({ editor, disabled, run, onImageSize, onImageProperties, onReplaceImage }).map(action => ({ ...action, group: "Image" })));
+  if (image) rows.push(...wordImageActions({ editor, disabled, run, onCaption, onImageSize, onImageProperties, onReplaceImage }).map(action => ({ ...action, group: "Image" })));
   if (link) {
     add("Link", "Open link", <ExternalLink />, () => openLink(link.href));
     add("Link", "Edit link", <Pencil />, onLink, "Mod-l");
     add("Link", "Remove link", <Unlink />, () => { if (view && selectWordLink(view, link.href)) run(commands.removeHyperlink); });
   }
-  if (commands.getTableContext(state).isInTable) rows.push(...tableActions.map(([label, name, icon]): ContextRow => {
+  const table = commands.getTableContext(state);
+  if (table.tablePos !== undefined) add("Table", "Insert caption…", <Captions />, () => onCaption(table.tablePos));
+  if (table.isInTable) rows.push(...tableActions.map(([label, name, icon]): ContextRow => {
     const command = commands.singletonManager.requireCommand(tableCommands[name])();
     return { kind: "action", group: "Table", label, icon, action: () => run(command), disabled: !command(state) };
   }));
