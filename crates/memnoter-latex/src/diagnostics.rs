@@ -36,7 +36,13 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
             .trim_start_matches("./");
         project_files
             .iter()
-            .find(|f| f.as_str() == name || name.ends_with(&format!("/{f}")))
+            .find(|f| f.as_str() == name)
+            .or_else(|| {
+                project_files
+                    .iter()
+                    .filter(|f| name.ends_with(&format!("/{f}")))
+                    .max_by_key(|f| f.len())
+            })
             .cloned()
     };
     // pdfTeX hard-wraps both filenames and messages at max_print_line. Its

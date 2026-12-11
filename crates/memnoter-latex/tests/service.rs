@@ -101,6 +101,33 @@ fn diagnostics_are_relative_sorted_and_deduplicated() {
     assert_eq!(d[2].severity, Severity::Info);
 }
 #[test]
+fn diagnostics_resolve_exact_paths_before_the_longest_suffix() {
+    let files = vec!["a.tex".into(), "parts/a.tex".into()];
+    for path in [
+        "parts/a.tex",
+        "./parts/a.tex",
+        "/project/parts/a.tex",
+        "/tmp/job/parts/a.tex",
+    ] {
+        let diagnostics = parse_diagnostics(
+            &format!("{path}:7: Undefined control sequence"),
+            "a.tex",
+            &files,
+        );
+        assert_eq!(diagnostics[0].file, "parts/a.tex", "{path}");
+        let diagnostics = parse_diagnostics(
+            &format!("({path}\n! Undefined control sequence.\nl.7 \\broken\n)"),
+            "a.tex",
+            &files,
+        );
+        assert_eq!(diagnostics[0].file, "parts/a.tex", "input stack: {path}");
+    }
+    assert_eq!(
+        parse_diagnostics("a.tex:2: Undefined control sequence", "parts/a.tex", &files)[0].file,
+        "a.tex"
+    );
+}
+#[test]
 fn latin1_main_compiles_without_rewriting_source_or_caching_a_preamble() {
     let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
         eprintln!("SKIP Latin-1 compile: set MEMNOTER_LATEX_TREE");
