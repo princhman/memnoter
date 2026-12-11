@@ -145,7 +145,7 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
     case "makeClozeNote": return commands.makeClozeNote();
     case "codeBlock": return commands.toggleCodeBlock();
     case "insertSection":
-      if (args.kind !== "sibling" && args.kind !== "subsection") throw new Error("insertSection requires sibling or subsection");
+      if (args.kind !== "parent" && args.kind !== "sibling" && args.kind !== "subsection") throw new Error("insertSection requires parent, sibling or subsection");
       return commands.insertSection(args.kind);
     // These are the list keymap's Tab / Shift-Tab commands. Do not fall
     // through to prose tab insertion when the selection is outside a list.
