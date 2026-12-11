@@ -62,8 +62,8 @@ An optional second argument selects a single-file source.
 
 ## PhiTeX instant-preview trial
 
-On `feat/latex-phitex`, macOS arm64 uses the official, unmodified PhiTeX 1.0.5
-release as an optional resident preview process. `MEMNOTER_LATEX_PHITEX=0` turns
+On `feat/latex-phitex`, macOS arm64 and Linux x64 use the official, unmodified
+PhiTeX 1.0.5 release as an optional resident preview process. `MEMNOTER_LATEX_PHITEX=0` turns
 the trial off; the default on this branch is on. Other platforms use the existing
 compiler. `src/phitex.rs` pins the separate first-use download and executable by
 SHA-512. Neither executable nor archive is included in Memnoter's installer.
@@ -72,9 +72,11 @@ project before imported sources are read. Project-created format caches are
 never shared with other projects.
 
 Each open project owns one resident process and private source/output/cache
-folders. The existing deny-default macOS sandbox denies network, fork, shell
-escape and writes outside its output/cache. LSP carries changed text buffers;
-writing the same edit to disk would also schedule an unversioned watcher build.
+folders. The macOS deny-default sandbox denies network, fork, shell escape and
+writes outside its output/cache. Linux uses bubblewrap with unshared namespaces,
+read-only input/toolchain/executable mounts and writable output/cache/tmp.
+Shell escape is disabled in the trusted config on both. LSP carries changed text
+buffers. Writing the same edit to disk would also schedule an unversioned watcher build.
 For multi-file, binary, added or deleted files, a fresh resident receives the
 complete snapshot: upstream status lacks a revision and can otherwise describe
 an intermediate multi-file build. A resident is killed and reaped on close,

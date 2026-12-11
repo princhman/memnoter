@@ -17,16 +17,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(not(target_os = "linux"))]
 const ARCHIVE_SHA512: &str = "434038d2822124db4bd9615555592386a47b752e83361f75e154ec3e609626534c4d3058eeb820a000e9070ad7d8cdba762fa8a7810e356048f81c4c0ec9f9f8";
+#[cfg(not(target_os = "linux"))]
 const BINARY_SHA512: &str = "f297db398102594139815e5aa32ccf6838600b7130409d7fbf099e54e6d4ae38a5f344da07c72fcd0c6ddbc97005143cc168c7626ba659c728f595127deda021";
+#[cfg(not(target_os = "linux"))]
 const URL: &str =
     "https://github.com/accl-kaust/PhiTeX/releases/download/v1.0.5/phitex-aarch64-macos.tar.gz";
+#[cfg(target_os = "linux")]
+const ARCHIVE_SHA512: &str = "5a552214e637e0c9d33a3534b42d8083282a1ee6ae6bd21d1913ca94735a87ea9b60e646cc88a0e0b525851484251efd2bb61f2a02f6dda80d44a1664b85be27";
+#[cfg(target_os = "linux")]
+const BINARY_SHA512: &str = "85524276d341d9d6ef156fddf2a3e822ecf9241850d71b2d42b2efea1bcf4acb353339b7ff4f0b903ea2380b8ca796c77473a5d8054dd66d207fd6c68f547f6c";
+#[cfg(target_os = "linux")]
+const URL: &str =
+    "https://github.com/accl-kaust/PhiTeX/releases/download/v1.0.5/phitex-x86_64-linux.tar.gz";
 const MEMORY_LIMIT: u64 = 1024 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(120);
 const EDIT_TIMEOUT: Duration = Duration::from_millis(750);
 
 pub(super) fn enabled() -> bool {
-    cfg!(target_arch = "aarch64") && std::env::var("MEMNOTER_LATEX_PHITEX").as_deref() != Ok("0")
+    (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || cfg!(all(target_os = "linux", target_arch = "x86_64")))
+        && std::env::var("MEMNOTER_LATEX_PHITEX").as_deref() != Ok("0")
 }
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha512::digest(bytes))
@@ -39,7 +51,7 @@ fn install(root: &Path, cancel: &Cancellation) -> Result<PathBuf> {
     }
     let download_cancel = cancel.clone().with_timeout(Duration::from_secs(10));
     let archive =
-        crate::download::download(URL, None, 20 * 1024 * 1024, &download_cancel, &|_, _| {})?;
+        crate::download::download(URL, None, 64 * 1024 * 1024, &download_cancel, &|_, _| {})?;
     anyhow::ensure!(
         digest(&archive) == ARCHIVE_SHA512,
         "PhiTeX archive integrity failed"
@@ -50,7 +62,7 @@ fn install(root: &Path, cancel: &Cancellation) -> Result<PathBuf> {
         let entry = entry?;
         if entry.path()?.as_ref() == Path::new("phitex") && entry.header().entry_type().is_file() {
             let mut bytes = Vec::new();
-            entry.take(64 * 1024 * 1024).read_to_end(&mut bytes)?;
+            entry.take(256 * 1024 * 1024).read_to_end(&mut bytes)?;
             anyhow::ensure!(
                 digest(&bytes) == BINARY_SHA512,
                 "PhiTeX binary integrity failed"
@@ -379,11 +391,29 @@ impl Session {
             neutral: &neutral,
             cache: &cache,
         };
+        #[cfg(target_os = "macos")]
         let mut command = compiler.command(&workspace, executable)?;
+        #[cfg(target_os = "linux")]
+        let mut command = linux_command(compiler, &workspace, executable)?;
+        #[cfg(target_os = "linux")]
+        let (engine_project, engine_out, engine_cache) = (
+            PathBuf::from("/project"),
+            PathBuf::from("/output"),
+            PathBuf::from("/cache"),
+        );
+        #[cfg(target_os = "macos")]
+        let (engine_project, engine_out, engine_cache) =
+            (input.clone(), out.clone(), cache.clone());
         command
-            .env("PATH", compiler.bundle.path().join("bin/universal-darwin"))
-            .env("PHITEX_CACHE_DIR", &cache)
-            .env("PHITEX_CONFIG", cache.join("phitex.toml"))
+            .env(
+                "PATH",
+                compiler
+                    .engine
+                    .parent()
+                    .context("Missing engine directory")?,
+            )
+            .env("PHITEX_CACHE_DIR", &engine_cache)
+            .env("PHITEX_CONFIG", engine_cache.join("phitex.toml"))
             .env("PHITEX_NO_UPDATE_CHECK", "1")
             .env("PHITEX_CACHE_LIMIT", "128MB")
             .args([
@@ -398,7 +428,7 @@ impl Session {
                 "pdflatex",
                 "-o",
             ])
-            .arg(&out)
+            .arg(&engine_out)
             .arg(format!("./{}", project.main_file));
         let (mut child, lifeline) = spawn(&command)?;
         let stdin = child.stdin.take();
@@ -471,7 +501,7 @@ impl Session {
             events,
             readers,
             _work: work,
-            project: input,
+            project: engine_project,
             out,
             main: project.main_file.clone(),
             files: project.files.clone(),
@@ -489,6 +519,15 @@ impl Session {
         session.until(deadline, |e| e["id"] == 1)?;
         session.send(json!({"method":"initialized","params":{}}))?;
         session.wait_ready(deadline, false)?;
+        #[cfg(target_os = "linux")]
+        {
+            // The supervisor starts bubblewrap. Its monitor is not the resident:
+            // stopping that monitor leaves the engine and its LSP pipe running.
+            session.pid = super::descendant_pids(session.pid as u32)
+                .into_iter()
+                .find(|pid| linux_executable(*pid, executable))
+                .context("Missing sandboxed PhiTeX process")? as i32;
+        }
         Ok(session)
     }
     fn send(&mut self, mut event: Value) -> Result<()> {
@@ -524,6 +563,7 @@ impl Session {
         if self.pid == 0 {
             return Some(0);
         }
+        #[cfg(target_os = "macos")]
         unsafe {
             let mut info = std::mem::zeroed::<libc::proc_taskinfo>();
             let size = std::mem::size_of_val(&info) as i32;
@@ -535,6 +575,22 @@ impl Session {
                 size,
             ) == size)
                 .then_some(info.pti_resident_size)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut pids = super::descendant_pids(self.pid as u32);
+            pids.push(self.pid as u32);
+            pids.into_iter().try_fold(0u64, |sum, pid| {
+                let text = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+                let kb = text
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("VmRSS:")
+                            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+                    })
+                    .unwrap_or(0);
+                Some(sum + kb * 1024)
+            })
         }
     }
     fn until(&mut self, deadline: Instant, predicate: impl Fn(&Value) -> bool) -> Result<Value> {
@@ -616,7 +672,7 @@ impl Session {
             self.wait_ready(deadline, true)?;
         }
         let target = self.out.join("instant.pdf");
-        self.send(json!({"id":self.version,"method":"workspace/executeCommand","params":{"command":"phitex.savePdf","arguments":[{"path":target}]}}))?;
+        self.send(json!({"id":self.version,"method":"workspace/executeCommand","params":{"command":"phitex.savePdf","arguments":[{"path":if cfg!(target_os = "linux") { PathBuf::from("/output/instant.pdf") } else { target.clone() }}]}}))?;
         let version = self.version;
         self.until(deadline, |e| e["id"] == version)?;
         let bytes = fs::read(&target)?;
@@ -641,6 +697,78 @@ impl Drop for Session {
         }
     }
 }
+#[cfg(target_os = "linux")]
+fn linux_executable(pid: u32, executable: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // A bind-mounted executable's /proc path is relative to its mount namespace.
+    // Compare file identity rather than its sandbox-visible spelling.
+    let Ok(expected) = fs::metadata(executable) else {
+        return false;
+    };
+    fs::metadata(format!("/proc/{pid}/exe"))
+        .is_ok_and(|actual| actual.dev() == expected.dev() && actual.ino() == expected.ino())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_command(
+    compiler: &Compiler,
+    workspace: &Workspace<'_>,
+    executable: &Path,
+) -> Result<Command> {
+    let mut cmd = Command::new("/usr/bin/bwrap");
+    cmd.env_clear()
+        .current_dir(workspace.neutral)
+        .args([
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--ro-bind",
+        ])
+        .arg(compiler.bundle.path())
+        .arg("/toolchain")
+        .arg("--ro-bind")
+        .arg(workspace.input)
+        .arg("/project")
+        .arg("--ro-bind")
+        .arg(executable)
+        .arg("/phitex")
+        .arg("--bind")
+        .arg(workspace.out)
+        .arg("/output")
+        .arg("--bind")
+        .arg(workspace.cache)
+        .arg("/cache")
+        .args([
+            "--chdir", "/project", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        ]);
+    for path in ["/usr/lib", "/lib", "/lib64"] {
+        if Path::new(path).exists() {
+            cmd.args(["--ro-bind", path, path]);
+        }
+    }
+    for (key, value) in [
+        ("HOME", "/tmp"),
+        ("PATH", "/empty"),
+        ("PHITEX_CACHE_DIR", "/cache"),
+        ("PHITEX_CONFIG", "/cache/phitex.toml"),
+        ("PHITEX_NO_UPDATE_CHECK", "1"),
+        ("PHITEX_CACHE_LIMIT", "128MB"),
+        ("TEXMFCNF", "/toolchain:/toolchain/texmf-dist/web2c"),
+        ("TEXMFROOT", "/toolchain"),
+        ("TEXMFOUTPUT", "/output"),
+        ("openout_any", "p"),
+        ("openin_any", "p"),
+        ("MKTEXFMT", "0"),
+        ("MKTEXPK", "0"),
+        ("MKTEXTFM", "0"),
+        ("MKTEXMF", "0"),
+    ] {
+        cmd.args(["--setenv", key, value]);
+    }
+    cmd.arg("/phitex");
+    Ok(cmd)
+}
+
 fn uri(path: &Path) -> String {
     reqwest::Url::from_file_path(path).unwrap().into()
 }
@@ -734,8 +862,12 @@ mod tests {
         let bundle = BundleStore::new(tree.parent().unwrap().into(), crate::BUNDLE_URL.into());
         let c = Compiler::with_resources(
             root.path().into(),
-            tree.join("bin/universal-darwin/pdftex"),
+            crate::engine::binary(&tree, "pdftex"),
             bundle,
+        );
+        assert!(
+            c.status().instant_preview,
+            "the frontend must admit resident previews on this platform"
         );
         c.compile_request("fixture-warm", &project(&c, "Fixture warmup"), &|_| {})
             .unwrap();
@@ -790,8 +922,14 @@ mod tests {
             .map(|session| session.pid);
         pid.expect("the resident must still be running")
     }
+    #[track_caller]
     fn gone(pid: i32) {
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "resident {pid} survived");
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "resident {pid} survived: {:?}",
+            fs::read_to_string(format!("/proc/{pid}/status"))
+        );
         assert_eq!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
@@ -955,19 +1093,31 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(3);
             let other_pid = loop {
                 let output = Command::new("ps")
-                    .args(["-axo", "pid,comm"])
+                    .args([
+                        "-axo",
+                        if cfg!(target_os = "linux") {
+                            "pid,args"
+                        } else {
+                            "pid,comm"
+                        },
+                    ])
                     .output()
                     .unwrap();
                 let found = String::from_utf8(output.stdout)
                     .unwrap()
                     .lines()
                     .find_map(|line| {
+                        let pid = line.split_whitespace().next()?.parse::<i32>().ok()?;
+                        #[cfg(target_os = "macos")]
                         if !line.contains(root.path().to_str().unwrap())
                             || !line.ends_with("/phitex")
                         {
                             return None;
                         }
-                        let pid = line.split_whitespace().next()?.parse::<i32>().ok()?;
+                        #[cfg(target_os = "linux")]
+                        if !linux_executable(pid as u32, &root.path().join("phitex-1.0.5/phitex")) {
+                            return None;
+                        }
                         (pid != opened).then_some(pid)
                     });
                 if let Some(pid) = found {

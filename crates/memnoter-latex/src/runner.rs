@@ -20,7 +20,7 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "macos_tests.rs"]
 mod macos_tests;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "phitex.rs"]
 mod phitex;
 static REQUEST_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -113,7 +113,7 @@ pub struct Compiler {
     blob_pins: Mutex<BTreeMap<String, usize>>,
     background: Mutex<Option<(Cancellation, std::thread::JoinHandle<()>)>>,
     low_priority: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     instant: phitex::Pool,
 }
 struct BlobLease<'a> {
@@ -152,7 +152,7 @@ impl Compiler {
             blob_pins: Mutex::new(BTreeMap::new()),
             background: Mutex::new(None),
             low_priority: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             instant: phitex::Pool::default(),
         }
     }
@@ -175,8 +175,8 @@ impl Compiler {
                 .is_file();
         let sandboxed = installed && self.sandbox_probe().unwrap_or(false);
         Status {
-            instant_preview: cfg!(target_os = "macos")
-                && cfg!(target_arch = "aarch64")
+            instant_preview: (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                || cfg!(all(target_os = "linux", target_arch = "x86_64")))
                 && std::env::var("MEMNOTER_LATEX_PHITEX").as_deref() != Ok("0"),
             installed,
             sandboxed,
@@ -218,22 +218,22 @@ impl Compiler {
         self.stop_background();
         let _gate = self.gate.lock().unwrap();
         self.stop_background();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.instant.shutdown();
     }
     pub fn close_project(&self, id: &str, request: &str) {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = id;
         self.cancel_request(request);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.instant.close(id, request) {
             self.maps.lock().unwrap().remove(id);
         }
     }
     pub fn disable_instant(&self, id: &str, request: &str) {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = (id, request);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.instant.disable(id, request);
     }
     fn pin_project(&self, project: &Project) -> BlobLease<'_> {
@@ -250,12 +250,12 @@ impl Compiler {
     /// Prepare a cached project's resident after its page is visible. A late
     /// presentation cannot begin/cancel a newer editor request or reopen a close.
     pub fn warm_project(&self, request_id: &str, project: &Project) -> Result<bool> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = (request_id, project);
             Ok(false)
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             if !phitex::enabled() {
                 return Ok(false);
@@ -479,7 +479,7 @@ impl Compiler {
         cancel.check()?;
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.instant.request(&project.id, request_id);
         let content_key = crate::content_hash(&serde_json::to_vec(&(
             crate::bundle::toolchain_id(),
@@ -522,7 +522,7 @@ impl Compiler {
                     fs::write(pdf_cache.join("used"), [])?;
                     prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
                     result.ms = start.elapsed().as_millis() as u64;
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
                     if phitex::enabled() {
                         // The authoritative cache packet is also a signal to the
                         // frontend: warm this project only after its canvas paints.
@@ -536,14 +536,14 @@ impl Compiler {
         if !self.status().sandboxed {
             bail!("A working OS sandbox is required. This document was not compiled.");
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let active = phitex::enabled();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let active = false;
         let instant_done = AtomicBool::new(!active);
         let mut result = std::thread::scope(|scope| {
             let (send, events) = std::sync::mpsc::channel();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if active {
                 let cancel = &cancel;
                 let done = &instant_done;
@@ -554,7 +554,7 @@ impl Compiler {
             } else {
                 drop(send);
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             drop(send);
             let pending = CompileProgress {
                 active,
