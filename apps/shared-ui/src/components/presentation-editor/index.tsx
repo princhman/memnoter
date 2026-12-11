@@ -76,7 +76,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     setHistory(fullscreen ? document.getElementById("history-actions") : null);
   }, [fullscreen]);
   useEffect(() => watchWriteAdmission(setBlocked), []);
-  useEffect(() => { void session.refresh(doc); }, [session, doc]);
+  useEffect(() => { void session.refresh(doc); }, [session, doc.id, doc.contentId, doc.available]);
   useEffect(() => { if (state.downloading) requestSyncedFile(doc.contentId); }, [state.downloading, doc.contentId]);
   useLayoutEffect(() => {
     const generation = ++lifetime.current;
@@ -177,7 +177,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     {header ? createPortal(<>{leading}{trailing}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{trailing}{controls}</div>}
     <PresentationToolbar editor={editor} />
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
-    {opened && !owned && state.bytes && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
+    {opened && !owned && state.bytes && session.serializer && session.serializer !== serializer && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="presentation-body"><div className="pptx-rail presentation-rail-marker"><PresentationRailMenu editor={editor}><SlideRail editor={editor} close={() => setRailOpen(false)} /></PresentationRailMenu></div><div className="presentation-main">
       <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
         const image = [...event.dataTransfer.files].find(file => file.type.startsWith("image/"));

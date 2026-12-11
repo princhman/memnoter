@@ -25,7 +25,7 @@ test.before(async () => {
     },
   }] });
   await server.listen();
-  browser = await harness.webkit.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : undefined);
+  browser = await harness.webkit.launch({ ignoreDefaultArgs: ['--hide-scrollbars'], ...(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {}) });
 });
 test.after(async () => { await browser?.close(); await server?.close(); });
 async function open(bytes = sample, search = '', prepare) {
@@ -44,7 +44,7 @@ async function open(bytes = sample, search = '', prepare) {
       if (command === 'get_content') return { state: [], updates: [], files: [] };
       if (command === 'list_documents') return state.deleted ? (state.recovery ? [state.recovery] : []) : [{ ...state.record }];
       if (command === 'resolve_document_conflict') { state.recovery = { ...state.record, id: 'recovered', moduleId: 'recovery', contentId: 'recovered-v1' }; state.recoveryBytes = args.bytesBase64; return state.recovery; }
-      if (command === 'read_document_content') { if (state.deleted) throw new Error('Document not found'); if (state.holdRead) await new Promise(resolve => { state.releaseRead = resolve; }); return { contentId: state.record.contentId, base64: state.base64 }; }
+      if (command === 'read_document_content') { if (state.deleted) throw new Error('Document not found'); const captured = { contentId: state.record.contentId, base64: state.base64 }; if (state.holdRead) await new Promise(resolve => { state.releaseRead = resolve; }); return state.captureReadBeforeWait ? captured : { contentId: state.record.contentId, base64: state.base64 }; }
       if (command === 'save_document_content') {
         if (state.holdSave) await new Promise(resolve => { state.releaseSave = resolve; });
         if (state.failSaves) throw new Error('Disk full');
@@ -467,4 +467,100 @@ test('editor and presenter open only web, email and slide links through the app 
       assert.deepEqual(await page.evaluate(() => window.safetyFixture.links ?? []), allowed ? [href, href] : [], `presenter ${href}`);
     } finally { await page.close(); }
   }
+});
+
+test('reopening our saving view never claims another pane owns it', async()=>{
+  const page=await open();
+  try {
+    await page.evaluate(()=>{
+      window.safetyBanners=[];
+      new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node.textContent?.includes('Open for editing in another pane'))window.safetyBanners.push(node.textContent);}).observe(document.body,{childList:true,subtree:true});
+      window.safetyFixture.holdSave=true;
+      window.safetyEditor.exec({type:'setNotes',index:0,text:'Closing view edit'});
+    });
+    await page.getByRole('button',{name:'Files',exact:true}).first().click();
+    await page.locator('.presentation-editor').waitFor({state:'detached'});
+    await page.getByRole('link',{name:/Safety/}).click();
+    await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
+    await page.waitForFunction(()=>!!window.safetyFixture.releaseSave);
+    // The old view still owns the capture, but it is no longer an attached pane.
+    assert.deepEqual(await page.evaluate(()=>window.safetyBanners),[]);
+    await page.evaluate(()=>{window.safetyFixture.holdSave=false;window.safetyFixture.releaseSave();});
+    await page.waitForFunction(()=>!document.querySelector('button[aria-label="Text box"]')?.disabled);
+    assert.deepEqual(await page.evaluate(()=>window.safetyBanners),[]);
+  } finally {await page.evaluate(()=>{window.safetyFixture.holdSave=false;window.safetyFixture.releaseSave?.();}).catch(()=>{});await page.close();}
+});
+
+test('resizing beyond the slide keeps its viewport position and zoom', async()=>{
+  const fixture=await JSZip.loadAsync(sample);fixture.file('ppt/presentation.xml',(await fixture.file('ppt/presentation.xml').async('string')).replace(/<p:sldSz[^>]*\/>/,'<p:sldSz cx="12192000" cy="6858000"/>'));const page=await open(await fixture.generateAsync({type:'nodebuffer'}));
+  try {
+    await page.getByRole('button',{name:'Text box',exact:true}).click();await page.keyboard.type('Resize across edge',{delay:20});await page.keyboard.press('Escape');
+    await page.addStyleTag({content:'.presentation-canvas::-webkit-scrollbar{width:15px;height:15px}'});
+    const stage=page.locator('.presentation-canvas .pptx-surface__stage');const before=await stage.boundingBox();
+    const handle=page.locator('.presentation-canvas [data-handle="se"]');
+    await handle.waitFor({state:'visible'});const box=await handle.boundingBox();assert.ok(box);const outline=page.locator('.pptx-surface__outline').last();const shapeBefore=await outline.boundingBox();
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
+    const positions=[];
+    for(let step=1;step<=12;step++){
+      await page.mouse.move(box.x+(before.x+before.width-box.x+200)*step/12,box.y+step*2);
+      positions.push(await stage.boundingBox());
+    }
+    await page.mouse.up();
+    // A ResizeObserver runs after the gesture as well.
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    positions.push(await stage.boundingBox());
+    const shapeAfter=await outline.boundingBox();const scroll=await page.locator('.presentation-canvas').evaluate(el=>({width:el.clientWidth,scrollWidth:el.scrollWidth,height:el.clientHeight,scrollHeight:el.scrollHeight,bar:el.offsetHeight-el.clientHeight}));
+    if (process.env.BROWSER === 'chromium') assert.equal(scroll.bar,15,'classic scrollbars exercise the viewport change');
+    assert.ok(shapeAfter.width>shapeBefore.width+100,'the pointer actually resized the shape past the slide');
+    for(const after of positions)for(const key of ['x','y','width','height'])assert.ok(Math.abs(after[key]-before[key])<1,`slide ${key} stays fixed: ${JSON.stringify({before,after})}`);
+  } finally {await page.close();}
+});
+test('A to B to C saves keep every real key during a late B receipt', async()=>{
+  const page=await open();
+  try {
+    await page.getByRole('button',{name:'Text box',exact:true}).click();
+    await page.keyboard.type('Revision B ',{delay:20});
+    const receiptB=await page.evaluate(async()=>{await window.safetySession.flush(true);return window.safetyFixture.record.contentId;});
+    await page.keyboard.type('Revision C ',{delay:20});
+    await page.evaluate(async()=>{await window.safetySession.flush(true);window.safetyModes=[];window.safetyStopModes=window.safetyEditor.subscribe(()=>window.safetyModes.push(window.safetyEditor.snapshot().mode));});
+    await page.evaluate(async receiptB=>{
+      const {queryClient}=await import('/src/lib/query-client.ts');
+      window.safetyFixture.holdRead=true;
+      queryClient.setQueriesData({queryKey:['documents']},docs=>docs?.map(doc=>({...doc,contentId:receiptB})));
+    },receiptB);
+    await page.waitForFunction(()=>!!window.safetyFixture.releaseRead);
+    await page.keyboard.type('During late receipt ',{delay:20});
+    await page.evaluate(()=>{window.safetyFixture.holdRead=false;window.safetyFixture.releaseRead();});
+    await page.keyboard.type('After late receipt',{delay:20});
+    const result=await page.evaluate(async()=>{window.safetyStopModes();await window.safetySession.flush(true);return{modes:window.safetyModes,text:document.querySelector('.presentation-canvas').textContent};});
+    assert.ok(result.modes.every(mode=>mode==='edit'),JSON.stringify(result));
+    const expected=/Revision B Revision C During late receipt After late receipt/;
+    assert.match(result.text,expected);
+    assert.match(await(await savedZip(page)).file('ppt/slides/slide1.xml').async('string'),expected);
+  } finally {await page.evaluate(()=>{window.safetyFixture.holdRead=false;window.safetyFixture.releaseRead?.();}).catch(()=>{});await page.close();}
+});
+test('an old in-flight read never replaces typing acknowledged by a newer save', async()=>{
+  const page=await open();
+  try {
+    await page.getByRole('button',{name:'Text box',exact:true}).click();await page.keyboard.type('Acknowledged B ',{delay:20});
+    const receiptA=await page.evaluate(async()=>{const receipt=window.safetyFixture.record.contentId;await window.safetySession.flush(true);return receipt;});
+    await page.evaluate(async receipt=>{
+      const {queryClient}=await import('/src/lib/query-client.ts');
+      window.safetyFixture.captureReadBeforeWait=true;window.safetyFixture.holdRead=true;
+      queryClient.setQueriesData({queryKey:['documents']},docs=>docs?.map(doc=>({...doc,contentId:receipt})));
+    },receiptA);
+    await page.waitForFunction(()=>!!window.safetyFixture.releaseRead);
+    await page.keyboard.type('Acknowledged C ',{delay:20});
+    await page.evaluate(async()=>{
+      await window.safetySession.flush(true);
+      window.safetyModes=[];window.safetyStopModes=window.safetyEditor.subscribe(()=>window.safetyModes.push(window.safetyEditor.snapshot().mode));
+      window.safetyFixture.holdRead=false;window.safetyFixture.releaseRead();
+    });
+    await page.waitForFunction(()=>!window.safetySession.loading);
+    await page.keyboard.type('After old response',{delay:20});
+    const result=await page.evaluate(async()=>{window.safetyStopModes();await window.safetySession.flush(true);return{modes:window.safetyModes,text:document.querySelector('.presentation-canvas').textContent};});
+    assert.ok(result.modes.every(mode=>mode==='edit'),`own saved receipt cannot revoke admission: ${JSON.stringify(result)}`);
+    const expected=/Acknowledged B Acknowledged C After old response/;
+    assert.match(result.text,expected);assert.match(await(await savedZip(page)).file('ppt/slides/slide1.xml').async('string'),expected);
+  } finally {await page.evaluate(()=>{window.safetyFixture.holdRead=false;window.safetyFixture.releaseRead?.();}).catch(()=>{});await page.close();}
 });

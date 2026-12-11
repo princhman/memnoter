@@ -36,6 +36,10 @@
 .presentation-main { position:relative; display:flex; min-width:0; min-height:0; flex:1; flex-direction:column; }
 .presentation-canvas-wrap { display:flex; flex:1; min-height:0; min-width:0; }
 .presentation-canvas { background:var(--muted); }
+.presentation-editor ::-webkit-scrollbar { width:6px; height:6px; }
+.presentation-editor ::-webkit-scrollbar-thumb { border-radius:999px; background:color-mix(in srgb, var(--foreground) 20%, transparent); }
+.presentation-editor ::-webkit-scrollbar-track, .presentation-editor ::-webkit-scrollbar-corner { background:transparent; }
+.presentation-slide-list, .presentation-canvas { scrollbar-color:color-mix(in srgb, var(--foreground) 20%, transparent) transparent; }
 .presentation-notes { flex:none; padding-bottom:4px; }
 .presentation-notes textarea { display:block; resize:vertical; width:100%; max-height:35vh; min-height:60px; padding:0 16px 12px; font:inherit; font-size:13px; background:transparent; outline:none; }
 .presentation-layout { padding:6px; border-radius:6px; font-size:11px; text-align:left; }

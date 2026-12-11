@@ -1239,3 +1239,56 @@
    }
    /**
    * Sets move-to callback to the draw functions object.
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -16451,6 +16451,7 @@
+   #padding = null;
+   /** The room last written, in CSS pixels per side. */
+   #room = { x: 0, y: 0 };
++  #viewport = null;
+   /** The zoom last placed, for the zoom anchor. */
+   #zoom = null;
+   /** The slide part last placed: a new slide sets the room afresh. */
+@@ -16493,6 +16494,7 @@
+    */
+   refit(fitting) {
+     this.#padding = null;
++    this.#viewport = null;
+     const last = this.#last;
+     if (last) this.place(last.layout, last.scale, fitting ? "center" : null, fitting);
+     else this.#settle();
+@@ -16516,8 +16518,19 @@
+     this.#center = false;
+     const at = center ? "center" : placement2;
+     this.#room = fresh || at ? target : this.#held(target);
++    const key = `${view.x} ${view.y} ${h.offsetWidth} ${h.offsetHeight}`;
++    if (this.#viewport?.key !== key) {
++      const bars = scrollBars(h);
++      this.#viewport = { key, x: view.x + bars.x, y: view.y + bars.y };
++    }
++    const pad = this.#padding ??= surfacePadding(this.#root);
+     const changed3 = this.#write(
+-      { "--pptx-reach-x": this.#room.x, "--pptx-reach-y": this.#room.y },
++      {
++        "--pptx-reach-x": this.#room.x,
++        "--pptx-reach-y": this.#room.y,
++        "--pptx-center-x": (this.#viewport.x - layout.slide.width * scale - pad.x) / 2 - this.#room.x,
++        "--pptx-center-y": (this.#viewport.y - layout.slide.height * scale - pad.y) / 2 - this.#room.y
++      },
+       at
+     );
+     if (changed3) this.#settle();
+--- a/src/styles/editor.css
++++ b/src/styles/editor.css
+@@ -1805,7 +1805,10 @@
+   /* The slide inherits this until the pointer names a cursor (surface.ts `#updateCursor`). */
+   cursor: default;
+   flex: none;
+-  margin: auto;
++  /* Center in the viewport before scrollbars consume its space. A new bar must
++     not move the slide while a shape is being resized beyond its edge. */
++  margin: max(0px, calc(var(--pptx-center-y, 0px) + var(--pptx-gap-y, 0px))) 0 0
++    max(0px, calc(var(--pptx-center-x, 0px) + var(--pptx-gap-x, 0px)));
+   position: relative;
+   background: var(--doc-page-bg-rendered);
+   box-shadow:
