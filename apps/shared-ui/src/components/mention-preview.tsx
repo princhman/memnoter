@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ArrowUpRight, PanelRight } from "lucide-react";
 import type { Editor } from "@tiptap/core";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
 import type { DocumentRecord } from "@/lib/documents";
 import { loadStoredNote } from "@/lib/note-index";
 import { extractFromDoc, extractFromYDoc } from "@/lib/search-text";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
-import { runPdfDestinationShortcut, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
-import { PdfViewDestination } from "./pdf-view-destination";
+import { pdfDestinationActions, pdfDestinationLabels, runPdfDestinationShortcut, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
+import { formatKeys } from "@/lib/shortcuts";
+import { ToolButton } from "./ui/tool-button";
 
 export function NoteMentionPreview({ id, editor }: { id: string; editor?: Editor }) {
   const note = useQuery({
@@ -114,14 +116,15 @@ export function PdfMentionPreview({ file, page, browsePages, pdfDocument, destin
   destinations?: PdfDestinationHandlers;
   editorElement?: HTMLElement;
 }) {
-  const menuContainer = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!file.available) requestSyncedFile(file.id);
   }, [file.id, file.available]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!destinations || !editorElement) return;
     const handle = (event: KeyboardEvent) => {
-      if (event.target === editorElement) runPdfDestinationShortcut(event, destinations);
+      if (event.target === editorElement && editorElement === document.activeElement) {
+        runPdfDestinationShortcut(event, destinations);
+      }
     };
     // The editor keeps focus while browsing suggestions. Prefer its preview
     // over a PDF that happens to be open beside the note.
@@ -129,15 +132,27 @@ export function PdfMentionPreview({ file, page, browsePages, pdfDocument, destin
     return () => window.removeEventListener("keydown", handle, true);
   }, [destinations, editorElement]);
 
-  return <div className="flex flex-col gap-1" style={{ height: `min(${PREVIEW_HEIGHT}px, var(--suggestion-max-height, ${PREVIEW_HEIGHT}px))` }}>
-    {destinations && <div ref={menuContainer} className="flex shrink-0 justify-end">
-      <PdfViewDestination split container={menuContainer} {...destinations} />
-    </div>}
+  return <div className="relative flex flex-col" style={{ height: `min(${PREVIEW_HEIGHT}px, var(--suggestion-max-height, ${PREVIEW_HEIGHT}px))` }}>
     <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] place-items-center">
       {!file.available ? <PreviewStatus message="Downloading PDF…" />
         : pdfDocument?.kind === "error" ? <PreviewStatus message="Could not load PDF" />
         : <PdfPreviewPage key={page} id={file.id} pdf={pdfDocument?.pdf} number={page} browsePages={browsePages} />}
     </div>
+    {destinations?.beside && <ToolButton
+      label={pdfDestinationLabels.beside}
+      hint={formatKeys(pdfDestinationActions.beside.keys)}
+      size="icon-xs"
+      className="absolute top-1 right-1 bg-background/90 text-foreground shadow-sm"
+      onClick={destinations.beside}
+      onKeyDown={event => {
+        if (runPdfDestinationShortcut(event.nativeEvent, destinations)) event.stopPropagation();
+      }}
+    >
+      <span className="relative">
+        <PanelRight />
+        <ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 !size-2.5 rounded-full bg-background" />
+      </span>
+    </ToolButton>}
   </div>;
 }
 
