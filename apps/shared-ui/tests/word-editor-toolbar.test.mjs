@@ -136,9 +136,13 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.equal(await page.getByRole('textbox', { name: 'Search fonts', exact: true }).inputValue(), '', 'font search resets on reopen');
     await page.keyboard.press('Escape');
     await clickTool('Font size');
-    await page.getByRole('spinbutton', { name: 'Custom font size', exact: true }).fill('18');
-    await page.keyboard.press('Enter');
-    await page.keyboard.press('Escape');
+    const customSize = page.getByRole('spinbutton', { name: 'Custom font size', exact: true });
+    await customSize.fill('18');
+    assert.match(await change(() => page.keyboard.press('Enter')), /w:val="36"/);
+    // The command restores editor focus; dismiss the menu in its own keyboard
+    // scope and await closure before the next pointer interaction.
+    await page.getByRole('menu').press('Escape');
+    await customSize.waitFor({ state: 'hidden' });
     await toolbar.getByRole('button', { name: 'Text colour', exact: true }).click();
     await page.getByRole('button', { name: '#CC0000', exact: true }).click();
     await toolbar.getByRole('button', { name: 'Bold', exact: true }).click();
