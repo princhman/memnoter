@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DocxEditorRef } from "@stll/folio-react";
 import type { CanonicalCommentRequest } from "@stll/folio-core/types/canonicalComments";
 import { Button } from "@/components/ui/button";
-import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { CircleCheck, MoreHorizontal, Pencil, Send, Trash2 } from "lucide-react";
+import { IconTooltip } from "@/components/ui/icon-tooltip";
+import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
 
@@ -16,22 +18,99 @@ export function wordText(value: unknown): string {
   if ("content" in value) return wordText(value.content);
   return "";
 }
-function EditComment({ comment, card, apply }: { comment: Comment; card: HTMLElement; apply: (request: CanonicalCommentRequest) => boolean }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(wordText(comment.content));
-  useEffect(() => {
-    const edit = (event: Event) => {
-      if (event instanceof CustomEvent && event.detail === comment.id) { setText(wordText(comment.content)); setEditing(true); }
-    };
-    card.addEventListener("word-edit-comment", edit);
-    return () => card.removeEventListener("word-edit-comment", edit);
-  }, [card, comment]);
-  return <>{editing && <form className="word-comment-edit" onKeyDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onSubmit={event => {
-    event.preventDefault();
-    const paragraph = comment.content.find(block => block.type === "paragraph");
-    if (!paragraph) return;
-    if (apply({ type: "update", id: comment.id, content: [{ ...paragraph, content: [{ type: "run", content: [{ type: "text", text }] }] }] })) setEditing(false);
-  }}><textarea aria-label="Edit comment" autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="flex justify-end gap-1"><Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" size="sm" disabled={!text.trim()}>Save</Button></div></form>}{comment.parentId !== undefined && <div className="word-reply-menu" onClick={event => event.stopPropagation()}><DropdownMenu><DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Reply options"><MoreHorizontal /></Button>} /><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => { setText(wordText(comment.content)); setEditing(true); }}><Pencil aria-hidden="true" className="size-3.5 shrink-0" />Edit</DropdownMenuItem><DropdownMenuItem variant="destructive" onClick={() => apply({ type: "delete", id: comment.id })}><Trash2 aria-hidden="true" className="size-3.5 shrink-0" />Delete</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>}</>;
+type CommentCard = {
+  card: HTMLElement;
+  header: HTMLElement;
+  body: HTMLElement;
+  expanded: boolean;
+};
+
+function CommentControls({ target, comment, author, disabled, apply }: {
+  target: CommentCard;
+  comment: Comment;
+  author: string;
+  disabled: boolean;
+  apply: (request: CanonicalCommentRequest) => boolean;
+}) {
+  const { header, body, expanded } = target;
+  const [edit, setEdit] = useState<string | null>(null);
+  const [reply, setReply] = useState("");
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const replyInput = useRef<HTMLInputElement>(null);
+  const editingFromMenu = useRef(false);
+  const isReply = comment.parentId !== undefined;
+  const options = isReply ? "Reply options" : "More options";
+  const canEdit = !disabled && (isReply || expanded);
+  const canReply = !disabled && !isReply && expanded && !comment.done;
+
+  const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
+  const finishEditing = () => {
+    editingFromMenu.current = false;
+    setEdit(null);
+    menuButton.current?.focus({ preventScroll: true });
+  };
+
+  return <>
+    {createPortal(<div className="word-comment-actions" onClick={stopPropagation} onKeyDown={stopPropagation}>
+      {canEdit && <>
+        {!isReply && !comment.done && <ToolButton label="Resolve" size="icon-xs" className="text-muted-foreground" onClick={() => apply({ type: "resolve", id: comment.id, status: "resolved" })}>
+          <CircleCheck className="size-3.5" />
+        </ToolButton>}
+        <DropdownMenu modal={false}>
+          <IconTooltip label={options}>
+            <DropdownMenuTrigger render={<Button ref={menuButton} size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={options} />}>
+              <MoreHorizontal className="size-3.5" />
+            </DropdownMenuTrigger>
+          </IconTooltip>
+          <DropdownMenuContent align="end" finalFocus={() => !editingFromMenu.current}>
+            <DropdownMenuItem onClick={() => {
+              editingFromMenu.current = true;
+              setEdit(wordText(comment.content));
+            }}><Pencil aria-hidden="true" className="size-3.5" />Edit</DropdownMenuItem>
+            <DropdownMenuItem variant="destructive" onClick={() => apply({ type: "delete", id: comment.id })}>
+              <Trash2 aria-hidden="true" className="size-3.5" />Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </>}
+    </div>, header)}
+    {canEdit && edit !== null && createPortal(<form className="word-comment-edit" onClick={stopPropagation} onKeyDown={event => {
+      event.stopPropagation();
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        finishEditing();
+      }
+    }} onSubmit={event => {
+      event.preventDefault();
+      const paragraph = comment.content.find(block => block.type === "paragraph");
+      if (!paragraph || !edit.trim()) return;
+      if (apply({ type: "update", id: comment.id, content: [{ ...paragraph, content: [{ type: "run", content: [{ type: "text", text: edit }] }] }] })) finishEditing();
+    }}>
+      <textarea aria-label="Edit comment" autoFocus value={edit} onChange={event => setEdit(event.target.value)} />
+      <div className="flex justify-end gap-1">
+        <Button type="button" size="sm" variant="ghost" onClick={finishEditing}>Cancel</Button>
+        <Button type="submit" size="sm" disabled={!edit.trim()}>Save</Button>
+      </div>
+    </form>, body)}
+    {canReply && <form className="word-comment-composer" onClick={stopPropagation} onKeyDown={event => {
+      event.stopPropagation();
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        setReply("");
+        menuButton.current?.focus({ preventScroll: true });
+      }
+    }} onSubmit={event => {
+      event.preventDefault();
+      const text = reply.trim();
+      if (text && apply({ type: "create", text, author, anchor: { kind: "reply", parentId: comment.id } })) {
+        setReply("");
+        replyInput.current?.focus({ preventScroll: true });
+      }
+    }}>
+      <input ref={replyInput} type="text" aria-label="Reply" placeholder="Reply" value={reply} onChange={event => setReply(event.target.value)} />
+      <Button type="submit" size="sm" disabled={!reply.trim()}><Send data-icon="inline-start" />Reply</Button>
+    </form>}
+  </>;
 }
 function ChangeCards({ editor, sidebar, changes, disabled, resolve }: { editor: RefObject<DocxEditorRef | null>; sidebar: HTMLElement; changes: ReturnType<DocxEditorRef["getTrackedChanges"]>; disabled: boolean; resolve: (id: number, accept: boolean) => void }) {
   const container = useRef<HTMLDivElement>(null);
@@ -85,10 +164,10 @@ function ChangeCards({ editor, sidebar, changes, disabled, resolve }: { editor: 
     <div className="mt-2 flex gap-1"><Button size="sm" disabled={disabled} onClick={() => resolve(change.id, true)}>Accept</Button><Button size="sm" variant="ghost" disabled={disabled} onClick={() => resolve(change.id, false)}>Reject</Button></div>
   </article>)}</div>;
 }
-export function ReviewTools({ editor, source, disabled, onChange }: { editor: RefObject<DocxEditorRef | null>; source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => unknown }; disabled: boolean; onChange: () => void }) {
+export function ReviewTools({ editor, source, author, disabled, onChange }: { author: string; editor: RefObject<DocxEditorRef | null>; source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => unknown }; disabled: boolean; onChange: () => void }) {
   useSyncExternalStore(source.subscribe, source.getSnapshot);
   const [panel, setPanel] = useState<"changes" | "resolved" | null>(null);
-  const [cards, setCards] = useState<HTMLElement[]>([]);
+  const [cards, setCards] = useState<CommentCard[]>([]);
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const [version, setVersion] = useState(0);
   const comments = editor.current?.getEditor()?.getCanonicalComments() ?? [];
@@ -98,8 +177,18 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
     const root = editor.current?.getScrollRoot(); if (!root) return;
     const scan = () => {
       setSidebar(root.querySelector<HTMLElement>(".docx-comments-sidebar"));
-      const next = Array.from(root.querySelectorAll<HTMLElement>(".docx-comment-card[data-comment-id], .word-comment-reply[data-comment-id]"));
-      setCards(previous => previous.length === next.length && previous.every((card, index) => card === next[index]) ? previous : next);
+      // Folio owns card positioning, selection and collapsed reply previews.
+      const next = Array.from(root.querySelectorAll<HTMLElement>(".docx-comment-card[data-comment-id], .word-comment-reply[data-comment-id]")).flatMap(card => {
+        const header = card.firstElementChild;
+        const body = header?.nextElementSibling;
+        if (!(header instanceof HTMLElement) || !(body instanceof HTMLElement)) return [];
+        const expanded = card.matches(".docx-comment-card") && !!card.querySelector(":scope > div[role='presentation']");
+        return [{ card, header, body, expanded }];
+      });
+      setCards(previous => previous.length === next.length && previous.every((entry, index) =>
+        entry.card === next[index].card && entry.header === next[index].header &&
+        entry.body === next[index].body && entry.expanded === next[index].expanded
+      ) ? previous : next);
     };
     scan(); const observer = new MutationObserver(scan); observer.observe(root, { childList: true, subtree: true });
     return () => observer.disconnect();
@@ -119,9 +208,9 @@ export function ReviewTools({ editor, source, disabled, onChange }: { editor: Re
     setVersion(value => value + 1);
   };
   return <>
-    {cards.map(card => {
-      const comment = comments.find(comment => String(comment.id) === card.dataset.commentId);
-      return comment && !disabled ? createPortal(<EditComment comment={comment} card={card} apply={apply} />, card, String(comment.id)) : null;
+    {cards.map(target => {
+      const comment = comments.find(comment => String(comment.id) === target.card.dataset.commentId);
+      return comment && createPortal(<CommentControls target={target} comment={comment} author={author} disabled={disabled} apply={apply} />, target.card, String(comment.id));
     })}
     {sidebar && (changes.length > 0 || resolved.length > 0 || comments.length === 0) && createPortal(<div className="word-review-tools">
       <div className="flex justify-end gap-1">
