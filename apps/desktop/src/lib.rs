@@ -8,6 +8,8 @@ mod local_backup;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
+mod navigation_swipe;
+#[cfg(target_os = "macos")]
 mod selection_limit;
 mod spelling;
 mod windows;
@@ -150,9 +152,8 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
-                window.with_webview(|webview| {
-                    selection_limit::limit_attributed_substrings(webview.inner())
-                })?;
+                windows::configure_macos_webview(&window)?;
+                navigation_swipe::install(app.handle().clone());
             }
             sync_credentials::migrate(&core)?;
             let handle = app.handle().clone();

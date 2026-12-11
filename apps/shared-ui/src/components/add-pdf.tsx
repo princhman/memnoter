@@ -12,12 +12,12 @@ import { Button } from "./ui/button";
 import { toast } from "sonner";
 
 export const DROP_PDFS_EVENT = "memnoter:drop-pdfs";
-export function dropPdfs(files: File[], moduleId?: string) {
+export function dropPdfs(files: File[], moduleId?: string | null) {
   window.dispatchEvent(new CustomEvent(DROP_PDFS_EVENT, { detail: { files, moduleId } }));
 }
 const PICK_PDFS_EVENT = "memnoter:pick-pdfs";
-// Opens the file picker for a module, or asks which module first.
-export function pickPdfs(moduleId?: string) {
+// An omitted destination opens the chooser; null imports without a module.
+export function pickPdfs(moduleId?: string | null) {
   if (isNativeHost() && moduleId) { postNativeEvent("pickPdfs", { moduleId }); return; }
   window.dispatchEvent(new CustomEvent(PICK_PDFS_EVENT, { detail: { moduleId } }));
 }
@@ -35,7 +35,7 @@ export function AddPdf() {
   const readerModule = documents.find(doc => doc.id === readerId)?.moduleId;
   const moduleId = "module" in location.search && typeof location.search.module === "string" ? location.search.module
     : match && "moduleId" in match.params ? String(match.params.moduleId) : readerModule;
-  async function add(target: string, files: File[]) {
+  async function add(target: string | null, files: File[]) {
     setBusy(true);
     try {
       if (files.length) {
@@ -51,25 +51,25 @@ export function AddPdf() {
     } catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
     finally { setBusy(false); setPending(null); void client.invalidateQueries({ queryKey: documentsKey }); }
   }
-  function pick(target = moduleId) {
+  function pick(target?: string | null) {
     if (!isTauri()) return;
-    if (target) return void add(target, []);
+    if (target !== undefined) return void add(target, []);
     setPending({ files: [] });
   }
-  useCommand({ id: "pdf.add", title: "Add PDF…", run: () => pick() });
+  useCommand({ id: "pdf.add", title: "Add PDF…", run: () => pick(moduleId) });
   // Listeners outlive renders, so they call through the latest picker.
   const latestPick = useRef(pick);
   latestPick.current = pick;
   useEffect(() => {
-    const receive = (event: Event) => latestPick.current((event as CustomEvent<{ moduleId?: string }>).detail.moduleId);
+    const receive = (event: Event) => latestPick.current((event as CustomEvent<{ moduleId?: string | null }>).detail.moduleId);
     window.addEventListener(PICK_PDFS_EVENT, receive);
     return () => window.removeEventListener(PICK_PDFS_EVENT, receive);
   }, []);
   // The drop event carries File objects without serializing their bytes.
   useEffect(() => {
     const receive = (event: Event) => {
-      const detail = (event as CustomEvent<{ files: File[]; moduleId?: string }>).detail;
-      if (detail.moduleId) void add(detail.moduleId, detail.files);
+      const detail = (event as CustomEvent<{ files: File[]; moduleId?: string | null }>).detail;
+      if (detail.moduleId !== undefined) void add(detail.moduleId, detail.files);
       else setPending({ files: detail.files });
     };
     window.addEventListener(DROP_PDFS_EVENT, receive);
@@ -77,9 +77,8 @@ export function AddPdf() {
   }, [client]);
   return <>
     <Dialog open={pending !== null} onOpenChange={open => { if (!open && !busy) setPending(null); }}>
-      <DialogContent><DialogHeader><DialogTitle>Add PDFs to a module</DialogTitle></DialogHeader>
-        <div className="grid gap-1">{modules.map(module => <Button key={module.id} variant="ghost" disabled={busy} onClick={() => void add(module.id, pending?.files ?? [])}><MiddleTruncate text={module.name} /></Button>)}</div>
-        {!modules.length && <p className="text-sm text-muted-foreground">Create a module first.</p>}
+      <DialogContent><DialogHeader><DialogTitle>Choose a destination for the PDFs</DialogTitle></DialogHeader>
+        <div className="grid gap-1"><Button variant="ghost" disabled={busy} onClick={() => void add(null, pending?.files ?? [])}>Unassigned</Button>{modules.map(module => <Button key={module.id} variant="ghost" disabled={busy} onClick={() => void add(module.id, pending?.files ?? [])}><MiddleTruncate text={module.name} /></Button>)}</div>
       </DialogContent>
     </Dialog>
   </>;

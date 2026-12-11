@@ -216,7 +216,7 @@ fn maintenance(result: CommandResult<()>) {
 fn stage_restore(
     source: &Path,
     app_dir: &Path,
-    account: Option<&str>,
+    sync_state: &crate::sync::RestoreSync,
     gone: &[String],
     annotation_deleted: &[String],
 ) -> CommandResult<PathBuf> {
@@ -243,7 +243,7 @@ fn stage_restore(
     for id in annotation_deleted {
         crate::pdf_annotations::retire(&conn, id)?;
     }
-    super::sync::reconcile_restored_account(&mut conn, account)?;
+    super::sync::reconcile_restored_account(&mut conn, sync_state)?;
     Ok(staging)
 }
 
@@ -272,13 +272,13 @@ pub fn restore(
     }
     // Keep the current data restorable in case this restore was a mistake.
     create(conn, app_dir, now)?;
-    let account = super::sync::status(conn)?.account;
+    let sync_state = super::sync::restore_sync(conn)?;
     let gone = super::sync::deleted_file_ids(conn)?;
     let annotation_deleted = crate::pdf_annotations::tombstones(conn)?;
     let staging = match stage_restore(
         &source,
         app_dir,
-        account.as_deref(),
+        &sync_state,
         &gone,
         &annotation_deleted,
     ) {
@@ -567,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_brings_back_the_database_and_images() {
+    fn restore_brings_back_the_database_and_assets() {
         let dir = TempDir::new();
         let db = open_db(&dir.0).unwrap();
         let conn = db.lock().unwrap();
@@ -579,6 +579,10 @@ mod tests {
         let image = save_image(&dir.0, "note", b"image bytes");
         let image_path = dir.0.join("files").join(&image);
         drop(conn);
+        let pdf =
+            crate::add_document_bytes(&dir.0, &db, None, "Loose.pdf".into(), b"%PDF-1.7".to_vec())
+                .unwrap();
+        let pdf_path = dir.0.join("files").join(&pdf.id);
         super::super::index_note(
             &db,
             "note".into(),
@@ -610,13 +614,22 @@ mod tests {
              delete from files;",
         )
         .unwrap();
+        conn.execute("delete from documents where id=?1", [&pdf.id])
+            .unwrap();
         std::fs::remove_file(&image_path).unwrap();
+        std::fs::remove_file(&pdf_path).unwrap();
         std::fs::write(dir.0.join("files").join("later"), b"later").unwrap();
 
         restore(&mut conn, &dir.0, &backup.id, at(1)).unwrap();
 
         assert_eq!(state(&conn), vec![1]);
         drop(conn);
+        let restored = crate::list_documents(&dir.0, &db, None).unwrap();
+        assert_eq!(
+            (restored[0].id.as_str(), restored[0].module_id.as_str()),
+            (pdf.id.as_str(), "")
+        );
+        assert_eq!(std::fs::read(pdf_path).unwrap(), b"%PDF-1.7");
         assert_eq!(
             super::super::search_notes(&db, "original".into(), 10)
                 .unwrap()

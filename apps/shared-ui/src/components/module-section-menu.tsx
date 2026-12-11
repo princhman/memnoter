@@ -1,6 +1,6 @@
 import { useCallback, type ReactElement } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { ChevronDown, FileText, Files, CircleHelp, Layers, MoveDiagonal2 } from "lucide-react";
+import { ChevronDown, FileText, Files, CircleHelp, Layers } from "lucide-react";
 import { openReview } from "./card-navigation-guard";
 import { useBankGate } from "@/lib/question-bank";
 import { appStore, setModulePage } from "@/lib/store";
@@ -10,7 +10,7 @@ import { useDocuments } from "@/lib/use-documents";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { IconTooltip } from "./ui/icon-tooltip";
 import { Button } from "./ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 export type ModuleSection = "notes" | "files" | "questions" | "review";
 
@@ -21,7 +21,7 @@ export function useModuleSectionScope() {
   const location = useRouterState({ select: state => state.location });
   const { data: documents = [] } = useDocuments();
   const readerId = location.pathname.match(/^\/files\/([^/]+)\/?$/)?.[1];
-  if (readerId) return documents.find(doc => doc.id === decodeURIComponent(readerId))?.moduleId;
+  if (readerId) return documents.find(doc => doc.id === decodeURIComponent(readerId))?.moduleId ?? undefined;
   if (/^\/(files|questions|review)\/?$/.test(location.pathname)) {
     const scope = (location.search as { module?: unknown }).module;
     return typeof scope === "string" ? scope : undefined;
@@ -66,18 +66,30 @@ export function SectionTooltip({ section, children, allModules = false }: { sect
   return <IconTooltip label={label} hint={formatKeys(keys)} side="right">{children}</IconTooltip>;
 }
 
-export function ModuleSectionMenu({ page, moduleId, onNotes, onWholeNote }: {
+export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
   page: ModuleSection;
   moduleId?: string;
   onNotes?: () => void;
-  onWholeNote?: () => void;
+  onSectionRoot?: () => void;
 }) {
   const bankEnabled = useBankGate();
   const navigateSection = useModuleSectionNavigation();
+  const label = { notes: "Notes", files: "Files", questions: "Questions", review: "Review" }[page];
   return <DropdownMenu>
-    <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="inline-flex! min-w-0 gap-2 px-1.5 text-sm" aria-label="Select module section" />}>
-      {{ notes: "Notes", files: "Files", questions: "Questions", review: "Review" }[page]}<ChevronDown className="size-3 shrink-0" />
-    </DropdownMenuTrigger>
+    {onSectionRoot ? (
+      <span className="inline-flex! items-center overflow-visible!">
+        <Button variant="ghost" size="xs" className="rounded-r-none pl-1.5 pr-1 text-sm" onClick={onSectionRoot}>
+          {label}
+        </Button>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="rounded-l-none pl-1 pr-1.5" aria-label="Select module section" />}>
+          <ChevronDown className="size-3 shrink-0" />
+        </DropdownMenuTrigger>
+      </span>
+    ) : (
+      <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="inline-flex! min-w-0 gap-2 px-1.5 text-sm" aria-label="Select module section" />}>
+        {label}<ChevronDown className="size-3 shrink-0" />
+      </DropdownMenuTrigger>
+    )}
     <DropdownMenuContent align="start" className="min-w-56">
       <DropdownMenuRadioGroup className="space-y-1 p-0.5" value={page} onValueChange={value => { void navigateSection(value as ModuleSection, moduleId); }}>
         <SectionTooltip section="notes"><DropdownMenuRadioItem value="notes" showIndicator={false} closeOnClick onClick={() => { if (page === "notes") onNotes?.(); }}><FileText aria-hidden="true" />Notes</DropdownMenuRadioItem></SectionTooltip>
@@ -85,12 +97,6 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onWholeNote }: {
         {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" showIndicator={false} closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}
         <SectionTooltip section="review"><DropdownMenuRadioItem value="review" showIndicator={false} closeOnClick><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
       </DropdownMenuRadioGroup>
-      {onWholeNote && <>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem className="m-0.5" onClick={onWholeNote}>
-          <MoveDiagonal2 aria-hidden="true" />Whole Note
-        </DropdownMenuItem>
-      </>}
     </DropdownMenuContent>
   </DropdownMenu>;
 }

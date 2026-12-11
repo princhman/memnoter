@@ -32,6 +32,36 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     .map_err(db_err)
 }
 
+// Runs inside the versioned migration transaction. Rename the annotation
+// table alongside its parent so dropping the old parent cannot cascade into
+// the copied annotations.
+pub(crate) fn migrate_optional_module(conn: &Connection) -> CommandResult<()> {
+    conn.execute_batch(
+        "alter table documents rename to documents_before_optional_module;
+         alter table pdf_annotations rename to pdf_annotations_before_optional_module;
+         create table documents (
+             id TEXT PRIMARY KEY,
+             module_id TEXT REFERENCES modules(id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             size INTEGER NOT NULL,
+             page_count INTEGER,
+             created_at INTEGER NOT NULL
+         );
+         insert into documents(id,module_id,name,size,page_count,created_at)
+             select id,module_id,name,size,page_count,created_at from documents_before_optional_module;",
+    )
+    .map_err(db_err)?;
+    crate::pdf_annotations::migrate(conn)?;
+    conn.execute_batch(
+        "insert into pdf_annotations(document_id,state,revision)
+             select document_id,state,revision from pdf_annotations_before_optional_module;
+         drop table pdf_annotations_before_optional_module;
+         drop table documents_before_optional_module;
+         create index documents_module on documents(module_id);",
+    )
+    .map_err(db_err)
+}
+
 fn max_file_bytes() -> u64 {
     let contract: serde_json::Value = serde_json::from_str(include_str!(
         "../../../apps/sync/test/fixtures/protocol.json"
@@ -51,7 +81,7 @@ fn validate_size(size: u64) -> CommandResult<()> {
 pub fn add_document(
     data_dir: &Path,
     db: &Db,
-    module_id: String,
+    module_id: Option<String>,
     path: String,
 ) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
@@ -73,7 +103,7 @@ pub fn add_document(
 pub fn add_document_bytes(
     data_dir: &Path,
     db: &Db,
-    module_id: String,
+    module_id: Option<String>,
     name: String,
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
@@ -83,16 +113,22 @@ pub fn add_document_bytes(
     }
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;
-    conn.query_row("select id from modules where id = ?1", [&module_id], |r| {
-        r.get::<_, String>(0)
-    })
-    .map_err(db_err)?;
+    if let Some(module_id) = &module_id {
+        conn.query_row("select id from modules where id = ?1", [module_id], |_| {
+            Ok(())
+        })
+        .map_err(db_err)?;
+    }
     let path = files::assets::write(data_dir, &id, &bytes)?;
     let inserted = (|| -> CommandResult<()> {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
         tx.execute(
             "insert into files(id,module_id,path,file_type) values (?1,?2,?3,'application/pdf')",
-            params![id, module_id, path.to_string_lossy()],
+            params![
+                id,
+                module_id.as_deref().unwrap_or_default(),
+                path.to_string_lossy()
+            ],
         )
         .map_err(db_err)?;
         tx.execute(
@@ -127,9 +163,10 @@ pub fn add_document_bytes(
     document_record(data_dir, &conn, &id)
 }
 
+// Keep the string fields on the command boundary for native library decoders.
 const SELECT_DOCUMENT: &str =
-    "select d.id,d.module_id,m.name,d.name,d.size,d.page_count,d.created_at
-    from documents d join modules m on m.id=d.module_id";
+    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at
+    from documents d left join modules m on m.id=d.module_id";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
     Ok(DocumentRecord {
@@ -311,6 +348,159 @@ pub fn move_document(db: &Db, id: String, target_id: String, after: bool) -> Com
     tx.commit().map_err(db_err)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacementTarget {
+    pub module_id: Option<String>,
+    pub folder_id: Option<String>,
+    pub anchor: Option<String>,
+    pub after: bool,
+}
+
+pub fn document_ownership_moves_enabled(db: &Db) -> CommandResult<bool> {
+    let conn = db.lock()?;
+    ownership_moves_enabled(db, &conn)
+}
+
+pub(crate) fn ownership_moves_enabled(db: &Db, conn: &Connection) -> CommandResult<bool> {
+    if sync::offline_preview(conn)? {
+        #[cfg(debug_assertions)]
+        {
+            let marker = db.data_dir.join(sync::OFFLINE_PREVIEW_MARKER);
+            return Ok(std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file())
+                && std::fs::read_to_string(&marker).is_ok_and(|path| {
+                    db.data_dir
+                        .canonicalize()
+                        .is_ok_and(|dir| dir == Path::new(path.trim_end_matches(['\r', '\n'])))
+                }));
+        }
+        #[cfg(not(debug_assertions))]
+        return Ok(false);
+    }
+    // The existing fresh development vault has a lifetime sync lockout.
+    // Synced vaults require server-confirmed per-vault fencing and completed
+    // pre-upgrade queue reconciliation.
+    let marker = db.data_dir.join(crate::worksheets::bank::DEV_MARKER);
+    if let Ok(path) = std::fs::read_to_string(marker) {
+        if db
+            .data_dir
+            .canonicalize()
+            .is_ok_and(|dir| dir == Path::new(path.trim_end()))
+            && !sync::is_enabled(conn)?
+        {
+            return Ok(true);
+        }
+    }
+    sync::ownership_moves_enabled(conn)
+}
+
+pub fn place_documents(db: &Db, ids: Vec<String>, target: PlacementTarget) -> CommandResult<()> {
+    use crate::file_folders::{self, FileFolderItem};
+    let mut conn = db.lock()?;
+    let tx = conn.transaction().map_err(db_err)?;
+    let outbox_tail = sync::vault_outbox_tail(&tx)?;
+    if !ownership_moves_enabled(db, &tx)? {
+        return Err("Moving PDFs between modules is unavailable for this vault".into());
+    }
+    if let Some(owner) = &target.module_id {
+        let exists: bool = tx
+            .query_row(
+                "select exists(select 1 from modules where id=?1)",
+                [owner],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if !exists {
+            return Err("Destination module no longer exists".into());
+        }
+    }
+    let unique: HashSet<_> = ids.iter().collect();
+    if ids.is_empty() || unique.len() != ids.len() {
+        return Err("Invalid PDF selection".into());
+    }
+    let owner_of = |id: &str| -> CommandResult<Option<String>> {
+        tx.query_row("select module_id from documents where id=?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| "PDF no longer exists".into())
+    };
+    let placements = file_folders::read(&tx)?;
+    if let Some(folder_id) = &target.folder_id {
+        if !placements.iter().any(|item| {
+            matches!(item,
+                FileFolderItem::Folder { id, deleted: false, .. } if id == folder_id
+            )
+        }) {
+            return Err("Destination folder no longer exists".into());
+        }
+    }
+    let placement_of = |id: &str| {
+        placements
+            .iter()
+            .find_map(|item| match item {
+                FileFolderItem::Placement {
+                    id: key,
+                    folder_id,
+                    sort_order,
+                } if key == id => Some((folder_id.as_deref(), *sort_order)),
+                _ => None,
+            })
+            .unwrap_or((None, 0))
+    };
+    if let Some(anchor) = &target.anchor {
+        if unique.contains(anchor) || owner_of(anchor)? != target.module_id {
+            return Err("Drop target has changed".into());
+        }
+    }
+    for id in &ids {
+        if owner_of(id)? != target.module_id {
+            tx.execute(
+                "update documents set module_id=?2 where id=?1",
+                params![id, target.module_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "update files set module_id=?2 where id=?1 and file_type='application/pdf'",
+                params![id, target.module_id.as_deref().unwrap_or_default()],
+            )
+            .map_err(db_err)?;
+            sync::record_document_move(&tx, id, target.module_id.as_deref())?;
+        }
+        let (parent, sort_order) = placement_of(id);
+        if parent != target.folder_id.as_deref() {
+            file_folders::save_item(
+                &tx,
+                &FileFolderItem::Placement {
+                    id: id.clone(),
+                    folder_id: target.folder_id.clone(),
+                    sort_order,
+                },
+            )?;
+        }
+    }
+    let mut order = document_ids(&tx)?;
+    let ranks = order_ranks(&tx)?;
+    order.sort_by_key(|id| ranks.get(id).copied().unwrap_or(usize::MAX));
+    order.retain(|id| !unique.contains(id));
+    let index = match &target.anchor {
+        Some(anchor) => {
+            order
+                .iter()
+                .position(|id| id == anchor)
+                .ok_or("Drop target no longer exists")?
+                + usize::from(target.after)
+        }
+        None => order.len(),
+    };
+    order.splice(index..index, ids);
+    store_order(&tx, &order)?;
+    sync::record_document_order(&tx, &order)?;
+    sync::join_vault_outbox(&tx, outbox_tail)?;
+    tx.commit().map_err(db_err)
+}
+
 pub fn rename_document(db: &Db, id: String, name: String) -> CommandResult<()> {
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
@@ -349,6 +539,16 @@ pub fn set_document_page_count(db: &Db, id: String, page_count: i64) -> CommandR
 pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> CommandResult<()> {
     let path = files::assets::path(data_dir, id)?;
     if crate::asset_refs::is_leased(conn, id)? {
+        if sync::ownership_mode(conn)? {
+            let tx = conn.unchecked_transaction().map_err(db_err)?;
+            crate::pdf_annotations::retire(&tx, id)?;
+            tx.execute("delete from documents where id=?1", [id])
+                .map_err(db_err)?;
+            tx.execute("delete from sync_file_uploads where file_id=?1", [id])
+                .map_err(db_err)?;
+            remember_arrivals(&tx)?;
+            tx.commit().map_err(db_err)?;
+        }
         return Ok(());
     }
     let tx = conn.unchecked_transaction().map_err(db_err)?;

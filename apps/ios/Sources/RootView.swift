@@ -61,6 +61,7 @@ struct RootView: View {
     @State private var sidebarEditMode: EditMode = .inactive
     @State private var detailWidth: CGFloat = 0
     @State private var primaryLibraryDocumentId: String?
+    @State private var standaloneLibraryDocument: LibraryDocument?
     var module: NoteModule? { store.modules.first { $0.id == selected } }
     private var sectionScope: String? {
         switch selected {
@@ -540,6 +541,9 @@ struct RootView: View {
                     .id(reviewModule ?? "all")
             } else if selected == "files", let client = store.client {
                 FilesView(client: client, modules: store.modules, moduleFilter: $filesModuleFilter, busy: busy, open: openLibraryDocument, addPdf: beginPdfImport)
+                    .fullScreenCover(item: $standaloneLibraryDocument) { document in
+                        StandalonePdfReader(client: client, document: document)
+                    }
             } else if (module != nil || selected == "questions"), let session {
                 if showingFind && selected != "questions" {
                     if isPhone {
@@ -1369,7 +1373,12 @@ struct RootView: View {
         }
     }
     private func openLibraryDocument(_ document: LibraryDocument) {
-        guard !busy, let session, store.modules.contains(where: { $0.id == document.moduleId }) else { return }
+        guard !busy else { return }
+        if document.moduleId.isEmpty {
+            standaloneLibraryDocument = document
+            return
+        }
+        guard let session, store.modules.contains(where: { $0.id == document.moduleId }) else { return }
         busy = true
         Task {
             defer { busy = false }

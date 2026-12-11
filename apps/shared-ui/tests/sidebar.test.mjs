@@ -41,6 +41,7 @@ test('Help shows an update dot until the menu is opened once per version', async
   const page = await launchDesktop('0.1.14');
   const goToVersion = async version => {
     await page.goto(`${appOrigin()}/settings`);
+    await page.getByRole('button', { name: 'About', exact: true }).click();
     await page.getByText(`Memnoter v${version}, build`).waitFor();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
   };
@@ -88,7 +89,7 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
     await help(page).click();
     await menu.waitFor();
     assert.deepEqual((await menu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
-      ['Keyboard shortcuts', "What's new", 'Changelog', 'Send feedback', 'Download apps']);
+      ['Keyboard shortcuts', "What's new", 'Send feedback', 'Download apps']);
     const [buttonBox, menuBox] = await Promise.all([help(page).boundingBox(), menu.boundingBox()]);
     assert.ok(menuBox.y + menuBox.height < buttonBox.y, 'Help opens above its button');
     await screenshot('help-menu-light');
@@ -113,7 +114,6 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
 
     for (const [name, url] of [
       ["What's new", 'https://memnoter.com/changelog#v0.2.0'],
-      ['Changelog', 'https://memnoter.com/changelog'],
       ['Send feedback', 'mailto:hello@memnoter.com'],
       ['Download apps', 'https://memnoter.com/#download'],
     ]) {

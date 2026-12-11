@@ -6,6 +6,9 @@ Each rule records the user's words and the date in a comment.
 
 ## Spacing & layout
 
+- **On Mac, put Back and Forward next to the sidebar fold button.** This keeps
+  page navigation with the sidebar controls when the sidebar is open or folded.
+  <!-- 2026-12-04: "these buttons should be on the sidebar next to the fold sidebar button" -->
 - **A new control that does the same job as an existing one reuses that
   component, its size and its states.** Saved images and crops use
   `ImageActionsMenu`; desktop popups use `DropdownMenuItem` density; create and

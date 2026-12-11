@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
 import { isShowingModule } from "@/lib/open-module";
@@ -14,7 +15,6 @@ import { bootstrapNotes } from "@/lib/bootstrap";
 import { createRootRoute, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { startSync } from "@/lib/sync/manager";
 import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
-import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
 import CreateModule from "@/components/create-module";
@@ -34,12 +34,124 @@ import { UndoRedo } from "@/components/undo-redo";
 import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
+import { ToolButton } from "@/components/ui/tool-button";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useCommand } from "@/lib/commands";
-import { OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
+import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
+
+const backAction = action("navigation.back");
+const forwardAction = action("navigation.forward");
+
+function NavigationButtons() {
+  const { history } = useRouter();
+  const { navigation } = window as Window & {
+    navigation?: EventTarget & { canGoBack: boolean; canGoForward: boolean };
+  };
+  const subscribe = useCallback((onChange: () => void) => {
+    // TanStack batches pushState, so read browser history after it flushes.
+    const unsubscribe = history.subscribe(() => queueMicrotask(onChange));
+    navigation?.addEventListener("currententrychange", onChange);
+    return () => {
+      unsubscribe();
+      navigation?.removeEventListener("currententrychange", onChange);
+    };
+  }, [history, navigation]);
+  const getCanGoBack = useCallback(() =>
+    history.canGoBack() && (navigation?.canGoBack ?? true), [history, navigation]);
+  const getCanGoForward = useCallback(() =>
+    // On older WebViews, the desktop window starts at the first router entry.
+    navigation?.canGoForward ?? history.location.state.__TSR_index < history.length - 1, [history, navigation]);
+  const canGoBack = useSyncExternalStore(subscribe, getCanGoBack);
+  const canGoForward = useSyncExternalStore(subscribe, getCanGoForward);
+  const goBack = useCallback(() => {
+    if (getCanGoBack()) history.back();
+  }, [history, getCanGoBack]);
+  const goForward = useCallback(() => {
+    if (getCanGoForward()) history.forward();
+  }, [history, getCanGoForward]);
+
+  const backPreview = useRef<HTMLDivElement>(null);
+  const forwardPreview = useRef<HTMLDivElement>(null);
+  const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
+  useCommand({ ...backAction, run: goBack });
+  useCommand({ ...forwardAction, run: goForward });
+  useEffect(() => {
+    const hidePreview = () => {
+      backPreview.current?.removeAttribute("data-tracking");
+      forwardPreview.current?.removeAttribute("data-tracking");
+    };
+    const onSwipe = (event: Event) => {
+      if (!appStore.state.swipeToNavigate) return;
+      const { x, y, back, phase, progress } = (event as CustomEvent<{
+        x: number;
+        y: number;
+        back: boolean;
+        phase: "progress" | "cancel" | "commit";
+        progress: number;
+      }>).detail;
+      if (phase !== "progress" || progress < 0.12) hidePreview();
+      if (phase === "cancel" || (phase === "progress" && progress < 0.12)) return;
+      const target = document.elementFromPoint(x, y);
+      if (!(back ? getCanGoBack() : getCanGoForward())
+        || !target || target.closest(".note-code-block, .tableWrapper, .pdf-viewer")) {
+        hidePreview();
+        return;
+      }
+      for (let element: Element | null = target; element; element = element.parentElement) {
+        if (element.scrollWidth > element.clientWidth
+          && /^(auto|scroll)$/.test(getComputedStyle(element).overflowX)) {
+          hidePreview();
+          return;
+        }
+      }
+      if (phase === "commit") {
+        if (back) goBack();
+        else goForward();
+        return;
+      }
+      const preview = back ? backPreview.current : forwardPreview.current;
+      const opposite = back ? forwardPreview.current : backPreview.current;
+      opposite?.removeAttribute("data-tracking");
+      if (preview) {
+        preview.style.setProperty("--swipe-progress", String(progress));
+        preview.toggleAttribute("data-ready", progress >= 1);
+        preview.setAttribute("data-tracking", "");
+      }
+    };
+    window.addEventListener("memnoter:navigation-swipe", onSwipe);
+    window.addEventListener("blur", hidePreview);
+    window.addEventListener(NAVIGATE_BACK_EVENT, goBack);
+    window.addEventListener(NAVIGATE_FORWARD_EVENT, goForward);
+    return () => {
+      window.removeEventListener("memnoter:navigation-swipe", onSwipe);
+      window.removeEventListener("blur", hidePreview);
+      window.removeEventListener(NAVIGATE_BACK_EVENT, goBack);
+      window.removeEventListener(NAVIGATE_FORWARD_EVENT, goForward);
+    };
+  }, [getCanGoBack, getCanGoForward, goBack, goForward]);
+
+  return (
+    <div className="flex shrink-0 items-center" role="group" aria-label="Page navigation">
+      <ToolButton label={backAction.title} hint={formatKeys(backAction.keys)} side="bottom" disabled={!canGoBack} onClick={goBack}>
+        <ArrowLeft />
+      </ToolButton>
+      <ToolButton label={forwardAction.title} hint={formatKeys(forwardAction.keys)} side="bottom" disabled={!canGoForward} onClick={goForward}>
+        <ArrowRight />
+      </ToolButton>
+      {swipeToNavigate && createPortal(
+        <div aria-hidden="true">
+          <div ref={backPreview} className="navigation-swipe-preview" data-direction="back"><ArrowLeft size={22} /></div>
+          <div ref={forwardPreview} className="navigation-swipe-preview" data-direction="forward"><ArrowRight size={22} /></div>
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}
 
 const RootLayout = () => {
   useSectionNavigationShortcuts();
@@ -48,7 +160,7 @@ const RootLayout = () => {
   const path = useRouterState({ select: state => state.location.pathname });
   const isPdfReader = /^\/files\/[^/]+/.test(path);
   const compactPdfHeader = IS_IPAD && isPdfReader;
-  const ownScroll = isPdfReader || !["/", "/files", "/files/", "/review", "/settings"].includes(path);
+  const ownScroll = !["/", "/review", "/settings"].includes(path);
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();
@@ -75,6 +187,11 @@ const RootLayout = () => {
       void unlisten.then(stop => stop()).catch(console.error);
     };
   }, [navigate]);
+
+  useEffect(() => {
+    // Settings can open from the native menu without hovering its sidebar link.
+    void router.preloadRoute({ to: "/settings" });
+  }, [router]);
 
   // Due counts and review include notes not opened since cards existed.
   useEffect(() => {
@@ -130,7 +247,7 @@ const RootLayout = () => {
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
             <header data-tauri-drag-region="deep" className={`relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "h-8"}`}>
-              <div className="flex min-w-0 items-center">
+              <div className="app-header-breadcrumb flex min-w-0 items-center" data-sidebar-open={sidebarOpen ? "" : undefined}>
                 <FileBreadcrumb />
               </div>
               <div className={`ml-auto flex items-center gap-2 pr-3 ${compactPdfHeader ? "min-w-0" : "shrink-0"}`}>
@@ -138,6 +255,7 @@ const RootLayout = () => {
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
                 {reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />}
+                {isTauri() && IS_MAC && <UndoRedo />}
                 <FilesPanelButton />
               </div>
             </header>
@@ -156,7 +274,8 @@ const RootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              <UndoRedo />
+              {isTauri() && IS_MAC && <NavigationButtons />}
+              {!(isTauri() && IS_MAC) && <UndoRedo />}
             </div>
           </div>
           <CommandPalette />
@@ -166,7 +285,6 @@ const RootLayout = () => {
 
       <SaveStatus />
 
-      {!("__MEMNOTER_TEST__" in window) && <TanStackRouterDevtools />}
     </>
   );
 };

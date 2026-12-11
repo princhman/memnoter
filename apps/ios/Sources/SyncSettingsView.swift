@@ -21,17 +21,23 @@ struct SyncSettingsView: View {
             if let account = sync.account {
                 Text(account.email)
                 Text(sync.status)
-                if let date = sync.lastSynced { Text("Up to date as of \(date.formatted(date: .omitted, time: .shortened)).") }
+                if sync.error == nil, let date = sync.lastSynced { Text("Up to date as of \(date.formatted(date: .omitted, time: .shortened)).") }
                 Text("\(sync.pending) pending changes")
                 if let error = sync.error { Text(error).foregroundStyle(.red) }
-                Button { run { try await sync.syncNow() } } label: {
-                    if sync.isSyncingNow { ProgressView("Syncing…") }
-                    else { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
-                }.disabled(sync.isSyncingNow)
-                Button("Sign out", role: .destructive) { run { try await sync.signOut() } }
-                Text("Your notes stay on this device. The cloud copy is untouched.").font(.caption)
-                Button("Delete account", role: .destructive) { confirmingAccountDeletion = true }
+                if !sync.ownershipQuarantined {
+                    Button { run { try await sync.syncNow() } } label: {
+                        if sync.isSyncingNow { ProgressView("Syncing…") }
+                        else { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
+                    }.disabled(sync.isSyncingNow)
+                    Button("Sign out", role: .destructive) { run { try await sync.signOut() } }
+                    Text("Your notes stay on this device. The cloud copy is untouched.").font(.caption)
+                    Button("Delete account", role: .destructive) { confirmingAccountDeletion = true }
+                }
+            } else if sync.ownershipQuarantined {
+                Text(sync.status)
+                if let error = sync.error { Text(error).foregroundStyle(.red) }
             } else {
+                if let error = sync.error { Text(error).foregroundStyle(.red) }
                 Text("Keep your notes up to date across devices. Notes are end-to-end encrypted.")
                 if step == 0 {
                     TextField("Email", text: $email).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()

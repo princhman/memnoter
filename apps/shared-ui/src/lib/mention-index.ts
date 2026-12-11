@@ -1,6 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { parsePdfSource } from "./pdf-quote";
-import { mentionPage, mentionTarget, targetKey } from "./mention";
+import { documentName } from "./pdf-state";
+import { mentionPage, mentionPageRange, mentionTarget, targetKey } from "./mention";
 
 type Target = NonNullable<ReturnType<typeof mentionTarget>>;
 
@@ -28,7 +29,7 @@ export function extractMentions(doc: JSONContent): MentionNote {
       if (typeof id === "string" && id) {
         const title = node.attrs?.title;
         const source = parsePdfSource(node.attrs?.pdfSource);
-        const caption = typeof title === "string" && title.trim() || (source && `${source.name}, page ${source.page}`);
+        const caption = typeof title === "string" && title.trim() || (source && `${documentName(source.name)}, page ${source.page}`);
         result.images.push({ id, title: caption || [heading, `Image ${imageNumber}`].filter(Boolean).join(" / ") });
       }
     }
@@ -54,11 +55,15 @@ export type MentionBankItem = { moduleId: string; id: string; title: string } & 
 
 /** Display label computed live so it follows target renames and deletions. */
 export function mentionLabel(notes: { id: string; name: string; note: MentionNote }[], files: { id: string; name: string }[], target: Target, bankItems: MentionBankItem[] = []): string | undefined {
-  if (target.kind === "file") return files.find(file => file.id === target.id)?.name;
+  if (target.kind === "file") {
+    const file = files.find(file => file.id === target.id);
+    const range = mentionPageRange(target.locator);
+    return file && (range ? `${documentName(file.name)} pp.${range.start}–${range.end}` : documentName(file.name));
+  }
   if (target.kind === "pdf-page") {
     const file = files.find(file => file.id === target.id);
     const page = mentionPage(target.locator);
-    return file && page ? `${file.name} p.${page}` : undefined;
+    return file && page ? `${documentName(file.name)} p.${page}` : undefined;
   }
   if (target.kind === "question" || target.kind === "worksheet") {
     return bankItems.find(item => item.kind === target.kind && item.moduleId === target.id && item.id === target.nodeId)?.title;

@@ -155,7 +155,8 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
       doc.destroy();
     }
   }
-  return { modules: snapshot };
+  const unassigned_pdfs = Object.fromEntries(pdfs.filter(pdf => pdf.moduleId === null).map(pdf => [pdf.id, pdf.name]));
+  return { modules: snapshot, unassigned_pdfs };
 }
 
 let backupTask: Promise<unknown> = Promise.resolve();

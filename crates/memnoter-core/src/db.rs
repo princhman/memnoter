@@ -197,6 +197,13 @@ pub(crate) fn open_db(app_dir: &Path) -> CommandResult<Db> {
     )
     .map_err(db_err)?;
     migrate(&conn)?;
+    #[cfg(debug_assertions)]
+    if !matches!(
+        std::fs::symlink_metadata(app_dir.join(crate::sync::OFFLINE_PREVIEW_MARKER)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        crate::sync::lock_offline_preview(&conn)?;
+    }
 
     crate::asset_refs::refresh_worksheet_leases(&conn)?;
     rebase_file_paths(&conn, &files_path)?;
@@ -294,6 +301,9 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     documents::migrate_order,
     documents::migrate_arrival_order,
     crate::file_folders::migrate,
+    documents::migrate_optional_module,
+    // Reserved version 14. Current unfenced vaults can stay on version 13.
+    |_| Ok(()),
 ];
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {
@@ -318,6 +328,21 @@ fn migrate_unversioned(conn: &Connection) -> CommandResult<()> {
     Ok(())
 }
 
+// Older clients cannot safely open a fenced vault. Reserve the version in
+// MIGRATIONS so subsequent schema changes have the same number in every vault.
+const OWNERSHIP_SCHEMA_VERSION: i64 = 14;
+
+pub(crate) fn protect_fenced_vault(conn: &Connection) -> CommandResult<()> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(db_err)?;
+    if version < OWNERSHIP_SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", OWNERSHIP_SCHEMA_VERSION)
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     let version: i64 = conn
         .query_row("pragma user_version", [], |r| r.get(0))
@@ -325,7 +350,14 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     if version > MIGRATIONS.len() as i64 {
         return Err("Database schema is newer than this build".into());
     }
-    for (index, migration) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+    // Only the release that introduces the fence can leave this reserved
+    // migration unapplied. Later schema changes must still run on both paths.
+    let target = if MIGRATIONS.len() as i64 == OWNERSHIP_SCHEMA_VERSION && version < OWNERSHIP_SCHEMA_VERSION {
+        OWNERSHIP_SCHEMA_VERSION as usize - 1
+    } else {
+        MIGRATIONS.len()
+    };
+    for (index, migration) in MIGRATIONS.iter().enumerate().take(target).skip(version as usize) {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
         migration(&tx)?;
         tx.pragma_update(None, "user_version", (index + 1) as i64)

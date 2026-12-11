@@ -83,10 +83,10 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     const header = page.locator('[data-menu-header]');
     const paragraph = page.locator('.tiptap p').last();
     await page.getByRole('option', { name: 'Biology', exact: true }).waitFor();
-    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide.pdf', 'Field guide.pdf pages']);
+    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide', 'Field guide pages']);
     assert.equal(await header.count(), 0);
     await page.keyboard.press('Tab');
-    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide.pdf', 'Field guide.pdf pages'], 'Tab on a module without sections does nothing');
+    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide', 'Field guide pages'], 'Tab on a module without sections does nothing');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Tab');
     await page.getByRole('option', { name: 'Cells', exact: true }).waitFor();
@@ -105,7 +105,7 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     assert.equal(await paragraph.innerText(), 'See @');
     await page.keyboard.press('Backspace');
     await page.getByRole('option', { name: 'Biology', exact: true }).waitFor();
-    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide.pdf', 'Field guide.pdf pages']);
+    assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide', 'Field guide pages']);
     assert.equal(await paragraph.innerText(), 'See @');
     // Enter must work as soon as the next level appears, as well as after a normal key press.
     for (const immediate of [true, false]) {
@@ -128,6 +128,8 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
         });
       }
       await page.keyboard.press('ArrowDown'); await page.keyboard.press('Tab');
+      await page.getByRole('region', { name: 'Mention preview' }).waitFor();
+      await page.keyboard.press('Tab');
       if (immediate) {
         await page.waitForFunction(() => window.mentionHandoff !== null);
         assert.deepEqual(await page.evaluate(() => window.mentionHandoff), {
@@ -216,8 +218,8 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     await page.getByRole('button', { name: '@Life science › Living cells', exact: true }).waitFor();
     await page.reload(); await page.getByRole('button', { name: '@Life science › Living cells', exact: true }).waitFor();
     await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.type(' @Field');
-    await page.getByRole('option', { name: 'Field guide.pdf', exact: true }).click();
-    await page.getByRole('button', { name: '@Field guide.pdf', exact: true }).click();
+    await page.getByRole('option', { name: 'Field guide', exact: true }).click();
+    await page.getByRole('button', { name: '@Field guide', exact: true }).click({ modifiers: ['Meta'] });
     await page.waitForURL(`${origin}/files/pdf1`);
     await page.locator('.textLayer span').first().waitFor();
     await page.getByRole('button', { name: /^1 incoming reference/, exact: false }).click();
@@ -355,7 +357,7 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
     for (const _ of '@Cell') await page.keyboard.press('Backspace');
     await insertQuery('@Study');
     await option('Study cell diagram Biology').waitFor();
-    await option('Study guide.pdf pages').waitFor();
+    await option('Study guide pages').waitFor();
     await option('Study cell structure Biology').waitFor();
     await option('Study practice worksheet Biology').waitFor();
     await pause(page);
@@ -386,15 +388,15 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
     };
     await backToNote();
     await insertQuery('@Study guide');
-    await option('Study guide.pdf pages').click();
+    await option('Study guide pages').click();
     await option('Page 12').waitFor();
     await type(' 12');
     await option('Page 12').waitFor();
     await pause(page);
     await option('Page 12').click();
-    await chip('@Study guide.pdf p.12').waitFor();
+    await chip('@Study guide p.12').waitFor();
     await pause(page);
-    await chip('@Study guide.pdf p.12').click();
+    await chip('@Study guide p.12').click({ modifiers: ['Meta'] });
     await page.waitForURL(`${origin}/files/pdf1?page=12`);
     await page.waitForFunction(() => {
       const viewport = document.querySelector('.pdf-viewport')?.getBoundingClientRect();
@@ -467,7 +469,7 @@ test('a stale PDF page mention reports the missing page', async () => {
     }, source);
     await page.route('**/short-guide.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes(10) }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
-    await page.getByRole('button', { name: '@Guide.pdf p.12', exact: true }).click();
+    await page.getByRole('button', { name: '@Guide p.12', exact: true }).click();
     const input = page.getByRole('textbox', { name: 'Page number' });
     await page.waitForFunction(() => !document.querySelector('[aria-label="Page number"]')?.disabled &&
       !!document.querySelector('.pdf-viewport'));

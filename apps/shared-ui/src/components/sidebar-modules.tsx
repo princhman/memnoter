@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, useDroppable, closestCenter, pointerWithin, type Modifier } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ChevronRight, Ellipsis, Folder } from 'lucide-react';
+import { ChevronRight, Ellipsis, Folder, FolderX, Pencil } from 'lucide-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { call } from '@/lib/backend';
 import { queryClient } from '@/lib/query-client';
@@ -111,7 +111,7 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
             <ChevronRight className={`transition-transform ${item.collapsed ? '' : 'rotate-90'}`} /><Folder /><MiddleTruncate text={item.name} />
           </SidebarMenuButton>
           <DropdownMenu><DropdownMenuTrigger render={<SidebarMenuAction showOnHover disabled={mutation.isPending} aria-label={`Actions for ${item.name}`} />}><Ellipsis /></DropdownMenuTrigger>
-            <DropdownMenuContent><DropdownMenuItem onClick={() => edit(item)}>Rename</DropdownMenuItem><DropdownMenuItem variant="destructive" onClick={() => save([{ ...item, deleted: true }])}>Delete folder (keep modules)</DropdownMenuItem></DropdownMenuContent>
+            <DropdownMenuContent><DropdownMenuItem onClick={() => edit(item)}><Pencil />Rename</DropdownMenuItem><DropdownMenuItem variant="destructive" onClick={() => save([{ ...item, deleted: true }])}><FolderX />Delete folder (keep modules)</DropdownMenuItem></DropdownMenuContent>
           </DropdownMenu>
         </SidebarMenuItem></SidebarMenu></DropZone>
         {!item.collapsed && <DropZone id={`folder:${item.id}:contents`}><div className="pl-4 pt-0.5 min-h-2 space-y-0.5" role="group" aria-label={item.name}>

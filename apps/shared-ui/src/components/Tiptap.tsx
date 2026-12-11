@@ -34,7 +34,7 @@ import { FilesContext } from "@/components/saved-image";
 import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
 import { NEWER_VERSION_MESSAGE } from "@/lib/schema-compatibility";
 import { noteExtensions } from "@/lib/editor-schema";
-import { appStore } from "@/lib/store";
+import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
 import { useCardReveal } from "@/lib/card-reveal";
@@ -50,7 +50,7 @@ type TipTapProps = {
   sidebarSectionsEnabled?: () => boolean;
 };
 
-const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => appStore.state.sidebarSections }: TipTapProps) => {
+const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => moduleNavigationPreference(appStore.state, moduleId, "sidebarSections") }: TipTapProps) => {
   const host = useEditorHost();
   const element = useRef<HTMLDivElement>(null);
   const { data: modules } = useModules();
@@ -224,7 +224,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => appSt
       </HeadingActionOverlay>
       <TextBubbleMenu editor={editor} />
       <LinkMenu editor={editor} />
-      <TableOfContents editor={editor} store={tocStore} numbered={numbered} />
+      <TableOfContents moduleId={moduleId} editor={editor} store={tocStore} numbered={numbered} />
       </>}
       </div>
       </div>

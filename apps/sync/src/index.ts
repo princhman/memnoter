@@ -4,7 +4,7 @@ import type { Env } from "./env";
 import type { KeyInfo } from "./vault";
 import { blobKey, fileKey, goneKey } from "./storage";
 import {
-  PROTOCOL_HEADER, UPDATE_REQUIRED_MESSAGE, isSupportedProtocol,
+  OWNERSHIP_FENCE_HEADER, PROTOCOL_HEADER, UPDATE_REQUIRED_MESSAGE, isSupportedProtocol,
   AUTH_PROTOCOL_PREFIX,
   MAX_FILE_BYTES,
   MAX_LARGE_BLOB_BYTES,
@@ -20,7 +20,7 @@ export { Account } from "./account";
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Memnoter-Protocol-Version",
+  "Access-Control-Allow-Headers": `Authorization, Content-Type, ${PROTOCOL_HEADER}, ${OWNERSHIP_FENCE_HEADER}`,
   "Access-Control-Max-Age": "86400",
 };
 
@@ -73,6 +73,15 @@ async function route(request: Request, env: Env): Promise<Response> {
     const key = await vault.setKeyInfo(body, claims.iat);
     return key ? json({ key }) : json({ error: "Sign in again" }, 401);
   }
+  if (pathname === SYNC_CONTRACT.paths.capabilities && method === "GET") {
+    return json(await vault.getCapabilities());
+  }
+  if (pathname === SYNC_CONTRACT.paths.capabilities && method === "POST") {
+    const body = await readJson<{ capability?: unknown }>(request);
+    if (typeof body?.capability !== "string") return json({ error: "Invalid capability" }, 400);
+    const version = request.headers.get(PROTOCOL_HEADER) ?? "1";
+    return vault.enableCapability(body.capability, claims.iat, version);
+  }
   if (pathname === "/v1/vault" && method === "DELETE") {
     if (!(await vault.wipe(claims.iat))) return json({ error: "Sign in again" }, 401);
     return json({ ok: true });
@@ -88,12 +97,16 @@ async function route(request: Request, env: Env): Promise<Response> {
     const marker = kind === "files" ? goneKey(claims.sub, id) : null;
     if (marker && method === "DELETE") {
       // Headerless v0.1.5 uses protocol 1, older than any supported version,
-      // so it has no deletion access.
+      // so it has no deletion access. Per-vault fencing is enforced inside the
+      // Vault Durable Object mutation boundary.
       const version = request.headers.get(PROTOCOL_HEADER) ?? "1";
       if (!isSupportedProtocol(version)) return json({ error: UPDATE_REQUIRED_MESSAGE }, 426);
-      return vault.deleteFile(key, marker, claims.iat);
+      return vault.deleteFile(key, marker, claims.iat, version, request.headers.get(OWNERSHIP_FENCE_HEADER));
     }
-    if (method === "PUT") return vault.putObject(key, marker, request, kind === "files" ? MAX_FILE_BYTES : MAX_LARGE_BLOB_BYTES, claims.iat);
+    if (method === "PUT") {
+      const version = request.headers.get(PROTOCOL_HEADER);
+      return vault.putObject(key, marker, request, kind === "files" ? MAX_FILE_BYTES : MAX_LARGE_BLOB_BYTES, claims.iat, version, request.headers.get(OWNERSHIP_FENCE_HEADER));
+    }
     if (method === "GET") {
       if (marker && await env.FILES.head(marker)) return json({ error: "File permanently deleted" }, 410);
       const stored = await env.FILES.get(key);

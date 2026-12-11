@@ -36,11 +36,11 @@ test("module actions open from right-click and keyboard, reuse dialogs and keep 
     assert.equal(await page.getByRole("menuitem", { name: /chapter numbering/i }).count(), 0);
     await page.keyboard.press("Escape");
     await page.getByRole("link", { name: "Settings", exact: true }).click();
-    const numbering = page.getByRole("switch", { name: "Algebra" });
-    assert.equal(await numbering.getAttribute("aria-checked"), "false");
+    const numbering = page.getByRole("checkbox", { name: "Chapter numbering for Algebra", exact: true });
+    assert.equal(await numbering.isChecked(), false);
     await numbering.click();
     await page.waitForFunction(() => calls.some(call => call.command === "set_module_numbering" && call.args.enabled === true));
-    await page.waitForFunction(() => document.querySelector('[role="switch"]')?.getAttribute("aria-checked") === "true");
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Chapter numbering for Algebra"]')?.checked === true);
     await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/tooltips.html`);
     await page.getByRole("button", { name: "Rectangle", exact: true }).hover();
     const tooltip = page.getByRole("tooltip", { name: "Rectangle R", exact: true });

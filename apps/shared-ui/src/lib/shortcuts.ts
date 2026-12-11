@@ -10,6 +10,8 @@ export type ShortcutAction = {
 
 // TipTap key notation is also the source for hints and native accelerators.
 export const SHORTCUTS: readonly ShortcutAction[] = [
+  { id: "navigation.back", title: "Back", keys: "Mod-[", menuId: "navigate-back" },
+  { id: "navigation.forward", title: "Forward", keys: "Mod-]", menuId: "navigate-forward" },
   { id: "navigation.notes", title: "Go to Notes", keys: "Alt-n" },
   { id: "navigation.files", title: "Go to Files", keys: "Alt-f" },
   { id: "navigation.questions", title: "Go to Questions", keys: "Alt-q" },
@@ -28,8 +30,9 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
-  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Shift-o" },
+  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open PDF full screen", keys: "Mod-Shift-o" },
+  { id: "pdf.open-files", title: "Open PDF in Files", keys: "Mod-Alt-Shift-o" },
   { id: "pdf.zoom-in", title: "Zoom in PDF", keys: "Mod-Alt-ArrowUp" },
   { id: "pdf.zoom-out", title: "Zoom out PDF", keys: "Mod-Alt-ArrowDown" },
   { id: "pdf.go-to-page", title: "Go to PDF page", keys: "Mod-Alt-p" },
@@ -100,14 +103,14 @@ export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", 
 
 // PDF commands may run from the adjacent note cursor, but never from find,
 // page-number fields, unrelated editors, or portalled menus and dialogs.
-export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[]): boolean {
+export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[], allowScopedEditor = false): boolean {
   if (event.defaultPrevented || event.repeat || event.isComposing) return false;
   const target = event.target;
   if (!(target instanceof Element)) return false;
   if (target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], input, textarea, select, [role="textbox"]:not(.ProseMirror)')) return false;
   if (target !== document.body && !scopes.some(scope => scope?.contains(target))) return false;
   const editable = target.closest('[contenteditable="true"]');
-  return !editable || editable.matches('.ProseMirror') && !!editable.closest('[data-pdf-note]');
+  return !editable || editable.matches('.ProseMirror') && (allowScopedEditor || !!editable.closest('[data-pdf-note]'));
 }
 
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';

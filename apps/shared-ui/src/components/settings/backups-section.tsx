@@ -1,3 +1,4 @@
+import { settingsCopy } from "./settings-copy";
 import { MUTATIONS } from "@/lib/write-lifecycle";
 import { restoreBackup } from "@/lib/sync/manager";
 import { useState } from "react";
@@ -99,22 +100,22 @@ const BackupsSection = () => {
     <section className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="font-medium">Backups</h2>
+          <h2 id={settingsCopy.backups.id} className="font-medium">{settingsCopy.backups.label}</h2>
           <p className="text-sm text-muted-foreground">
             {latest
               ? `Last backup: ${formatTime(latest.created_at)}.`
               : !isPending && "No backups yet."}{" "}
-            A backup is made once a day when the app opens, and the newest 7
-            are kept.
+            {settingsCopy.backups.description}
           </p>
         </div>
         <Button
           variant="outline"
           size="sm"
+          id={settingsCopy.backupNow.id}
           disabled={backupNow.isPending}
           onClick={() => backupNow.mutate()}
         >
-          {backupNow.isPending ? "Backing up..." : "Back up now"}
+          {backupNow.isPending ? "Backing up..." : settingsCopy.backupNow.label}
         </Button>
       </div>
 

@@ -591,7 +591,7 @@ fn future_survivor_retains_assets_when_the_uploader_module_is_deleted() {
     let pdf = crate::add_document_bytes(
         core.data_dir(),
         &core.db,
-        module.clone(),
+        Some(module.clone()),
         "Source.pdf".into(),
         b"%PDF-1.7".to_vec(),
     )
