@@ -101,6 +101,36 @@ fn diagnostics_are_relative_sorted_and_deduplicated() {
     assert_eq!(d[2].severity, Severity::Info);
 }
 #[test]
+fn latin1_main_compiles_without_rewriting_source_or_caching_a_preamble() {
+    let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+        eprintln!("SKIP Latin-1 compile: set MEMNOTER_LATEX_TREE");
+        return;
+    };
+    let bytes = b"% !TeX program = pdflatex\r\n\\documentclass{article}\r\n\\usepackage[latin1]{inputenc}\r\n\\title{Caf\xe9}\r\n\\begin{document}\r\nCaf\xe9\r\n\\end{document}\r\n";
+    let hash = content_hash(bytes);
+    c.put_blob(&hash, bytes).unwrap();
+    let p = Project {
+        id: "latin1".into(),
+        main_file: "main.tex".into(),
+        files: BTreeMap::from([("main.tex".into(), hash.clone())]),
+    };
+    for _ in 0..2 {
+        let result = c.compile(&p, &|_| {}).unwrap();
+        assert!(result.pdf.as_ref().is_some_and(|pdf| pdf.starts_with(b"%PDF")));
+        assert!(
+            !result.diagnostics.iter().any(|d| d.severity == Severity::Error),
+            "{:?}", result.diagnostics
+        );
+    }
+    assert_eq!(fs::read(temp.path().join("blobs").join(hash)).unwrap(), bytes);
+    let cache = temp.path().join("projects")
+        .join(content_hash(p.id.as_bytes()))
+        .join(format!("pdftex-{}", content_hash(p.main_file.as_bytes())))
+        .join("engine-cache");
+    assert!(!cache.join("preamble.json").exists());
+    c.shutdown();
+}
+#[test]
 fn synctex_keeps_distinct_input_paths_and_coordinates() {
     let text="SyncTeX Version:1\nInput:1:/project/a/part.tex\nInput:2:/project/b/part.tex\nInput:3:/etc/passwd\nMagnification:1000\nUnit:1\nX Offset:0\nY Offset:0\n{2\n(1,7:6578176,13156352:3289088,657817,0\n(2,9:6578176,19734528:3289088,657817,0\n(3,1:0,0:1,1,0\n}2";
     let map = SyncTex::parse(text, &["a/part.tex".into(), "b/part.tex".into()]).unwrap();

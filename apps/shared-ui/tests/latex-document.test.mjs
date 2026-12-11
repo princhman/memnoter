@@ -426,6 +426,20 @@ test('switching an untouched BOM/CRLF source and editing a Latin-1 source preser
     const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-1']), {base64:true});
     assert.deepEqual(await saved.file('main.tex').async('uint8array'),main);
     assert.deepEqual(await saved.file('chapter.tex').async('uint8array'),Uint8Array.from([...latin,...new TextEncoder().encode('Edited')]));
+    const latinMain=Uint8Array.from('\\documentclass{article}\r\n\\usepackage[latin1]{inputenc}\r\n\\begin{document}\r\nCafé\r\n\\end{document}\r\n',char=>char.charCodeAt(0)),latinZip=new JSZip();
+    latinZip.file('memnoter-latex.json',JSON.stringify({version:1,main:'main.tex'}));latinZip.file('main.tex',latinMain);
+    await page.evaluate(async bytes=>{const {addDocumentBytes}=await import('/src/lib/documents.ts');await addDocumentBytes({moduleId:'module',name:'Latin1 main.tex',bytes});},[...new Uint8Array(await latinZip.generateAsync({type:'arraybuffer'}))]);
+    await page.goto(origin+'/files/latex-2');await page.locator('.cm-content').waitFor();
+    assert.match(await page.locator('.cm-content').innerText(),/Café/);
+    const untouched=await page.evaluate(()=>window.latexApp.content['latex-2']);
+    await leaveLatex(page);
+    await page.waitForURL(url=>url.pathname==='/files');
+    assert.equal(await page.evaluate(()=>window.latexApp.content['latex-2']),untouched,'opening and closing a Latin-1 main file leaves its archive unchanged');
+    await page.getByRole('link',{name:/Latin1 main/}).click();await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.insertText('% été');
+    await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    const latinSaved=await JSZip.loadAsync(await page.evaluate(()=>window.latexApp.content['latex-2']),{base64:true});
+    assert.deepEqual(await latinSaved.file('main.tex').async('uint8array'),Uint8Array.from([...latinMain,...Array.from('% été',char=>char.charCodeAt(0))]));
   } finally { await browser?.close(); await server.close(); }
 });
 

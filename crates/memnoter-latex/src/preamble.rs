@@ -9,7 +9,9 @@ pub(crate) struct State {
 }
 pub(crate) fn signature(input: &Path, main: &str, engine: &str) -> Result<Option<String>> {
     let bytes = fs::read(input.join(main))?;
-    let source = std::str::from_utf8(&bytes)?;
+    let Ok(source) = std::str::from_utf8(&bytes) else {
+        return Ok(None);
+    };
     if source.contains("acmart") || source.contains("hyperxmp") {
         return Ok(None);
     }

@@ -702,8 +702,11 @@ impl Compiler {
         } else {
             project.main_file.clone()
         };
-        let primary_source = fs::read_to_string(input.join(&project.main_file))?;
-        let aux_key = auxiliary_context(project, &primary_source)?;
+        // TeX owns inputenc decoding. Inspect ASCII metadata tolerantly, while
+        // the engine continues to read the untouched source bytes.
+        let primary_bytes = fs::read(input.join(&project.main_file))?;
+        let primary_source = String::from_utf8_lossy(&primary_bytes);
+        let aux_key = auxiliary_context(project, &primary_bytes)?;
         let chosen_engine = select_engine(&primary_source)?;
         let explicit_engine = regex::Regex::new(r"(?im)^\s*%\s*!tex\s+program\s*=")
             .unwrap()
@@ -2118,8 +2121,18 @@ fn select_engine(source: &str) -> Result<&'static str> {
     }
 }
 
-fn auxiliary_context(project: &Project, source: &str) -> Result<String> {
-    let preamble = source.split("\\begin{document}").next().unwrap_or(source);
+fn auxiliary_context(project: &Project, source: &[u8]) -> Result<String> {
+    let boundary = b"\\begin{document}";
+    let end = source
+        .windows(boundary.len())
+        .position(|bytes| bytes == boundary)
+        .unwrap_or(source.len());
+    // Preserve existing UTF-8 cache keys; legacy encodings need a byte-exact
+    // key so two different high bytes cannot collapse to the same replacement.
+    let preamble = match std::str::from_utf8(&source[..end]) {
+        Ok(text) => serde_json::Value::String(text.into()),
+        Err(_) => serde_json::to_value(&source[..end])?,
+    };
     let configuration = project
         .files
         .iter()
