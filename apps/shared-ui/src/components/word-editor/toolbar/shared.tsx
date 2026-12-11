@@ -1,3 +1,5 @@
+import { Kbd } from "@/components/ui/kbd";
+import { formatKeys } from "@/lib/shortcuts";
 import { useContext, useRef, type ReactNode, type RefObject } from "react";
 import { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
 export { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
@@ -16,6 +18,8 @@ import {
 
 export type WordControlsProps = {
   filename: string;
+  ready: boolean;
+  findNavigation: { hasMatches: boolean; next: () => void; previous: () => void };
   editor: RefObject<DocxEditorRef | null>;
   selection: Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0];
   canUndo: boolean;
@@ -105,6 +109,7 @@ export function MenuItem({
   checked,
   disabled,
   style,
+  hint,
 }: {
   label: string;
   action: () => void;
@@ -112,11 +117,13 @@ export function MenuItem({
   checked?: boolean;
   disabled?: boolean;
   style?: React.CSSProperties;
+  hint?: string;
 }) {
   return (
     <DropdownMenuItem disabled={disabled} onClick={action} style={style} className={checked ? "bg-accent text-accent-foreground" : undefined}>
       <Icon aria-hidden="true" className="size-3.5 shrink-0" />
       {label}
+      {hint && <Kbd className="ml-auto">{formatKeys(hint)}</Kbd>}
     </DropdownMenuItem>
   );
 }

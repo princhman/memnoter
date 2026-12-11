@@ -1,3 +1,4 @@
+import { wordKeys } from "../shortcuts";
 import {
   ArrowDownToLine, BookOpenText, CalendarDays, Captions, Columns2, Columns3, File, FilePlus,
   Files, FileText, Hash, Image, Link, ListTree, Maximize2, MessageSquare, Minimize2, Minus,
@@ -14,6 +15,15 @@ import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Menu, MenuItem, useWordModel, SubMenu, type WordControlsProps } from "./shared";
+export function insertWordNote(editor: WordControlsProps["editor"], run: (command: Command) => void, kind: "footnote" | "endnote") {
+  const pkg = editor.current?.getEditor()?.getDocument()?.package;
+  const notes = kind === "footnote" ? pkg?.footnotes : pkg?.endnotes;
+  const id = Math.max(0, ...(notes ?? []).map(note => note.id)) + 1;
+  run(kind === "footnote"
+    ? commands.singletonManager.requireCommand("insertFootnote")(id)
+    : commands.singletonManager.requireCommand("insertEndnote")(id));
+}
+
 export function InsertLayoutMenus({
   editor,
   disabled,
@@ -38,8 +48,8 @@ export function InsertLayoutMenus({
   setScope: (scope: "all" | "section") => void;
   openDialog: (dialog: "symbol" | "page") => void;
 }) {
-  const item = (label: string, icon: LucideIcon, action: () => void) => (
-    <MenuItem key={label} label={label} icon={icon} action={action} disabled={disabled} />
+  const item = (label: string, icon: LucideIcon, action: () => void, hint?: string) => (
+    <MenuItem key={label} label={label} icon={icon} action={action} hint={hint} disabled={disabled} />
   );
   const engine = editor.current?.getEditor();
   const sectionIndex = caretSectionIndex(editor);
@@ -110,15 +120,15 @@ export function InsertLayoutMenus({
     <>
       <Menu label="Insert" disabled={disabled}>
         {collapsed && <>
-          {item("Link", Link, onLink)}
-          {item("Image", Image, onImage)}
+          {item("Link", Link, onLink, wordKeys.link)}
+          {item("Image", Image, onImage, wordKeys.image)}
           <SubMenu label="Table" icon={Table2}>
             <div className="p-2"><TableGrid insert={(rows, columns) => run(commands.insertTable(rows,columns))} /></div>
           </SubMenu>
           <DropdownMenuSeparator />
         </>}
         {narrow && <><SubMenu label="Page" icon={File}>{pageItems}</SubMenu><DropdownMenuSeparator /></>}
-        {item("Page break", SeparatorHorizontal, () => run(commands.insertPageBreak))}
+        {item("Page break", SeparatorHorizontal, () => run(commands.insertPageBreak), wordKeys.pageBreak)}
         <SubMenu label="Section break" icon={Split}>
           {item("Next page", FilePlus, () => run(commands.singletonManager.requireCommand("insertSectionBreak")("nextPage")))}
           {item("Continuous", Split, () => run(commands.singletonManager.requireCommand("insertSectionBreak")("continuous")))}
@@ -132,19 +142,13 @@ export function InsertLayoutMenus({
           editor.current?.focus();
         })}
         <DropdownMenuSeparator />
-        {item("Footnote", ArrowDownToLine, () => {
-          const notes = model?.package.footnotes ?? [];
-          run(commands.singletonManager.requireCommand("insertFootnote")(Math.max(0,...notes.map(note => note.id))+1));
-        })}
-        {item("Endnote", BookOpenText, () => {
-          const notes = model?.package.endnotes ?? [];
-          run(commands.singletonManager.requireCommand("insertEndnote")(Math.max(0,...notes.map(note => note.id))+1));
-        })}
-        {item("Insert caption…", Captions, onCaption)}
+        {item("Footnote", ArrowDownToLine, () => insertWordNote(editor, run, "footnote"), wordKeys.footnote)}
+        {item("Endnote", BookOpenText, () => insertWordNote(editor, run, "endnote"), wordKeys.endnote)}
+        {item("Insert caption…", Captions, () => onCaption(), wordKeys.caption)}
         {item("Table of contents", ListTree, () => run(commands.generateTableOfContents({title:"Contents"})))}
         {hasContents && item("Update table of contents", RefreshCw, () => updateTableOfContents(editor.current))}
         <DropdownMenuSeparator />
-        {item("Comment", MessageSquare, onComment)}
+        {item("Comment", MessageSquare, onComment, wordKeys.comment)}
         {item("Date", CalendarDays, () => {
           editor.current?.insertField({instruction:'DATE \\@ "dd MMMM yyyy"',displayText:new Intl.DateTimeFormat(undefined,{dateStyle:"long"}).format(new Date())});
           editor.current?.focus();

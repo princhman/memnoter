@@ -1,3 +1,6 @@
+import { Kbd } from "@/components/ui/kbd";
+import { formatKeys } from "@/lib/shortcuts";
+import { wordKeys } from "../shortcuts";
 import { Suspense, useContext, useLayoutEffect, useRef, useState, Fragment, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Command, Selection } from "@tiptap/pm/state";
@@ -135,7 +138,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
 
   const command = (action: TableAction) => commands.singletonManager.requireCommand(tableCommands[action])();
   const enabled = (action: TableAction) => !disabled && !!state && command(action)(state);
-  const item = (label: string, Icon: LucideIcon, action: () => void) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}><Icon aria-hidden="true" className="size-3.5 shrink-0" />{label}</DropdownMenuItem>;
+  const item = (label: string, Icon: LucideIcon, action: () => void, hint?: string) => <DropdownMenuItem key={label} disabled={disabled} onClick={action}><Icon aria-hidden="true" className="size-3.5 shrink-0" />{label}{hint && <Kbd className="ml-auto">{formatKeys(hint)}</Kbd>}</DropdownMenuItem>;
   const append = (column: boolean) => {
     if (placement?.kind !== "table") return;
     const view = editor.current?.getEditorRef()?.getActiveView();
@@ -167,7 +170,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
             {item("Distribute columns", ArrowLeftRight, () => run(commands.distributeColumns()))}
             {item("Fit columns to content", FoldHorizontal, () => run(commands.autoFitContents()))}
             {item("Repeat header row", PanelTop, () => run(commands.toggleHeaderRow()))}
-            {item("Insert caption…", Captions, () => onCaption(placement.tablePos))}
+            {item("Insert caption…", Captions, () => onCaption(placement.tablePos), wordKeys.caption)}
             {item("Table properties", TableProperties, () => {
               tableSelection.current = editor.current?.getEditorRef()?.getActiveView()?.state.selection ?? null;
               tableProperties.current = table?.table ? expectTableAttrs(table.table) : undefined; setProperties(true);
@@ -191,7 +194,7 @@ type WordImageActionsProps = Pick<WordControlsProps, "editor" | "disabled"> & {
   onCaption: () => void;
   run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
 };
-export type WordImageAction = { kind: "action"; label: string; icon: ReactNode; action: () => void; destructive?: boolean } | {
+export type WordImageAction = { kind: "action"; label: string; icon: ReactNode; action: () => void; hint?: string; destructive?: boolean } | {
   kind: "submenu"; label: string; icon: ReactNode; children: { label: string; icon: ReactNode; action: () => void }[];
 };
 
@@ -218,7 +221,7 @@ export function wordImageActions({ editor, run, onCaption, onImageSize, onImageP
     { label: "Right", icon: <AlignRight aria-hidden="true" className="size-3.5 shrink-0" />, action: () => run(commands.alignRight) },
   ] });
   actions.push(
-    { kind: "action", label: "Insert caption…", icon: <TextInitial aria-hidden="true" className="size-3.5 shrink-0" />, action: onCaption },
+    { kind: "action", label: "Insert caption…", icon: <TextInitial aria-hidden="true" className="size-3.5 shrink-0" />, action: () => onCaption(), hint: wordKeys.caption },
     { kind: "action", label: "Alt text and title", icon: <Captions aria-hidden="true" className="size-3.5 shrink-0" />, action: onImageProperties },
     { kind: "action", label: "Replace image", icon: <ImagePlus aria-hidden="true" className="size-3.5 shrink-0" />, action: onReplaceImage },
     { kind: "action", label: "Remove image", icon: <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />, destructive: true, action: () => {
@@ -234,6 +237,6 @@ export function WordImageMenuItems(props: WordImageActionsProps) {
     {(item.label === "Replace image" || item.label === "Remove image") && <DropdownMenuSeparator />}
     {item.kind === "submenu" ? <DropdownMenuSub><DropdownMenuSubTrigger disabled={props.disabled}>{item.icon}{item.label}</DropdownMenuSubTrigger><DropdownMenuSubContent>
       {item.children.map(child => <DropdownMenuItem key={child.label} disabled={props.disabled} onClick={child.action}>{child.icon}{child.label}</DropdownMenuItem>)}
-    </DropdownMenuSubContent></DropdownMenuSub> : <DropdownMenuItem disabled={props.disabled} variant={item.destructive ? "destructive" : "default"} onClick={item.action}>{item.icon}{item.label}</DropdownMenuItem>}
+    </DropdownMenuSubContent></DropdownMenuSub> : <DropdownMenuItem disabled={props.disabled} variant={item.destructive ? "destructive" : "default"} onClick={item.action}>{item.icon}{item.label}{item.hint && <Kbd className="ml-auto">{formatKeys(item.hint)}</Kbd>}</DropdownMenuItem>}
   </Fragment>);
 }

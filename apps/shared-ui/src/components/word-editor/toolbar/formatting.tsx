@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { Suspense, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from "react";
+import { Suspense, useRef, useState, useLayoutEffect, type ReactNode } from "react";
 import { FolioUIProvider } from "@stll/folio-react";
 import { InsertSymbolDialog } from "@stll/folio-react/dialogs";
 import { setSpaceBefore, setSpaceAfter } from "@stll/folio-core/prosemirror/commands/paragraph";
@@ -39,7 +39,9 @@ import {
 import { ToolButton } from "@/components/ui/tool-button";
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
-import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { formatKeys } from "@/lib/shortcuts";
+import { useWordShortcuts, wordKeys, wordStyleKeys } from "../shortcuts";
+import { isWriteAdmitted } from "@/lib/write-lifecycle";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Menu, MenuItem, useWordModel, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
@@ -52,12 +54,12 @@ import { ImageDescriptionDialog } from "./image-description";
 import { ImageSizeDialog } from "./image-size";
 import { caretSectionIndex } from "./section";
 import { PageSetupDialog } from "./page-setup";
-import { InsertLayoutMenus } from "./insert-layout";
-import { ListPresets } from "./list-presets";
+import { InsertLayoutMenus, insertWordNote } from "./insert-layout";
+import { checklist, ListPresets } from "./list-presets";
 import { StyleFontControls } from "./style-font";
 
 export function WordToolbar(props: WordControlsProps) {
-  const { editor, selection, mode, disabled, onComment } = props;
+  const { editor, selection, mode, disabled, onComment, ready, findNavigation, canUndo, canRedo } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
   const [caption, setCaption] = useState<ReturnType<typeof captionTarget>>(null);
   const openCaption = (tablePos?: number) => {
@@ -148,7 +150,7 @@ export function WordToolbar(props: WordControlsProps) {
     <ToolButton
       key={label}
       label={label}
-      hint={hint ? formatKeys(hint.replace(/Ctrl\+/g, "Mod-").replace(/\+/g, "-")) : undefined}
+      hint={hint ? formatKeys(hint) : undefined}
       className="size-7 shrink-0"
       pressed={active}
       disabled={disabled || mode === "viewing"}
@@ -158,63 +160,61 @@ export function WordToolbar(props: WordControlsProps) {
     </ToolButton>
   );
 
-  useEffect(() => {
-    const shortcuts: [string, () => void][] = [
-      ["Mod-Shift-v", () => {
-        void navigator.clipboard.readText().then((text) => {
-          const view = editor.current?.getEditorRef()?.getActiveView();
-          if (view && !view.isDestroyed && text) { view.pasteText(text); view.focus(); }
-        }).catch(() => toast.error("Could not read clipboard"));
-      }],
-      ["Mod-b", () => run(commands.toggleBold)],
-      ["Mod-i", () => run(commands.toggleItalic)],
-      ["Mod-u", () => run(commands.toggleUnderline)],
-      ["Mod-l", openLink],
-      ["Mod-Shift-7", () => run(commands.toggleNumberedList)],
-      ["Mod-Shift-8", () => run(commands.toggleBulletList)],
-      ["Mod-e", () => run(commands.alignCenter)],
-      ["Mod-r", () => run(commands.alignRight)],
-      ["Mod-j", () => run(commands.alignJustify)],
-      ["Mod-]", () => run(commands.increaseIndent())],
-      ["Mod-[", () => run(commands.decreaseIndent())],
-      ["Mod-Enter", () => run(commands.insertPageBreak)],
-      ["Mod-Alt-m", onComment],
-      ["Mod-f", () => editor.current?.openFind()],
-      ["Mod-h", () => editor.current?.openReplace()],
-      ["Mod-\\", () => run(commands.clearFormatting)],
-      ...Array.from({ length: 7 }, (_, level): [string, () => void] => [
-        `Mod-Alt-${level}`,
-        () => {
-          const state = editor.current?.getEditor()?.getState();
-          if (!state) return;
-          const index = commands.getDocumentBuiltInStyles(state);
-          const id = level ? index.styleIdForHeadingLevel(level - 1) : index.styleIdForBuiltInName("Normal");
-          run(commands.applyStyle(id ?? (level ? `Heading${level}` : "Normal")));
-        },
-      ]),
-    ];
-    const keydown = (event: KeyboardEvent) => {
+  const changeFontSize = (delta: number) => run(commands.setFontSize(Math.max(1, Math.min(400, size + delta)) * 2));
+  const applyStyle = (level: number) => {
+    const state = editor.current?.getEditorRef()?.getActiveView()?.state;
+    if (!state) return;
+    const index = commands.getDocumentBuiltInStyles(state);
+    const id = level ? index.styleIdForHeadingLevel(level - 1) : index.styleIdForBuiltInName("Normal");
+    run(commands.applyStyle(id ?? (level ? `Heading${level}` : "Normal")));
+  };
+  const editAction = (id: keyof typeof wordKeys, title: string, run: () => void, available = true, repeatable = false) =>
+    ({ id, title, keys: wordKeys[id], run, available: available && !readonly, repeatable });
+  useWordShortcuts(editor, ready, [
+    { ...editAction("undo", "Undo", () => editor.current?.undo(), canUndo), folioBinding: true },
+    { ...editAction("redo", "Redo", () => editor.current?.redo(), canRedo), folioBinding: true },
+    editAction("pastePlain", "Paste as plain text", () => {
       const view = editor.current?.getEditorRef()?.getActiveView();
-      if (!view || !(event.target instanceof Node) || !view.dom.contains(event.target) || event.isComposing) return;
-      const match = shortcuts.find(([key]) => {
-        if (matchesShortcut(event, key)) return true;
-        const digit = /^Mod-(Alt|Shift)-([0-8])$/.exec(key);
-        return (
-          !!digit &&
-          (event.metaKey || event.ctrlKey) &&
-          event.code === `Digit${digit[2]}` &&
-          event.altKey === (digit[1] === "Alt") &&
-          event.shiftKey === (digit[1] === "Shift")
-        );
-      });
-      if (!match) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!readonly || match[0] === "Mod-f" || match[0] === "Mod-h") match[1]();
-    };
-    window.addEventListener("keydown", keydown, true);
-    return () => window.removeEventListener("keydown", keydown, true);
-  });
+      void navigator.clipboard.readText().then(text => {
+        if (text && view && !view.isDestroyed && view.editable && !view.composing && view.hasFocus() &&
+            isWriteAdmitted() && editor.current?.getEditorRef()?.getActiveView() === view) view.pasteText(text);
+      }).catch(() => toast.error("Could not read clipboard"));
+    }),
+    editAction("bold", "Bold", () => run(commands.toggleBold)),
+    editAction("italic", "Italic", () => run(commands.toggleItalic)),
+    editAction("underline", "Underline", () => run(commands.toggleUnderline)),
+    editAction("strike", "Strikethrough", () => run(commands.toggleStrike)),
+    editAction("subscript", "Subscript", () => run(commands.toggleSubscript)),
+    editAction("superscript", "Superscript", () => run(commands.toggleSuperscript)),
+    editAction("clearFormatting", "Clear formatting", () => run(commands.clearFormatting)),
+    editAction("link", "Link", openLink),
+    editAction("bullets", "Bullets", () => run(commands.toggleBulletList)),
+    editAction("numbering", "Numbering", () => run(commands.toggleNumberedList)),
+    editAction("checklist", "Checklist", () => run(checklist())),
+    editAction("alignLeft", "Align left", () => run(commands.alignLeft)),
+    editAction("alignCenter", "Align centre", () => run(commands.alignCenter)),
+    editAction("alignRight", "Align right", () => run(commands.alignRight)),
+    editAction("alignJustify", "Justify", () => run(commands.alignJustify)),
+    editAction("indentMore", "Indent more", () => run(commands.increaseIndent()), true, true),
+    editAction("indentLess", "Indent less", () => run(commands.decreaseIndent()), true, true),
+    editAction("fontLarger", "Increase font size", () => changeFontSize(1), size < 400, true),
+    editAction("fontSmaller", "Decrease font size", () => changeFontSize(-1), size > 1, true),
+    editAction("image", "Insert image", openImage),
+    editAction("table", "Insert table (3 × 3)", () => run(commands.insertTable(3, 3))),
+    editAction("caption", "Insert caption…", () => openCaption(), !readonly && !!captionTarget(editor.current)),
+    editAction("pageBreak", "Page break", () => run(commands.insertPageBreak)),
+    editAction("footnote", "Footnote", () => insertWordNote(editor, run, "footnote")),
+    editAction("endnote", "Endnote", () => insertWordNote(editor, run, "endnote")),
+    editAction("comment", "Comment", onComment),
+    { id: "find", title: "Find in Word document", keys: wordKeys.find, readOnly: true, run: () => editor.current?.openFind() },
+    editAction("replace", "Find and replace in Word document", () => editor.current?.openReplace()),
+    { id: "nextMatch", title: "Next match", keys: wordKeys.nextMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.next },
+    { id: "previousMatch", title: "Previous match", keys: wordKeys.previousMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.previous },
+    ...wordStyleKeys.map((keys, level) => ({
+      id: `style.${level}`, title: level ? `Heading ${level}` : "Normal text", keys,
+      run: () => applyStyle(level), available: !readonly,
+    })),
+  ]);
   const alignment = selection?.paragraphFormatting.alignment;
   const AlignmentIcon =
     alignment === "center"
@@ -225,12 +225,12 @@ export function WordToolbar(props: WordControlsProps) {
           ? AlignJustify
           : AlignLeft;
   const alignmentItems = <>{([
-                  ["Left", "left", commands.alignLeft, AlignLeft],
-                  ["Centre", "center", commands.alignCenter, AlignCenter],
-                  ["Right", "right", commands.alignRight, AlignRight],
-                  ["Justify", "both", commands.alignJustify, AlignJustify],
-                ] as const).map(([label, value, command, icon]) => (
-                  <MenuItem key={label} label={label} icon={icon} action={() => run(command)}
+                  ["Left", "left", commands.alignLeft, AlignLeft, wordKeys.alignLeft],
+                  ["Centre", "center", commands.alignCenter, AlignCenter, wordKeys.alignCenter],
+                  ["Right", "right", commands.alignRight, AlignRight, wordKeys.alignRight],
+                  ["Justify", "both", commands.alignJustify, AlignJustify, wordKeys.alignJustify],
+                ] as const).map(([label, value, command, icon, hint]) => (
+                  <MenuItem key={label} label={label} icon={icon} hint={hint} action={() => run(command)}
                     checked={alignment === value || (!alignment && value === "left")} />
                 ))}</>;
   const colourTools = <>
@@ -299,11 +299,11 @@ export function WordToolbar(props: WordControlsProps) {
                   action={() => run(setSpaceAfter(selection?.paragraphFormatting.spaceAfter ? 0 : 120))}
                 />
                 <DropdownMenuSeparator />
-                <MenuItem label="Indent less" icon={IndentDecrease} action={() => run(commands.decreaseIndent())} />
-                <MenuItem label="Indent more" icon={IndentIncrease} action={() => run(commands.increaseIndent())} /></>;
+                <MenuItem label="Indent less" hint={wordKeys.indentLess} icon={IndentDecrease} action={() => run(commands.decreaseIndent())} />
+                <MenuItem label="Indent more" hint={wordKeys.indentMore} icon={IndentIncrease} action={() => run(commands.increaseIndent())} /></>;
   const sizeItems = <>
-    <MenuItem label="Increase font size" icon={AArrowUp} disabled={size >= 400} action={() => run(commands.setFontSize(Math.min(400, size + 1) * 2))} />
-    <MenuItem label="Decrease font size" icon={AArrowDown} disabled={size <= 1} action={() => run(commands.setFontSize(Math.max(1, size - 1) * 2))} />
+    <MenuItem label="Increase font size" hint={wordKeys.fontLarger} icon={AArrowUp} disabled={size >= 400} action={() => changeFontSize(1)} />
+    <MenuItem label="Decrease font size" hint={wordKeys.fontSmaller} icon={AArrowDown} disabled={size <= 1} action={() => changeFontSize(-1)} />
     <DropdownMenuSeparator />
     {[8,9,10,11,12,14,16,18,20,24,28,36,48,72].map(value =>
     <MenuItem key={value} label={String(value)} icon={Type} checked={value === size} action={() => run(commands.setFontSize(value * 2))} />)}
@@ -314,10 +314,10 @@ export function WordToolbar(props: WordControlsProps) {
         onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") { event.preventDefault(); const value = Number(event.currentTarget.value); if (value >= 1 && value <= 400) run(commands.setFontSize(value * 2)); } }} />
     </label></>;
   const formattingItems = <>
-    <MenuItem label="Strikethrough" icon={Strikethrough} checked={selection?.textFormatting.strike} action={() => run(commands.toggleStrike)} />
-    <MenuItem label="Subscript" icon={Subscript} checked={selection?.textFormatting.vertAlign === "subscript"} action={() => run(commands.toggleSubscript)} />
-    <MenuItem label="Superscript" icon={Superscript} checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
-    <MenuItem label="Clear formatting" icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
+    <MenuItem label="Strikethrough" hint={wordKeys.strike} icon={Strikethrough} checked={selection?.textFormatting.strike} action={() => run(commands.toggleStrike)} />
+    <MenuItem label="Subscript" hint={wordKeys.subscript} icon={Subscript} checked={selection?.textFormatting.vertAlign === "subscript"} action={() => run(commands.toggleSubscript)} />
+    <MenuItem label="Superscript" hint={wordKeys.superscript} icon={Superscript} checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
+    <MenuItem label="Clear formatting" hint={wordKeys.clearFormatting} icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
   </>;
   return (
     <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
@@ -339,9 +339,9 @@ export function WordToolbar(props: WordControlsProps) {
               {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
             </div>
             <div className="word-tool-group">
-              {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, "Ctrl+B")}
-              {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, "Ctrl+I")}
-              {tool("Underline", <Underline />, commands.toggleUnderline, !!selection?.textFormatting.underline, "Ctrl+U")}
+              {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, wordKeys.bold)}
+              {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, wordKeys.italic)}
+              {tool("Underline", <Underline />, commands.toggleUnderline, !!selection?.textFormatting.underline, wordKeys.underline)}
               {!compactFormatting && colourTools}
               {!narrow && <Menu label="More formatting" icon={<CaseSensitive className="size-4" />} chevron={false} disabled={readonly}>
                 {compactFormatting && <div className="flex gap-1 px-1">{colourTools}</div>}
@@ -349,16 +349,16 @@ export function WordToolbar(props: WordControlsProps) {
               </Menu>}
             </div>
             <div className="word-tool-group">
-              {tool("Bullets", <List />, commands.toggleBulletList, selection?.listState.type === "bullet", "Ctrl+Shift+8")}
-              {tool("Numbering", <ListOrdered />, commands.toggleNumberedList, selection?.listState.type === "numbered", "Ctrl+Shift+7")}
+              {tool("Bullets", <List />, commands.toggleBulletList, selection?.listState.type === "bullet", wordKeys.bullets)}
+              {tool("Numbering", <ListOrdered />, commands.toggleNumberedList, selection?.listState.type === "numbered", wordKeys.numbering)}
               <ListPresets disabled={readonly} run={run} state={state ?? undefined} />
               {!narrow && <Menu label="Align" disabled={readonly} icon={<AlignmentIcon className="size-4" />}>{alignmentItems}</Menu>}
               {!compactSpacing && <Menu label="Spacing" disabled={readonly} icon={<AlignVerticalSpaceAround className="size-4" />}>{spacingItems}</Menu>}
             </div>
             <div className="word-tool-group">
               {!compactInsert && <>
-                <ToolButton label="Link" hint={formatKeys("Mod-l")} disabled={readonly} onClick={openLink}><Link /></ToolButton>
-                <ToolButton label="Image" disabled={readonly} onClick={openImage}><Image /></ToolButton>
+                <ToolButton label="Link" hint={formatKeys(wordKeys.link)} disabled={readonly} onClick={openLink}><Link /></ToolButton>
+                <ToolButton label="Image" hint={formatKeys(wordKeys.image)} disabled={readonly} onClick={openImage}><Image /></ToolButton>
                 <TablePicker disabled={readonly} icon={<Table className="size-4" />} insert={(rows, columns) => run(commands.insertTable(rows, columns))} />
               </>}
               <InsertLayoutMenus editor={editor} disabled={readonly} onComment={onComment} run={run}

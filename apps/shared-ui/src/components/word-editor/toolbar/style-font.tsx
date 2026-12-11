@@ -1,3 +1,4 @@
+import { wordStyleKeys } from "../shortcuts";
 import { Heading, Pilcrow, Type } from "lucide-react";
 import { useState, useMemo } from "react";
 import type { Command } from "@tiptap/pm/state";
@@ -19,6 +20,10 @@ export function StyleFontControls({
   const state = editor.current?.getEditor()?.getState();
   const resolver = state ? commands.getDocumentStyleResolver(state) : undefined;
   const styles = useMemo(() => resolver?.getParagraphStyles() ?? [], [resolver]);
+  const builtIn = state && commands.getDocumentBuiltInStyles(state);
+  const styleIds = wordStyleKeys.map((_, level) => level
+    ? builtIn?.styleIdForHeadingLevel(level - 1) ?? `Heading${level}`
+    : builtIn?.styleIdForBuiltInName("Normal") ?? "Normal");
   const defaultStyle = resolver?.getDefaultParagraphStyle();
   const selectedStyles = new Set<string>();
   if (state) state.doc.nodesBetween(state.selection.from, state.selection.to, node => {
@@ -78,6 +83,7 @@ export function StyleFontControls({
           return (
             <MenuItem
               key={style.styleId}
+              hint={wordStyleKeys[styleIds.indexOf(style.styleId)]}
               icon={/^heading\s*[1-9]/i.test(style.styleId) ? Heading : Pilcrow}
               label={style.name ?? style.styleId.replace(/Heading(\d)/, "Heading $1")}
               checked={selectedStyles.size <= 1 && styleId === style.styleId}

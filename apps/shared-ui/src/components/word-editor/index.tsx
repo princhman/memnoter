@@ -1,3 +1,4 @@
+import { wordKeys, matchesWordShortcut } from "./shortcuts";
 import { useWordFind } from "./find-bar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DocxEditor, loadFolioMessages, type DocxEditorProps, type EditorMode, type DocxEditorRef } from "@stll/folio-react";
@@ -198,7 +199,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     // It must not take the lease from the document the user can actually edit.
     if (viewport.current?.isConnected && editor.current) setOwned(session.attach(serializer, hasPendingChanges, loadedBytes.current, isComposing));
   }, [session, serializer, hasPendingChanges, isComposing]);
-  const { openFind, openReplace, onResult: onFindResultChange, bar: findBar } = useWordFind(editor, blocked || !owned || state.downloading || mode === "viewing");
+  const { openFind, openReplace, onResult: onFindResultChange, bar: findBar, navigation: findNavigation } = useWordFind(editor, blocked || !owned || state.downloading || mode === "viewing");
   const attach = useCallback((instance: DocxEditorRef | null) => {
     if (instance) { loadedBytes.current = buffer; editor.current = { ...instance, openFind, openReplace }; claim(); }
   }, [claim, openFind, openReplace, buffer]);
@@ -309,7 +310,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     backgroundSave.current?.dispose(); backgroundSave.current = null; backgroundView.current = null;
   }, [session, serializer]);
   const controls: ChromeControls = {
-    filename: doc.name, editor, mode, setMode, disabled: blocked || !owned || state.downloading,
+    filename: doc.name, ready, findNavigation, editor, mode, setMode, disabled: blocked || !owned || state.downloading,
     outline, setOutline, ruler, setRuler, comments,
     setComments: value => { setComments(value); editor.current?.setCommentsOpen(value); }, zoom, fitWidth,
     onZoom: value => { fit.current = false; setFitWidth(false); editor.current?.setZoom(value); setZoom(Math.round(value * 100)); },
@@ -345,6 +346,10 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
       if (!isWriteAdmitted() || session.getSnapshot().downloading || !owned) { event.preventDefault(); event.stopPropagation(); }
     }} onKeyDownCapture={event => {
       if (!isWriteAdmitted() || session.getSnapshot().downloading || !owned) { event.preventDefault(); event.stopPropagation(); }
+    }} onKeyDown={event => {
+      // Folio’s document listener also handles Find and its legacy Replace chord.
+      // Keep those presses out of Folio when focus is in a reply or other field.
+      if (matchesWordShortcut(event.nativeEvent, wordKeys.find) || matchesWordShortcut(event.nativeEvent, "Mod-h")) event.stopPropagation();
     }} onWheelCapture={event => {
       if (!event.ctrlKey && !event.metaKey) return;
       fit.current = false; setFitWidth(false);

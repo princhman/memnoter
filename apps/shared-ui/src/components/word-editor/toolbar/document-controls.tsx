@@ -1,3 +1,5 @@
+import { IS_APPLE } from "@/lib/platform";
+import { wordKeys } from "../shortcuts";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Download, Eye, ListTree, MessageSquare, MessageSquarePlus, MoreHorizontal, MoveHorizontal,
@@ -43,10 +45,13 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
   };
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey ||
+          (IS_APPLE ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)) return;
       const view = editor.current?.getEditorRef()?.getActiveView();
-      if (!view || !(event.target instanceof Node) || !view.dom.closest(".word-editor")?.contains(event.target)) return;
-      if (!["+", "=", "-", "0"].includes(event.key)) return;
+      if (!view || view.composing || !(event.target instanceof Element) || !view.dom.contains(event.target)) return;
+      const field = event.target.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])');
+      if (field && field !== view.dom) return;
+      if (event.shiftKey ? event.key !== "+" : !["+", "=", "-", "0"].includes(event.key)) return;
       event.preventDefault(); event.stopPropagation();
       if (event.key === "0") onZoom(1);
       else onZoom(Math.max(.25, Math.min(3, zoom / 100 + (event.key === "-" ? -.1 : .1))));
@@ -54,8 +59,8 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
   }, [editor, onZoom, zoom]);
-  const item = (label: string, icon: LucideIcon, action: () => void, checked?: boolean) => (
-    <MenuItem key={label} label={label} icon={icon} action={action} checked={checked} />
+  const item = (label: string, icon: LucideIcon, action: () => void, checked?: boolean, hint?: string) => (
+    <MenuItem key={label} label={label} icon={icon} action={action} checked={checked} hint={hint} />
   );
   return (
     <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
@@ -85,7 +90,8 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
         </ToolButton>
         {props.beside}
         <Menu label="More" icon={<MoreHorizontal className="size-4" />} chevron={false}>
-          {item("Find and replace", Replace, () => editor.current?.openReplace())}
+          {item("Find", Search, () => editor.current?.openFind(), undefined, wordKeys.find)}
+          <MenuItem label="Find and replace" icon={Replace} action={() => editor.current?.openReplace()} disabled={disabled || mode === "viewing"} hint={wordKeys.replace} />
           {item("Outline", ListTree, () => setOutline(!outline), outline)}
           {item("Ruler", Ruler, () => setRuler(!ruler), ruler)}
           <DropdownMenuSeparator />

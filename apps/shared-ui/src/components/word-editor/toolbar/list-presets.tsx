@@ -1,3 +1,4 @@
+import { wordKeys } from "../shortcuts";
 import { IndentDecrease, IndentIncrease, List, ListChecks, ListEnd, ListOrdered, RotateCcw } from "lucide-react";
 import type { Command } from "@tiptap/pm/state";
 import type { ListLevel, NumberFormat } from "@stll/folio-core/types/document";
@@ -41,7 +42,7 @@ export function ListPresets({ disabled, run, state }: { disabled: boolean; run: 
     <SubMenu label="Number styles" icon={ListOrdered}>
       {numbers.map(preset => <MenuItem icon={ListOrdered} key={preset.label} label={preset.label} action={() => run(applyListPreset(preset))} />)}
     </SubMenu>
-    <MenuItem label="Checklist" icon={ListChecks} action={() => run(checklist())} />
+    <MenuItem label="Checklist" hint={wordKeys.checklist} icon={ListChecks} action={() => run(checklist())} />
     <DropdownMenuSeparator />
     <MenuItem label="Restart numbering" icon={RotateCcw} disabled={!state || commands.listNumberingMenuState(state).type === "none"} action={() => run(commands.restartNumbering)} />
     <MenuItem label="Continue numbering" icon={ListEnd} disabled={!state || !commands.continueNumbering(state)} action={() => run(commands.continueNumbering)} />

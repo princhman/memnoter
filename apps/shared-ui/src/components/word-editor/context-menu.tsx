@@ -1,3 +1,5 @@
+import { wordKeys, wordStyleKeys } from "./shortcuts";
+import { insertWordNote } from "./toolbar/insert-layout";
 import { isTableOfContentsPosition, updateTableOfContents } from "./table-of-contents";
 import { toast } from "sonner";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -67,11 +69,11 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   if (image) rows.push(...wordImageActions({ editor, disabled, run, onCaption, onImageSize, onImageProperties, onReplaceImage }).map(action => ({ ...action, group: "Image" })));
   if (link) {
     add("Link", "Open link", <ExternalLink />, () => openLink(link.href));
-    add("Link", "Edit link", <Pencil />, onLink, "Mod-l");
+    add("Link", "Edit link", <Pencil />, onLink, wordKeys.link);
     add("Link", "Remove link", <Unlink />, () => { if (view && selectWordLink(view, link.href)) run(commands.removeHyperlink); });
   }
   const table = commands.getTableContext(state);
-  if (table.tablePos !== undefined) add("Table", "Insert caption…", <Captions />, () => onCaption(table.tablePos));
+  if (table.tablePos !== undefined) add("Table", "Insert caption…", <Captions />, () => onCaption(table.tablePos), wordKeys.caption);
   if (table.isInTable) rows.push(...tableActions.map(([label, name, icon]): ContextRow => {
     const command = commands.singletonManager.requireCommand(tableCommands[name])();
     return { kind: "action", group: "Table", label, icon, action: () => run(command), disabled: !command(state) };
@@ -80,19 +82,19 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
     add("Contents", "Update table of contents", <ListTree />, () => updateTableOfContents(editor.current, state.selection.from));
   }
   if (textSelected) {
-    add("Selection", "Comment", <MessageSquarePlus />, onComment, "Mod-Alt-m");
-    if (!link) add("Selection", "Link", <Link />, onLink, "Mod-l");
+    add("Selection", "Comment", <MessageSquarePlus />, onComment, wordKeys.comment);
+    if (!link) add("Selection", "Link", <Link />, onLink, wordKeys.link);
   }
-  add("Insert", "Image", <Image />, onImage);
-  add("Insert", "Table", <Table2 />, () => run(commands.insertTable(3, 3)));
-  add("Insert", "Page break", <PanelTopClose />, () => run(commands.insertPageBreak));
-  if (!textSelected && !link) add("Insert", "Link", <Link />, onLink, "Mod-l");
-  if (!textSelected) add("Insert", "Comment", <MessageSquarePlus />, onComment, "Mod-Alt-m");
-  add("Insert", "Footnote", <NotebookPen />, () => { const notes = editor.current?.getEditor()?.getDocument()?.package.footnotes ?? []; run(commands.singletonManager.requireCommand("insertFootnote")(Math.max(0, ...notes.map(note => note.id)) + 1)); });
-  add("Style", "Paragraph", <Pilcrow />, () => run(commands.applyStyle("Normal")));
+  add("Insert", "Image", <Image />, onImage, wordKeys.image);
+  add("Insert", "Table", <Table2 />, () => run(commands.insertTable(3, 3)), wordKeys.table);
+  add("Insert", "Page break", <PanelTopClose />, () => run(commands.insertPageBreak), wordKeys.pageBreak);
+  if (!textSelected && !link) add("Insert", "Link", <Link />, onLink, wordKeys.link);
+  if (!textSelected) add("Insert", "Comment", <MessageSquarePlus />, onComment, wordKeys.comment);
+  add("Insert", "Footnote", <NotebookPen />, () => insertWordNote(editor, run, "footnote"), wordKeys.footnote);
+  add("Style", "Paragraph", <Pilcrow />, () => run(commands.applyStyle("Normal")), wordStyleKeys[0]);
   [Heading1, Heading2, Heading3, Heading4, Heading5, Heading6].forEach((Icon, index) => {
     const level = index + 1;
-    add("Style", `Heading ${level}`, <Icon />, () => run(commands.applyStyle(`Heading${level}`)));
+    add("Style", `Heading ${level}`, <Icon />, () => run(commands.applyStyle(`Heading${level}`)), wordStyleKeys[level]);
   });
   const matches = (label: string) => label.toLowerCase().includes(query.toLowerCase());
   const filtered = rows.filter(row => matches(row.label) || row.kind === "submenu" && row.children.some(child => matches(child.label)));
