@@ -224,11 +224,15 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
             const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); image.close();
             return context.getImageData(0, 0, canvas.width, canvas.height).data;
           }));
-          // Only the title changes between the two reference renders. Ignore other
-          // text's SVG-versus-bitmap antialiasing when judging that font's glyphs.
-          return pixels.slice(1).map(other => pixels[0].reduce((count, value, index) => count + (bitmap
-            ? pixels[1][index] !== pixels[2][index] ? Math.abs(value - other[index]) : 0
-            : value !== other[index] ? 1 : 0), 0));
+          // Compare glyph silhouettes: compositing changes SVG antialiasing even
+          // when the thumbnail PNG is identical. Only the title changes font.
+          if (bitmap) {
+            const ink = pixels.map(data => Array.from({ length: data.length / 4 }, (_, index) =>
+              data[index * 4] + data[index * 4 + 1] + data[index * 4 + 2] < 128 * 3));
+            return ink.slice(1).map(other => ink[0].reduce((count, value, index) =>
+              count + (ink[1][index] !== ink[2][index] && value !== other[index] ? 1 : 0), 0));
+          }
+          return pixels.slice(1).map(other => pixels[0].reduce((count, value, index) => count + (value !== other[index] ? 1 : 0), 0));
         }, { images: [actual, expected, wrong].map(bytes => bytes.toString('base64')), bitmap });
         console.log('app font pixels', { family, selector, diagnostic, expectedDifferences: differences[0], arialDifferences: differences[1] });
         assert.equal(diagnostic[0].loaded, true, `${family}: painted face remains registered`);
