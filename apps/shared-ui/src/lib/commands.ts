@@ -1,3 +1,4 @@
+import type { LucideIcon } from "lucide-react";
 import { SHORTCUTS, formatKeys } from "./shortcuts.ts";
 import { useEffect, useSyncExternalStore } from "react";
 
@@ -7,6 +8,7 @@ export type Command = {
   id: string;
   title: string;
   shortcut?: string;
+  icon?: LucideIcon;
   keywords?: string[];
   run: () => void | Promise<void>;
 };
@@ -42,12 +44,12 @@ export function useCommands() {
 }
 
 export function useCommand(command: Command) {
-  const { id, title, shortcut, keywords, run } = command;
+  const { id, title, shortcut, icon, keywords, run } = command;
   const keywordKey = keywords?.join(" ");
   useEffect(
-    () => registerCommand({ id, title, shortcut, keywords, run }),
+    () => registerCommand({ id, title, shortcut, icon, keywords, run }),
     // keywords is compared by content so inline arrays do not re-register.
-    [id, title, shortcut, keywordKey, run],
+    [id, title, shortcut, icon, keywordKey, run],
   );
 }
 

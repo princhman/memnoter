@@ -43,7 +43,7 @@ export function AddPdf() {
   const client = useQueryClient();
   const { data: documents = [] } = useDocuments();
   useEffect(() => {
-    const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), keywords: [doc.moduleName ?? "", documentKinds[doc.kind].label, "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
+    const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), icon: documentKinds[doc.kind].icon, keywords: [doc.moduleName ?? "", documentKinds[doc.kind].label, "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
     return () => unregister.forEach(remove => remove());
   }, [documents, navigate]);
   const [pending, setPending] = useState<{ files: File[]; create?: "docx" | "latex" | "pptx" } | null>(null);

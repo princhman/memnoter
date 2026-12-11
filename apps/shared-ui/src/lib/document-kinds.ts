@@ -1,14 +1,14 @@
 import { PresentationViewer } from "./presentation/preload";
 import { createElement, lazy, type ComponentType } from "react";
-import { FileText, FileType, Presentation } from "lucide-react";
+import { FileText, Presentation, SquareSigma, TextInitial } from "lucide-react";
 import type { PdfViewer } from "@/components/pdf-viewer";
 import type { ComponentProps } from "react";
 
 type Viewer = ComponentType<ComponentProps<typeof PdfViewer>>;
 export const documentKinds = {
   pdf: { kind: "pdf", label: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, viewer: lazy(() => import("@/components/pdf-viewer").then(m => ({ default: m.PdfViewer }))) },
-  docx: { kind: "docx", label: "Word", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: FileType, editable: true, viewer: lazy(() => import("@/components/word-editor").then(m => ({ default: m.WordEditor }))) },
-  latex: { kind: "latex", label: "LaTeX", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: FileType, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
+  docx: { kind: "docx", label: "Word", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: TextInitial, editable: true, viewer: lazy(() => import("@/components/word-editor").then(m => ({ default: m.WordEditor }))) },
+  latex: { kind: "latex", label: "LaTeX", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: SquareSigma, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
   pptx: { kind: "pptx", label: "PowerPoint", extensions: ["pptx"], mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: Presentation, editable: true, viewer: PresentationViewer },
 } satisfies Record<string, { kind: string; label: string; extensions: string[]; mime: string; icon: typeof FileText; editable: boolean; viewer: Viewer }>;
 export type DocumentKind = keyof typeof documentKinds;
