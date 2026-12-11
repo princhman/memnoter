@@ -462,3 +462,79 @@ test('canonical edits arriving during a quiet receipt check survive in a conflic
   assert.equal(atob(writes.at(-1).bytesBase64), 'canonical typing');
   assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'remote bytes');
 });
+
+test('an acknowledged accepted edit overtakes a delayed read without replacing newer typing', async t => {
+  const gate = deferred(); let delayed = false; let remote = false;
+  const { session, record } = setup(t, async (command, args, current) => {
+    if (command !== 'read_document_content') return;
+    if (remote) return { contentId: 'remote-next', base64: btoa('genuine remote revision') };
+    if (delayed) {
+      delayed = false;
+      const captured = { contentId: current.contentId, base64: btoa('first save') };
+      await gate.promise;
+      return captured;
+    }
+    return { contentId: current.contentId, base64: btoa(current.contentId === 'saved-2' ? 'typing during read' : 'initial') };
+  });
+  t.after(() => gate.resolve());
+  await session.refresh(record);
+  let value = 'first save';
+  session.attach(() => Promise.resolve(bytes(value)));
+  session.change(); await session.flush();
+  const revision = session.getSnapshot().revision;
+  delayed = true;
+  const reading = session.refresh({ ...record, contentId: 'remote-notification' });
+  assert.equal(session.getSnapshot().downloading, true);
+  // The engine accepted this edit before admission closed; its notification
+  // and background save complete while the content response is delayed.
+  value = 'typing during read'; session.change();
+  await session.flush();
+  assert.equal(session.getSnapshot().pending, false, 'the save receipt arrives before the old read');
+  gate.resolve(); await reading;
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), value);
+  assert.equal(session.getSnapshot().revision, revision, 'the acknowledged editor must not be remounted');
+  assert.equal(session.getSnapshot().downloading, false);
+  remote = true;
+  await session.refresh(record);
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), 'genuine remote revision');
+  assert.ok(session.getSnapshot().revision > revision);
+});
+
+test('a read of a deleted original cannot replace or fail its recovered session', async t => {
+  const gate = deferred(); let delayed = false; let removed = false; let copy;
+  const { session, record, writes } = setup(t, async (command, args, current) => {
+    if (command === 'read_document_content') {
+      if (delayed) {
+        delayed = false;
+        const captured = { contentId: current.contentId, base64: btoa('old original') };
+        await gate.promise;
+        return captured;
+      }
+      if (removed) throw new Error('Document not found');
+    }
+    if (command === 'save_document_content' && removed) throw new Error('STALE_DOCUMENT_CONTENT');
+    if (command === 'resolve_document_conflict') {
+      writes.push(args);
+      copy = { ...current, id: 'recovered-during-read', contentId: 'recovered-content' };
+      return copy;
+    }
+    if (command === 'publish_document' && removed) return copy;
+    if (command === 'list_documents') return [copy];
+  });
+  t.after(() => gate.resolve());
+  await session.refresh(record);
+  let value = 'first save';
+  session.attach(() => Promise.resolve(bytes(value)));
+  session.change(); await session.flush();
+  delayed = true;
+  const reading = session.refresh(record);
+  assert.equal(session.getSnapshot().downloading, false);
+  removed = true; value = 'recovered typing'; session.change();
+  assert.equal(await session.flush(true), true);
+  assert.equal(session.record.id, 'recovered-during-read');
+  gate.resolve(); await reading;
+  assert.equal(session.record.id, 'recovered-during-read');
+  assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), value);
+  assert.equal(session.getSnapshot().error, null);
+  assert.equal(session.getSnapshot().downloading, false);
+});
