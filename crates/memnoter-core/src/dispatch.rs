@@ -55,7 +55,7 @@ commands! { core;
     save_document_content(id: String, bytes_base64: String, expected_content_id: String) => crate::save_document_content(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
     resolve_document_conflict(id: String, bytes_base64: String, expected_content_id: String) => crate::resolve_document_conflict(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
     read_document_content(id: String) => crate::read_document_content(core.data_dir(), &core.db, id);
-    publish_document(id: String) => crate::publish_document(core.data_dir(), &core.db, id);
+    publish_document(id: String, expected_content_id: Option<String>) => crate::publish_document(core.data_dir(), &core.db, id, expected_content_id);
     publish_dirty_documents() => crate::publish_dirty_documents(&core.db);
     move_document(id: String, target_id: String, after: bool) => crate::documents::move_document(&core.db, id, target_id, after);
     list_documents(module_id: Option<String>) => crate::list_documents(core.data_dir(), &core.db, module_id);

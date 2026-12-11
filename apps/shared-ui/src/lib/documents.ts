@@ -37,7 +37,7 @@ export const readDocumentContent = (args: { id: string }) =>
   call<DocumentContent>("read_document_content", args);
 export const saveDocumentContent = (args: { id: string; bytesBase64: string; expectedContentId: string }) =>
   call<DocumentRecord>("save_document_content", args);
-export const publishDocument = (args: { id: string }) =>
+export const publishDocument = (args: { id: string; expectedContentId?: string }) =>
   call<DocumentRecord>("publish_document", args);
 export const publishDirtyDocuments = () => call<void>("publish_dirty_documents");
 export type PickedDocument = { kind: "document"; document: DocumentRecord } | { kind: "legacy_doc"; name: string; base64: string };

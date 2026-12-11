@@ -612,36 +612,63 @@ test('conflict recovery waits for canonical edits not yet notified', async t => 
   }
 });
 
-test('publication cannot adopt a remote receipt over the saved editor bytes', async t => {
-  let remote = false, original = 'remote revision', copy;
-  const { session, record } = setup(t, (command, args, current) => {
-    if (command === 'read_document_content' && remote) return { contentId: 'remote-id', base64: btoa(original) };
-    if (command === 'publish_document' && args.id === record.id) {
-      remote = true;
-      return { ...current, contentId: 'remote-id' };
+test('an undownloaded remote row overtaking publication preserves both revisions without retrying', async t => {
+  for (const laterEdit of [false, true]) {
+    let remote = false, available = false, original = 'remote revision', copy, publishes = 0, remoteReads = 0;
+    const { session, record } = setup(t, (command, args, current) => {
+      if (command === 'read_document_content' && remote) {
+        remoteReads++;
+        if (!available) throw new Error('Document is unavailable');
+        return { contentId: 'remote-id', base64: btoa(original) };
+      }
+      if (command === 'publish_document' && args.id === record.id) {
+        publishes++;
+        if (args.expectedContentId !== undefined) assert.equal(args.expectedContentId, 'saved-1');
+        remote = true;
+        queryClient.setQueryData(['documents'], [{ ...record, contentId: 'remote-id', available: false }]);
+        void session.refresh({ ...record, contentId: 'remote-id', available: false });
+        if (args.expectedContentId === undefined) return { ...current, contentId: 'remote-id', available: false };
+        throw new Error('STALE_DOCUMENT_CONTENT');
+      }
+      if (command === 'save_document_content' && remote) throw new Error('STALE_DOCUMENT_CONTENT');
+      if (command === 'resolve_document_conflict') {
+        copy = atob(args.bytesBase64);
+        return { ...current, id: 'copy', contentId: 'copy-id' };
+      }
+      if (command === 'publish_document') return { ...current, id: 'copy', contentId: 'copy-published' };
+    });
+    await session.refresh(record);
+    let value = 'first local save';
+    session.attach(() => Promise.resolve(bytes(value)));
+    session.change();
+    assert.equal(await session.flush(true), true);
+    assert.equal(remoteReads, 0, 'publication never downloads or compares remote bytes');
+    assert.equal(session.getSnapshot().error, null);
+    assert.equal(session.getSnapshot().pending, false);
+    assert.equal(session.retry, undefined, 'a successful save needs no retry');
+    assert.equal(queryClient.getQueryState(['documents']).isInvalidated, true);
+    assert.equal(await session.flush(true), true);
+    assert.equal(publishes, 1, 'a later flush does not repeat stale publication');
+    assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), value);
+    if (laterEdit) {
+      value = 'typing after publication'; session.change();
+      assert.equal(await session.flush(true), true);
+      assert.equal(session.getSnapshot().error, null);
+      assert.equal(session.getSnapshot().pending, false);
+      assert.equal(copy, value);
+      assert.equal(original, 'remote revision');
     }
-    if (command === 'save_document_content' && remote) {
-      if (args.expectedContentId !== 'remote-id') throw new Error('STALE_DOCUMENT_CONTENT');
-      original = atob(args.bytesBase64);
-      return { ...current, contentId: 'overwritten' };
-    }
-    if (command === 'resolve_document_conflict') {
-      copy = atob(args.bytesBase64);
-      return { ...current, id: 'copy', contentId: 'copy-id' };
-    }
-    if (command === 'publish_document') return { ...current, id: 'copy', contentId: 'copy-id' };
-  });
-  await session.refresh(record);
-  let value = 'first local save';
-  session.attach(() => Promise.resolve(bytes(value)));
-  session.change(); await session.flush(true);
-  value = 'typing after publication'; session.change();
-  await session.flush(true);
-  assert.equal(original, 'remote revision');
-  assert.equal(copy, value);
+    available = true;
+    await session.refresh({ ...record, contentId: 'remote-id', available: true });
+    assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), original);
+    assert.equal(session.getSnapshot().downloading, false, 'the remote replacement reopens the editor');
+    assert.equal(session.getSnapshot().error, null);
+    assert.equal(await session.flush(true), true);
+    assert.equal(session.getSnapshot().downloading, false, 'old unavailable metadata cannot close the editor again');
+  }
 });
 
-test('publication adopts a rotated receipt only when its bytes match the saved draft', async t => {
+test('publication adopts the backend-owned rotated receipt for further edits', async t => {
   let text = 'first draft', contentId = 'base', durable = 'base bytes';
   const { session, record, writes } = setup(t, (command, args, current) => {
     if (command === 'read_document_content') return { contentId, base64: btoa(durable) };
@@ -652,6 +679,7 @@ test('publication adopts a rotated receipt only when its bytes match the saved d
       return { ...current, contentId };
     }
     if (command === 'publish_document') {
+      assert.equal(args.expectedContentId, contentId);
       contentId = 'published-' + writes.length;
       return { ...current, contentId };
     }

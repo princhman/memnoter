@@ -96,7 +96,13 @@ class WordDocumentSession {
   adopt(record: DocumentRecord) { this.record = record; this.bytesContentId = record.contentId; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
     if (record.id !== this.record.id) return;
+    if (this.conflict && !this.snapshot.pending && !this.hasPendingChanges?.() && record.available) {
+      this.deferredRecord = record;
+      await this.flush(true);
+      return;
+    }
     if (this.snapshot.pending || this.conflict || this.hasPendingChanges?.()) { this.deferredRecord = record; return; }
+    this.deferredRecord = null;
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
     // List metadata never authorizes overwriting bytes this view has not read.
@@ -104,7 +110,7 @@ class WordDocumentSession {
     if (!this.snapshot.bytes) this.record = record;
     const quiet = this.snapshot.bytes !== null && record.available && this.supersededContentIds.has(record.contentId);
     if (!quiet) this.update({ downloading: true });
-    if (!record.available) return;
+    if (!record.available) { this.deferredRecord = record; return; }
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
@@ -246,30 +252,25 @@ class WordDocumentSession {
 
         if ((publish || this.conflict) && this.unpublished) {
           const target = this.conflict ?? this.record;
-          const saved = await persist(() => publishDocument({ id: target.id }));
-          // Sync can replace the row between save and publish. Publication may
-          // rotate our own asset id, but its returned row alone proves no byte
-          // ownership. Keep the old receipt unless the new id has our bytes.
-          let ownsReceipt = saved.contentId === target.contentId;
-          if (!ownsReceipt) {
-            const content = await readDocumentContent({ id: target.id });
-            const publishedBytes = decodeWordBytes(content.base64);
-            const localBytes = this.snapshot.bytes;
-            ownsReceipt = content.contentId === saved.contentId && localBytes !== null && publishedBytes.length === localBytes.length && publishedBytes.every((byte, index) => byte === localBytes[index]);
-          }
-          if (ownsReceipt) {
+          try {
+            const saved = await persist(() => publishDocument({ id: target.id, expectedContentId: target.contentId }));
             if (this.conflict) this.conflict = saved; else this.adopt(saved);
+          } catch (error) {
+            if (!message(error).includes(STALE_DOCUMENT_CONTENT)) throw error;
+            // Our save succeeded, but sync replaced the row before publication.
+            // Keep its receipt so later typing is recovered as a conflicted copy.
+            void queryClient.invalidateQueries({ queryKey: ["documents"] });
           }
           this.unpublished = false;
         }
-        if (this.conflict && this.generation === this.savedGeneration && !this.hasPendingChanges?.()) {
+        if (this.conflict && this.deferredRecord?.available !== false && this.generation === this.savedGeneration && !this.hasPendingChanges?.()) {
           try {
             const remote = await readDocumentContent({ id: this.record.id });
             if (this.generation === this.savedGeneration && !this.hasPendingChanges?.()) {
               this.adopt({ ...this.record, contentId: remote.contentId });
               this.conflict = null;
               this.deferredRecord = null;
-              this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1 });
+              this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1, downloading: false });
             }
           } catch (error) {
             if (message(error) !== "Document not found") throw error;

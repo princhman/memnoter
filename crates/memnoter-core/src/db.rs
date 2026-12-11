@@ -197,6 +197,11 @@ pub(crate) fn open_db(app_dir: &Path) -> CommandResult<Db> {
     )
     .map_err(db_err)?;
     migrate(&conn)?;
+    conn.execute_batch(
+        "create temp table word_publication_receipts(
+        document_id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, published_id TEXT NOT NULL)",
+    )
+    .map_err(db_err)?;
 
     crate::asset_refs::refresh_worksheet_leases(&conn)?;
     rebase_file_paths(&conn, &files_path)?;
