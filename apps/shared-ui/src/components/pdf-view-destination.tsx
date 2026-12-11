@@ -57,7 +57,7 @@ function rememberDestination(destination: PdfDestination) {
   for (const notify of preferenceListeners) notify();
 }
 
-export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet = false, besideQuestions = false, split = false, defaultDestination = "fullscreen", container }: {
+export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet = false, besideQuestions = false, split = false, defaultDestination = "fullscreen", menuLabel = "Choose PDF destination", container }: {
   fullscreen?: () => void;
   beside?: (() => void) | false;
   files?: () => void;
@@ -65,6 +65,7 @@ export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet 
   besideQuestions?: boolean;
   split?: boolean;
   defaultDestination?: PdfDestination;
+  menuLabel?: string;
   container?: ComponentProps<typeof DropdownMenuContent>["container"];
 }) {
   const preferred = useSyncExternalStore(subscribeToDestination, readDestination, () => null);
@@ -92,8 +93,8 @@ export function PdfViewDestination({ fullscreen, beside, files, besideWorksheet 
     }}>
     {primary}
     <DropdownMenu modal={!container}>
-      <IconTooltip label="Choose PDF destination">
-        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="w-5 rounded-l-none" aria-label="Choose PDF destination" />}>
+      <IconTooltip label={menuLabel}>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="w-5 rounded-l-none" aria-label={menuLabel} />}>
           <ChevronDown className="size-3" />
         </DropdownMenuTrigger>
       </IconTooltip>

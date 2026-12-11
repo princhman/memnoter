@@ -18,10 +18,10 @@ export const pdfDestinationActions = {
 export const openBesideWorksheetLabel = "Open beside worksheet";
 export const openBesideQuestionsLabel = "Open beside questions";
 
-export function runPdfDestinationShortcut(event: KeyboardEvent, handlers: PdfDestinationHandlers) {
-  if (event.defaultPrevented || event.repeat || event.isComposing) return false;
+export function runPdfDestinationShortcut(event: KeyboardEvent, handlers: PdfDestinationHandlers, canRun?: () => boolean) {
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return false;
   const destination = pdfDestinations.find(mode => handlers[mode] && matchesShortcut(event, pdfDestinationActions[mode].keys));
-  if (!destination) return false;
+  if (!destination || canRun?.() === false) return false;
   event.preventDefault();
   event.stopPropagation();
   handlers[destination]?.();

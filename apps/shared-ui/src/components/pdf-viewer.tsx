@@ -30,9 +30,8 @@ import { capabilities, isNativeHost, listen, postNativeEvent } from "@/lib/backe
 import { parsePage, readPdfView, writePdfView, visiblePages } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
-import { pdfPageRequest, readOpenWorksheet } from "@/lib/pdf-pane";
-import { openBesideQuestionsLabel, openBesideWorksheetLabel, openPdfDestination, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfPaneOrigin } from "@/lib/pdf-destinations";
-import { useModulePage } from "@/lib/store";
+import { pdfPageRequest } from "@/lib/pdf-pane";
+import type { PdfPaneOrigin } from "@/lib/pdf-destinations";
 import { setNativeEditorHistory } from "@/lib/native-history";
 import { registerCommand } from "@/lib/commands";
 import { ToolButton } from "./ui/tool-button";
@@ -46,6 +45,7 @@ import { cn } from "@/lib/utils";
 import { menuRowClass, surfaceClass } from "./ui/surface";
 import { Button } from "./ui/button";
 import { PdfViewDestination } from "./pdf-view-destination";
+import { useDocumentDestinations } from "./use-document-destinations";
 
 const PAGE_GAP = 8;
 const pdfToolActions = {
@@ -137,17 +137,8 @@ const sameList = (a: number[], b: number[]) => a.length === b.length && a.every(
 export function PdfViewer({ doc, fullscreen = false, filesPreview = false, notePane = false, quoteInNote = fullscreen && !!doc.moduleId, leading, trailing, initialPage, paneModuleId, originPane, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; filesPreview?: boolean; notePane?: boolean; quoteInNote?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; paneModuleId?: string; originPane?: PdfPaneOrigin; nativeTools?: boolean; worksheetReference?: boolean }) {
   const moduleId = doc.moduleId;
   const quoteModuleId = paneModuleId ?? moduleId;
-  const macDestinations = IS_MAC && !nativeTools;
   const questionsEnabled = useBankGate();
-  const besideModule = (macDestinations ? paneModuleId ?? originPane?.moduleId : undefined) ?? moduleId;
-  const modulePage = useModulePage(besideModule);
-  const besideQuestions = macDestinations && questionsEnabled && !paneModuleId && (originPane?.modulePage ?? modulePage) === "questions";
-  const showOpenBeside = filesPreview || (fullscreen && !!moduleId);
-  const canOpenBeside = !!besideModule && !worksheetReference && (macDestinations ? !notePane : showOpenBeside);
-  const canOpenFullscreen = !fullscreen && !nativeTools && (IS_MAC || !worksheetReference);
-  const canOpenInFiles = macDestinations && !filesPreview;
   const bankEnabled = questionsEnabled && !!moduleId && !worksheetReference;
-  const worksheetId = macDestinations && canOpenBeside && questionsEnabled && besideModule ? readOpenWorksheet(besideModule) : null;
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
   useEffect(() => () => { if (questionDraft) URL.revokeObjectURL(questionDraft.url); }, [questionDraft]);
@@ -838,26 +829,16 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     if (IS_IPAD) setCanvasTool("read");
     setQuestionCropping(false); setAnnotationEditor(null); setAnnotationArea(value => !value); setSelecting(!annotationArea);
   }, [annotationArea]);
-  const saveViewForMove = useCallback(() => {
+  const pageForMove = useCallback(() => {
     const finalZoom = finishPinch.current?.() ?? zoomValue.current;
     writePdfView(doc.id, { page: shownPage.current, zoom: finalZoom });
+    return shownPage.current;
   }, [doc.id]);
-  const moveTo = useCallback((destination: PdfDestination) => {
-    saveViewForMove();
-    void openPdfDestination(navigate, destination, {
-      id: doc.id,
-      moduleId: destination === "beside" ? besideModule : moduleId,
-      worksheetId,
-      besidePage: besideQuestions ? "questions" : "notes",
-      originPane: macDestinations && paneModuleId ? { moduleId: paneModuleId, modulePage: notePane ? "notes" : "questions" } : undefined,
-      page: macDestinations && destination === "beside" ? shownPage.current : undefined,
-    }).catch(error => setQuoteError(String(error)));
-  }, [besideModule, besideQuestions, doc.id, macDestinations, moduleId, navigate, notePane, paneModuleId, saveViewForMove, worksheetId]);
-  const destinations = useMemo(() => ({
-    fullscreen: canOpenFullscreen ? () => moveTo("fullscreen") : undefined,
-    beside: canOpenBeside ? () => moveTo("beside") : undefined,
-    files: canOpenInFiles ? () => moveTo("files") : undefined,
-  }), [canOpenFullscreen, canOpenBeside, canOpenInFiles, moveTo]);
+  const onMoveError = useCallback((error: unknown) => setQuoteError(String(error)), []);
+  const { destinations, showOpenBeside, besideQuestions, worksheetId } = useDocumentDestinations({
+    doc, root, fullscreen, filesPreview, notePane, paneModuleId, originPane, nativeTools, worksheetReference,
+    pageForMove, onError: onMoveError, questionsEnabled,
+  });
   const showCursorAction = useCallback(() => {
     if (!moduleId) return;
     void navigate({ to: "/$moduleId", params: { moduleId } }).catch(error => setQuoteError(String(error)));
@@ -866,31 +847,6 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     if (!moduleId || worksheetReference || !pdf || pending || cropping) return;
     return registerCommand({ ...action("pdf.select-region"), keywords: ["pdf", "quote"], run: toggleSelection });
   }, [moduleId, worksheetReference, pdf, pending, cropping, toggleSelection]);
-  useEffect(() => {
-    const besideCommand = worksheetId ? { id: "pdf.open-beside-worksheet", title: openBesideWorksheetLabel }
-      : besideQuestions ? { id: "pdf.open-beside-questions", title: openBesideQuestionsLabel } : undefined;
-    const unregister = pdfDestinations.flatMap(mode => {
-      const run = destinations[mode];
-      if (!run) return [];
-      const shortcut = pdfDestinationActions[mode];
-      const command = mode === "beside" && besideCommand
-        ? { ...besideCommand, shortcut: formatKeys(shortcut.keys) }
-        : shortcut;
-      return [registerCommand({ ...command, keywords: ["pdf", "reader"], run })];
-    });
-    return () => unregister.forEach(remove => remove());
-  }, [besideQuestions, destinations, worksheetId]);
-  useEffect(() => {
-    const handle = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest("[data-pdf-destination]")) return;
-      const scopes = [root.current, root.current?.closest("[data-pdf-note]") ?? null,
-        fullscreen ? document.getElementById("pdf-toolbar") : null,
-        filesPreview ? root.current?.closest("[data-files-view]") ?? null : null];
-      if (acceptsPdfShortcut(event, scopes)) runPdfDestinationShortcut(event, destinations);
-    };
-    document.addEventListener("keydown", handle, true);
-    return () => document.removeEventListener("keydown", handle, true);
-  }, [fullscreen, filesPreview, destinations]);
   const toolbarScope = () => fullscreen ? document.getElementById("pdf-toolbar") : null;
   const ownsPdfFocus = (target: EventTarget | null): target is Element =>
     target instanceof Element && !target.closest(`${pdfShortcutFields}, ${pdfShortcutOverlays}, [role="search"]`) &&
@@ -1034,7 +990,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     toggleQuestionCrop,
     toggleFind: find.toggle,
     goToPage: page => { if (pages.length) jump(Math.max(1, Math.min(pages.length, Math.round(page)))); },
-    openBeside: () => { if (canOpenBeside) moveTo("beside"); },
+    openBeside: () => destinations.beside?.(),
   };
   const pageCount = pages.length || doc.pageCount || 0;
   const canSelect = !pending && !cropping && !!pdf;
@@ -1059,7 +1015,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     };
     return pdfReaderControls.set({ documentId: doc.id, state: JSON.parse(nativeState), actions });
   }, [nativeState, doc.id]);
-  return <div ref={root} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={-1} onKeyDown={event => {
+  return <div ref={root} data-document-destinations data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={-1} onKeyDown={event => {
     if (event.key === "Escape" && annotationEditor?.kind === "area") setAnnotationEditor(null);
   }} className="pdf-viewer relative flex h-full min-h-0 min-w-0 flex-col bg-background">
     {annotationEditor?.kind === "area" && <div role="group" aria-label="PDF area actions" className={`${surfaceClass} pdf-floating-menu absolute z-30 w-max max-w-[calc(100%-1rem)] p-1`} style={annotationEditor}>
@@ -1093,7 +1049,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     </div>}
     {moduleId && bankEnabled && questionDraft && <QuestionCropDialog moduleId={moduleId} draft={questionDraft} onClose={() => setQuestionDraft(null)} onSaved={() => { setQuestionCropping(true); setAnnotationArea(false); setSelecting(true); }} />}
     {!nativeTools && <ReaderTools fullscreen={fullscreen} leading={leading} trailing={trailing ??
-      (!IS_MAC && canOpenFullscreen && <PdfViewDestination fullscreen={destinations.fullscreen} />)}>
+      (!IS_MAC && destinations.fullscreen && <PdfViewDestination fullscreen={destinations.fullscreen} />)}>
       <PdfToolGroup>
         {(!IS_IPAD || pageCount > 1) && <div className="pdf-page-picker flex shrink-0 items-center gap-1 text-xs tabular-nums"><IconTooltip label="Go to page" hint={IS_IOS ? pdfShortcutHint("pdf.go-to-page") : ["pdf.go-to-page", "pdf.page.previous", "pdf.page.next"].map(pdfShortcutHint).join(" / ")}><input ref={pageInput} aria-label="Page number" inputMode={IS_IPAD ? "numeric" : undefined} disabled={!pages.length} className="rounded bg-transparent px-1 text-center focus:bg-accent focus:outline-none" style={{ width: `calc(${Math.max(2, String(pageCount).length)}ch + 0.5rem)` }} value={input} onInput={event => setInput(event.currentTarget.value)} onBlur={() => setInput(String(current))} onKeyDown={event => {
           if (event.key !== "Enter") return;
