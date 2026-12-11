@@ -77,11 +77,11 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
   const label = { notes: "Notes", files: "Files", questions: "Questions", review: "Review" }[page];
   return <DropdownMenu>
     {onSectionRoot ? (
-      <span className="inline-flex! items-center overflow-visible! rounded-[min(var(--radius-md),10px)] hover:bg-(--ghost-hover) hover:text-foreground has-[button[aria-expanded=true]]:bg-muted has-[button[aria-expanded=true]]:text-foreground">
-        <Button variant="ghost" size="xs" className="rounded-r-none pl-1.5 pr-1 text-sm hover:bg-transparent" onClick={onSectionRoot}>
+      <span className="inline-flex! items-center overflow-visible!">
+        <Button variant="ghost" size="xs" className="rounded-r-none pl-1.5 pr-1 text-sm" onClick={onSectionRoot}>
           {label}
         </Button>
-        <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="rounded-l-none pl-1 pr-1.5 hover:bg-transparent aria-expanded:bg-transparent" aria-label="Select module section" />}>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="rounded-l-none pl-1 pr-1.5" aria-label="Select module section" />}>
           <ChevronDown className="size-3 shrink-0" />
         </DropdownMenuTrigger>
       </span>
