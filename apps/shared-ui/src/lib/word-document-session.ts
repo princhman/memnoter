@@ -114,6 +114,7 @@ class WordDocumentSession {
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
+        performance.mark("document:read-start");
         // A read can capture old bytes before an in-flight local save is
         // acknowledged. Content hashes are unordered: validate again rather
         // than publishing a response overtaken by an accepted receipt.
@@ -126,6 +127,7 @@ class WordDocumentSession {
           return content;
         };
         let content = await readCurrent();
+        performance.mark("document:read-end");
         if (epoch !== this.epoch || record.id !== this.record.id) return;
         if (quiet && content.contentId !== this.bytesContentId && !this.snapshot.pending && !this.hasPendingChanges?.()) {
           // A superseded hash can also be a real remote revision. Close input
@@ -138,7 +140,9 @@ class WordDocumentSession {
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
         this.bytesContentId = content.contentId;
-        this.update(unchanged ? { downloading: false, error: null } : { bytes: decodeWordBytes(content.base64), revision: this.snapshot.revision + 1, downloading: false, error: null });
+        const bytes = unchanged ? null : decodeWordBytes(content.base64);
+        performance.mark("document:decode-end");
+        this.update(unchanged ? { downloading: false, error: null } : { bytes, revision: this.snapshot.revision + 1, downloading: false, error: null });
       } catch (error) { if (epoch === this.epoch && record.id === this.record.id) this.update({ downloading: false, error: message(error) }); }
     })().finally(() => {
       if (epoch === this.epoch && record.id !== this.record.id) this.update({ downloading: false });
@@ -205,6 +209,7 @@ class WordDocumentSession {
   }
   flush(publish = false, mode: SaveMode = "immediate"): Promise<boolean> {
     if (mode === "background" && this.isComposing?.()) return Promise.resolve(false);
+    if (publish) { clearTimeout(this.idle); this.idle = undefined; }
     clearTimeout(this.timer); clearTimeout(this.retry); clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle();
     if (this.saving) return this.saving.then(ok => ok || this.detachedCapture ? this.flush(publish, mode) : false);
     if (suspended) return Promise.resolve(!this.snapshot.pending);
@@ -231,7 +236,7 @@ class WordDocumentSession {
         if (this.serialized && this.serialized.generation > this.savedGeneration) {
           const local = this.serialized;
           const target = this.conflict ?? this.record;
-          const bytesBase64 = encode(local.bytes);
+          let bytesBase64 = encode(local.bytes);
           let saved: DocumentRecord;
           try {
             saved = await persist(() => saveDocumentContent({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
@@ -239,6 +244,9 @@ class WordDocumentSession {
             if (!message(error).includes(STALE_DOCUMENT_CONTENT)) throw error;
             saved = await persist(() => resolveDocumentConflict({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
             toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.originalId}` });
+          } finally {
+            // Publishing may wait on the network; keep only binary bytes for retry.
+            bytesBase64 = "";
           }
           if (saved.id !== this.record.id) this.conflict = saved;
           else {

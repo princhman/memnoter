@@ -1,11 +1,12 @@
 import { MentionedIn } from "./mentions";
 import { useMatchRoute, useRouterState } from "@tanstack/react-router";
-import { FilePlus, FileCode2, Upload, PanelRight } from "lucide-react";
+import { FilePlus, Upload, PanelRight } from "lucide-react";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { isTauri } from "@/lib/backend";
 import { newDocument, pickPdfs } from "./add-pdf";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { ToolButton } from "./ui/tool-button";
 
 export const FILES_ACTIONS_ID = "files-actions";
@@ -23,8 +24,7 @@ export function PdfHeaderActions() {
     <div className={files && !reader ? "flex items-center gap-1" : "hidden"}>
       <div id={FILES_ACTIONS_ID} className="contents" />
       {files && !reader && <>
-        <ToolButton label="New document" onClick={() => newDocument(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>
-        <ToolButton label="New LaTeX document" onClick={() => newDocument(typeof scope === "string" ? scope : undefined, "latex")}><FileCode2 /></ToolButton>
+        <DropdownMenu><DropdownMenuTrigger render={<ToolButton label="New document" />}><FilePlus /></DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem onClick={() => newDocument(typeof scope === "string" ? scope : undefined)}>Word document</DropdownMenuItem><DropdownMenuItem onClick={() => newDocument(typeof scope === "string" ? scope : undefined, "pptx")}>PowerPoint presentation</DropdownMenuItem><DropdownMenuItem onClick={() => newDocument(typeof scope === "string" ? scope : undefined, "latex")}>LaTeX document</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
         {isTauri() && <ToolButton label="Add file" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><Upload /></ToolButton>}
       </>}
     </div>

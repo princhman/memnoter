@@ -202,7 +202,7 @@ test("native Files opens a same-module PDF while a worksheet is hidden in Questi
     page.setDefaultTimeout(10000);
     const pdf = Buffer.from(samplePdf());
     await page.addInitScript(({ bank, data, total }) => {
-      const documents = [{ id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
+      const documents = [{ kind: "pdf", contentId: "pdf-content", id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
         name: "Example.pdf", size: total, pageCount: 1, createdAt: 0, available: true }];
       window.installTestBridge({ native(message) {
         if (message.kind !== "call") return;

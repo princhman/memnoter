@@ -532,6 +532,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
 
 test("Word imports convert and preserve their extension through rename and deletion", async () => {
   const { readFile, mkdir } = await import("node:fs/promises");
+  const slidesBytes = [...await readFile(new URL("./fixtures/presentation/sample.pptx", import.meta.url))];
   const legacy = (await readFile(new URL("./fixtures/doc-import/word97-sample.doc", import.meta.url))).toString("base64");
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error", plugins: [{ name: "word-boundary", enforce: "pre", resolveId(source) { if (source === "@/components/word-editor" || source.endsWith("/src/components/word-editor")) return "\0word-boundary"; }, load(id) { if (id === "\0word-boundary") return 'import React from "react"; export function WordEditor({doc}) { return React.createElement("div", {"data-word-editor":doc.id}, doc.name); }'; } }] });
   try {
@@ -549,7 +550,8 @@ test("Word imports convert and preserve their extension through rename and delet
       else if (command === "pick_documents") {
         if (picked++ === 0) { const doc = record("Picked.docx"); docs.push(doc); result = [{ Ok: { kind: "document", document: doc } }]; }
         else result = [{ Ok: { kind: "legacy_doc", name: "Legacy.doc", base64: legacy } }];
-      } else if (command === "add_document_bytes") { added.push(args); result = record(args.name); docs.push(result); }
+      } else if (command === "add_document_bytes") { added.push(args); result = record(args.name); docs.push(result); contents.set(result.id, Buffer.from(args.bytes).toString("base64")); }
+      else if (command === "read_document_content") result = { contentId: "content", base64: contents.get(args.id) };
       else if (command === "rename_document") docs.find(doc => doc.id === args.id).name = args.name;
       else if (command === "delete_document") docs = docs.filter(doc => doc.id !== args.id);
       else if (["file_folder_items", "sidebar_items", "due_counts", "unindexed_card_modules", "unindexed_modules"].includes(command)) result = [];
@@ -590,6 +592,7 @@ test("Word imports convert and preserve their extension through rename and delet
     await list.getByRole("link", { name: /Renamed/ }).waitFor({ state: "detached" });
     await page.getByRole("dialog").waitFor({ state: "detached" });
     await page.getByRole("button", { name: "New document", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Word document", exact: true }).click();
     await page.locator("[data-word-editor]").waitFor();
     assert.equal(added.at(-1).name, "Untitled document.docx");
     assert.deepEqual(added.at(-1).bytes.slice(0, 2), [80, 75]);

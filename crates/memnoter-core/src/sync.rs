@@ -4529,6 +4529,24 @@ mod tests {
             missing_files(&b.db.lock().unwrap()).unwrap()[0].file_id,
             edited.content_id
         );
+        assert_eq!(
+            publish_document(
+                &b_dir,
+                &b.db,
+                doc.id.clone(),
+                Some(two.content_id.clone()),
+            )
+            .unwrap_err(),
+            STALE_DOCUMENT_CONTENT,
+            "a stale {kind} editor cannot confirm publication of a remote revision"
+        );
+        let retained = crate::list_documents(&b_dir, &b.db, None)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == doc.id)
+            .unwrap();
+        assert_eq!(retained.content_id, edited.content_id);
+        assert!(!retained.available);
         download(&b, &edited.content_id, &word_bytes("remote revision"));
         let folder = crate::file_folders::FileFolderItem::Folder {
             id: "word-folder".into(),

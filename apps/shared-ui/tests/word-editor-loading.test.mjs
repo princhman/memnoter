@@ -40,7 +40,10 @@ test('cold Files opens a converted .doc and a .docx without replacing React', as
       if (first === 'doc') {
         await page.getByRole('button', { name: 'Add file', exact: true }).click();
         await page.getByText('word97-sample', { exact: true }).click();
-      } else await page.getByRole('button', { name: 'New document', exact: true }).click();
+      } else {
+        await page.getByRole('button', { name: 'New document', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Word document', exact: true }).click();
+      }
       await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
       await page.waitForFunction(() => !!document.querySelector('.word-editor .layout-page') && !document.querySelector('.word-loading'));
       assert.deepEqual(errors, []);

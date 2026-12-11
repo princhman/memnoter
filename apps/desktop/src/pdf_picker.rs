@@ -42,13 +42,13 @@ pub(crate) async fn pick_documents(
         rfd::FileDialog::new().set_title("Add documents")
             .add_filter("Documents", &extensions).pick_files().unwrap_or_default()
             .into_iter().map(|path| {
-                if path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("doc")) {
+                if path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("doc") || ext.eq_ignore_ascii_case("ppt")) {
                     let file=std::fs::File::open(&path).map_err(|e|e.to_string())?;
                     use std::io::Read;
                     let mut bytes=Vec::new();
                     file.take(50*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
                     if bytes.len()>50*1024*1024 { return Err("This document exceeds the 50 MB limit".into()); }
-                    return Ok(serde_json::json!({"kind":"legacy_doc","name":path.file_name().unwrap_or_default().to_string_lossy(),"base64":memnoter_core::encode_document_content(&bytes)}));
+                    return Ok(serde_json::json!({"kind":if path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("ppt")) { "legacy_ppt" } else { "legacy_doc" },"name":path.file_name().unwrap_or_default().to_string_lossy(),"base64":memnoter_core::encode_document_content(&bytes)}));
                 }
                 let args=serde_json::json!({"moduleId":module_id,"path":path.to_string_lossy()});
                 let value=memnoter_core::dispatch(&core,"add_document",&args.to_string()).map_err(|e|e.to_string())?;

@@ -8,11 +8,11 @@ import { execSync } from "node:child_process";
 
 function folioNotices(): Plugin {
   return { name: "folio-notices", generateBundle() {
-    const root = new URL("../../THIRD-PARTY-NOTICES/folio/", import.meta.url);
+    const root = new URL("../../THIRD-PARTY-NOTICES/", import.meta.url);
     const emit = (directory: URL, prefix: string) => {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (entry.isDirectory()) emit(new URL(`${entry.name}/`, directory), `${prefix}${entry.name}/`);
-        else this.emitFile({ type: "asset", fileName: `THIRD-PARTY-NOTICES/folio/${prefix}${entry.name}`, source: readFileSync(new URL(entry.name, directory)) });
+        else this.emitFile({ type: "asset", fileName: `THIRD-PARTY-NOTICES/${prefix}${entry.name}`, source: readFileSync(new URL(entry.name, directory)) });
       }
     };
     emit(root, "");
@@ -89,9 +89,10 @@ export default defineConfig(async ({ mode }) => ({
   },
   worker: { format: "es" },
   optimizeDeps: {
+    exclude: ["@docx-editor.dev/fonts"],
     include: [
       "@codemirror/state", "@codemirror/view", "@codemirror/language", "@codemirror/commands", "@codemirror/search", "@codemirror/autocomplete", "@codemirror/lint", "@codemirror/legacy-modes/mode/stex", "@lezer/highlight",
-      "@stll/folio-react", "@stll/folio-react/dialogs", "@stll/folio-core/prosemirror", "use-intl", "jszip", "cfb",
+      "@pptx-editor.dev/core/editor", "@pptx-editor.dev/core/store", "@pptx-editor.dev/core/layout", "@pptx-editor.dev/core/output", "@stll/folio-react", "@stll/folio-react/dialogs", "@stll/folio-core/prosemirror", "use-intl", "jszip", "cfb", "fflate",
       "@stll/folio-core/canonical/canonicalSession", "@stll/folio-core/docx/parser", "@stll/folio-core/docx/canonicalSessionInput",
       "@stll/folio-core/docx/canonicalSave", "@tiptap/pm/state",
     ],

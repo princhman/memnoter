@@ -47,7 +47,7 @@ export const saveDocumentContent = (args: { id: string; bytesBase64: string; exp
 export const publishDocument = (args: { id: string; expectedContentId?: string }) =>
   call<DocumentRecord>("publish_document", args);
 export const publishDirtyDocuments = () => call<void>("publish_dirty_documents");
-export type PickedDocument = { kind: "document"; document: DocumentRecord } | { kind: "legacy_doc"; name: string; base64: string };
+export type PickedDocument = { kind: "document"; document: DocumentRecord } | { kind: "legacy_doc" | "legacy_ppt"; name: string; base64: string };
 export const pickDocuments = (args: { moduleId: string | null }) =>
   call<({ Ok: PickedDocument } | { Err: string })[]>("pick_documents", args);
 
