@@ -167,20 +167,8 @@ body {
     -webkit-text-size-adjust: 100%;
 }
 
-/* The toolbar is positioned over the sidebar. When the sidebar is folded or
-   is a sheet, the header must reserve the toolbar's width itself. */
-.app-header-breadcrumb {
-    padding-left: calc(var(--toolbar-width, 10.75rem) + 0.75rem);
-
-    @variant md {
-        &[data-sidebar-open] {
-            padding-left: 0.5rem;
-        }
-
-        @media (prefers-reduced-motion: no-preference) {
-            transition: padding-left var(--sidebar-motion-duration) var(--sidebar-motion-ease);
-        }
-    }
+.app-header {
+    padding-left: max(0.5rem, calc(var(--app-header-toolbar-overlap, 10.75rem) + 0.75rem));
 }
 
 .app-scroll-container {

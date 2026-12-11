@@ -39,7 +39,7 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { useCommand } from "@/lib/commands";
 import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
@@ -216,15 +216,23 @@ const NormalRootLayout = () => {
     return () => window.removeEventListener(MODULE_DELETED_REMOTELY_EVENT, leave);
   }, [router]);
 
-  // The breadcrumbs start after the toolbar while the sidebar is closed, and
-  // the toolbar's buttons depend on the page.
+  const header = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
-  const [toolbarWidth, setToolbarWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
-    const element = toolbar.current;
-    if (!element) return;
-    const observer = new ResizeObserver(() => setToolbarWidth(element.offsetWidth));
-    observer.observe(element);
+    const headerElement = header.current;
+    const toolbarElement = toolbar.current;
+    if (!headerElement || !toolbarElement) return;
+
+    // The header's width follows the in-flow sidebar gap, including during
+    // its transition. A sheet has no gap. Keep clear of the toolbar in either case.
+    const update = () => {
+      const overlap = toolbarElement.getBoundingClientRect().right - headerElement.getBoundingClientRect().left;
+      headerElement.style.setProperty("--app-header-toolbar-overlap", `${overlap}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(headerElement, { box: "border-box" });
+    observer.observe(toolbarElement, { box: "border-box" });
     return () => observer.disconnect();
   }, []);
 
@@ -237,20 +245,17 @@ const NormalRootLayout = () => {
           // Fills the body, which keeps clear of the iPad's status bar.
           className="relative h-full min-h-0 overflow-hidden overscroll-none"
           // Avoid resizing and recentering PDF canvases on every animation frame.
-          style={{
-            ...(toolbarWidth === null ? {} : { "--toolbar-width": `${toolbarWidth}px` }),
-            ...(isPdfReader ? { "--sidebar-motion-duration": "0ms" } : {}),
-          } as CSSProperties}
+          style={isPdfReader ? { "--sidebar-motion-duration": "0ms" } as CSSProperties : undefined}
         >
           <AppSidebar />
           <CreateModule />
           <AddPdf />
 
-          <SidebarInset className="min-h-0 overflow-hidden">
+          <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
-            <header data-tauri-drag-region="deep" className={`relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "h-8"}`}>
-              <div className="app-header-breadcrumb flex min-w-0 items-center" data-sidebar-open={sidebarOpen ? "" : undefined}>
+            <header ref={header} data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "h-8"}`}>
+              <div className="flex min-w-0 items-center">
                 <FileBreadcrumb />
               </div>
               <div className={`ml-auto flex items-center gap-2 pr-3 ${compactPdfHeader ? "min-w-0" : "shrink-0"}`}>
