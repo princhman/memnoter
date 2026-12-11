@@ -571,7 +571,15 @@ impl Compiler {
             // pdfTeX's completed result before joining that optional preparation;
             // the next editor request can still cancel it through begin().
             if let (Ok(result), false) = (&result, instant_done.load(Ordering::Acquire)) {
-                preview(result);
+                let failed = result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error);
+                // Diagnostics were already streamed. Let the resident consume
+                // this incomplete buffer before admitting a queued correction.
+                if !failed {
+                    preview(result);
+                }
             }
             result
         });
