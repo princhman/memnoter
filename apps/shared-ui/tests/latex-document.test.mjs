@@ -358,11 +358,14 @@ test('typing from a loaded project after an unavailable remote notification uses
     },remoteBytes);
     const ending='typing while remote download finishes',expected=initial.slice(0,head)+ending+initial.slice(head);
     await page.keyboard.type(ending,{delay:15});assert.equal((await sourceState(page)).text,expected);
-    await page.evaluate(async()=>{latexApp.records[0].available=true;const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
     const state=await page.evaluate(()=>JSON.parse(localStorage.getItem('latex-app'))),copies=state.records.filter(record=>record.id!=='latex-0');
     assert.ok(state.content['latex-0']===remoteBytes,'an unread remote receipt must never authorize overwriting the remote bytes');assert.equal(copies.length,1);
     await page.getByText('Your edits were kept in a conflicted copy',{exact:true}).waitFor();
     const saved=await JSZip.loadAsync(state.content[copies[0].id],{base64:true});assert.equal(await saved.file('main.tex').async('string'),expected);
+    // Download completion reaches the mounted controller through the list query.
+    // Keep the remote unavailable until every local keystroke is durable.
+    await page.evaluate(async()=>{latexApp.records[0].available=true;const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});});
     await page.waitForFunction(()=>document.querySelector('.cm-content')?.textContent.includes('A genuine remote revision'));
   }finally{await browser?.close();await server.close();}
 });
