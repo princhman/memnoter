@@ -21,7 +21,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' }); let browser;
   try {
     await server.listen(); browser = await harness.webkit.launch();
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); page.setDefaultTimeout(15000);
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'en-US' }); page.setDefaultTimeout(15000);
     const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error(error.message); }); 
     await page.addInitScript(({ base64 }) => {
       const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Example.docx', kind: 'docx', size: 100, pageCount: null, createdAt: 0, available: true, contentId: 'v1' };
@@ -240,7 +240,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.match(xml, /w:val="Normal"/); assert.match(xml, /w:val="right"/);
     await clickTool('Page');
     await page.getByRole('menuitem', { name: 'Page setup…', exact: true }).click();
-    await page.getByRole('dialog').getByLabel(/Width \(/).fill('8');
+    await page.getByRole('dialog').getByLabel('Width (in)', { exact: true }).fill('8');
     await page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click();
     await page.waitForTimeout(1800);
     zip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
@@ -248,7 +248,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.match(xml, /w:w="11520"/);
     const persisted = await savedXml();
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
-    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    await page.locator('a[href="/files/word"]').click();
     await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
     assert.equal(await savedXml(), persisted, 'formatting and table survive close and reopen');
     await page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last().waitFor();
