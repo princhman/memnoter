@@ -1369,10 +1369,16 @@ index 3697abb9a817986f2b36801992f0c2da2cc3cb41..843b246dd5f006df2a6ff02b5de8cea2
  					native.collapse(caret.node, caret.offset);
  				} else if (caret === null && stale && anchorNode && focusNode) {
 diff --git a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
-index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc8010f22b9a 100644
+index 2b6fae3664f59d045860db1a42731ea19df1a1e6..5c2c9f3c73c2828189222a27bd9b04bdb74b9212 100644
 --- a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
 +++ b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
-@@ -22,7 +22,8 @@ const windowOf = (state, previous, docChanged) => {
+@@ -1,3 +1,5 @@
++import { DOMSerializer } from "prosemirror-model";
++import { isWebKitEngine } from "../../utils/isWebKitEngine.js";
+ import { Plugin } from "prosemirror-state";
+ import { Decoration, DecorationSet } from "prosemirror-view";
+ import { createPluginKeyOwner } from "../pluginKeyOwner.js";
+@@ -22,7 +24,8 @@ const windowOf = (state, previous, docChanged) => {
  		to = Math.max(to, range.$to.pos);
  	}
  	const $from = doc.resolve(from);
@@ -1382,7 +1388,7 @@ index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc80
  	const last = Math.min(doc.childCount - 1, blockIndexAt(doc, to) + 1);
  	if (!docChanged && previous !== void 0 && previous.first === first && previous.last === last) return previous;
  	let index = $from.index(0);
-@@ -35,6 +36,22 @@ const windowOf = (state, previous, docChanged) => {
+@@ -35,6 +38,22 @@ const windowOf = (state, previous, docChanged) => {
  	for (; index <= last; index += 1) {
  		const block = doc.child(index);
  		decorations.push(Decoration.node(position, position + block.nodeSize, LAID_OUT));
@@ -1405,6 +1411,44 @@ index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc80
  		position += block.nodeSize;
  	}
  	return {
+@@ -43,6 +62,25 @@ const windowOf = (state, previous, docChanged) => {
+ 		decorations: DecorationSet.create(doc, decorations)
+ 	};
+ };
++// Opaque off-window views retain their whole model. Selection expands the
++// native DOM before ProseMirror publishes the corresponding native selection.
++const laidOut = decorations => decorations.some(decoration => decoration.type.attrs?.class?.split(" ").includes(HIDDEN_EDITOR_LAID_OUT_CLASS));
++const nativeBlockView = (node, view, getPos, decorations) => {
++    const pos = getPos();
++    if (pos === undefined || view.state.doc.resolve(pos).depth !== 0 || !node.type.spec.toDOM) return null;
++    const visible = laidOut(decorations);
++    const rendered = visible ? DOMSerializer.renderSpec(view.dom.ownerDocument, node.type.spec.toDOM(node)) : { dom: view.dom.ownerDocument.createElement("div") };
++    if (!visible) { rendered.dom.hidden = true; rendered.dom.contentEditable = "false"; }
++    let current = node;
++    return {
++        ...rendered,
++        update(next, outerDecorations) {
++            if (laidOut(outerDecorations) !== visible || next.type !== current.type || visible && !current.sameMarkup(next)) return false;
++            current = next; return true;
++        },
++        ...visible ? {} : { ignoreMutation: () => true }
++    };
++};
+ /** Mark the hidden body editor's blocks around the selection as laid out. */
+ const createHiddenEditorLayoutWindowPlugin = () => {
+ 	const key = layoutWindowOwner.createKey();
+@@ -52,7 +90,10 @@ const createHiddenEditorLayoutWindowPlugin = () => {
+ 			init: (_config, state) => windowOf(state, void 0, true),
+ 			apply: (transaction, previous, _before, state) => transaction.docChanged || transaction.selectionSet ? windowOf(state, previous, transaction.docChanged) : previous
+ 		},
+-		props: { decorations: (state) => key.getState(state)?.decorations }
++		props: {
++            decorations: (state) => key.getState(state)?.decorations,
++            ...isWebKitEngine() ? { nodeViews: Object.fromEntries(["paragraph", "table", "blockSdt", "blockCustomXml", "textBox", "preservedBlock"].map(name => [name, nativeBlockView])) } : {}
++        }
+ 	});
+ };
+ export { HIDDEN_EDITOR_LAID_OUT_CLASS, createHiddenEditorLayoutWindowPlugin };
 diff --git a/dist/utils/findMatchView.js b/dist/utils/findMatchView.js
 index 4771afdd97348c92a1de272eaf51e258a9c0794f..467c5774e55d261af1dcd8b74ace3955dffdf7a5 100644
 --- a/dist/utils/findMatchView.js
@@ -1421,3 +1465,12 @@ index 4771afdd97348c92a1de272eaf51e258a9c0794f..467c5774e55d261af1dcd8b74ace3955
  	if (slot?.dataset["noteKind"]) return `${slot.dataset["noteKind"]}:${slot.dataset["noteId"]}`;
  	return "body";
  };
+diff --git a/dist/utils/isWebKitEngine.js b/dist/utils/isWebKitEngine.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b00fadb07311865e4630bf2c3c7f03897230358
+--- /dev/null
++++ b/dist/utils/isWebKitEngine.js
+@@ -0,0 +1,3 @@
++// iOS browsers share WebKit; desktop Chromium advertises Chrome/Chromium.
++const isWebKitEngine = () => typeof navigator !== "undefined" && /AppleWebKit\//.test(navigator.userAgent) && !/(?:Chrome|Chromium|Edg|OPR|SamsungBrowser)\//.test(navigator.userAgent);
++export { isWebKitEngine };
