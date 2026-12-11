@@ -39,7 +39,7 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { useCommand } from "@/lib/commands";
 import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
@@ -160,6 +160,7 @@ const NormalRootLayout = () => {
   useSectionNavigationShortcuts();
   useLocalBackup(notifyOfBackupEdits);
   const isFullscreen = useIsFullscreen();
+  const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
   const path = useRouterState({ select: state => state.location.pathname });
   const isPdfReader = /^\/files\/[^/]+/.test(path);
   const compactPdfHeader = IS_IPAD && isPdfReader;
@@ -216,24 +217,21 @@ const NormalRootLayout = () => {
     return () => window.removeEventListener(MODULE_DELETED_REMOTELY_EVENT, leave);
   }, [router]);
 
-  const header = useRef<HTMLElement>(null);
-  const toolbar = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const headerElement = header.current;
-    const toolbarElement = toolbar.current;
-    if (!headerElement || !toolbarElement) return;
+  const reserveToolbarWidth = useCallback((element: HTMLDivElement | null) => {
+    const wrapper = element?.closest<HTMLElement>('[data-slot="sidebar-wrapper"]');
+    if (!element || !wrapper) return;
 
-    // The header's width follows the in-flow sidebar gap, including during
-    // its transition. A sheet has no gap. Keep clear of the toolbar in either case.
     const update = () => {
-      const overlap = toolbarElement.getBoundingClientRect().right - headerElement.getBoundingClientRect().left;
-      headerElement.style.setProperty("--app-header-toolbar-overlap", `${overlap}px`);
+      wrapper.style.setProperty("--app-toolbar-controls-width", `${element.getBoundingClientRect().width}px`);
     };
     update();
+
     const observer = new ResizeObserver(update);
-    observer.observe(headerElement, { box: "border-box" });
-    observer.observe(toolbarElement, { box: "border-box" });
-    return () => observer.disconnect();
+    observer.observe(element, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      wrapper.style.removeProperty("--app-toolbar-controls-width");
+    };
   }, []);
 
   return (
@@ -245,16 +243,19 @@ const NormalRootLayout = () => {
           // Fills the body, which keeps clear of the iPad's status bar.
           className="relative h-full min-h-0 overflow-hidden overscroll-none"
           // Avoid resizing and recentering PDF canvases on every animation frame.
-          style={isPdfReader ? { "--sidebar-motion-duration": "0ms" } as CSSProperties : undefined}
+          style={{
+            "--app-traffic-lights-width": showTrafficLights ? "calc(var(--spacing) * 18)" : "0px",
+            ...(isPdfReader ? { "--sidebar-motion-duration": "0ms" } : {}),
+          } as CSSProperties}
         >
           <AppSidebar />
           <CreateModule />
           <AddPdf />
 
-          <SidebarInset className="min-h-0 min-w-0 overflow-clip">
+          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
-            <header ref={header} data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "h-8"}`}>
+            <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "h-8"}`}>
               <div className="flex min-w-0 items-center">
                 <FileBreadcrumb />
               </div>
@@ -275,10 +276,10 @@ const NormalRootLayout = () => {
               <Outlet />
             </main>
           </SidebarInset>
-          <div ref={toolbar} data-tauri-drag-region="deep" className="absolute left-0 top-0 z-50 flex h-8 items-center">
+          <div data-tauri-drag-region="deep" className="absolute left-0 top-0 z-50 flex h-8 items-center">
             {/* Traffic lights cover this corner only in the Mac app window. */}
-            {isTauri() && IS_MAC && !isFullscreen && <div className="h-full w-18" />}
-            <div className="flex items-center pl-2 gap-1.5">
+            {showTrafficLights && <div className="h-full w-(--app-traffic-lights-width)" />}
+            <div ref={reserveToolbarWidth} className="flex items-center pl-2 gap-1.5">
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>

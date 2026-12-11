@@ -168,7 +168,12 @@ body {
 }
 
 .app-header {
-    padding-left: max(0.5rem, calc(var(--app-header-toolbar-overlap, 10.75rem) + 0.75rem));
+    /* The inset ends at the wrapper's right edge, so the difference in widths
+       is its left offset, including every frame of the sidebar transition. */
+    padding-left: max(8px, calc(
+        100% - 100vw + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)
+        + var(--app-toolbar-controls-width, 6.5rem) + var(--app-traffic-lights-width, 0px) + 12px
+    ));
 }
 
 .app-scroll-container {
