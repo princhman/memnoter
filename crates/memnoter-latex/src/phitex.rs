@@ -1296,7 +1296,10 @@ mod tests {
         let cancel = Cancellation::default();
         thread::scope(|scope| {
             let worker = scope.spawn(|| c.instant.preview(&c, &other, "other-startup", &cancel));
-            let deadline = Instant::now() + Duration::from_secs(3);
+            // Startup includes SHA-512 verification of the 179 MB executable,
+            // which is slow in debug builds. Only document close below has a
+            // latency contract; wait separately for the real child to exist.
+            let deadline = Instant::now() + Duration::from_secs(15);
             let other_pid = loop {
                 let output = Command::new("ps")
                     .args([

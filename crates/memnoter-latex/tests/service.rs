@@ -29,6 +29,11 @@ fn resources_at(url: &str) -> Option<(tempfile::TempDir, Arc<Compiler>)> {
         }
     }
     copy_tree(&tree, &store.path());
+    if let Some(binary) = std::env::var_os("MEMNOTER_PHITEX_TEST_BINARY") {
+        let directory = temp.path().join("phitex-1.0.5");
+        fs::create_dir_all(&directory).unwrap();
+        fs::copy(binary, directory.join("phitex")).unwrap();
+    }
     let arch = if cfg!(target_os = "macos") {
         "universal-darwin"
     } else if cfg!(windows) {
@@ -885,7 +890,9 @@ fn macos_engine_dies_when_app_is_killed() {
         }
     }
     let mut owner = Owner(owner);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Cold PhiTeX verification and format preparation are outside the engine
+    // lifeline contract. Wait for warmup before measuring process cleanup.
+    let deadline = Instant::now() + Duration::from_secs(15);
     while !temp.path().join("owner-ready").exists() {
         assert!(
             Instant::now() < deadline,
@@ -1279,8 +1286,17 @@ Reference \ref{target}. Citation \cite{known}.
 \end{document}";
     let p = project(&c, source);
     let good = c
-        .compile(&p, &|_| {
-            panic!("Unresolved first pass must wait for the final PDF")
+        .compile(&p, &|preview| {
+            if !preview.instant {
+                assert!(
+                    preview.final_pass,
+                    "Unresolved first pass must wait for the final PDF"
+                );
+                assert!(
+                    !preview.diagnostics.iter().any(|d| d.message.contains("undefined")),
+                    "{:?}", preview.diagnostics
+                );
+            }
         })
         .unwrap();
     assert!(good.pdf.is_some());
@@ -1315,7 +1331,13 @@ Reference \ref{target}. Citation \cite{known}.
         BundleStore::new(temp.path().join("bundle"), BUNDLE_URL.into()),
     );
     let result = offline
-        .compile(&reopened, &|_| panic!("Cache hit compiled again"))
+        .compile(&reopened, &|preview| {
+            assert!(preview.final_pass && !preview.instant);
+            assert_eq!(
+                preview.pdf, edited.pdf,
+                "a cache notification must reuse the settled PDF"
+            );
+        })
         .unwrap();
     assert_eq!(result.pdf, edited.pdf);
     assert!(offline.forward(&reopened.id, "main.tex", 3).is_some());
@@ -1477,18 +1499,27 @@ fn preamble_cache_preserves_lines_and_invalidates_included_preamble() {
 }
 
 #[test]
-fn native_engine_selection_unicode_and_project_font() {
-    let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+fn cyrillic_fonts_compile_offline_with_cached_cm_super() {
+    let Some(tree) = std::env::var_os("MEMNOTER_LATEX_TREE").map(PathBuf::from) else {
+        eprintln!("SKIP Cyrillic fonts: set MEMNOTER_LATEX_TREE");
         return;
     };
-    let p=project(&c,"\\documentclass{article}\n\\usepackage[T1]{fontenc}\\usepackage{lmodern}\n\\begin{document}\nGrüße, français, español \u{2014} café.\n\\end{document}");
-    let r = c.compile(&p, &|_| {}).unwrap();
-    assert!(r.pdf.is_some());
-    assert!(
-        !r.diagnostics.iter().any(|d| d.severity == Severity::Error),
-        "{:?}",
-        r.diagnostics
+    let archives = std::env::var_os("MEMNOTER_LATEX_ARCHIVES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| tree.parent().unwrap().join("archives"));
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../manifest.json")).unwrap();
+    let filename = format!(
+        "cm-super.r{}.tar.xz", manifest["packages"]["cm-super"]["revision"]
     );
+    let archive = archives.join(&filename);
+    if !archive.is_file() {
+        eprintln!("SKIP Cyrillic fonts: cm-super archive is not cached at {}", archive.display());
+        return;
+    }
+    let (temp, c) = resources_at("http://127.0.0.1:1/offline").unwrap();
+    let dest = temp.path().join("bundle/archives");
+    fs::create_dir_all(&dest).unwrap();
+    fs::copy(archive, dest.join(filename)).unwrap();
     let metrics = temp
         .path()
         .join("bundle/tree/texmf-var/fonts/tfm/public/lh");
@@ -1505,6 +1536,22 @@ fn native_engine_selection_unicode_and_project_font() {
             .any(|d| d.severity == Severity::Error),
         "{:?}",
         result.diagnostics
+    );
+    c.shutdown();
+}
+
+#[test]
+fn native_engine_selection_unicode_and_project_font() {
+    let Some((temp, c)) = resources_at("http://127.0.0.1:1/offline") else {
+        return;
+    };
+    let p=project(&c,"\\documentclass{article}\n\\usepackage[T1]{fontenc}\\usepackage{lmodern}\n\\begin{document}\nGrüße, français, español \u{2014} café.\n\\end{document}");
+    let r = c.compile(&p, &|_| {}).unwrap();
+    assert!(r.pdf.is_some());
+    assert!(
+        !r.diagnostics.iter().any(|d| d.severity == Severity::Error),
+        "{:?}",
+        r.diagnostics
     );
     let mut unused=project(&c,"\\documentclass{article}\n\\begin{document}\n\\ifnum\\pdfoutput=1 PDFTeX default.\\fi\n\\end{document}");
     let bytes = b"\\RequirePackage{fontspec}\n";
