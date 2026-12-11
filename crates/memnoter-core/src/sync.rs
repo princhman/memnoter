@@ -3259,7 +3259,7 @@ mod tests {
         let doc = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module.clone(),
+            Some(module.clone()),
             "Book.docx".into(),
             bytes.clone(),
         )
@@ -3324,7 +3324,7 @@ mod tests {
             let doc = crate::add_document_bytes(
                 &dirs[0],
                 &cores[0].db,
-                module.clone(),
+                Some(module.clone()),
                 "Essay.docx".into(),
                 bytes.clone(),
             )
@@ -4051,7 +4051,7 @@ mod tests {
         let doc = crate::add_document_bytes(
             &dir,
             &core.db,
-            module,
+            Some(module),
             format!("Essay.{}",crate::documents::editable_kind(kind).unwrap().extension),
             project_bytes("base"),
         )
@@ -4118,7 +4118,7 @@ mod tests {
         let doc = crate::add_document_bytes(
             &dir,
             &core.db,
-            module,
+            Some(module),
             "Essay.docx".into(),
             word_bytes("base"),
         )
@@ -4204,7 +4204,7 @@ mod tests {
             let imported = crate::add_document_bytes(
                 &dir,
                 &core.db,
-                owner.clone(),
+                Some(owner.clone()),
                 format!("Book.{}", kind.extension),
                 bytes("original"),
             )
@@ -4350,7 +4350,7 @@ mod tests {
         let doc = crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module.clone(),
+            Some(module.clone()),
             format!("Book.{}", editable_kind(kind).unwrap().extension),
             original.clone(),
         )
@@ -4361,7 +4361,7 @@ mod tests {
         assert!(crate::add_document_bytes(
             &a_dir,
             &a.db,
-            module.clone(),
+            Some(module.clone()),
             "Old.doc".into(),
             vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
         )
@@ -4552,6 +4552,7 @@ mod tests {
             id: "word-folder".into(),
             name: "Word folder".into(),
             parent_id: None,
+            module_id: None,
             sort_order: 0,
             deleted: false,
         };
