@@ -119,7 +119,11 @@ pub fn run() {
 
     builder
         .plugin(tauri_plugin_opener::init())
+        .manage(latex::WindowProjects::default())
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                latex::close_window(window);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if !window.app_handle().state::<ExitGate>().0.load(Ordering::SeqCst) {
                     // Keep the webview alive until its existing safe-exit flow

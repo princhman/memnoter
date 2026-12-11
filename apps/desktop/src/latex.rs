@@ -1,11 +1,34 @@
 //! Thin IPC adapter. Resource IO and every process wait run on the blocking pool.
 use memnoter_latex::{CompileOutput, Compiler, Project, SourceLocation, Status, SyncPoint};
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 use tauri::{
     ipc::{Channel, InvokeBody, Request, Response},
-    Emitter,
+    Emitter, Manager,
 };
 type Service<'a> = tauri::State<'a, Arc<Compiler>>;
+
+/// The renderer cannot send a final IPC message after its webview is destroyed.
+#[derive(Default)]
+pub(crate) struct WindowProjects(Mutex<BTreeMap<String, BTreeMap<String, String>>>);
+
+pub(crate) fn close_window<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    let projects = window
+        .state::<WindowProjects>()
+        .0
+        .lock()
+        .unwrap()
+        .remove(window.label())
+        .unwrap_or_default();
+    let service = window.state::<Arc<Compiler>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for (id, request) in projects {
+            service.close_project(&id, &request);
+        }
+    });
+}
 
 #[tauri::command]
 pub(crate) async fn latex_status(service: Service<'_>) -> Result<Status, String> {
@@ -74,11 +97,23 @@ pub(crate) async fn latex_put_blob(
 #[tauri::command]
 pub(crate) async fn latex_compile(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    windows: tauri::State<'_, WindowProjects>,
     service: Service<'_>,
     request_id: String,
     project: Project,
     on_preview: Channel<Response>,
 ) -> Result<Response, String> {
+    if app.get_webview_window(window.label()).is_none() {
+        return Err("The LaTeX window has closed".into());
+    }
+    windows
+        .0
+        .lock()
+        .unwrap()
+        .entry(window.label().into())
+        .or_default()
+        .insert(project.id.clone(), request_id.clone());
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let result = service
@@ -116,10 +151,17 @@ pub(crate) async fn latex_warm_project(
 }
 #[tauri::command]
 pub(crate) async fn latex_close_project(
+    window: tauri::WebviewWindow,
+    windows: tauri::State<'_, WindowProjects>,
     service: Service<'_>,
     id: String,
     request_id: String,
 ) -> Result<(), String> {
+    if let Some(projects) = windows.0.lock().unwrap().get_mut(window.label()) {
+        if projects.get(&id) == Some(&request_id) {
+            projects.remove(&id);
+        }
+    }
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.close_project(&id, &request_id))
         .await
