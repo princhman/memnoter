@@ -205,3 +205,102 @@
 .word-editor .folio-root { --doc-find-highlight: #ffdf4d; --doc-find-current: #ff9933; }
 .word-editor [data-folio-find-overlay] { mix-blend-mode: multiply; }
 .word-editor [data-find-match-index] { outline: none !important; }
+
+/* Folio renders these controls directly. Match Button and DropdownMenu styles
+   here while keeping its native buttons and header/footer editing handlers. */
+.word-editor .hf-options-button {
+  border-radius: var(--radius-md);
+  color: var(--popover-foreground);
+  font-family: var(--font-sans);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.word-editor .hf-options-button:hover,
+.word-editor .hf-options-button:focus-visible,
+.word-editor .hf-options-button:has(+ .hf-options-dropdown) {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.word-editor .hf-options-button:focus-visible {
+  outline: 2px solid var(--ring);
+}
+
+.word-editor .hf-options-dropdown {
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 8rem;
+  max-width: calc(100vw - 1rem);
+  margin-block: 0.25rem;
+  overflow-x: auto;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  padding: 0.25rem;
+  white-space: nowrap;
+}
+
+.dark .word-editor .hf-options-dropdown {
+  box-shadow: var(--floating-shadow);
+}
+
+.word-editor .hf-options-item {
+  /* Lucide X for Close, with specific icons for the other native rows below. */
+  --hf-option-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m18 6-12 12M6 6l12 12'/%3E%3C/svg%3E");
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: var(--radius-md);
+  color: inherit;
+  padding: 0.25rem 0.375rem;
+  font: 400 0.875rem / 1.25rem var(--font-sans);
+  cursor: default;
+}
+
+.word-editor .hf-options-item::before {
+  content: "";
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  background-color: currentColor;
+  mask: var(--hf-option-icon) center / contain no-repeat;
+}
+
+/* Folio always renders the two insert commands, then the divider and Close.
+   Remove, when available, is the only extra row after the divider. */
+.word-editor .hf-options-item:first-child {
+  --hf-option-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 9h16M4 15h16M10 3 8 21M16 3l-2 18'/%3E%3C/svg%3E");
+}
+
+.word-editor .hf-options-item:nth-child(2) {
+  --hf-option-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H7a2 2 0 0 0-2 2v12M17 22H9a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6l4 4v10a2 2 0 0 1-2 2Z M15 6v4h4'/%3E%3C/svg%3E");
+}
+
+.word-editor .hf-options-item:hover,
+.word-editor .hf-options-item:focus-visible {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.word-editor .hf-options-divider {
+  height: 1px;
+  margin: 0.25rem -0.25rem;
+  border: 0;
+  background-color: var(--border);
+}
+
+.word-editor .hf-options-divider + .hf-options-item:not(:last-child) {
+  --hf-option-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6'/%3E%3C/svg%3E");
+  color: var(--destructive);
+}
+
+.word-editor .hf-options-divider + .hf-options-item:not(:last-child):is(:hover, :focus-visible) {
+  background-color: color-mix(in oklab, var(--destructive) 10%, transparent);
+}
+
+.dark .word-editor .hf-options-divider + .hf-options-item:not(:last-child):is(:hover, :focus-visible) {
+  background-color: color-mix(in oklab, var(--destructive) 20%, transparent);
+}
