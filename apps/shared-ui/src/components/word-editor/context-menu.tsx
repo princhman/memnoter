@@ -78,7 +78,7 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   if (table.tablePos !== undefined) add("Table", "Insert caption…", <Captions />, () => onCaption(table.tablePos), wordKeys.caption);
   if (table.isInTable) rows.push(...tableActions.map(([label, name, icon]): ContextRow => {
     const command = commands.singletonManager.requireCommand(tableCommands[name])();
-    return { kind: "action", group: "Table", label, icon, action: () => run(command), disabled: !command(state), destructive: name === "deleteRow" || name === "deleteColumn" };
+    return { kind: "action", group: "Table", label, icon, action: () => run(command), disabled: !command(state), destructive: name === "deleteRow" || name === "deleteColumn" || name === "deleteTable" };
   }));
   if (isTableOfContentsPosition(editor.current, state.selection.from)) {
     add("Contents", "Update table of contents", <ListTree />, () => updateTableOfContents(editor.current, state.selection.from));
@@ -119,7 +119,7 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
     {spelling && <div>{spelling.suggestions.map(suggestion => <button key={suggestion} type="button" className={menuRowClass} onClick={() => perform(() => { const current = editor.current?.getEditorRef()?.getActiveView()?.state; if (current?.doc.textBetween(spelling.from, spelling.to) === spelling.word) replaceWordText(editor, { from: spelling.from, to: spelling.to, text: suggestion }); })}><SpellCheck aria-hidden="true" className="size-4 shrink-0" />{suggestion}</button>)}</div>}
     {filtered.map((row, index) => <div key={`${row.group}-${row.label}`}>
       {row.group !== filtered[index - 1]?.group && <>{(index > 0 || !!spelling?.suggestions.length) && <DropdownMenuSeparator />}<p className="px-1.5 py-1 text-xs text-muted-foreground">{row.group}</p></>}
-      {row.kind === "submenu" ? <DropdownMenu><DropdownMenuTrigger render={<button data-context-action type="button" disabled={disabled} className={menuRowClass} />}>
+      {row.kind === "submenu" ? <DropdownMenu><DropdownMenuTrigger render={<button data-context-action type="button" disabled={disabled} className={cn(menuRowClass, "data-popup-open:bg-accent data-popup-open:text-accent-foreground")} />}>
         <ContextIcon>{row.icon}</ContextIcon><span className="flex-1 text-left">{row.label}</span><ChevronRight aria-hidden="true" className="size-4 shrink-0" />
       </DropdownMenuTrigger><DropdownMenuContent side="right">
         {row.children.filter(child => matches(row.label) || matches(child.label)).map(child => <DropdownMenuItem key={child.label} disabled={disabled} onClick={() => perform(child.action)}><ContextIcon>{child.icon}</ContextIcon>{child.label}</DropdownMenuItem>)}
