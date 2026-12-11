@@ -3,7 +3,7 @@ import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import { useShapeDrawing } from "./drawing";
 import { CommandSubmenu, MenuIcon } from "./command-menu";
 import { SHAPE_GALLERY, shapePreview } from "@pptx-editor.dev/core/editor";
-import { DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "../ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "../ui/dropdown-menu";
 import { IconTooltip } from "../icon-tooltip";
 const categories: Record<string, readonly [label: string, icon: LucideIcon]> = {
   basic: ["Shapes", Shapes],
@@ -45,6 +45,7 @@ export function ShapeMenuItems() {
         </DropdownMenuSubContent>
       </DropdownMenuSub>;
     })}
+    <DropdownMenuSeparator />
     <DropdownMenuSub>
       <DropdownMenuSubTrigger><MenuIcon icon={Workflow} />Lines and connectors</DropdownMenuSubTrigger>
       <DropdownMenuSubContent>
