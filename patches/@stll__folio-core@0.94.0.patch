@@ -360,7 +360,7 @@ index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..aaa7bfa60fe5e346b1c79e89e5170c63
    markCanonicalSaved?: HiddenEditorApi["markCanonicalSaved"];
    hasCanonicalPendingChanges?: HiddenEditorApi["hasCanonicalPendingChanges"];
 diff --git a/dist/controller/hiddenEditorApi.js b/dist/controller/hiddenEditorApi.js
-index 2a941e7b708471c9a73752a3fa6678418b16e041..0a10de45f4dc946a073b0961a9fddf0f684885bc 100644
+index 2a941e7b708471c9a73752a3fa6678418b16e041..884b2bffb0e66f8726db4cc7084a8e2f5999c43d 100644
 --- a/dist/controller/hiddenEditorApi.js
 +++ b/dist/controller/hiddenEditorApi.js
 @@ -55,6 +55,7 @@ const createHiddenEditorApi = (deps) => {
@@ -380,6 +380,14 @@ index 2a941e7b708471c9a73752a3fa6678418b16e041..0a10de45f4dc946a073b0961a9fddf0f
  		applyCanonicalOperations: (ops) => deps.canonicalOperations?.applyCanonicalOperations(ops) ?? false,
  		getCanonicalStorySelection: (story) => deps.canonicalOperations?.getCanonicalStorySelection(story) ?? null,
  		getCanonicalStoryProjection: (story) => deps.canonicalOperations?.getCanonicalStoryProjection(story) ?? null,
+@@ -93,6 +94,7 @@ const createHiddenEditorApi = (deps) => {
+ 		focus: () => {
+ 			const view = deps.getView();
+ 			if (!view || view.hasFocus()) return;
++
+ 			view.focus();
+ 		},
+ 		blur: () => {
 diff --git a/dist/controller/hiddenEditorManager.d.ts b/dist/controller/hiddenEditorManager.d.ts
 index 66dd49f60db2e64d411e2137e2f46e8c9c1fca9f..470a66778154ce6f1ff5bc03368cfd5fa473ed66 100644
 --- a/dist/controller/hiddenEditorManager.d.ts
@@ -393,10 +401,40 @@ index 66dd49f60db2e64d411e2137e2f46e8c9c1fca9f..470a66778154ce6f1ff5bc03368cfd5f
    syncExternalDocument: () => void;
    syncEditable: () => void;
 diff --git a/dist/controller/hiddenEditorManager.js b/dist/controller/hiddenEditorManager.js
-index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee0920604e 100644
+index 73a870cfefe846ffe80794c54c068d3279e2334f..3d6211df9cdc1c13f1f6da1e605938bb7d4eb9d2 100644
 --- a/dist/controller/hiddenEditorManager.js
 +++ b/dist/controller/hiddenEditorManager.js
-@@ -208,6 +208,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1,3 +1,5 @@
++import { isWebKitEngine } from "../utils/isWebKitEngine.js";
++import { textCaretOf } from "../prosemirror/nativeSelection.js";
+ import { Result, TaggedError } from "better-result";
+ import { DOMParser, DOMSerializer } from "prosemirror-model";
+ import { EditorState, Plugin, Selection, TextSelection } from "prosemirror-state";
+@@ -49,6 +51,23 @@ import { prepareCanonicalAutoformat, prepareCanonicalCommands, prepareCanonicalS
+ import { createHiddenEditorApi } from "./hiddenEditorApi.js";
+ import { handleReadOnlySelectionKeyDown } from "./readOnlySelection.js";
+ // src/controller/hiddenEditorManager.ts
++// Keep every focus caller (including find and toolbar commands) on the same
++// native caret contract, without changing Chromium's EditorView.
++class WebKitHiddenEditorView extends EditorView {
++    focus() {
++        const view = this;
++            // Focus must see the concrete caret, not a stale root boundary left
++            // by replacing the old native window. WebKit reveals that boundary
++            // by laying out the hidden document even with preventScroll.
++            if ( !view.composing && view.state.selection.empty && view.state.selection.$from.parent.inlineContent) {
++                const caret = textCaretOf(view) ?? view.domAtPos(view.state.selection.head, 1);
++                const native = view.dom.ownerDocument.getSelection();
++                if (native && (native.anchorNode !== caret.node || native.anchorOffset !== caret.offset || !native.isCollapsed)) native.collapse(caret.node, caret.offset);
++            }
++        super.focus();
++    }
++}
++
+ /**
+ * Hidden-editor view lifecycle manager
+ *
+@@ -208,6 +227,7 @@ const createHiddenEditorManager = (hostDeps) => {
  		room = void 0;
  	};
  	const seedSession = (document) => {
@@ -404,7 +442,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee
  		autocomplete.clear();
  		offAutocompleteEdits();
  		offAutocompleteEdits = () => {};
-@@ -796,15 +797,40 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -796,15 +816,40 @@ const createHiddenEditorManager = (hostDeps) => {
  	let isInitialized = false;
  	let lastDocumentId = null;
  	let lastCanonicalRoom = null;
@@ -447,7 +485,16 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee
  			attributes: HIDDEN_EDITOR_ATTRIBUTES,
  			markViews: editingMarkViews(document),
  			editable: () => !deps.getReadOnly() && editorSession.type !== "refused",
-@@ -1001,11 +1027,32 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -973,7 +1018,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 			}
+ 		};
+ 		const viewStartedAt = performance.now();
+-		view = new EditorView(host, editorProps);
++		view = isWebKitEngine() ? new WebKitHiddenEditorView(host, editorProps) : new EditorView(host, editorProps);
+ 		if (editorSession.type === "canonical") registerClipboardIntentHandler(view, (slice, plain) => {
+ 			if (!view || editorSession.type !== "canonical") return false;
+ 			if (deps.getReadOnly()) {
+@@ -1001,11 +1046,32 @@ const createHiddenEditorManager = (hostDeps) => {
  		requested = true;
  		tryCreate();
  	};
@@ -481,7 +528,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee
  		if (view && !isDestroying) {
  			isDestroying = true;
  			autocomplete.clear();
-@@ -1024,7 +1071,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1024,7 +1090,7 @@ const createHiddenEditorManager = (hostDeps) => {
  	const syncExternalDocument = () => {
  		if (isDestroying) return;
  		if (!view) {
@@ -490,7 +537,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee
  			return;
  		}
  		const document = deps.getDocument();
-@@ -1163,6 +1210,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1163,6 +1229,7 @@ const createHiddenEditorManager = (hostDeps) => {
  		ensureView,
  		retryViewCreation,
  		isViewRequested,
@@ -498,7 +545,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee
  		destroyView,
  		syncExternalDocument,
  		syncEditable,
-@@ -1190,6 +1238,14 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1190,6 +1257,14 @@ const createHiddenEditorManager = (hostDeps) => {
  				return canonicalSaved?.session !== session || session.version !== canonicalSaved.version;
  			},
  			captureCanonicalSave: () => editorSession.type === "canonical" ? editorSession.session.captureSaveSnapshot() : null,
@@ -513,7 +560,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee
  			getCanonicalDocument: () => editorSession.type === "canonical" ? editorSession.session.document : null,
  			autocomplete: autocompleteApi,
  			insertField,
-@@ -1242,7 +1298,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1242,7 +1317,7 @@ const createHiddenEditorManager = (hostDeps) => {
  				canRedo: () => editorSession.type === "canonical" && editorSession.session.canRedo
  			} : null,
  			canonicalOperations: {
@@ -522,7 +569,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..c433e83aac789349370d85c43aa3d3ee
  					ensureView();
  					const fail = (message, ground) => {
  						refuse(message, ground);
-@@ -1256,7 +1312,12 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1256,7 +1331,12 @@ const createHiddenEditorManager = (hostDeps) => {
  					if (!view || deps.getReadOnly() || isDestroying) return fail("The document is not editable.", { condition: CANONICAL_CONDITION.notEditable });
  					const session = editorSession.session;
  					if (session.isComposing) return fail("Section properties cannot change during composition.", { condition: CANONICAL_CONDITION.composing });
