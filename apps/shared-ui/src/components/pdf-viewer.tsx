@@ -1,6 +1,6 @@
 import { acquirePreviewWorker } from "@/lib/latex/preview-worker";
 import { previewPageFingerprint } from "@/lib/latex/page-fingerprint";
-import { previewTextChunkSize, schedulePreviewWork } from "@/lib/latex/preview-work";
+import { previewTextChunkSize, schedulePreviewWork, schedulePreviewRender } from "@/lib/latex/preview-work";
 import { toast } from "sonner";
 import { useBankGate, type CropDraft } from "@/lib/question-bank";
 import { QuestionCropDialog } from "./question-crop-dialog";
@@ -112,7 +112,8 @@ const PdfPage = memo(function PdfPage({ page, pageNumber, width, height, zoom, a
         if (bitmap.width !== bitmapWidth) bitmap.width = bitmapWidth;
         if (bitmap.height !== bitmapHeight) bitmap.height = bitmapHeight;
         if (background) bitmap.getContext("2d", { alpha: false, willReadFrequently: true })?.clearRect(0, 0, bitmap.width, bitmap.height);
-        render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
+        render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0], ...(background ? { useRequestAnimationFrame: false } : {}) });
+        if (background) render.onContinue = schedulePreviewRender;
       }
       const nextText = background ? layer : document.createElement("div");
       const renderText = () => {

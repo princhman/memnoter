@@ -71,7 +71,7 @@ The format is generated from our pinned TeX Live 2025 files in a trusted empty
 project before imported sources are read. Project-created format caches are
 never shared with other projects.
 
-Each open project owns one resident process and private source/output/cache
+Each open project keeps a warm resident process and private source/output/cache
 folders. The macOS deny-default sandbox denies network, fork, shell escape and
 writes outside its output/cache. Linux uses bubblewrap with unshared namespaces,
 read-only input/toolchain/executable mounts and writable output/cache/tmp.
@@ -80,12 +80,19 @@ buffers. Writing the same edit to disk would also schedule an unversioned watche
 For multi-file, binary, added or deleted files, a fresh resident receives the
 complete snapshot: upstream status lacks a revision and can otherwise describe
 an intermediate multi-file build. A resident is killed and reaped on close,
-quit, app lifeline loss, 120 seconds idle, a 1 GiB resident-memory limit, or the
+quit, app lifeline loss, 120 seconds idle, a 1 GiB memory limit, or the
 existing 500 MiB output/cache budgets. An edit has a 750 ms limit; first opening
 and trusted format generation each have a 10 second limit. Cancellation and
 stale close notifications belong to a request, not another window's request.
 Opening-session IDs clear a fallback latch even if reopening overtakes a late
 close. Each resident has its own lock so another project can close during startup.
+
+Above 768 MiB, two idle seconds start a warm replacement in the background.
+The old resident remains available until the replacement is ready; a new edit
+cancels preparation. Promotion requires the same request and source snapshot.
+The two processes briefly overlap while warming. The hard budget is per process:
+macOS measures physical footprint, including compressed/swapped pages; Linux
+measures the resident set.
 
 PhiTeX and pdfTeX start together. The candidate is polled while pdfTeX runs and
 is shown immediately if it arrives first. A candidate arriving after authoritative
@@ -122,6 +129,7 @@ For the production frontend and real native-engine WebKit benchmark, build
 `CARGO_BUILD_JOBS=4`), then run `bench:latex` with `LATEX_PHITEX_BENCH=1`,
 `MEMNOTER_LATEX_TREE=<installed-tree>`, `LATEX_RUNS=7` and
 `MEMNOTER_LATEX_PHITEX=0` or `1`. `LATEX_RESULT_DIR` selects the receipt folder.
+`LATEX_TYPING_INTERVAL_MS=30` measures 300 keys at 30 ms intervals (default: 8 ms).
 The benchmark identifies the unique edited marker in the PDF actually drawn,
 and measures the task after its canvas presentation animation frame; text-layer
 readiness is not the paint receipt. `LATEX_MEMORY_EDITS=300` records the resident

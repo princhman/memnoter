@@ -12,7 +12,10 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -32,6 +35,8 @@ const BINARY_SHA512: &str = "85524276d341d9d6ef156fddf2a3e822ecf9241850d71b2d42b
 const URL: &str =
     "https://github.com/accl-kaust/PhiTeX/releases/download/v1.0.5/phitex-x86_64-linux.tar.gz";
 const MEMORY_LIMIT: u64 = 1024 * 1024 * 1024;
+const RECYCLE_AT: u64 = 768 * 1024 * 1024;
+const RECYCLE_IDLE: Duration = Duration::from_secs(2);
 const IDLE: Duration = Duration::from_secs(120);
 const EDIT_TIMEOUT: Duration = Duration::from_millis(750);
 
@@ -105,48 +110,106 @@ struct Entry {
     disabled: bool,
     request: String,
     session: Option<Session>,
+    restarting: Option<Cancellation>,
+    restart_attempt: Option<Instant>,
 }
 type Entries = BTreeMap<String, Arc<Mutex<Entry>>>;
 pub(super) struct Pool {
     entries: Arc<Mutex<Entries>>,
+    stop: Arc<AtomicBool>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 impl Default for Pool {
     fn default() -> Self {
         let entries = Arc::new(Mutex::new(Entries::new()));
         let weak = Arc::downgrade(&entries);
-        thread::spawn(move || loop {
-            thread::sleep(Duration::from_millis(250));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let worker = thread::spawn(move || loop {
+            thread::park_timeout(Duration::from_millis(250));
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
             let Some(entries) = weak.upgrade() else { break };
             let handles = entries
                 .lock()
                 .unwrap()
-                .values()
-                .cloned()
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.clone()))
                 .collect::<Vec<_>>();
-            for handle in handles {
+            for (id, handle) in handles {
+                let mut replacement = None;
                 if let Ok(mut entry) = handle.try_lock() {
                     if let Some(session) = entry.session.as_ref() {
-                        let over = session
-                            .resident_bytes()
-                            .is_none_or(|bytes| bytes > MEMORY_LIMIT)
-                            || session.oversized();
+                        let memory = session.footprint_bytes();
+                        let over =
+                            memory.is_none_or(|bytes| bytes > MEMORY_LIMIT) || session.oversized();
                         if over || session.used.elapsed() > IDLE {
                             entry.session.take();
                             if over {
                                 entry.disabled = true;
                             }
+                        } else if memory.is_some_and(|bytes| bytes >= RECYCLE_AT)
+                            && session.used.elapsed() >= RECYCLE_IDLE
+                            && entry.restarting.is_none()
+                            && entry
+                                .restart_attempt
+                                .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+                        {
+                            let cancel =
+                                Cancellation::default().with_timeout(Duration::from_secs(10));
+                            replacement = Some((
+                                session.restart.clone(),
+                                Project {
+                                    id,
+                                    main_file: session.main.clone(),
+                                    files: session.files.clone(),
+                                },
+                                session.pid,
+                                entry.request.clone(),
+                                cancel.clone(),
+                            ));
+                            entry.restarting = Some(cancel);
+                            entry.restart_attempt = Some(Instant::now());
                         }
                     }
                 };
+                if let Some((resources, project, pid, request, cancel)) = replacement {
+                    // Keep the warm engine available. No entry lock is held
+                    // while its replacement starts; the next edit cancels this
+                    // optional work and continues using the original resident.
+                    let next = resources.start(&project, &cancel);
+                    let mut entry = handle.lock().unwrap();
+                    entry.restarting.take();
+                    if !cancel.is_cancelled()
+                        && entry.request == request
+                        && entry
+                            .session
+                            .as_ref()
+                            .is_some_and(|old| old.pid == pid && old.files == project.files)
+                    {
+                        if let Ok(next) = next {
+                            entry.session = Some(next);
+                        }
+                    }
+                }
             }
         });
-        Self { entries }
+        Self {
+            entries,
+            stop,
+            worker: Mutex::new(Some(worker)),
+        }
     }
 }
 impl Pool {
     pub fn request(&self, id: &str, request: &str) {
         let mut entries = self.entries.lock().unwrap();
         let mut entry = entries.entry(id.into()).or_default().lock().unwrap();
+        if let Some(cancel) = entry.restarting.take() {
+            cancel.cancel();
+        }
+        entry.restart_attempt = None;
         // The editor instance scopes its opaque request IDs. A new opening can
         // overtake the previous close IPC while preserving the TeX workspace.
         let owner = request.split_once(':').map(|(owner, _)| owner);
@@ -166,6 +229,9 @@ impl Pool {
         if let Some(handle) = entries.get(id).cloned() {
             let mut entry = handle.lock().unwrap();
             if entry.request == request {
+                if let Some(cancel) = entry.restarting.take() {
+                    cancel.cancel();
+                }
                 entry.session.take();
                 entries.remove(id);
                 return true;
@@ -178,12 +244,16 @@ impl Pool {
         if let Some(handle) = handle {
             let mut entry = handle.lock().unwrap();
             if entry.request == request {
+                if let Some(cancel) = entry.restarting.take() {
+                    cancel.cancel();
+                }
                 entry.disabled = true;
                 entry.session.take();
             }
         }
     }
     pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::Release);
         let entries = std::mem::take(
             &mut *self
                 .entries
@@ -191,11 +261,20 @@ impl Pool {
                 .unwrap_or_else(|poison| poison.into_inner()),
         );
         for entry in entries.values() {
-            entry
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .session
-                .take();
+            let mut entry = entry.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let Some(cancel) = entry.restarting.take() {
+                cancel.cancel();
+            }
+            entry.session.take();
+        }
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+        {
+            worker.thread().unpark();
+            let _ = worker.join();
         }
     }
     pub fn preview(
@@ -325,6 +404,25 @@ impl std::fmt::Display for DocumentError {
 }
 impl std::error::Error for DocumentError {}
 
+#[derive(Clone)]
+struct RestartResources {
+    root: PathBuf,
+    engine: PathBuf,
+    bundle: PathBuf,
+    executable: PathBuf,
+}
+impl RestartResources {
+    fn start(&self, project: &Project, cancel: &Cancellation) -> Result<Session> {
+        let mut compiler = Compiler::with_resources(
+            self.root.clone(),
+            self.engine.clone(),
+            crate::BundleStore::new(self.bundle.clone(), crate::BUNDLE_URL.into()),
+        );
+        compiler.low_priority = true;
+        Session::start(&compiler, project, &self.executable, cancel)
+    }
+}
+
 struct Session {
     child: Child,
     input: Option<ChildStdin>,
@@ -342,6 +440,7 @@ struct Session {
     used: Instant,
     cancel: Cancellation,
     deadline: Instant,
+    restart: RestartResources,
 }
 impl Session {
     fn start(
@@ -362,6 +461,7 @@ impl Session {
         }
         let mut total = 0u64;
         for (name, hash) in &project.files {
+            cancel.check()?;
             total += fs::metadata(compiler.root.join("blobs").join(hash))?.len();
             anyhow::ensure!(total <= 100 * 1024 * 1024, "Project exceeds size limit");
             let dest = input.join(name);
@@ -430,6 +530,7 @@ impl Session {
             ])
             .arg(&engine_out)
             .arg(format!("./{}", project.main_file));
+        cancel.check()?;
         let (mut child, lifeline) = spawn(&command)?;
         let stdin = child.stdin.take();
         if let Some(input) = stdin.as_ref() {
@@ -511,6 +612,12 @@ impl Session {
             used: Instant::now(),
             cancel: cancel.clone(),
             deadline: Instant::now() + Duration::from_secs(10),
+            restart: RestartResources {
+                root: compiler.root.clone(),
+                engine: compiler.engine.clone(),
+                bundle: compiler.bundle.path().parent().unwrap().into(),
+                executable: executable.into(),
+            },
         };
         // Fresh format generation is a once-per-install opening cost. Edits have a short limit.
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -539,10 +646,7 @@ impl Session {
         while written < frame.len() {
             self.cancel.check()?;
             anyhow::ensure!(Instant::now() < self.deadline, "PhiTeX input timed out");
-            anyhow::ensure!(
-                self.resident_bytes().is_some_and(|b| b <= MEMORY_LIMIT),
-                "PhiTeX memory limit"
-            );
+            self.check_memory()?;
             let input = self.input.as_mut().context("PhiTeX stopped")?;
             match input.write(&frame[written..]) {
                 Ok(0) => bail!("PhiTeX input closed"),
@@ -559,22 +663,21 @@ impl Session {
         super::dir_size(&self.out) > 500 * 1024 * 1024
             || super::dir_size(&self._work.path().join("cache")) > 500 * 1024 * 1024
     }
-    fn resident_bytes(&self) -> Option<u64> {
+    fn footprint_bytes(&self) -> Option<u64> {
         if self.pid == 0 {
             return Some(0);
         }
         #[cfg(target_os = "macos")]
         unsafe {
-            let mut info = std::mem::zeroed::<libc::proc_taskinfo>();
-            let size = std::mem::size_of_val(&info) as i32;
-            (libc::proc_pidinfo(
+            // Footprint includes compressed/swapped pages. RSS alone can fall
+            // under memory pressure while the process keeps growing past cap.
+            let mut info = std::mem::zeroed::<libc::rusage_info_v2>();
+            (libc::proc_pid_rusage(
                 self.pid,
-                libc::PROC_PIDTASKINFO,
-                0,
-                (&mut info as *mut libc::proc_taskinfo).cast(),
-                size,
-            ) == size)
-                .then_some(info.pti_resident_size)
+                libc::RUSAGE_INFO_V2,
+                (&mut info as *mut libc::rusage_info_v2).cast(),
+            ) == 0)
+                .then_some(info.ri_phys_footprint)
         }
         #[cfg(target_os = "linux")]
         {
@@ -593,6 +696,16 @@ impl Session {
             })
         }
     }
+    fn check_memory(&self) -> Result<()> {
+        let bytes = self
+            .footprint_bytes()
+            .context("PhiTeX memory accounting unavailable")?;
+        anyhow::ensure!(
+            bytes <= MEMORY_LIMIT,
+            "PhiTeX memory limit: {bytes} bytes exceeds {MEMORY_LIMIT}"
+        );
+        Ok(())
+    }
     fn until(&mut self, deadline: Instant, predicate: impl Fn(&Value) -> bool) -> Result<Value> {
         let mut size_check = Instant::now();
         loop {
@@ -602,10 +715,7 @@ impl Session {
             }
             self.cancel.check()?;
             anyhow::ensure!(Instant::now() < deadline, "PhiTeX timed out");
-            anyhow::ensure!(
-                self.resident_bytes().is_some_and(|b| b <= MEMORY_LIMIT),
-                "PhiTeX memory limit"
-            );
+            self.check_memory()?;
             anyhow::ensure!(self.child.try_wait()?.is_none(), "PhiTeX exited");
             let event = match self.events.recv_timeout(Duration::from_millis(5)) {
                 Ok(e) => e,
@@ -935,6 +1045,20 @@ mod tests {
             Some(libc::ESRCH)
         );
     }
+    fn fill_buffers(session: &mut Session, target: u64) -> Result<()> {
+        let padding = format!("%{}", "x".repeat(32 * 1024 * 1024));
+        for n in 0..32 {
+            session.deadline = Instant::now() + Duration::from_secs(10);
+            session.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri(&session.project.join(format!("unused-{n}.tex"))),"languageId":"latex","version":1,"text":padding}}}))?;
+            if session
+                .footprint_bytes()
+                .is_some_and(|bytes| bytes >= target)
+            {
+                return Ok(());
+            }
+        }
+        bail!("open buffers did not reach the requested real footprint")
+    }
     #[test]
     fn resident_crash_hang_fallback_latch_stale_close_and_reopen() {
         let Some((_root, c)) = fixture() else {
@@ -990,6 +1114,88 @@ mod tests {
         c.shutdown();
         gone(engine);
     }
+    #[test]
+    fn resident_memory_cap_reaps_the_engine_and_latches_exact_fallback() {
+        let Some((_root, c)) = fixture() else {
+            eprintln!("SKIP PhiTeX: set real resources");
+            return;
+        };
+        assert!(compile(&c, "cap-open", "Before cap").1);
+        let engine = pid(&c);
+        let handle = c.instant.entries.lock().unwrap()["resident-contract"].clone();
+        {
+            let mut entry = handle.lock().unwrap();
+            let session = entry.session.as_mut().unwrap();
+            // Exercise the actual LSP process and production budget. Unused
+            // open buffers allocate memory without an expensive TeX build or
+            // depending on a particular document's cold typesetting footprint.
+            let error = fill_buffers(session, MEMORY_LIMIT + 1)
+                .and_then(|_| session.check_memory())
+                .unwrap_err();
+            assert!(error.to_string().contains("memory limit"), "{error:#}");
+            eprintln!("Cap receipt: {error:#}");
+        }
+        assert!(!compile(&c, "cap-fallback", "After memory cap").1);
+        gone(engine);
+        assert!(handle.lock().unwrap().disabled);
+        assert!(!compile(&c, "cap-latched", "Small edit after memory cap").1);
+        c.shutdown();
+    }
+
+    #[test]
+    fn idle_high_memory_resident_is_replaced_before_the_next_edit() {
+        let Some((_root, c)) = fixture() else { return };
+        assert!(compile(&c, "idle-open", "Before idle recycle").1);
+        let old = pid(&c);
+        let handle = c.instant.entries.lock().unwrap()["resident-contract"].clone();
+        {
+            let mut entry = handle.lock().unwrap();
+            let session = entry.session.as_mut().unwrap();
+            fill_buffers(session, RECYCLE_AT).unwrap();
+            // The monotonic idle deadline is the only simulated input; both
+            // residents, their allocations and the warmed replacement are real.
+            session.used = Instant::now() - RECYCLE_IDLE;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let next = loop {
+            let next = pid(&c);
+            if next != old {
+                break next;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the idle resident was not warmed and replaced"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        gone(old);
+        let start = Instant::now();
+        let instant_ms = std::cell::Cell::new(None);
+        let result = c
+            .compile_request(
+                "idle-next",
+                &project(&c, "First edit after idle recycle"),
+                &|result| {
+                    if result.instant && result.pdf.is_some() {
+                        instant_ms.set(Some(start.elapsed().as_millis()));
+                    }
+                },
+            )
+            .unwrap();
+        assert!(result.final_pass && result.pdf.is_some());
+        let instant_ms = instant_ms
+            .get()
+            .expect("the first edit must deliver an instant candidate");
+        eprintln!("First instant candidate after idle recycle: {instant_ms} ms");
+        assert_eq!(
+            pid(&c),
+            next,
+            "the first edit must reuse the already warm replacement"
+        );
+        c.shutdown();
+        gone(next);
+    }
+
     #[test]
     fn ordinary_latex_errors_keep_the_resident_and_recover_on_the_first_good_edit() {
         let Some((_root, c)) = fixture() else {

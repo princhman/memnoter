@@ -20,7 +20,12 @@ export async function previewPageFingerprint(page: PDFPageProxy): Promise<string
       resources.set(fontId, digest);
     }
   }
-  const source = JSON.stringify([page.view, page.rotate, page.userUnit, list.fnArray, list.argsArray], (_key, value: unknown) => typeof value === "string" ? resources.get(value) ?? value : value);
+  // A replacer walks every glyph property in JavaScript on every refresh.
+  // Let native JSON serialization handle the operator list, then normalize only
+  // complete resource string values (never keys or escaped text inside strings).
+  const encodedResources = new Map(Array.from(resources, ([id, value]) => [JSON.stringify(id), JSON.stringify(value)]));
+  const source = JSON.stringify([page.view, page.rotate, page.userUnit, list.fnArray, list.argsArray])
+    .replace(/(?<!\\)"g_(?:[^"\\]|\\.)*"(?!:)/g, value => encodedResources.get(value) ?? value);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
