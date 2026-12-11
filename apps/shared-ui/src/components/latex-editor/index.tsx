@@ -192,11 +192,6 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       <Menu label="View" icon={visible === "both" ? <Columns2 /> : visible === "pdf" ? <FileText /> : <Code />} >{(["source", "both", "pdf"] satisfies Layout[]).filter(mode => !narrow || mode !== "both").map(mode => <DropdownMenuItem key={mode} className={visible === mode ? "bg-accent" : ""} onClick={() => setLayout(mode)}>{mode === "both" ? "Source and PDF" : mode === "source" ? "Source" : "PDF"}</DropdownMenuItem>)}</Menu>
       <ToolButton label="Open PDF beside source" disabled={!state.result.pdf || visible === "both"} onClick={() => { if (onOpenBeside) onOpenBeside(); else setLayout(narrow ? "pdf" : "both"); }}><PanelRightOpen /></ToolButton>
       <DropdownMenu><DropdownMenuTrigger render={<ToolButton label="More options" />}><MoreHorizontal /></DropdownMenuTrigger><DropdownMenuContent>
-        <DropdownMenuGroup>
-          <DropdownMenuItem disabled={blocked} onClick={() => action("new")}><FilePlus2 />New file</DropdownMenuItem>
-          <DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}><Upload />Add images or files</DropdownMenuItem>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
         <DropdownMenuItem disabled={blocked} onClick={() => setRenaming(true)}><Pencil />Rename project</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
