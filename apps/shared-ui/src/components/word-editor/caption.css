@@ -1,0 +1,26 @@
+.word-editor .word-caption-display .layout-run-text,
+.word-caption-editor {
+  font: 0.8rem/1.4 var(--font-sans, system-ui, sans-serif) !important;
+}
+
+/* The document paper stays white in both app themes. */
+.word-editor .word-caption-display .layout-run-text {
+  color: oklch(0.46 0 0) !important;
+}
+
+.word-editor .word-caption-clickable {
+  cursor: pointer;
+}
+
+.word-editor .word-caption-under-edit > .layout-line {
+  visibility: hidden;
+}
+
+.word-caption-editor {
+  position: fixed;
+  z-index: 41;
+  margin: 0;
+  transform-origin: top left;
+  background: var(--popover);
+  border-radius: var(--radius-sm);
+}

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  Captions, ChevronRight, ExternalLink, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
+  Subtitles, ChevronRight, ExternalLink, Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
   Image, Link, ListTree, MessageSquarePlus, NotebookPen, PanelTopClose, Pencil, Pilcrow,
   SpellCheck, Table2, Unlink,
 } from "lucide-react";
@@ -21,6 +21,7 @@ import { formatKeys } from "@/lib/shortcuts";
 import { findMisspelling } from "@/components/editor-context-menu";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { menuRowClass } from "@/components/ui/surface";
+import { captionCommandLabel } from "./caption";
 import { replaceWordText } from "./story-edit";
 import { wordImageActions, tableCommands } from "./toolbar/context-tools";
 import type { WordControlsProps } from "./toolbar/shared";
@@ -75,7 +76,8 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
     add("Link", "Remove link", <Unlink />, () => { if (view && selectWordLink(view, link.href)) run(commands.removeHyperlink); });
   }
   const table = commands.getTableContext(state);
-  if (table.tablePos !== undefined) add("Table", "Insert caption…", <Captions />, () => onCaption(table.tablePos), wordKeys.caption);
+  const tableCaption = table.tablePos !== undefined && captionCommandLabel(editor.current, table.tablePos);
+  if (tableCaption) add("Table", tableCaption, <Subtitles />, () => onCaption(table.tablePos), wordKeys.caption);
   if (table.isInTable) rows.push(...tableActions.map(([label, name, icon]): ContextRow => {
     const command = commands.singletonManager.requireCommand(tableCommands[name])();
     return { kind: "action", group: "Table", label, icon, action: () => run(command), disabled: !command(state), destructive: name === "deleteRow" || name === "deleteColumn" || name === "deleteTable" };
@@ -112,7 +114,7 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
       const next = event.key === "ArrowDown" ? (index + 1) % buttons.length : (index <= 0 ? buttons.length : index) - 1;
       if (buttons[next]) { event.preventDefault(); buttons[next].focus(); }
     }
-    if (event.key === "Enter" && event.target === input.current && filtered[0]) { event.preventDefault(); filtered[0].kind === "action" && perform(filtered[0].action); }
+    if (event.key === "Enter" && event.target === input.current && filtered[0]) { event.preventDefault(); !disabled && filtered[0].kind === "action" && !filtered[0].disabled && perform(filtered[0].action); }
     event.stopPropagation();
   }}>
     <div className={editorContextListClass}>

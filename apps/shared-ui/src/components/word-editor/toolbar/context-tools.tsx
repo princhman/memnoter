@@ -13,7 +13,7 @@ import { TablePropertiesDialog } from "@stll/folio-react/dialogs";
 import {
   AlignCenter, AlignLeft, AlignRight, AlignVerticalSpaceBetween, ArrowLeftRight, BringToFront,
   Captions, Columns3, FoldHorizontal, Grid2x2, Grid2x2X, Grid3x3, ImagePlus, MoreHorizontal,
-  PaintBucket, PanelTop, Pipette, Scaling, SendToBack, Square, TableProperties, TextCursorInput, TextInitial,
+  PaintBucket, PanelTop, Pipette, Scaling, SendToBack, Square, Subtitles, TableProperties, TextCursorInput,
   Trash2, WrapText, type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,7 @@ import { ImageActionsMenu } from "@/components/image-actions-menu";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "@/components/ui/dropdown-menu";
 import { WordFocus, type WordControlsProps } from "./shared";
 import { replaceWordText } from "../story-edit";
+import { captionCommandLabel } from "../caption";
 import { ColourPicker } from "./pickers";
 
 export const tableCommands = {
@@ -149,6 +150,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
     view.dispatch(view.state.tr.setSelection(CellSelection.create(view.state.doc, lastCell)));
     run(command(column ? "addColumnAfter" : "addRowAfter"));
   };
+  const tableCaption = placement?.kind === "table" && captionCommandLabel(editor.current, placement.tablePos);
   return <>
     {placement && createPortal(placement.kind === "table" ? <TableControlsView ref={overlay} placement={placement.rect} caret={placement.caret} toolbarPosition={placement.toolbar} append={append}>
       <TableActionButtons enabled={enabled} run={action => run(command(action))} />
@@ -170,7 +172,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
             {item("Distribute columns", ArrowLeftRight, () => run(commands.distributeColumns()))}
             {item("Fit columns to content", FoldHorizontal, () => run(commands.autoFitContents()))}
             {item("Repeat header row", PanelTop, () => run(commands.toggleHeaderRow()))}
-            {item("Insert caption…", Captions, () => onCaption(placement.tablePos), wordKeys.caption)}
+            {tableCaption && item(tableCaption, Subtitles, () => onCaption(placement.tablePos), wordKeys.caption)}
             {item("Table properties", TableProperties, () => {
               tableSelection.current = editor.current?.getEditorRef()?.getActiveView()?.state.selection ?? null;
               tableProperties.current = table?.table ? expectTableAttrs(table.table) : undefined; setProperties(true);
@@ -220,8 +222,9 @@ export function wordImageActions({ editor, run, onCaption, onImageSize, onImageP
     { label: "Centre", icon: <AlignCenter aria-hidden="true" className="size-4 shrink-0" />, action: () => run(commands.alignCenter) },
     { label: "Right", icon: <AlignRight aria-hidden="true" className="size-4 shrink-0" />, action: () => run(commands.alignRight) },
   ] });
+  const caption = image !== null && captionCommandLabel(editor.current);
+  if (caption) actions.push({ kind: "action", label: caption, icon: <Subtitles aria-hidden="true" className="size-4 shrink-0" />, action: () => onCaption(), hint: wordKeys.caption });
   actions.push(
-    { kind: "action", label: "Insert caption…", icon: <TextInitial aria-hidden="true" className="size-4 shrink-0" />, action: () => onCaption(), hint: wordKeys.caption },
     { kind: "action", label: "Alt text and title", icon: <Captions aria-hidden="true" className="size-4 shrink-0" />, action: onImageProperties },
     { kind: "action", label: "Replace image", icon: <ImagePlus aria-hidden="true" className="size-4 shrink-0" />, action: onReplaceImage },
     { kind: "action", label: "Remove image", icon: <Trash2 aria-hidden="true" className="size-4 shrink-0" />, destructive: true, action: () => {

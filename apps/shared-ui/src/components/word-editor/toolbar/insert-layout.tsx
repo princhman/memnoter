@@ -1,6 +1,7 @@
+import { captionAction } from "../caption";
 import { wordKeys } from "../shortcuts";
 import {
-  ArrowDownToLine, BookOpenText, CalendarDays, Captions, Columns2, Columns3, File, FilePlus,
+  ArrowDownToLine, BookOpenText, CalendarDays, Subtitles, Columns2, Columns3, File, FilePlus,
   Files, FileText, Hash, Image, Link, ListTree, Maximize2, MessageSquare, Minimize2, Minus,
   Omega, PanelBottom, PanelTop, RectangleHorizontal, RectangleVertical, RefreshCw,
   RotateCw, Scan, SeparatorHorizontal, Settings2, Split, Table2, type LucideIcon,
@@ -144,7 +145,7 @@ export function InsertLayoutMenus({
         <DropdownMenuSeparator />
         {item("Footnote", ArrowDownToLine, () => insertWordNote(editor, run, "footnote"), wordKeys.footnote)}
         {item("Endnote", BookOpenText, () => insertWordNote(editor, run, "endnote"), wordKeys.endnote)}
-        {item("Insert caption…", Captions, () => onCaption(), wordKeys.caption)}
+        <MenuItem label="Caption" icon={Subtitles} action={onCaption} hint={wordKeys.caption} disabled={disabled || !captionAction(editor.current)} />
         {item("Table of contents", ListTree, () => run(commands.generateTableOfContents({title:"Contents"})))}
         {hasContents && item("Update table of contents", RefreshCw, () => updateTableOfContents(editor.current))}
         <DropdownMenuSeparator />

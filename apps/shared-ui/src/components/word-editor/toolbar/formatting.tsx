@@ -45,7 +45,7 @@ import { isWriteAdmitted } from "@/lib/write-lifecycle";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Menu, MenuItem, useWordModel, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
-import { CaptionDialog, captionTarget } from "../caption";
+import { InlineCaption, captionAction, captionTarget, useWordCaptions } from "../caption";
 import { WordContextMenu } from "../context-menu";
 import { WordLinkMenu } from "../link-menu";
 import { ContextTools } from "./context-tools";
@@ -61,11 +61,6 @@ import { StyleFontControls } from "./style-font";
 export function WordToolbar(props: WordControlsProps) {
   const { editor, selection, mode, disabled, onComment, ready, findNavigation, canUndo, canRedo } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
-  const [caption, setCaption] = useState<ReturnType<typeof captionTarget>>(null);
-  const openCaption = (tablePos?: number) => {
-    const target = captionTarget(editor.current, tablePos);
-    if (target) setCaption(target);
-  };
   const [sectionScope, setSectionScope] = useState<"all" | "section">("all");
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -99,6 +94,19 @@ export function WordToolbar(props: WordControlsProps) {
   const compactSize = collapse >= 5;
   const narrow = collapse >= 6;
   const readonly = disabled || mode === "viewing";
+  const [caption, setCaption] = useState<ReturnType<typeof captionTarget>>(null);
+  const captionFocus = useRef(false);
+  const setCaptionEditor = (target: ReturnType<typeof captionTarget>) => {
+    captionFocus.current = !!target;
+    setCaption(target);
+  };
+  const openCaption = (tablePos?: number) => {
+    if (readonly) return;
+    const target = captionTarget(editor.current, tablePos);
+    if (target) setCaptionEditor(target);
+  };
+  useWordCaptions(editor, ready, readonly, setCaptionEditor);
+  useLayoutEffect(() => { if (readonly || !ready) setCaptionEditor(null); }, [readonly, ready]);
   const run = (command: Command) => {
     if (readonly) return;
     const engine = editor.current?.getEditor();
@@ -201,7 +209,7 @@ export function WordToolbar(props: WordControlsProps) {
     editAction("fontSmaller", "Decrease font size", () => changeFontSize(-1), size > 1, true),
     editAction("image", "Insert image", openImage),
     editAction("table", "Insert table (3 × 3)", () => run(commands.insertTable(3, 3))),
-    editAction("caption", "Insert caption…", () => openCaption(), !readonly && !!captionTarget(editor.current)),
+    editAction("caption", "Insert caption…", () => openCaption(), !readonly && !!captionAction(editor.current)),
     editAction("pageBreak", "Page break", () => run(commands.insertPageBreak)),
     editAction("footnote", "Footnote", () => insertWordNote(editor, run, "footnote")),
     editAction("endnote", "Endnote", () => insertWordNote(editor, run, "endnote")),
@@ -320,7 +328,7 @@ export function WordToolbar(props: WordControlsProps) {
     <MenuItem label="Clear formatting" hint={wordKeys.clearFormatting} icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
   </>;
   return (
-    <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
+    <WordFocus value={() => captionFocus.current ? false : editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
       <FolioUIProvider components={folioComponents}>
         <div className="relative shrink-0 min-w-0">
           <div
@@ -386,7 +394,7 @@ export function WordToolbar(props: WordControlsProps) {
             onReplaceImage={replaceImage}
             onImageSize={imageSize}
           />
-          {caption && !readonly && <CaptionDialog instance={editor.current} target={caption} close={() => setCaption(null)} />}
+          {caption && !readonly && <InlineCaption instance={editor.current} target={caption} close={() => setCaptionEditor(null)} />}
           <input
             ref={imageInput}
             hidden
