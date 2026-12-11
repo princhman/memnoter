@@ -14,14 +14,13 @@ export function PresentationFind({ editor }: { editor: PptxEditorInstance }) {
   const replace = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const root = anchor.current?.closest(".presentation-editor");
-    const listener = (e: Event) => {
-      if (!(e instanceof KeyboardEvent)) return;
-      const key = e.key.toLowerCase();
-      const replace = (key === "h" && e.ctrlKey && !e.metaKey) || (key === "f" && e.altKey);
-      if (!(e.ctrlKey || e.metaKey) || (key !== "f" && !replace) || !root?.contains(document.activeElement)) return;
-      e.preventDefault(); e.stopPropagation(); setShowReplace(replace); setOpen(true); requestAnimationFrame(() => search.current?.focus());
+    const listener = (event: Event) => {
+      setShowReplace(event instanceof CustomEvent && event.detail === true);
+      setOpen(true);
+      requestAnimationFrame(() => search.current?.focus());
     };
-    root?.addEventListener("keydown", listener); return () => root?.removeEventListener("keydown", listener);
+    root?.addEventListener("presentation-find", listener);
+    return () => root?.removeEventListener("presentation-find", listener);
   }, []);
   if (!open) return <span ref={anchor} hidden />;
   const options = { matchCase, wholeWord };

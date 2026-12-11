@@ -1,7 +1,7 @@
 import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Bold, BringToFront, Columns2, CopyPlus, Crop, Group, IndentDecrease, IndentIncrease, Italic, List, RectangleHorizontal, RemoveFormatting, RotateCcw, RotateCw, Rows2, Scan, SendToBack, SquarePlus, TableCellsMerge, Trash2, Type, Ungroup } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
-import { MenuIcon, type PresentationAction } from "./command-menu";
+import { MenuIcon, ShortcutHint, type PresentationAction } from "./command-menu";
 import { presentationClipboard } from "./clipboard";
 import { DropdownMenuSeparator } from "../ui/dropdown-menu";
 import { EditorContextSurface } from "../editor-context-surface";
@@ -25,7 +25,7 @@ export function PresentationContextMenu({ editor, children }: { editor: PptxEdit
   return <div className="presentation-canvas-wrap" onContextMenu={e => { e.preventDefault(); setQuery(""); setPosition({ x: e.clientX, y: e.clientY }); }}>
     {children}{position && <div onPointerDown={e => e.stopPropagation()}><EditorContextSurface {...position} query={query} setQuery={setQuery} input={input} hasSelection={editor.snapshot().selection.kind !== "none"} clipboard={command => { void presentationClipboard(editor, command); setPosition(null); }} onKeyDown={e => { if (e.key === "Escape") { setPosition(null); editor.focus(); } }}>{visibleGroups.map((group, index) => <Fragment key={group[0][0]}>
       {index > 0 && <DropdownMenuSeparator className="mx-2 shrink-0" />}
-      {group.map(([label, icon, command]) => <button type="button" key={label} disabled={!editor.can(command).ok} className="presentation-context-action" onClick={() => { editor.exec(command); setPosition(null); editor.focus(); }}><MenuIcon icon={icon} />{label}</button>)}
+      {group.map(([label, icon, command]) => <button type="button" key={label} disabled={!editor.can(command).ok} className="presentation-context-action" onClick={() => { editor.exec(command); setPosition(null); editor.focus(); }}><MenuIcon icon={icon} />{label}<ShortcutHint command={command} /></button>)}
     </Fragment>)}</EditorContextSurface></div>}
   </div>;
 }

@@ -8,10 +8,11 @@ import { normalizeHref } from "@/lib/link-editor";
 import { usePresentationValue } from "./state";
 import type { EditorSnapshot } from "@pptx-editor.dev/core/contracts";
 import { ToolButton } from "../ui/tool-button";
+import { presentationHint } from "./shortcuts";
 const linkSelection = (snapshot: EditorSnapshot) => snapshot.selection;
 export function PresentationLink({ editor }: { editor: PptxEditorInstance }) {
   usePresentationValue(editor, linkSelection);
-  return <ToolButton label="Link" className="size-7" disabled={!editor.can({ type: "setLink", url: "https://example.com" }).ok} onClick={() => window.dispatchEvent(new CustomEvent("presentation-link", { detail: editor }))}><Link /></ToolButton>;
+  return <ToolButton label="Link" hint={presentationHint("link")} className="size-7" disabled={!editor.can({ type: "setLink", url: "https://example.com" }).ok} onClick={() => window.dispatchEvent(new CustomEvent("presentation-link", { detail: editor }))}><Link /></ToolButton>;
 }
 export function PresentationLinkEditor({ editor }: { editor: PptxEditorInstance }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -20,17 +21,12 @@ export function PresentationLinkEditor({ editor }: { editor: PptxEditorInstance 
   useEffect(() => {
     const root = anchor.current?.closest(".presentation-editor"); if (!root) return;
     const open = (event?: Event) => { if (event instanceof CustomEvent && event.detail !== editor) return; const bounds = root.getBoundingClientRect(); setState({ x: Math.min(bounds.left + 24, window.innerWidth - 340), y: bounds.top + 76, edit: true }); };
-    const key = (event: Event) => {
-      if (!(event instanceof KeyboardEvent) || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
-      event.preventDefault(); event.stopPropagation();
-      if (editor.can({ type: "setLink", url: "https://example.com" }).ok) open();
-    };
     const click = (event: Event) => {
       if (!(event instanceof PointerEvent) || !(event.target instanceof Element) || !event.target.closest(".presentation-canvas")) return;
       requestAnimationFrame(() => { if (editor.snapshot().format?.link) setState({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 340)), y: Math.min(event.clientY + 16, window.innerHeight - 60), edit: false }); else setState(null); });
     };
-    root.addEventListener("keydown", key, true); window.addEventListener("presentation-link", open); root.addEventListener("pointerup", click);
-    return () => { root.removeEventListener("keydown", key, true); window.removeEventListener("presentation-link", open); root.removeEventListener("pointerup", click); };
+    window.addEventListener("presentation-link", open); root.addEventListener("pointerup", click);
+    return () => { window.removeEventListener("presentation-link", open); root.removeEventListener("pointerup", click); };
   }, [editor]);
   useEffect(() => {
     if (!state) return;

@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { createPptxEditor, slideshowShortcut, textClipboardParagraphs } from "@pptx-editor.dev/core/editor";
+import { createPptxEditor, textClipboardParagraphs } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight, PanelRight } from "lucide-react";
@@ -25,6 +25,7 @@ import { PresentationLinkEditor } from "./link";
 import { ShapeDrawing, ShapeDrawingLayer } from "./drawing";
 import { PresentationTableControls } from "./table-controls";
 import { PresentationFind } from "./find";
+import { handlePresentationShortcut, usePresentationCommands, type PresentationShortcutControls } from "./shortcuts";
 import "@pptx-editor.dev/core/styles/editor.css";
 import "./presentation-editor.css";
 
@@ -48,6 +49,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const lifetime = useRef(0);
   const attached = useRef(false);
   const host = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
   const [owned, setOwned] = useState(false);
   const [blocked, setBlocked] = useState(false);
@@ -155,20 +157,47 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     element.addEventListener("wheel", onWheel, { capture: true, passive: false }); element.addEventListener("touchstart", start, { passive: true }); element.addEventListener("touchend", end, { passive: true });
     return () => { element.removeEventListener("wheel", onWheel, true); element.removeEventListener("touchstart", start); element.removeEventListener("touchend", end); };
   }, [editor]);
-  const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={from => setPresenting(from)} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId!, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId! } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
-  return <div className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
+  const shortcutControls = useRef<PresentationShortcutControls>(null!);
+  const trigger = (id: "image" | "shape" | "table") => {
+    const button = root.current?.querySelector<HTMLButtonElement>(`[data-presentation-insert] button[aria-label="${{ image: "Image", shape: "Shape", table: "Table" }[id]}"]`);
+    button?.click();
+  };
+  shortcutControls.current = {
+    image: () => trigger("image"),
+    shape: () => trigger("shape"),
+    table: () => trigger("table"),
+    link: () => window.dispatchEvent(new CustomEvent("presentation-link", { detail: editor })),
+    find: () => root.current?.dispatchEvent(new CustomEvent("presentation-find", { detail: false })),
+    replace: () => root.current?.dispatchEvent(new CustomEvent("presentation-find", { detail: true })),
+    print: () => { void printPresentation(editor).catch(error => toast.error(String(error))); },
+    save: () => { void session.flush(true); },
+    fit: () => editor.setZoom("fit"),
+    previousSlide: () => editor.goToSlide(editor.snapshot().currentSlide - 1),
+    nextSlide: () => editor.goToSlide(editor.snapshot().currentSlide + 1),
+    present: () => setPresenting("current"),
+    presentStart: () => setPresenting("start"),
+  };
+  usePresentationCommands(editor, root, shortcutControls, presenting !== null);
+  const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={from => setPresenting(from)} find={replace => shortcutControls.current[replace ? "replace" : "find"]()} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId!, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId! } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
+  return <div ref={root} className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
       activity.current = performance.now();
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "p") { event.preventDefault(); event.stopPropagation(); void printPresentation(editor).catch(error => toast.error(String(error))); return; }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") { event.preventDefault(); event.stopPropagation(); void session.flush(true); return; }
-      const from = slideshowShortcut(event); if (from) { event.preventDefault(); event.stopPropagation(); setPresenting(from); return; }
-      plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v";
-      if (plainPaste.current && event.target instanceof Element && event.target.closest(".presentation-canvas")) event.stopPropagation();
-    }} onPasteCapture={event => {
-      if (!plainPaste.current && event.isTrusted && needsPresentationSlidePaste(event.clipboardData)) {
-        event.preventDefault(); event.stopPropagation();
-        void presentationClipboard(editor, "paste", event.target instanceof Element ? event.target.closest<HTMLElement>(".presentation-slide-list") : null); return;
+      if (!presenting && root.current && handlePresentationShortcut(event.nativeEvent, editor, root.current, shortcutControls.current)) {
+        event.preventDefault(); event.stopPropagation(); return;
       }
-      if (!plainPaste.current || !(event.target instanceof Element) || !event.target.closest(".presentation-canvas")) return;
+      plainPaste.current = !presenting && !event.nativeEvent.isComposing && (event.metaKey || event.ctrlKey) &&
+        event.shiftKey && event.key.toLowerCase() === "v" && event.target instanceof Node && !!host.current?.contains(event.target);
+      if (plainPaste.current) event.stopPropagation();
+    }} onPasteCapture={event => {
+      const target = event.target;
+      if (!(target instanceof Element) || editor.snapshot().mode === "view" || presenting) return;
+      const canvas = host.current?.contains(target);
+      const rail = target.closest<HTMLElement>(".presentation-slide-list");
+      if (!canvas && !rail) return;
+      if ((!canvas || !plainPaste.current) && event.isTrusted && needsPresentationSlidePaste(event.clipboardData)) {
+        event.preventDefault(); event.stopPropagation();
+        void presentationClipboard(editor, "paste", rail); return;
+      }
+      if (!plainPaste.current || !canvas) return;
       plainPaste.current = false; event.preventDefault(); event.stopPropagation();
       const text = event.clipboardData.getData("text/plain");
       if (text) editor.exec({ type: "pasteText", paragraphs: textClipboardParagraphs({ text }) });
