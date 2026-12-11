@@ -66,6 +66,7 @@
 .dark .word-editor { --word-workspace: var(--background); }
 /* Paint the scrollport so rubber-banding exposes the same color as the page gutters. */
 .dark .word-editor [data-folio-scroll] { background-color: var(--word-workspace); }
+.dark .word-editor .folio-root.paged-editor { --doc-bg: var(--word-workspace); }
 .word-editor .folio-root { --primary: var(--word-primary); --primary-foreground: var(--word-primary-foreground); --doc-canvas-surface: var(--word-workspace); --doc-bg: var(--word-workspace); --doc-primary-light: color-mix(in srgb, var(--primary) 12%, transparent); }
 .word-loading { background: var(--word-workspace); }
 .word-editor .docx-comment-card {
