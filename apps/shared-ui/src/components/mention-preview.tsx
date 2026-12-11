@@ -142,13 +142,13 @@ export function PdfMentionPreview({ file, page, browsePages, pdfDocument, destin
       label={pdfDestinationLabels.beside}
       hint={formatKeys(pdfDestinationActions.beside.keys)}
       size="icon-xs"
-      className="absolute top-1 right-1 bg-background/90 text-foreground shadow-sm"
+      className="absolute top-1 right-1 text-foreground"
       onClick={destinations.beside}
       onKeyDown={event => {
         if (runPdfDestinationShortcut(event.nativeEvent, destinations)) event.stopPropagation();
       }}
     >
-      <span className="relative">
+      <span className="relative [filter:drop-shadow(0_0_1px_var(--background))_drop-shadow(0_0_1px_var(--background))]">
         <PanelRight />
         <ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 !size-2.5 rounded-full bg-background" />
       </span>
