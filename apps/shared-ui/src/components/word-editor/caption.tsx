@@ -100,7 +100,7 @@ export function CaptionDialog({ instance, target, close }: { instance: DocxEdito
       <DialogHeader><DialogTitle>Insert caption</DialogTitle></DialogHeader>
       <form className="grid gap-4" onSubmit={event => {
         event.preventDefault();
-        if (insertCaption(instance, label, position, text.trim())) close();
+        if (insertCaption(instance, target, label, position, text.trim())) close();
         else toast.error("Couldn’t insert the caption here.");
       }}>
         <label className="grid gap-1.5 text-sm">Caption text<Input autoFocus value={text} onChange={event => setText(event.target.value)} /></label>
