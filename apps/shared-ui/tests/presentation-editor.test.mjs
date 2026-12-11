@@ -29,7 +29,7 @@ test('presentation edits, slide operations and immediate close preserve the deck
         if (command === 'pick_documents') { state.imported = true; persist(); return [{ Ok: { kind: 'document', document: { ...state.record } } }]; }
         if (command === 'read_document_content') return { contentId: state.record.contentId, base64: state.base64 };
         if (command === 'save_document_content') { assertReceipt(args.expectedContentId); state.base64 = args.bytesBase64; state.record.contentId = 'save-' + ++state.saves; persist(); return { ...state.record }; }
-        if (command === 'publish_document') return { ...state.record };
+        if (command === 'publish_document') { assertReceipt(args.expectedContentId); return { ...state.record }; }
         return [];
       } } });
       function assertReceipt(expected) { if (expected !== state.record.contentId) throw new Error('STALE_DOCUMENT_CONTENT'); }

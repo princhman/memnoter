@@ -54,7 +54,7 @@ async function open(bytes = sample, search = '', prepare) {
         state.base64 = args.bytesBase64; state.record.contentId = `saved-${++state.saves}`;
         localStorage.setItem('safety-fixture', JSON.stringify(state)); return { ...state.record };
       }
-      if (command === 'publish_document') return { ...((state.deleted || args.id === state.recovery?.id) ? state.recovery : state.record) };
+      if (command === 'publish_document') { const target = (state.deleted || args.id === state.recovery?.id) ? state.recovery : state.record; if (args.expectedContentId !== target.contentId) throw new Error('STALE_DOCUMENT_CONTENT'); return { ...target }; }
       if (command === 'print_document') { state.print = { images: document.querySelectorAll('#presentation-print image').length, pending: document.querySelectorAll('#presentation-print [data-pptx-picture-pending]').length }; return; }
       return [];
     } } });
