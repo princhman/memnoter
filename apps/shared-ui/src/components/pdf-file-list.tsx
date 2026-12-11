@@ -1,13 +1,10 @@
-import { Upload } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { isNativeHost, isTauri } from "@/lib/backend";
 import type { DocumentRecord } from "@/lib/documents";
 import type { PdfPaneOrigin } from "@/lib/pdf-destinations";
 import { openPdfPane } from "@/lib/pdf-pane";
-import { pickPdfs } from "./add-pdf";
+import { FileCreateMenu } from "./file-create-menu";
 import { FileBrowser } from "./file-browser";
-import { ToolButton } from "./ui/tool-button";
 
 type PdfFileListProps = {
   moduleId: string;
@@ -20,7 +17,6 @@ type PdfFileListProps = {
 
 export function PdfFileList({ moduleId, hideHeader = false, headerActions, canCreate = true, originPane, onOpen }: PdfFileListProps) {
   const navigate = useNavigate();
-  const canAdd = isTauri() || isNativeHost();
   return <FileBrowser key={moduleId} moduleId={moduleId} compact canCreate={canCreate}
     onOpen={onOpen ?? (doc => openPdfPane(moduleId, doc.id))}
     alternateOpen={{ label: "Open full screen", run: doc =>
@@ -32,6 +28,6 @@ export function PdfFileList({ moduleId, hideHeader = false, headerActions, canCr
       </div>
       {headerActions}
       {canCreate && newFolderButton}
-      {canCreate && canAdd && <ToolButton label="Add file" onClick={() => pickPdfs(moduleId)}><Upload /></ToolButton>}
+      {canCreate && <FileCreateMenu moduleId={moduleId} />}
     </div>} />;
 }

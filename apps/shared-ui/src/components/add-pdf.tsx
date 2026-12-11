@@ -21,6 +21,13 @@ export const DROP_PDFS_EVENT = "memnoter:drop-pdfs";
 export function dropPdfs(files: File[], moduleId?: string | null) {
   window.dispatchEvent(new CustomEvent(DROP_PDFS_EVENT, { detail: { files, moduleId } }));
 }
+export const addFilesLabel = "Add files…";
+export const newDocumentLabels = {
+  docx: "New Word document",
+  pptx: "New PowerPoint presentation",
+  latex: "New LaTeX document",
+};
+
 const PICK_PDFS_EVENT = "memnoter:pick-pdfs";
 // An omitted destination opens the chooser; null imports without a module.
 export function pickPdfs(moduleId?: string | null) {
@@ -111,15 +118,15 @@ export function AddPdf() {
     if (target !== undefined) return void add(target, []);
     setPending({ files: [] });
   }
-  useCommand({ id: "pdf.add", title: "Add file…", run: () => pick(moduleId) });
+  useCommand({ id: "pdf.add", title: addFilesLabel, run: () => pick(moduleId) });
   function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: "docx" | "latex" | "pptx" = "docx") {
     void import("@/components/word-editor");
     if (target) void add(target, [], kind);
     else setPending({ files: [], create: kind });
   }
-  useCommand({ id: "document.new", title: "New document", run: () => create() });
-  useCommand({ id: "presentation.new", title: "New presentation", run: () => create(undefined, "pptx") });
-  useCommand({ id: "latex.new", title: "New LaTeX document", run: () => create(undefined, "latex") });
+  useCommand({ id: "document.new", title: newDocumentLabels.docx, run: () => create() });
+  useCommand({ id: "presentation.new", title: newDocumentLabels.pptx, run: () => create(undefined, "pptx") });
+  useCommand({ id: "latex.new", title: newDocumentLabels.latex, run: () => create(undefined, "latex") });
   const latestCreate = useRef(create);
   latestCreate.current = create;
   useEffect(() => {

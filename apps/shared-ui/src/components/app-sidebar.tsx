@@ -27,7 +27,7 @@ import { appStore, moduleNavigationPreference } from "@/lib/store";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { SidebarSectionRow } from "./sidebar-section-row";
-import { pickPdfs } from "./add-pdf";
+import { addFilesLabel, pickPdfs } from "./add-pdf";
 import { openDesktopWindow } from "@/lib/desktop-windows";
 import { isSecondaryWindow, isTauri } from "@/lib/backend";
 import {
@@ -73,7 +73,7 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
       {sidebarSections && <Item onClick={() => {
         openSidebarSection(moduleId, { kind: "add" }, router);
       }}><Plus className="size-3" />Add section</Item>}
-      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload className="size-3" />Add file…</Item>}
+      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload className="size-3" />{addFilesLabel}</Item>}
       <Item onClick={() => setRenameOpen(true)}>
         <Pencil className="size-3" />
         Rename

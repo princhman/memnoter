@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState, type DragEvent, type Mo
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Ellipsis, FilePlus, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, Ellipsis, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
 import { documentsKey, useDocumentOwnershipMoves, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
@@ -13,6 +13,7 @@ import { droppedDocuments } from "@/lib/document-drop";
 import { toast } from "sonner";
 import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions } from "@/components/document-actions";
+import { FileCreateMenuItems } from "@/components/file-create-menu";
 import { FolderNameDialog } from "@/components/folder-name-dialog";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -903,7 +904,7 @@ export function FileBrowser({
     </ListTrigger>
     {canCreate && <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
-      {isTauri() && <ContextMenuItem onClick={() => pickPdfs(moduleId)}><FilePlus />Add file</ContextMenuItem>}
+      <FileCreateMenuItems item={ContextMenuItem} moduleId={moduleId} />
     </ContextMenuContent>}
     <FolderNameDialog open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={dialog?.kind === "rename"}
       name={name} onNameChange={setName} onClose={() => setDialog(null)} pending={folderMutation.isPending} error={folderMutation.error?.message}
