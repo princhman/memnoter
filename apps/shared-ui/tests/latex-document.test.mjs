@@ -363,6 +363,7 @@ test('typing from a loaded project after an unavailable remote notification uses
     assert.ok(state.content['latex-0']===remoteBytes,'an unread remote receipt must never authorize overwriting the remote bytes');assert.equal(copies.length,1);
     await page.getByText('Your edits were kept in a conflicted copy',{exact:true}).waitFor();
     const saved=await JSZip.loadAsync(state.content[copies[0].id],{base64:true});assert.equal(await saved.file('main.tex').async('string'),expected);
+    await page.waitForFunction(()=>document.querySelector('.cm-content')?.textContent.includes('A genuine remote revision'));
   }finally{await browser?.close();await server.close();}
 });
 test('a clean remote revision retires the old editable view before its replacement ZIP finishes opening', {timeout:120000}, async () => {
