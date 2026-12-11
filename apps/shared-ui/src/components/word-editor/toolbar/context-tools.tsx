@@ -35,10 +35,15 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
   const table = state ? commands.getTableContext(state) : null;
   const [placement, setPlacement] = useState<Placement | null>(null);
   const [properties, setProperties] = useState(false);
+  const [tableMenuOpen, setTableMenuOpen] = useState(false);
   const tableSelection = useRef<Selection | null>(null);
   const tableProperties = useRef<ReturnType<typeof expectTableAttrs> | undefined>(undefined);
   const overlay = useRef<HTMLDivElement>(null);
   const finalFocus = useContext(WordFocus);
+  const activeView = editor.current?.getEditorRef()?.getActiveView();
+  const scrollRoot = editor.current?.getScrollRoot();
+  const schedulePlacement = useRef(() => {});
+  useLayoutEffect(() => { schedulePlacement.current(); }, [selection]);
   useLayoutEffect(() => {
     const view = editor.current?.getEditorRef()?.getActiveView();
     const host = view?.dom.closest(".word-editor");
@@ -53,6 +58,7 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
       const context = commands.getTableContext(current.state);
       const selectedImage = current.state.selection.$from.nodeAfter?.type.name === "image" ? current.state.selection.from : null;
       const focused = current.hasFocus() || !!overlay.current?.contains(document.activeElement) || !!document.activeElement?.closest('[data-slot="dropdown-menu-content"]');
+      if (!hovered?.isConnected && (!focused || !context.isInTable && selectedImage === null)) { setPlacement(null); return; }
       const clip = scroll.getBoundingClientRect();
       const clipLeft = Math.max(8, clip.left), clipRight = Math.min(innerWidth - 24, clip.right - 24);
       const clipTop = Math.max(0, clip.top), clipBottom = Math.min(innerHeight - 20, clip.bottom - 20);
@@ -90,7 +96,12 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
         toolbarTop = caret.bottom + 8 + toolbarHeight <= clipBottom ? caret.bottom + 8
           : caret.top - toolbarHeight - 8 >= clipTop ? caret.top - toolbarHeight - 8 : null;
       }
-      setPlacement({ kind: "table", tablePos, rect: { left, right, top, bottom }, caret: focused && target === active && (current.state.selection.empty || !!context.hasMultiCellSelection), toolbar: toolbarTop === null ? null : { left: Math.max(clipLeft, Math.min(left, clipRight - toolbarWidth)), top: toolbarTop, maxWidth: clipRight - clipLeft } });
+      const next: Placement = { kind: "table", tablePos, rect: { left, right, top, bottom }, caret: focused && target === active && (current.state.selection.empty || !!context.hasMultiCellSelection), toolbar: toolbarTop === null ? null : { left: Math.max(clipLeft, Math.min(left, clipRight - toolbarWidth)), top: toolbarTop, maxWidth: clipRight - clipLeft } };
+      setPlacement(previous => previous?.kind === "table" && previous.tablePos === next.tablePos
+        && previous.caret === next.caret && previous.rect.left === left && previous.rect.right === right
+        && previous.rect.top === top && previous.rect.bottom === bottom
+        && previous.toolbar?.left === next.toolbar?.left && previous.toolbar?.top === next.toolbar?.top
+        && previous.toolbar?.maxWidth === next.toolbar?.maxWidth ? previous : next);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     const over = (event: PointerEvent) => {
@@ -99,6 +110,7 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
       schedule();
     };
     const leave = () => { hovered = null; schedule(); };
+    schedulePlacement.current = schedule;
     schedule();
     document.addEventListener("pointerover", over);
     document.addEventListener("pointerleave", leave);
@@ -108,11 +120,12 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
     const observer = new ResizeObserver(schedule); observer.observe(scroll);
     const stop = editor.current?.onLayoutChange(schedule);
     return () => {
+      schedulePlacement.current = () => {};
       cancelAnimationFrame(frame); observer.disconnect(); stop?.();
       document.removeEventListener("pointerover", over); document.removeEventListener("pointerleave", leave);
       document.removeEventListener("focusin", schedule); document.removeEventListener("scroll", schedule, true); window.removeEventListener("resize", schedule);
     };
-  }, [editor, selection, disabled]);
+  }, [editor, disabled, activeView, scrollRoot]);
 
   const command = (action: TableAction) => commands.singletonManager.requireCommand(tableCommands[action])();
   const enabled = (action: TableAction) => !disabled && !!state && command(action)(state);
@@ -130,13 +143,13 @@ export function ContextTools({ editor, selection, disabled, run, onImageProperti
   return <>
     {placement && createPortal(placement.kind === "table" ? <TableControlsView ref={overlay} placement={placement.rect} caret={placement.caret} toolbarPosition={placement.toolbar} append={append}>
       <TableActionButtons enabled={enabled} run={action => run(command(action))} />
-      <DropdownMenu>
+      <DropdownMenu open={tableMenuOpen} onOpenChange={setTableMenuOpen}>
         <IconTooltip label="More table options"><DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="More table options" />}><MoreHorizontal /></DropdownMenuTrigger></IconTooltip>
         <DropdownMenuContent finalFocus={finalFocus}>
           <DropdownMenuGroup>
 
-              <ColourPicker submenu label="Cell shading" icon={null} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => run(commands.setCellFillColor(value))} />
-              <ColourPicker submenu label="Border colour" icon={null} disabled={disabled} none="Automatic" onChange={value => run(commands.setTableBorderColor(value ?? "000000"))} />
+              <ColourPicker submenu label="Cell shading" icon={null} colour={table?.cellBackgroundColor} disabled={disabled} none="None" onChange={value => { run(commands.setCellFillColor(value)); setTableMenuOpen(false); }} />
+              <ColourPicker submenu label="Border colour" icon={null} disabled={disabled} none="Automatic" onChange={value => { run(commands.setTableBorderColor(value ?? "000000")); setTableMenuOpen(false); }} />
             <DropdownMenuSub><DropdownMenuSubTrigger>Table borders</DropdownMenuSubTrigger><DropdownMenuSubContent>
               {item("All borders", () => run(commands.setTableBorders("all", { style: "single", size: 4, color: { rgb: "000000" } })))}
               {item("Outside borders", () => run(commands.setTableBorders("outside")))}

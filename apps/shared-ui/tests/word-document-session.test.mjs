@@ -538,3 +538,156 @@ test('a read of a deleted original cannot replace or fail its recovered session'
   assert.equal(session.getSnapshot().error, null);
   assert.equal(session.getSnapshot().downloading, false);
 });
+
+test('an unread remote receipt never authorizes saving older editor bytes', async t => {
+  for (const timing of ['late notification', 'preparing save', 'detach']) {
+    const capture = deferred();
+    let remote = false, original = 'remote bytes', copy;
+    const { session, record, writes } = setup(t, (command, args, current) => {
+      if (command === 'read_document_content') return { contentId: remote ? 'remote-id' : 'base', base64: btoa(remote ? original : 'base bytes') };
+      if (command === 'save_document_content') {
+        writes.push(args);
+        if (args.expectedContentId !== 'remote-id') throw new Error('STALE_DOCUMENT_CONTENT');
+        original = atob(args.bytesBase64);
+        return { ...current, contentId: 'overwritten' };
+      }
+      if (command === 'resolve_document_conflict') {
+        copy = atob(args.bytesBase64);
+        return { ...current, id: 'copy', contentId: 'copy-id' };
+      }
+      if (command === 'publish_document') return { ...current, id: args.id, contentId: 'published-copy' };
+    });
+    await session.refresh(record);
+    const serialize = () => timing === 'preparing save' ? capture.promise : Promise.resolve(bytes('accepted local edit'));
+    session.attach(serialize);
+    let saving;
+    if (timing === 'preparing save') { session.change(); saving = session.flush(true); }
+    remote = true;
+    await session.refresh({ ...record, contentId: 'remote-id', available: false });
+    if (timing === 'detach') { session.change(); saving = session.detach(serialize); }
+    if (timing === 'late notification') { session.change(); saving = session.flush(true); }
+    capture.resolve(bytes('accepted local edit'));
+    assert.equal(await saving, true);
+    assert.equal(original, 'remote bytes', timing);
+    assert.equal(copy, 'accepted local edit', timing);
+    assert.equal(writes[0].expectedContentId, 'base', timing);
+  }
+});
+
+test('conflict recovery waits for canonical edits not yet notified', async t => {
+  for (const duringRead of [false, true]) {
+    const gate = deferred();
+    let remote = false, dirty = false, value = 'first edit', copyText;
+    const { session, record } = setup(t, async (command, args, current) => {
+      if (command === 'save_document_content' && remote) {
+        if (args.id === record.id) throw new Error('STALE_DOCUMENT_CONTENT');
+        copyText = atob(args.bytesBase64);
+        return { ...current, id: 'copy', contentId: 'copy-next' };
+      }
+      if (command === 'resolve_document_conflict') {
+        copyText = atob(args.bytesBase64);
+        return { ...current, id: 'copy', contentId: 'copy-base' };
+      }
+      if (command === 'publish_document' && remote) {
+        if (!duringRead && value === 'first edit') { value = 'unnotified edit'; dirty = true; }
+        return { ...current, id: 'copy', contentId: 'copy-published' };
+      }
+      if (command === 'read_document_content' && remote) {
+        await gate.promise;
+        return { contentId: 'remote', base64: btoa('remote bytes') };
+      }
+    });
+    t.after(() => gate.resolve());
+    await session.refresh(record);
+    session.attach(() => { dirty = false; return Promise.resolve(bytes(value)); }, () => dirty);
+    remote = true; session.change();
+    const saving = session.flush();
+    await new Promise(resolve => setImmediate(resolve));
+    if (duringRead) { value = 'unnotified edit'; dirty = true; }
+    const revision = session.getSnapshot().revision;
+    gate.resolve(); await saving;
+    assert.equal(session.getSnapshot().revision, revision, 'recovery must not remount over canonical edits');
+    await session.detach();
+    assert.equal(copyText, 'unnotified edit');
+  }
+});
+
+test('an undownloaded remote row overtaking publication preserves both revisions without retrying', async t => {
+  for (const laterEdit of [false, true]) {
+    let remote = false, available = false, original = 'remote revision', copy, publishes = 0, remoteReads = 0;
+    const { session, record } = setup(t, (command, args, current) => {
+      if (command === 'read_document_content' && remote) {
+        remoteReads++;
+        if (!available) throw new Error('Document is unavailable');
+        return { contentId: 'remote-id', base64: btoa(original) };
+      }
+      if (command === 'publish_document' && args.id === record.id) {
+        publishes++;
+        if (args.expectedContentId !== undefined) assert.equal(args.expectedContentId, 'saved-1');
+        remote = true;
+        queryClient.setQueryData(['documents'], [{ ...record, contentId: 'remote-id', available: false }]);
+        void session.refresh({ ...record, contentId: 'remote-id', available: false });
+        if (args.expectedContentId === undefined) return { ...current, contentId: 'remote-id', available: false };
+        throw new Error('STALE_DOCUMENT_CONTENT');
+      }
+      if (command === 'save_document_content' && remote) throw new Error('STALE_DOCUMENT_CONTENT');
+      if (command === 'resolve_document_conflict') {
+        copy = atob(args.bytesBase64);
+        return { ...current, id: 'copy', contentId: 'copy-id' };
+      }
+      if (command === 'publish_document') return { ...current, id: 'copy', contentId: 'copy-published' };
+    });
+    await session.refresh(record);
+    let value = 'first local save';
+    session.attach(() => Promise.resolve(bytes(value)));
+    session.change();
+    assert.equal(await session.flush(true), true);
+    assert.equal(remoteReads, 0, 'publication never downloads or compares remote bytes');
+    assert.equal(session.getSnapshot().error, null);
+    assert.equal(session.getSnapshot().pending, false);
+    assert.equal(session.retry, undefined, 'a successful save needs no retry');
+    assert.equal(queryClient.getQueryState(['documents']).isInvalidated, true);
+    assert.equal(await session.flush(true), true);
+    assert.equal(publishes, 1, 'a later flush does not repeat stale publication');
+    assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), value);
+    if (laterEdit) {
+      value = 'typing after publication'; session.change();
+      assert.equal(await session.flush(true), true);
+      assert.equal(session.getSnapshot().error, null);
+      assert.equal(session.getSnapshot().pending, false);
+      assert.equal(copy, value);
+      assert.equal(original, 'remote revision');
+    }
+    available = true;
+    await session.refresh({ ...record, contentId: 'remote-id', available: true });
+    assert.equal(new TextDecoder().decode(session.getSnapshot().bytes), original);
+    assert.equal(session.getSnapshot().downloading, false, 'the remote replacement reopens the editor');
+    assert.equal(session.getSnapshot().error, null);
+    assert.equal(await session.flush(true), true);
+    assert.equal(session.getSnapshot().downloading, false, 'old unavailable metadata cannot close the editor again');
+  }
+});
+
+test('publication adopts the backend-owned rotated receipt for further edits', async t => {
+  let text = 'first draft', contentId = 'base', durable = 'base bytes';
+  const { session, record, writes } = setup(t, (command, args, current) => {
+    if (command === 'read_document_content') return { contentId, base64: btoa(durable) };
+    if (command === 'save_document_content') {
+      assert.equal(args.expectedContentId, contentId);
+      writes.push(args);
+      durable = atob(args.bytesBase64); contentId = 'draft-' + writes.length;
+      return { ...current, contentId };
+    }
+    if (command === 'publish_document') {
+      assert.equal(args.expectedContentId, contentId);
+      contentId = 'published-' + writes.length;
+      return { ...current, contentId };
+    }
+  });
+  await session.refresh(record);
+  session.attach(() => Promise.resolve(bytes(text)));
+  session.change(); await session.flush(true);
+  text = 'second draft'; session.change(); await session.flush(true);
+  assert.equal(writes[1].expectedContentId, 'published-1');
+  assert.equal(durable, text);
+});

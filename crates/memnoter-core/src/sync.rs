@@ -2803,7 +2803,8 @@ mod tests {
             )
             .unwrap();
             if publish {
-                crate::publish_document(&self.dirs[device], &core.db, self.id.clone()).unwrap()
+                crate::publish_document(&self.dirs[device], &core.db, self.id.clone(), None)
+                    .unwrap()
             } else {
                 saved
             }
@@ -2815,6 +2816,147 @@ mod tests {
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
+    }
+
+    #[test]
+    fn local_publication_receipts_survive_background_sync_but_never_authorize_remote_edits() {
+        let mut w = WordSafety::new();
+        let core = &w.cores[0];
+        let draft = w.edit(0, "first draft", false);
+        crate::publish_dirty_documents(&core.db).unwrap();
+        let published = crate::list_documents(&w.dirs[0], &core.db, None)
+            .unwrap()
+            .remove(0);
+        assert_ne!(draft.content_id, published.content_id);
+        // The live editor has not heard about background publication yet.
+        let confirmed = crate::publish_document(
+            &w.dirs[0],
+            &core.db,
+            w.id.clone(),
+            Some(draft.content_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(confirmed.content_id, published.content_id);
+        // All native bridges share this JSON dispatch, including callers that
+        // predate the optional expectedContentId argument.
+        let legacy: serde_json::Value = serde_json::from_str(
+            &crate::dispatch(
+                core,
+                "publish_document",
+                &serde_json::json!({"id": w.id}).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(legacy["contentId"], published.content_id);
+
+        let second = crate::save_document_content(
+            &w.dirs[0],
+            &core.db,
+            w.id.clone(),
+            crate::encode_document_content(&word_bytes("second draft")),
+            draft.content_id.clone(),
+        )
+        .unwrap();
+        assert_eq!(second.id, w.id);
+        crate::publish_dirty_documents(&core.db).unwrap();
+        let third = crate::save_document_content(
+            &w.dirs[0],
+            &core.db,
+            w.id.clone(),
+            crate::encode_document_content(&word_bytes("third draft")),
+            second.content_id,
+        )
+        .unwrap();
+        assert_eq!(third.id, w.id);
+        let rotated = crate::publish_document(
+            &w.dirs[0],
+            &core.db,
+            w.id.clone(),
+            Some(third.content_id.clone()),
+        )
+        .unwrap();
+        assert_ne!(rotated.content_id, third.content_id);
+        let fourth = crate::save_document_content(
+            &w.dirs[0],
+            &core.db,
+            w.id.clone(),
+            crate::encode_document_content(&word_bytes("fourth draft")),
+            rotated.content_id,
+        )
+        .unwrap();
+        crate::publish_dirty_documents(&core.db).unwrap();
+        assert_eq!(
+            crate::list_documents(&w.dirs[0], &core.db, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        w.send(0, 1);
+        let remote = w.edit(1, "remote revision", true);
+        w.send(1, 0);
+        let core = &w.cores[0];
+        assert!(!crate::list_documents(&w.dirs[0], &core.db, None).unwrap()[0].available);
+        assert_eq!(
+            crate::dispatch(
+                core,
+                "publish_document",
+                &serde_json::json!({
+                    "id": w.id, "expectedContentId": fourth.content_id
+                })
+                .to_string()
+            )
+            .unwrap_err()
+            .to_string(),
+            crate::documents::STALE_DOCUMENT_CONTENT
+        );
+        assert_eq!(
+            crate::save_document_content(
+                &w.dirs[0],
+                &core.db,
+                w.id.clone(),
+                crate::encode_document_content(&word_bytes("later typing")),
+                fourth.content_id.clone()
+            )
+            .unwrap_err(),
+            crate::documents::STALE_DOCUMENT_CONTENT
+        );
+        let copy = crate::resolve_document_conflict(
+            &w.dirs[0],
+            &core.db,
+            w.id.clone(),
+            crate::encode_document_content(&word_bytes("later typing")),
+            fourth.content_id,
+        )
+        .unwrap();
+        assert_ne!(copy.id, w.id);
+        let records = crate::list_documents(&w.dirs[0], &core.db, None).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            records.iter().find(|r| r.id == w.id).unwrap().content_id,
+            remote.content_id
+        );
+        assert_eq!(
+            crate::read_document_content(&w.dirs[0], &core.db, copy.id)
+                .unwrap()
+                .base64,
+            crate::encode_document_content(&word_bytes("later typing"))
+        );
+        store_file(
+            &core.db.lock().unwrap(),
+            &w.dirs[0].join("files"),
+            &remote.content_id,
+            &w.module,
+            crate::documents::DOCX_MIME,
+            &word_bytes("remote revision"),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::read_document_content(&w.dirs[0], &core.db, w.id.clone())
+                .unwrap()
+                .base64,
+            crate::encode_document_content(&word_bytes("remote revision"))
+        );
     }
 
     #[test]
@@ -3668,7 +3810,7 @@ mod tests {
         let one = save(&a, &doc.id, &doc.content_id, "one");
         let offline = save(&a, &doc.id, &one.content_id, "two");
         assert_eq!(
-            crate::publish_document(&a_dir, &a.db, doc.id.clone())
+            crate::publish_document(&a_dir, &a.db, doc.id.clone(), None)
                 .unwrap()
                 .content_id,
             offline.content_id
@@ -3780,7 +3922,7 @@ mod tests {
             .unwrap()
             .iter()
             .all(|id| id != &edited.content_id));
-        let edited = publish_document(&a_dir, &a.db, doc.id.clone()).unwrap();
+        let edited = publish_document(&a_dir, &a.db, doc.id.clone(), None).unwrap();
         assert!(pending_deletes(&a.db.lock().unwrap()).unwrap().is_empty());
         transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
         assert!(!pending_deletes(&a.db.lock().unwrap())
@@ -3822,7 +3964,7 @@ mod tests {
         .unwrap();
         let local = save(&b, &doc.id, &edited.content_id, "unsent local edit");
         save(&a, &doc.id, &edited.content_id, "another remote revision");
-        let remote = publish_document(&a_dir, &a.db, doc.id.clone()).unwrap();
+        let remote = publish_document(&a_dir, &a.db, doc.id.clone(), None).unwrap();
         transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
         let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
         assert_eq!(copies.len(), 2);

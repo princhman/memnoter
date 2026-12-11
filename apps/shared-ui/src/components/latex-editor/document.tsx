@@ -3,7 +3,7 @@ import { isNewLatexDocument, openedNewLatexDocument } from "@/lib/latex/new-docu
 import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { EditorView } from "@codemirror/view";
-import { openDocument } from "@/lib/word-document-session";
+import { openWordDocument } from "@/lib/word-document-session";
 import { renameDocument } from "@/lib/documents";
 import { packProject, unpackProject, rememberProjectArchive } from "@/lib/latex/archive";
 import { projectSaver } from "@/lib/latex/save";
@@ -12,7 +12,7 @@ import type { PdfViewer } from "@/components/pdf-viewer";
 import type { ComponentProps } from "react";
 import LatexEditor from ".";
 type Loaded = { project: LatexProject; bytes: Uint8Array; revision: number };
-type Session = ReturnType<typeof openDocument>;
+type Session = ReturnType<typeof openWordDocument>;
 // Format adapter only: the shared session owns the lease, failed bytes and retries.
 function viewModel(loaded: Loaded, session: Session) {
   const { project, bytes } = loaded, initial = { files: new Map(project.files), main: project.mainFile };
@@ -51,7 +51,7 @@ function viewModel(loaded: Loaded, session: Session) {
 export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentProps<typeof PdfViewer>) {
   const navigate = useNavigate();
   const [newDocument, setNewDocument] = useState(() => isNewLatexDocument(doc.id));
-  const [session] = useState(() => openDocument(doc));
+  const [session] = useState(() => openWordDocument(doc));
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [loaded, setLoaded] = useState<Loaded>();
   const [error, setError] = useState<string>();

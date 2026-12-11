@@ -39,7 +39,7 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
     await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
-    const line = page.locator('.word-editor').getByText('Original paragraph', { exact: true }).last(); await line.click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100);
+    const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last(); await line.click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100);
     await page.keyboard.type('First ', { delay: 15 }); await page.getByRole('button', { name: 'Bold', exact: true }).click();
     await page.keyboard.type('Bold ', { delay: 15 }); await page.keyboard.press('Control+b'); await page.keyboard.type('Plain ', { delay: 15 });
     await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('First Bold Plain Original'));
@@ -65,13 +65,15 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     await page.getByRole('menuitem', { name: 'Alt text and title', exact: true }).click();
     await page.getByRole('dialog').getByRole('textbox', { name: 'Alt text', exact: true }).fill('Orange rectangle'); await page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click(); await page.waitForTimeout(1800);
     const propertiesZip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true }); assert.match(await propertiesZip.file('word/document.xml').async('string'), /Orange rectangle/);
-    await page.locator('.word-editor').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100); await page.keyboard.type('Before close ', { delay: 20 }); await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('Before close'));
+    await page.locator('.word-editor .layout-page').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100); await page.keyboard.type('Before close ', { delay: 20 }); await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('Before close'));
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
     await page.waitForFunction(() => !document.querySelector('.word-editor'));
     await page.waitForTimeout(1800);
     const closed = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true }); assert.match(await closed.file('word/document.xml').async('string'), /Before close/);
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.reload(); await page.locator('.word-editor').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100);
+    // Finish reopening before starting the explicit reload.
+    await page.locator('.word-editor .layout-page').getByText('Plain Original paragraph', { exact: true }).last().waitFor();
+    await page.reload(); await page.locator('.word-editor .layout-page').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100);
     await page.evaluate(() => { window.wordFixture.record.contentId = 'remote-version'; }); await page.keyboard.type('Local conflict ', { delay: 20 });
     await page.waitForFunction(() => window.wordFixture.copies.length === 1);
     const copy = await page.evaluate(() => window.wordFixture.copies[0]); assert.equal(copy.name, 'Example (conflicted copy).docx');
@@ -111,7 +113,7 @@ test('zero-delay typing survives navigation, document switch, and pane to fullsc
       }, { base64: await docx() });
       await page.goto(`http://localhost:${server.httpServer.address().port}/files/one`);
       if (exit === 'fullscreen') await page.getByRole('button', { name: 'Open beside note', exact: true }).click();
-      const line = page.locator('.word-editor').getByText('Original paragraph', { exact: true }).last();
+      const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last();
       await line.click();
       // Focus state, rather than a sleep, establishes the precondition for typing.
       await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));

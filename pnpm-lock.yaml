@@ -21,10 +21,10 @@ overrides:
 
 patchedDependencies:
   '@stll/folio-core@0.94.0':
-    hash: 46659ab6333accc2b5aad670de980f86efeb155f97f21ff264a47d9a6f2541a8
+    hash: 69b45df0ae9f53cc76e16b277b7458810307c56655bc90bcdd2d3e8ab56688a9
     path: patches/@stll__folio-core@0.94.0.patch
   '@stll/folio-react@0.45.0':
-    hash: 1145e0fe5ef5b4af5bb8499e76f2806e3465245f0b8a805e8142e1e73e7eb96d
+    hash: a756ac7715d81008847da7a01bb01949928435e4fb5077d04a6deead67863b71
     path: patches/@stll__folio-react@0.45.0.patch
   '@tanstack/history@1.162.0':
     hash: 80a4783b3989311a7bdd29986dc9511606bc8ee771d45ceee691d1d9a814130f
@@ -107,10 +107,10 @@ importers:
         version: 1.2.5
       '@stll/folio-core':
         specifier: 0.94.0
-        version: 0.94.0(patch_hash=46659ab6333accc2b5aad670de980f86efeb155f97f21ff264a47d9a6f2541a8)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
+        version: 0.94.0(patch_hash=69b45df0ae9f53cc76e16b277b7458810307c56655bc90bcdd2d3e8ab56688a9)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
       '@stll/folio-react':
         specifier: 0.45.0
-        version: 0.45.0(patch_hash=1145e0fe5ef5b4af5bb8499e76f2806e3465245f0b8a805e8142e1e73e7eb96d)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(typescript@5.8.3)(use-intl@4.16.1(@types/react@19.2.17)(react@19.2.0))(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
+        version: 0.45.0(patch_hash=a756ac7715d81008847da7a01bb01949928435e4fb5077d04a6deead67863b71)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(typescript@5.8.3)(use-intl@4.16.1(@types/react@19.2.17)(react@19.2.0))(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
       '@tailwindcss/vite':
         specifier: ^4.3.2
         version: 4.3.2(vite@7.3.6(jiti@2.7.0)(lightningcss@1.32.0))
@@ -5090,7 +5090,7 @@ snapshots:
     transitivePeerDependencies:
       - fast-check
 
-  '@stll/folio-core@0.94.0(patch_hash=46659ab6333accc2b5aad670de980f86efeb155f97f21ff264a47d9a6f2541a8)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)':
+  '@stll/folio-core@0.94.0(patch_hash=69b45df0ae9f53cc76e16b277b7458810307c56655bc90bcdd2d3e8ab56688a9)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)':
     dependencies:
       '@stll/docx-core': 0.55.2
       '@stll/template-conditions': 0.7.1(typescript@5.8.3)
@@ -5119,10 +5119,10 @@ snapshots:
 
   '@stll/folio-fonts@0.2.0': {}
 
-  '@stll/folio-react@0.45.0(patch_hash=1145e0fe5ef5b4af5bb8499e76f2806e3465245f0b8a805e8142e1e73e7eb96d)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(typescript@5.8.3)(use-intl@4.16.1(@types/react@19.2.17)(react@19.2.0))(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)':
+  '@stll/folio-react@0.45.0(patch_hash=a756ac7715d81008847da7a01bb01949928435e4fb5077d04a6deead67863b71)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(typescript@5.8.3)(use-intl@4.16.1(@types/react@19.2.17)(react@19.2.0))(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)':
     dependencies:
       '@base-ui/react': 1.9.0(@types/react@19.3.3)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
-      '@stll/folio-core': 0.94.0(patch_hash=46659ab6333accc2b5aad670de980f86efeb155f97f21ff264a47d9a6f2541a8)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
+      '@stll/folio-core': 0.94.0(patch_hash=69b45df0ae9f53cc76e16b277b7458810307c56655bc90bcdd2d3e8ab56688a9)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
       '@stll/folio-fonts': 0.2.0
       '@stll/utf8-boundaries': 0.2.0
       '@types/react': 19.3.3

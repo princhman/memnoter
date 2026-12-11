@@ -12,9 +12,17 @@ export const wordDocumentSaveStatusStore = createStore<{ pending: number; failin
 function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null, attemptStartedAt: [...sessions.values()].reduce<number | null>((first, session) => session.attemptStartedAt === null ? first : first === null ? session.attemptStartedAt : Math.min(first, session.attemptStartedAt), null) })); }
 export async function retryWordDocumentSaves() { await Promise.all([...sessions.values()].map(session => session.flush(true))); }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const decodeWordBytes = (base64: string) => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+const base64Arrays: Uint8ArrayConstructor & { fromBase64?: (base64: string) => Uint8Array } = Uint8Array;
+function decodeWordBytes(base64: string) {
+  if (base64Arrays.fromBase64) return base64Arrays.fromBase64(base64);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 function encode(bytes: ArrayBuffer) {
-  const view = new Uint8Array(bytes);
+  const view: Uint8Array & { toBase64?: () => string } = new Uint8Array(bytes);
+  if (view.toBase64) return view.toBase64();
   let binary = "";
   for (let i = 0; i < view.length; i += 16384) binary += String.fromCharCode(...view.subarray(i, i + 16384));
   return btoa(binary);
@@ -88,7 +96,13 @@ class WordDocumentSession {
   adopt(record: DocumentRecord) { this.record = record; this.bytesContentId = record.contentId; void queryClient.invalidateQueries({ queryKey: ["documents"] }); }
   async refresh(record: DocumentRecord): Promise<void> {
     if (record.id !== this.record.id) return;
+    if (this.conflict && !this.snapshot.pending && !this.hasPendingChanges?.() && record.available) {
+      this.deferredRecord = record;
+      await this.flush(true);
+      return;
+    }
     if (this.snapshot.pending || this.conflict || this.hasPendingChanges?.()) { this.deferredRecord = record; return; }
+    this.deferredRecord = null;
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
     // List metadata never authorizes overwriting bytes this view has not read.
@@ -96,7 +110,7 @@ class WordDocumentSession {
     if (!this.snapshot.bytes) this.record = record;
     const quiet = this.snapshot.bytes !== null && record.available && this.supersededContentIds.has(record.contentId);
     if (!quiet) this.update({ downloading: true });
-    if (!record.available) return;
+    if (!record.available) { this.deferredRecord = record; return; }
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
@@ -237,18 +251,26 @@ class WordDocumentSession {
         }
 
         if ((publish || this.conflict) && this.unpublished) {
-          const saved = await persist(() => publishDocument({ id: (this.conflict ?? this.record).id }));
-          if (this.conflict) this.conflict = saved; else this.adopt(saved);
+          const target = this.conflict ?? this.record;
+          try {
+            const saved = await persist(() => publishDocument({ id: target.id, expectedContentId: target.contentId }));
+            if (this.conflict) this.conflict = saved; else this.adopt(saved);
+          } catch (error) {
+            if (!message(error).includes(STALE_DOCUMENT_CONTENT)) throw error;
+            // Our save succeeded, but sync replaced the row before publication.
+            // Keep its receipt so later typing is recovered as a conflicted copy.
+            void queryClient.invalidateQueries({ queryKey: ["documents"] });
+          }
           this.unpublished = false;
         }
-        if (this.conflict && this.generation === this.savedGeneration) {
+        if (this.conflict && this.deferredRecord?.available !== false && this.generation === this.savedGeneration && !this.hasPendingChanges?.()) {
           try {
             const remote = await readDocumentContent({ id: this.record.id });
-            if (this.generation === this.savedGeneration) {
+            if (this.generation === this.savedGeneration && !this.hasPendingChanges?.()) {
               this.adopt({ ...this.record, contentId: remote.contentId });
               this.conflict = null;
               this.deferredRecord = null;
-              this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1 });
+              this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1, downloading: false });
             }
           } catch (error) {
             if (message(error) !== "Document not found") throw error;
@@ -263,6 +285,9 @@ class WordDocumentSession {
             this.deferredRecord = null;
           }
         }
+        // Canonical edits (including IME composition) can precede their host
+        // notification while a write, publish or recovery read is in flight.
+        if (this.generation === this.savedGeneration && this.hasPendingChanges?.()) this.generation++;
         if (this.generation > this.savedGeneration && !this.serializer && !this.detachedCapture) throw new Error("Pending document edits could not be serialized. Reopen the document and retry.");
         this.attempts = 0;
         this.update({ pending: this.generation > this.savedGeneration, error: null });
@@ -295,10 +320,8 @@ const persist = registerWriteParticipant({
   resume: () => { suspended = false; },
   discard: () => { sessions.forEach(session => session.discard()); },
 });
-export function openDocument(record: DocumentRecord) {
+export function openWordDocument(record: DocumentRecord) {
   let session = sessions.get(record.id);
   if (!session) { session = new WordDocumentSession(record); sessions.set(record.id, session); }
   return session;
 }
-
-export const openWordDocument = openDocument;

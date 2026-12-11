@@ -56,13 +56,32 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     };
     await open();
     let toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
-    const tool = name => toolbar.getByRole('button', { name, exact: true }).click();
-    const menu = async (name, item) => { await tool(name); await page.getByRole('menuitem', { name: item, exact: true }).click(); };
+    const tool = async name => {
+      if (['Undo', 'Redo'].includes(name)) return page.getByRole('button', { name, exact: true }).click();
+      if (['Bullet styles', 'Number styles', 'Checklist'].includes(name)) {
+        await toolbar.getByRole('button', { name: 'List options', exact: true }).click();
+        return page.getByRole('menuitem', { name, exact: true }).click();
+      }
+      return toolbar.getByRole('button', { name, exact: true }).click();
+    };
+    const menu = async (name, item) => {
+      await tool(name);
+      if (name === 'Page') {
+        if (['Landscape', 'Portrait'].includes(item)) await page.getByRole('menuitem', { name: /^Orientation/ }).click();
+        if (item === 'Narrow margins') { await page.getByRole('menuitem', { name: /^Margins/ }).click(); item = 'Narrow'; }
+        if (item.endsWith(' columns')) await page.getByRole('menuitem', { name: /^Columns/ }).click();
+      }
+      if (item.startsWith('Section break (')) {
+        await page.getByRole('menuitem', { name: 'Section break', exact: true }).click();
+        item = item.includes('continuous') ? 'Continuous' : 'Next page';
+      }
+      await page.getByRole('menuitem', { name: item, exact: true }).click();
+    };
     const parts = async () => JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
     const xml = async () => (await parts()).file('word/document.xml').async('string');
     const saved = async action => { const before = await page.evaluate(() => window.wordFixture.saves); await action(); await page.waitForFunction(before => window.wordFixture.saves > before, before, { timeout: 5000 }); return xml(); };
     const start = async (select = false) => {
-      const line = page.locator('.word-editor').getByText('Original paragraph', { exact: true }).last();
+      const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last();
       const box = await line.boundingBox(); assert.ok(box);
       await page.mouse.click(box.x + 1, box.y + box.height / 2);
       await page.waitForFunction(() => document.activeElement?.classList.contains('ProseMirror'));
@@ -93,8 +112,8 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await saved(() => cdp.send('Input.insertText', { text: '日本' }));
       await page.keyboard.press('Enter'); await page.keyboard.press('Backspace'); await page.keyboard.press('Enter');
       await cdp.send('Input.imeSetComposition', { text: 'ご', selectionStart: 1, selectionEnd: 1 });
-      await saved(() => cdp.send('Input.insertText', { text: '語' }));
-      const paragraphs = await page.locator('.word-editor [contenteditable=true]').first().evaluate(node => [...node.querySelectorAll('p')].map(p => p.textContent));
+      const xml = await saved(() => cdp.send('Input.insertText', { text: '語' }));
+      const paragraphs = await page.evaluate(xml => [...new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'p')].map(p => p.textContent), xml);
       assert.deepEqual(paragraphs, ['Original paragraph', 'Separate words', '日本', '語']);
       await page.reload(); await toolbar.waitFor();
       assert.equal(await page.locator('.layout-page').getByText('日本', { exact: true }).count(), 1);
@@ -119,7 +138,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       ['Number styles', '1. 1.1 1.1.1', ['%1', '%1.%2', '%1.%2.%3'], ['decimal'], '1.1.1'],
     ]) await scenario('list preset ' + preset, async () => {
       const before = await xml();
-      const applied = await saved(async () => { await tool(kind); await page.getByRole('menuitem', { name: preset, exact: true }).waitFor(); if (preset === 'Bullets \u2022 ○ ■' || preset === '1. a. i.') { await page.getByRole('menu').evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished))); await page.screenshot({ path: join(proof, kind.replaceAll(' ', '-') + '.png') }); } await page.getByRole('menuitem', { name: preset, exact: true }).click(); }); assert.match(applied, /<w:numPr>/);
+      const applied = await saved(async () => { await tool(kind); await page.getByRole('menuitem', { name: preset, exact: true }).waitFor(); if (preset === 'Bullets \u2022 ○ ■' || preset === '1. a. i.') { await page.getByRole('menu').last().evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished))); await page.screenshot({ path: join(proof, kind.replaceAll(' ', '-') + '.png') }); } await page.getByRole('menuitem', { name: preset, exact: true }).click(); }); assert.match(applied, /<w:numPr>/);
       const numbering = await (await parts()).file('word/numbering.xml').async('string');
       assert.equal((numbering.match(/<w:lvl w:ilvl=/g) ?? []).length, 9);
       for (const marker of markers) assert.ok(numbering.includes(`w:val="${marker}"`), numbering);
@@ -155,14 +174,16 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       const persisted = await xml();
       const numbering = await (await parts()).file('word/numbering.xml').async('string'); assert.match(numbering, /w:val="☐"/); assert.match(numbering, /w:val="☑"/);
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), persisted);
+      // The toolbar can be ready before the reopened document has painted.
+      await page.locator('.layout-page [role=checkbox][aria-checked=true]').waitFor();
       assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 1);
       await saved(() => page.locator('.layout-page [role=checkbox][aria-checked=false]').click());
       assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 2);
     });
     await scenario('numbering selected paragraphs restart continue', async () => {
       await page.keyboard.press('Control+Shift+End'); assert.equal(((await saved(() => tool('Numbering'))).match(/<w:numPr>/g) ?? []).length, 2);
-      await page.keyboard.press('ArrowRight'); await page.keyboard.press('Control+End'); await saved(() => menu('Numbering options', 'Restart numbering'));
-      await menu('Numbering options', 'Continue numbering');
+      await page.keyboard.press('ArrowRight'); await page.keyboard.press('Control+End'); await saved(() => menu('List options', 'Restart numbering'));
+      await menu('List options', 'Continue numbering');
     });
     for (const trigger of ['1. ', '- ']) await scenario('autoformat ' + trigger, async () => assert.match(await saved(() => page.keyboard.type(trigger)), /<w:numPr>/));
     await scenario('clipboard plain rich and unformatted', async () => {
@@ -253,26 +274,26 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       const base64 = await zip.generateAsync({ type: 'base64' });
       await page.evaluate(base64 => { const state = window.wordFixture; state.base64 = base64; localStorage.setItem('word-fixture', JSON.stringify(state)); }, base64);
       await page.reload(); await toolbar.waitFor(); await start();
-      const whole = await saved(() => menu('Layout', 'Landscape'));
+      const whole = await saved(() => menu('Page', 'Landscape'));
       assert.equal((whole.match(/w:w="15840" w:h="12240"/g) ?? []).length, 2);
       await saved(() => tool('Undo'));
       for (const [item, pattern] of [['Narrow margins', /w:left="720"/g], ['2 columns', /<w:cols><w:col [^>]*\/><w:col [^>]*\/><\/w:cols>/g]]) {
         for (const [scope, count] of [['Whole document', 2], ['This section', 1]]) {
-          await menu('Layout', scope); const value = await saved(() => menu('Layout', item)); assert.equal((value.match(pattern) ?? []).length, count, `${item} ${scope}: ${value}`); await saved(() => tool('Undo'));
+          await menu('Page', scope); const value = await saved(() => menu('Page', item)); assert.equal((value.match(pattern) ?? []).length, count, `${item} ${scope}: ${value}`); await saved(() => tool('Undo'));
         }
       }
       for (const [scope, count] of [['Whole document', 2], ['This section', 1]]) {
-        await menu('Layout', 'Page setup'); await page.getByRole('dialog').getByRole('button', { name: 'Apply to', exact: true }).click(); await page.getByRole('menuitem', { name: scope, exact: true }).click();
+        await menu('Page', 'Page setup…'); await page.getByRole('dialog').getByRole('button', { name: 'Apply to', exact: true }).click(); await page.getByRole('menuitem', { name: scope, exact: true }).click();
         await page.getByRole('dialog').getByLabel(/Width \(/).fill('8');
         const value = await saved(() => page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click()); assert.equal((value.match(/w:w="11520"/g) ?? []).length, count); await saved(() => tool('Undo'));
       }
-      await menu('Layout', 'This section');
-      const one = await saved(() => menu('Layout', 'Landscape'));
+      await menu('Page', 'This section');
+      const one = await saved(() => menu('Page', 'Landscape'));
       assert.equal((one.match(/w:w="15840" w:h="12240"/g) ?? []).length, 1);
       assert.equal((one.match(/w:w="12240" w:h="15840"/g) ?? []).length, 1);
       assert.match(one.slice(0, one.indexOf('</w:pPr>')), /w:w="15840" w:h="12240"/);
-      await page.locator('.word-editor').getByText('Separate words', { exact: true }).last().click();
-      const second = await saved(() => menu('Layout', 'Narrow margins'));
+      await page.locator('.word-editor .layout-page').getByText('Separate words', { exact: true }).last().click();
+      const second = await saved(() => menu('Page', 'Narrow margins'));
       const sections = second.match(/<w:sectPr\b[^>]*>[\s\S]*?<\/w:sectPr>/g);
       assert.equal(sections.length, 2); assert.doesNotMatch(sections[0], /w:left="720"/); assert.match(sections[1], /w:left="720"/);
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), second);
@@ -295,7 +316,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       const base64 = await fixture.generateAsync({ type: 'base64' });
       await page.evaluate(base64 => { const state = window.wordFixture; state.base64 = base64; localStorage.setItem('word-fixture', JSON.stringify(state)); }, base64);
       await page.reload(); await toolbar.waitFor();
-      await page.locator('.word-editor').getByText('Contents here', { exact: true }).last().click();
+      await page.locator('.word-editor .layout-page').getByText('Contents here', { exact: true }).last().click();
       await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => page.keyboard.press('Backspace'));
       await saved(() => menu('Insert', 'Table of contents'));
       if (representation === 'block content control') {
@@ -306,7 +327,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
         await page.evaluate(base64 => { const state = window.wordFixture; state.base64 = base64; localStorage.setItem('word-fixture', JSON.stringify(state)); }, base64);
         await page.reload(); await toolbar.waitFor();
       }
-      await page.locator('.word-editor').getByText('Separate words', { exact: true }).last().click(); await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => menu('Paragraph style', 'Heading 2'));
+      await page.locator('.word-editor .layout-page').getByText('Separate words', { exact: true }).last().click(); await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => menu('Paragraph style', 'Heading 2'));
       await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).first().click(); await page.keyboard.press('Home'); await saved(() => page.keyboard.type('Revised '));
       const before = await xml();
       const updated = await saved(() => menu('Insert', 'Update table of contents'));
@@ -322,8 +343,8 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await saved(() => tool('Redo'));
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), updated);
       const entry = page.locator('.layout-page a[href^="#_Toc"]').first(); await entry.click({ button: 'right' });
-      await page.getByRole('menuitem', { name: 'Update table of contents', exact: true }).waitFor();
-      await saved(() => page.getByRole('menuitem', { name: 'Update table of contents', exact: true }).click());
+      await page.getByRole('button', { name: 'Update table of contents', exact: true }).waitFor();
+      await saved(() => page.getByRole('button', { name: 'Update table of contents', exact: true }).click());
       assert.equal(((await xml()).match(/<w:t>Contents<\/w:t>/g) ?? []).length, 1);
       await page.locator('.layout-page').getByText('Revised Original paragraph', { exact: true }).first().click();
       await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => menu('Paragraph style', 'Normal'));
@@ -338,19 +359,18 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     });
     await scenario('find replace colours zoom ruler viewing', async () => {
       await page.keyboard.press('Control+h');
-      await page.getByRole('textbox', { name: 'Find text', exact: true }).fill('Original');
-      await page.getByRole('dialog').getByRole('textbox').nth(1).fill('Changed');
-      assert.match(await saved(() => page.getByRole('button', { name: 'Replace current match', exact: true }).click()), /Changed paragraph/);
-      await page.getByRole('textbox', { name: 'Find text', exact: true }).fill('paragraph'); await page.getByRole('dialog').getByRole('textbox').nth(1).fill('section');
+      await page.getByRole('textbox', { name: 'Find', exact: true }).fill('Original');
+      await page.getByRole('textbox', { name: 'Replace with', exact: true }).fill('Changed');
+      assert.match(await saved(() => page.getByRole('button', { name: 'Replace', exact: true }).click()), /Changed paragraph/);
+      await page.getByRole('textbox', { name: 'Find', exact: true }).fill('paragraph'); await page.getByRole('textbox', { name: 'Replace with', exact: true }).fill('section');
       assert.match(await saved(() => page.getByRole('button', { name: 'Replace all', exact: true }).click()), /Changed section/);
-      await page.getByRole('dialog').getByRole('button', { name: /close/i }).click();
-      await page.getByRole('button', { name: '100%', exact: true }).click(); await page.getByRole('menuitem', { name: '150%', exact: true }).click();
-      await page.getByRole('button', { name: '150%', exact: true }).waitFor();
-      await page.getByRole('menu').waitFor({ state: 'detached' });
-      await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: 'Show ruler', exact: true }).click();
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      for (let step = 0; step < 5; step++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+      assert.equal(await page.getByLabel('Zoom level', { exact: true }).innerText(), '150%');
+      await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: 'Ruler', exact: true }).click();
       await page.getByRole('button', { name: 'Editing', exact: true }).click(); await page.getByRole('menuitem', { name: 'Viewing', exact: true }).click();
       assert.equal(await toolbar.getByRole('button', { name: 'Bold', exact: true }).isDisabled(), true);
-      const before = await xml(); await page.locator('.word-editor').getByText('Changed section', { exact: true }).last().click(); await page.keyboard.type('Blocked'); await page.waitForTimeout(800); assert.equal(await xml(), before);
+      const before = await xml(); await page.locator('.word-editor .layout-page').getByText('Changed section', { exact: true }).last().click(); await page.keyboard.type('Blocked'); await page.waitForTimeout(800); assert.equal(await xml(), before);
     });
     await scenario('colour none and shortcut controls', async () => {
       await start(true);
@@ -359,7 +379,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       }
       await saved(() => page.keyboard.press('Control+]')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+[')), /w:left="720"/);
       await saved(() => page.keyboard.press('Control+b')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+Backslash')), /<w:b[ />]/);
-      await page.keyboard.press('Control+l'); await page.getByRole('dialog').waitFor(); await page.keyboard.press('Escape');
+      await page.keyboard.press('Control+l'); await page.getByRole('textbox', { name: 'Link URL', exact: true }).waitFor(); await page.keyboard.press('Escape');
       await start(true); await tool('Text colour'); await saved(() => page.getByRole('button', { name: '#CC0000', exact: true }).click()); await tool('Text colour'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'Automatic', exact: true }).click()), /CC0000/);
       await tool('Highlight'); await saved(() => page.getByRole('button', { name: '#FFFF00', exact: true }).click()); await tool('Highlight'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'None', exact: true }).click()), /w:highlight/);
     });
@@ -371,4 +391,107 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     });
     console.log('Word text proof:', proof);
   } finally { await browser.close(); await server.close(); }
+});
+
+
+test('Word native input preserves whole-document clipboard, Unicode input and undo', { timeout: 120000 }, async () => {
+  const zip = await JSZip.loadAsync(await docx(), { base64: true });
+  const texts = Array.from({ length: 40 }, (_, page) => Array.from({ length: 4 }, (_, paragraph) => `Page ${page + 1} original paragraph ${paragraph + 1}.`)).flat();
+  const body = texts.map((text, index) => `<w:p><w:pPr>${index && index % 4 === 0 ? '<w:pageBreakBefore/>' : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
+  zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace(/<w:body>.*?<w:sectPr>/s, `<w:body>${body}<w:sectPr>`));
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  const requested = process.env.BROWSER; const useWebKit = requested === 'webkit'; if (!useWebKit) process.env.BROWSER = 'chromium';
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, ...(useWebKit ? {} : { permissions: ['clipboard-read', 'clipboard-write'] }) });
+    await page.addInitScript(({ base64 }) => {
+      const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Native input.docx', kind: 'docx', size: 100, available: true, createdAt: 0, contentId: 'v1' };
+      window.nativeSaved = base64;
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+        if (command === 'list_documents') return [record];
+        if (command === 'read_document_content') return { contentId: record.contentId, base64: window.nativeSaved };
+        if (command === 'save_document_content') { window.nativeSaved = args.bytesBase64; record.contentId += 'x'; return { ...record }; }
+        return [];
+      } } });
+    }, { base64: await zip.generateAsync({ type: 'base64' }) });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    const middle = page.locator('.layout-page').nth(20);
+    await middle.scrollIntoViewIfNeeded();
+    await middle.getByText(texts[80], { exact: true }).click();
+    await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('Page 21'));
+    assert.ok((await page.getByRole('textbox', { name: 'Document content', exact: true }).first().ariaSnapshot()).includes(texts[80]), 'the active visible text remains readable through the native input accessibility tree');
+    const visibleText = await page.locator('.word-editor').ariaSnapshot();
+    for (const text of texts.slice(80, 84)) assert.ok(visibleText.includes(text), 'every visible paragraph remains readable outside the native input window');
+    await page.locator('.layout-page').first().scrollIntoViewIfNeeded();
+    await page.locator('.layout-page').first().getByText(texts[0], { exact: true }).waitFor({ state: 'visible' });
+    const scrolledText = await page.locator('.word-editor').ariaSnapshot();
+    for (const text of texts.slice(0, 4)) assert.ok(scrolledText.includes(text), 'scrolling away from the caret keeps the visible page readable');
+    await page.keyboard.press(`${nativeModifier}+f`);
+    await page.getByRole('textbox', { name: 'Find', exact: true }).fill(texts[80]);
+    await middle.scrollIntoViewIfNeeded();
+    await middle.getByText(texts[80], { exact: true }).click();
+    await page.locator('.word-editor').getByRole('button', { name: 'Close', exact: true }).click();
+    if (useWebKit) assert.ok((await page.locator('.ProseMirror').first().textContent()).length < texts.join('').length / 4, 'WebKit bounds native text DOM while retaining the whole document');
+    const copyAll = async () => {
+      await page.keyboard.press(`${nativeModifier}+a`);
+      if (useWebKit) return page.evaluate(() => {
+        const clipboardData = new DataTransfer();
+        document.activeElement.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+        return clipboardData.getData('text/plain');
+      });
+      await page.keyboard.press(`${nativeModifier}+c`);
+      return page.evaluate(() => navigator.clipboard.readText());
+    };
+    const copied = await copyAll();
+    assert.deepEqual(copied.trim().split(/\n+/), texts, 'select-all and native copy retain every model paragraph, including unmounted ones');
+    await middle.getByText(texts[80], { exact: true }).click();
+    await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('Page 21'));
+    await page.keyboard.insertText('café naïve ');
+    // Move away from the accent insertion so composition has its own undo group.
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => {
+      const selection = getSelection(), paragraph = selection?.focusNode?.parentElement?.closest('p');
+      if (!paragraph || !selection.focusNode) return false;
+      const range = document.createRange(); range.selectNodeContents(paragraph); range.setStart(selection.focusNode, selection.focusOffset);
+      return range.toString() === '';
+    });
+    const beforeComposition = await page.evaluate(() => window.nativeSaved);
+    if (useWebKit) await page.keyboard.insertText('日本');
+    else {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+      await cdp.send('Input.insertText', { text: '日本' });
+    }
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('日本')));
+    await page.waitForFunction(before => window.nativeSaved !== before, beforeComposition);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('café naïve ')) && ![...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('日本')));
+    const after = await copyAll();
+    assert.ok(after.includes(texts[0]) && after.includes(texts.at(-1)), 'undo preserves the unmounted ends of the document');
+    assert.ok(after.includes('café naïve ') && !after.includes('日本'), 'undo removes only the committed composition');
+    // The browser's spelling/autocorrect replacement carries a DOM target
+    // range. It must still address the correct model text in a native window.
+    await middle.locator('.layout-line').filter({ hasText: 'café naïve ' }).first().click();
+    await page.evaluate(() => {
+      const root = document.querySelector('.ProseMirror');
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const offset = node.textContent.indexOf('café');
+        if (offset < 0) continue;
+        const event = new InputEvent('beforeinput', { inputType: 'insertReplacementText', data: 'cafe', bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'getTargetRanges', { value: () => [new StaticRange({ startContainer: node, startOffset: offset, endContainer: node, endOffset: offset + 4 })] });
+        root.dispatchEvent(event);
+        return;
+      }
+      throw new Error('Accented text was not present in the native input window');
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('cafe naïve ')));
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.layout-line')].some(line => line.textContent.includes('café naïve ')));
+  } finally { process.env.BROWSER = requested ?? ''; await browser?.close(); await server.close(); }
 });
