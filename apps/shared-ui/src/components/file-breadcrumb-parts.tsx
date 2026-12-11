@@ -19,7 +19,7 @@ import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 export function FileBreadcrumbList({ children }: { children: ReactNode }) {
-  return <BreadcrumbList className="flex-nowrap whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">{children}</BreadcrumbList>;
+  return <BreadcrumbList className="flex-nowrap gap-x-2.5 whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">{children}</BreadcrumbList>;
 }
 
 const sectionNumbers = new WeakMap<PMNode, Map<number, string>>();
@@ -95,7 +95,7 @@ export function NoteSectionBreadcrumbs({ editor, sectionPath, windowDragRegion }
       {hiddenSections.length > 0 && (
         <>
           <BreadcrumbSeparator>›</BreadcrumbSeparator>
-          <BreadcrumbItem className="shrink-0 overflow-visible!">
+          <BreadcrumbItem className="-mx-[7px] shrink-0 overflow-visible!">
             <DropdownMenu>
               <IconTooltip label="Show parent sections">
                 <DropdownMenuTrigger

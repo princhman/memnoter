@@ -107,7 +107,8 @@ export function FileBreadcrumb() {
                   <ReviewScopeMenu page={page} current={scopedModuleId} />
                 </BreadcrumbItem>
                 <BreadcrumbSeparator>/</BreadcrumbSeparator>
-                <BreadcrumbItem className="shrink-0 overflow-visible!">
+                {/* Keep the section controls padded without adding to either separator gap. */}
+                <BreadcrumbItem className="-mx-[7px] shrink-0 overflow-visible!">
                   <ModuleSectionMenu
                     page={page}
                     moduleId={scopedModuleId}

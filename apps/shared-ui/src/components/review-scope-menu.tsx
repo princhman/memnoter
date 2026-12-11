@@ -23,7 +23,7 @@ export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSec
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button variant="ghost" size="xs" className="-ml-1.5 inline-flex! min-w-0 max-w-56! gap-2 px-1.5 text-sm font-bold text-foreground" aria-label={`Select ${page} module`}>
+          <Button variant="ghost" size="xs" className="-mr-[7px] -ml-1.5 inline-flex! min-w-0 max-w-56! gap-2.5 px-1.5 text-sm font-bold text-foreground" aria-label={`Select ${page} module`}>
             <MiddleTruncate text={selected ? (modules.find((module) => module.id === selected)?.name || "Module") : "All modules"} />
             <ChevronDown className="size-3 shrink-0" />
           </Button>

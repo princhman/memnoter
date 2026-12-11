@@ -86,7 +86,7 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
         </DropdownMenuTrigger>
       </span>
     ) : (
-      <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="inline-flex! min-w-0 gap-2 px-1.5 text-sm" aria-label="Select module section" />}>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="inline-flex! min-w-0 gap-2.5 px-1.5 text-sm" aria-label="Select module section" />}>
         {label}<ChevronDown className="size-3 shrink-0" />
       </DropdownMenuTrigger>
     )}
