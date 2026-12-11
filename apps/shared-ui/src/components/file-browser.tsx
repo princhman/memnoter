@@ -370,11 +370,19 @@ export function FileBrowser({
   useEffect(() => {
     const onPointerDown = () => { suppressDragClick.current = false; };
     const onClick = (event: MouseEvent) => {
-      if (!suppressDragClick.current || event.detail === 0) return;
-      suppressDragClick.current = false;
-      // dnd-kit stops propagation, which still allows an anchor's default action.
-      event.preventDefault();
-      event.stopPropagation();
+      if (event.detail === 0) return;
+      if (suppressDragClick.current) {
+        suppressDragClick.current = false;
+        // dnd-kit stops propagation, which still allows an anchor's default action.
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (event.target instanceof Element && !event.target.closest(
+        "[data-file-hover-row], button, a, input, textarea, select, label, [contenteditable], [role='button'], [role='menuitem']",
+      )) {
+        setSelection(undefined);
+      }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("click", onClick, true);
