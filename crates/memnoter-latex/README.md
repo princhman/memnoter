@@ -59,3 +59,77 @@ resource tree. Its project data stays in the path passed on the command line.
 For an explicit first-use check, run
 `CARGO_BUILD_JOBS=4 cargo run -p memnoter-latex --example first_use -- <data-dir>`.
 An optional second argument selects a single-file source.
+
+## PhiTeX instant-preview trial
+
+On `feat/latex-phitex`, macOS arm64 uses the official, unmodified PhiTeX 1.0.5
+release as an optional resident preview process. `MEMNOTER_LATEX_PHITEX=0` turns
+the trial off; the default on this branch is on. Other platforms use the existing
+compiler. `src/phitex.rs` pins the separate first-use download and executable by
+SHA-512. Neither executable nor archive is included in Memnoter's installer.
+The format is generated from our pinned TeX Live 2025 files in a trusted empty
+project before imported sources are read. Project-created format caches are
+never shared with other projects.
+
+Each open project owns one resident process and private source/output/cache
+folders. The existing deny-default macOS sandbox denies network, fork, shell
+escape and writes outside its output/cache. LSP carries changed text buffers;
+writing the same edit to disk would also schedule an unversioned watcher build.
+For multi-file, binary, added or deleted files, a fresh resident receives the
+complete snapshot: upstream status lacks a revision and can otherwise describe
+an intermediate multi-file build. A resident is killed and reaped on close,
+quit, app lifeline loss, 120 seconds idle, a 1 GiB resident-memory limit, or the
+existing 500 MiB output/cache budgets. An edit has a 750 ms limit; first opening
+and trusted format generation each have a 10 second limit. Cancellation and
+stale close notifications belong to a request, not another window's request.
+Opening-session IDs clear a fallback latch even if reopening overtakes a late
+close. Each resident has its own lock so another project can close during startup.
+
+PhiTeX and pdfTeX start together. The candidate is polled while pdfTeX runs and
+is shown immediately if it arrives first. A candidate arriving after authoritative
+output is discarded. The next edited snapshot can preempt pdfTeX settlement
+once a useful preview has arrived, including an exact pass during cold engine
+preparation, so fast typing still makes preview progress. A cache hit paints the
+exact cached PDF first, then warms the resident after canvas presentation.
+pdfTeX provides diagnostics, SyncTeX and the downloadable PDF.
+After the exact canvas has been presented, a separate PDF.js worker compares
+candidate and settled page counts and text. Starting that scan during final
+painting competed with the visible PDF worker. A new edit aborts the scan.
+A mismatch, process crash or hang disables the candidate engine for that project until it closes. Ordinary document errors
+retain the last good page, show only pdfTeX diagnostics, and keep the resident
+eligible for the first corrected edit. An unsupported engine uses the exact path;
+changing back to pdfLaTeX makes the project eligible again. Native
+fallback also restores the existing compile scheduling, avoiding repeated
+cancellation of the slower exact engine. The PDF viewer retains its existing
+page/reading-position handling. A provisional PDF without the current reading
+page is withheld until authoritative settlement, preserving the displayed page
+and scroll position. A pdfTeX document error restores the last settled PDF,
+including after an unconfirmed candidate. Early exact diagnostics cannot cancel
+a resident still checking an incomplete buffer.
+
+See `PHITEX-NOTICE.txt`, `PHITEX-LICENSE` and the Graphite notices. These are
+licence notices, not PhiTeX implementation code. Source is linked for the exact
+release. Mirroring or redistributing a binary requires compliant corresponding
+source access, including build/install scripts and notices; a modified network
+service additionally needs the AGPL section 13 source offer. Separate processes
+do not by themselves settle whether the integration is a combined work. This
+trial needs a licence review before distribution.
+
+For the production frontend and real native-engine WebKit benchmark, build
+`cargo build -p memnoter-latex --release --example browser_host` (with
+`CARGO_BUILD_JOBS=4`), then run `bench:latex` with `LATEX_PHITEX_BENCH=1`,
+`MEMNOTER_LATEX_TREE=<installed-tree>`, `LATEX_RUNS=7` and
+`MEMNOTER_LATEX_PHITEX=0` or `1`. `LATEX_RESULT_DIR` selects the receipt folder.
+The benchmark identifies the unique edited marker in the PDF actually drawn,
+and measures the task after its canvas presentation animation frame; text-layer
+readiness is not the paint receipt. `LATEX_MEMORY_EDITS=300` records the resident
+engine and WebKit memory. The native lifecycle regressions use
+`MEMNOTER_PHITEX_TEST_BINARY=<official-executable>` to avoid another download.
+
+Optional benchmark proofs: `LATEX_ERROR_CYCLES=1` exercises five paused and five
+continuous error/fix cycles; `LATEX_EXPORT_PROOF=1` checks downloaded PDF hashes
+before and after exact settlement; `LATEX_COLD_TYPING=1` types during first-use
+preparation. Use these with `LATEX_LENGTHS=1`, `LATEX_RUNS=0` and `LATEX_TYPING_COUNT=0`.
+`LATEX_MISMATCH_PDF=<PDF>` injects a candidate at the IPC boundary. With
+`LATEX_LENGTHS=78 LATEX_MISMATCH_SCROLL=40`, it also checks the reading position
+through fallback. `LATEX_SCROLL_PROOF=1` records page-40 scroll preservation.

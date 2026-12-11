@@ -3,11 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import type { CompileResult, LatexCompiler, LatexDiagnostic, LatexProject } from "./project";
 
 export interface LatexInstallProgress { phase: "engine" | "support"; bytes: number; total: number }
-export interface LatexStatus { installed: boolean; sandboxed: boolean; reason: string | null }
+export interface LatexStatus { installed: boolean; sandboxed: boolean; reason: string | null; instantPreview?: boolean }
 export interface SyncPoint { page: number; rect: [number, number, number, number] }
 export interface SourceLocation { file: string; line: number }
 
-type Metadata = { diagnostics: LatexDiagnostic[]; ms: number };
+type NativeProject = { id: string; mainFile: string; files: Record<string, string> };
+type Metadata = { diagnostics: LatexDiagnostic[]; ms: number; finalPass: boolean; instant?: boolean; instantDisabled?: boolean };
 function metadata(value: unknown): Metadata {
   if (typeof value !== "object" || value === null || !("diagnostics" in value) || !Array.isArray(value.diagnostics) || !("ms" in value) || typeof value.ms !== "number") throw new Error("Invalid LaTeX result");
   const diagnostics: LatexDiagnostic[] = [];
@@ -18,9 +19,9 @@ function metadata(value: unknown): Metadata {
     if (row.severity !== "error" && row.severity !== "warning") throw new Error("Invalid diagnostic severity");
     diagnostics.push({ severity: row.severity, file: row.file, line: row.line, message: row.message });
   }
-  return { diagnostics, ms: value.ms };
+  return { diagnostics, ms: value.ms, finalPass: "final_pass" in value && value.final_pass === true, instant: "instant" in value && value.instant === true, instantDisabled: "instant_disabled" in value && value.instant_disabled === true };
 }
-function unpack(value: unknown): CompileResult {
+function unpack(value: unknown): CompileResult & Metadata {
   const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : value instanceof Uint8Array ? value : undefined;
   if (!bytes || bytes.byteLength < 12) throw new Error("Invalid binary LaTeX response");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -30,7 +31,7 @@ function unpack(value: unknown): CompileResult {
   const pdfStart = 12 + jsonLength, syncStart = pdfStart + pdfLength;
   // IPC owns this packet. Keep views until PDF.js transfers its own working
   // buffer, rather than copying the PDF and SyncTeX payloads during unpacking.
-  return { ...result, pdf: pdfLength ? bytes.subarray(pdfStart, syncStart) : undefined, synctex: syncLength ? bytes.subarray(syncStart) : undefined };
+  return { ...result, pdf: !result.diagnostics.some(diagnostic => diagnostic.severity === "error") && pdfLength ? bytes.subarray(pdfStart, syncStart) : undefined, synctex: syncLength ? bytes.subarray(syncStart) : undefined };
 }
 async function hash(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes.buffer instanceof ArrayBuffer ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes));
@@ -63,7 +64,18 @@ function rememberPreview(key: string, result: CompileResult) {
  * Imported projects are never run when the backend reports no OS sandbox.
  */
 export class TauriLatexCompiler implements LatexCompiler {
+  private readonly editorId = crypto.randomUUID();
   private ready = false;
+  instantPreview = false;
+  private disposed = false;
+  private exactDiagnostics: LatexDiagnostic[] = [];
+  private lastRequestId = "";
+  private nativeRequestId = "";
+  private presentedPdf: Uint8Array | undefined;
+  private pendingWarm: { exact: Uint8Array; project: NativeProject; requestId: string; signal: AbortSignal } | undefined;
+  private pendingValidation: { instant: Uint8Array; exact: Uint8Array; requestId: string; signal: AbortSignal } | undefined;
+  private validationAbort: AbortController | undefined;
+  private validation: import("./instant-validation").InstantValidation | undefined;
   private hashes = new Map<string, { value: string | Uint8Array; digest: string }>();
   readonly projectId: string;
   constructor(
@@ -79,16 +91,69 @@ export class TauriLatexCompiler implements LatexCompiler {
       if (documentProjects.size > 128) documentProjects.delete(documentProjects.keys().next().value!);
     }
   }
-  async install(requestId = crypto.randomUUID()): Promise<void> {
+  async install(requestId: string = crypto.randomUUID()): Promise<void> {
     const unlisten = await listen<LatexInstallProgress & { requestId: string }>("latex-install-progress", event => {
       if (event.payload.requestId === requestId) this.onInstallProgress?.(event.payload);
     });
     try { await invoke("latex_install", { requestId }); } finally { unlisten(); }
   }
-  status(): Promise<LatexStatus> { return invoke("latex_status"); }
-  async compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> {
+  async status(): Promise<LatexStatus> { const status = await invoke<LatexStatus>("latex_status"); this.instantPreview = status.instantPreview === true; return status; }
+  dispose() {
+    this.disposed = true; this.presentedPdf = undefined; this.pendingWarm = undefined; this.pendingValidation = undefined; this.validationAbort?.abort(); this.validation?.dispose();
+    void invoke("latex_close_project", { id: this.projectId, requestId: this.nativeRequestId }).catch(() => {});
+  }
+  presented(exact: Uint8Array) {
+    if (this.disposed) return;
+    this.presentedPdf = exact;
+    const warm = this.pendingWarm;
+    if (warm && warm.exact === exact) {
+      this.pendingWarm = undefined;
+      if (!warm.signal.aborted && !this.disposed) void this.warm(warm.project, warm.requestId, warm.signal);
+    }
+    const pending = this.pendingValidation;
+    if (!pending || pending.exact !== exact) return;
+    this.pendingValidation = undefined;
+    if (!pending.signal.aborted && !this.disposed) void this.validate(pending.instant, exact, pending.requestId, pending.signal);
+  }
+  private async warm(project: NativeProject, requestId: string, signal: AbortSignal) {
+    const cancel = () => { void invoke("latex_cancel", { requestId }).catch(() => {}); };
+    const current = () => !signal.aborted && !this.disposed && requestId === this.lastRequestId;
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const disabled = await invoke<boolean>("latex_warm_project", { requestId, project });
+      if (current()) this.instantPreview = !disabled;
+    } catch {
+      if (current()) {
+        this.instantPreview = false;
+        await invoke("latex_disable_instant", { id: this.projectId, requestId }).catch(() => {});
+      }
+    } finally { signal.removeEventListener("abort", cancel); }
+  }
+  private async validate(instant: Uint8Array, exact: Uint8Array, requestId: string, signal: AbortSignal) {
+    const abort = new AbortController(); this.validationAbort?.abort(); this.validationAbort = abort;
+    const cancel = () => abort.abort(); signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const { InstantValidation } = await import("./instant-validation");
+      abort.signal.throwIfAborted(); this.validation ??= new InstantValidation();
+      const matches = await this.validation.matches(instant, exact, abort.signal);
+      if (!matches && !abort.signal.aborted && !this.disposed && requestId === this.lastRequestId) {
+        this.instantPreview = false;
+        await invoke("latex_disable_instant", { id: this.projectId, requestId });
+      }
+    } catch {
+      if (!abort.signal.aborted && !this.disposed && requestId === this.lastRequestId) {
+        this.instantPreview = false;
+        await invoke("latex_disable_instant", { id: this.projectId, requestId }).catch(() => {});
+      }
+    } finally { signal.removeEventListener("abort", cancel); }
+  }
+  async compile(project: LatexProject, signal: AbortSignal, publishPreview?: (result: CompileResult) => void): Promise<CompileResult> {
     signal.throwIfAborted();
-    const requestId = crypto.randomUUID();
+    this.disposed = false;
+    const requestId = `${this.editorId}:${crypto.randomUUID()}`;
+    this.lastRequestId = requestId; this.pendingWarm = undefined; this.pendingValidation = undefined; this.validationAbort?.abort();
+    let instantPdf: Uint8Array | undefined;
+    let cachedExact: Uint8Array | undefined;
     const cancel = () => { void invoke("latex_cancel", { requestId }).catch(() => {}); };
     signal.addEventListener("abort", cancel, { once: true });
     try {
@@ -107,8 +172,8 @@ export class TauriLatexCompiler implements LatexCompiler {
       const blobs = new Map<string, Uint8Array>();
       for (const [name, value] of project.files) {
         signal.throwIfAborted();
-        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
         const cached = this.hashes.get(name);
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
         const digest = cached?.value === value ? cached.digest : await hash(bytes);
         this.hashes.set(name, { value, digest });
         blobs.set(digest, bytes);
@@ -117,7 +182,7 @@ export class TauriLatexCompiler implements LatexCompiler {
       for (const name of this.hashes.keys()) if (!project.files.has(name)) this.hashes.delete(name);
       signal.throwIfAborted();
       const cacheKey = JSON.stringify([project.mainFile, Object.entries(files).sort(([a], [b]) => a.localeCompare(b))]);
-      if (lastPreview?.key === cacheKey) this.onPreview?.(lastPreview.result);
+      if (lastPreview?.key === cacheKey) { this.onPreview?.(lastPreview.result); publishPreview?.(lastPreview.result); }
       const missing = await invoke<string[]>("latex_missing_blobs", { hashes: [...blobs.keys()] });
       for (const digest of missing) {
         signal.throwIfAborted();
@@ -127,17 +192,45 @@ export class TauriLatexCompiler implements LatexCompiler {
       }
       signal.throwIfAborted();
       const onPreview = new Channel<unknown>();
-      onPreview.onmessage = value => { if (!signal.aborted) { const result = rememberPreview(cacheKey, unpack(value)); this.onPreview?.(result); } };
+      onPreview.onmessage = value => {
+        if (signal.aborted) return;
+        const result = unpack(value);
+        if (result.instantDisabled) { this.instantPreview = false; return; }
+        if (result.instant) {
+          this.instantPreview = true;
+          instantPdf = result.pdf;
+          result.diagnostics = this.exactDiagnostics;
+        }
+        const delivered = result.instant ? result : rememberPreview(cacheKey, result);
+        // Only a cache hit emits an authoritative final result before returning
+        // that same result from this RPC. Keep its already displayed IPC bytes,
+        // including large PDFs that deliberately bypass synchronous comparison.
+        if (result.finalPass && !result.instant) cachedExact = delivered.pdf;
+        this.onPreview?.(delivered);
+        // A useful exact pass also admits the next edit during cold preparation.
+        // Ordinary document errors admit the correction even without a new PDF.
+        publishPreview?.(delivered);
+      };
       const unlisten = await listen<LatexInstallProgress & { requestId: string }>("latex-install-progress", event => {
         if (!signal.aborted && event.payload.requestId === requestId) this.onPackageProgress?.(event.payload);
       });
+      const nativeProject = { id: this.projectId, mainFile: project.mainFile, files };
       let bytes: unknown;
       try {
         signal.throwIfAborted();
-        bytes = await invoke<unknown>("latex_compile", { requestId, project: { id: this.projectId, mainFile: project.mainFile, files }, onPreview });
+        this.nativeRequestId = requestId;
+        bytes = await invoke<unknown>("latex_compile", { requestId, project: nativeProject, onPreview });
       } finally { unlisten(); this.onPackageProgress?.(null); }
       signal.throwIfAborted();
-      return rememberPreview(cacheKey, unpack(bytes));
+      const final = unpack(bytes);
+      const result = rememberPreview(cacheKey, cachedExact && final.finalPass ? { ...final, pdf: cachedExact } : final);
+      this.exactDiagnostics = result.diagnostics;
+      if (cachedExact && result.pdf && this.instantPreview) this.pendingWarm = { exact: result.pdf, project: nativeProject, requestId, signal };
+      // Parsing both PDFs competes with final painting. The viewer admits this
+      // background check only after its real canvas presentation notification.
+      if (instantPdf && result.pdf) this.pendingValidation = { instant: instantPdf, exact: result.pdf, requestId, signal };
+      if (result.pdf && this.presentedPdf === result.pdf) this.presented(result.pdf);
+      return result;
     } finally { signal.removeEventListener("abort", cancel); }
   }
   forward(file: string, line: number): Promise<SyncPoint | null> { return invoke("latex_sync_forward", { id: this.projectId, file, line }); }

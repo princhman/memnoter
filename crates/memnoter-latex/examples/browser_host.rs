@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 fn output(result: &CompileOutput) -> Value {
-    json!({"pdf":result.pdf,"synctex":result.synctex,"diagnostics":result.diagnostics,"ms":result.ms})
+    json!({"pdf":result.pdf,"synctex":result.synctex,"diagnostics":result.diagnostics,"ms":result.ms,"instant":result.instant,"instant_disabled":result.instant_disabled,"final_pass":result.final_pass,"finalPass":result.final_pass})
 }
 fn packet(result: &CompileOutput) -> Vec<u8> {
     let json = serde_json::to_vec(result).unwrap();
@@ -139,6 +139,9 @@ fn main() -> Result<()> {
                             args["x"].as_f64().unwrap_or(0.0),
                             args["y"].as_f64().unwrap_or(0.0),
                         ))?,
+                        "latex_warm_project" => { let project: Project = serde_json::from_value(args["project"].clone())?; serde_json::to_value(service.warm_project(args["requestId"].as_str().unwrap_or(""), &project)?)? }
+                        "latex_close_project" => { service.close_project(args["id"].as_str().unwrap_or(""),args["requestId"].as_str().unwrap_or("")); Value::Null }
+                        "latex_disable_instant" => { service.disable_instant(args["id"].as_str().unwrap_or(""),args["requestId"].as_str().unwrap_or("")); Value::Null }
                         "latex_cancel" => {
                             service.cancel_request(args["requestId"].as_str().unwrap_or("proof"));
                             Value::Null
@@ -152,7 +155,7 @@ fn main() -> Result<()> {
             }
         }));
     }
-    service.cancel();
+    service.shutdown();
     for job in jobs {
         let _ = job.join();
     }

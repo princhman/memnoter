@@ -212,7 +212,7 @@ function ReaderTools({ children, fullscreen, leading, trailing }: { children: Re
 const sameList = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
 /** With `nativeTools`, the host draws the reader's tools (pdfReaderControls). */
-export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialPage, nativeTools = false, worksheetReference = false, preview }: { preview?: { source: PdfByteSource; zoom?: number; onPoint?: (point: { page: number; x: number; y: number }) => void; highlight?: { page: number; x: number; y: number; width: number; height: number } }; doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
+export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialPage, nativeTools = false, worksheetReference = false, preview }: { preview?: { source: PdfByteSource; provisional?: boolean; onPresented?: (source: PdfByteSource) => void; zoom?: number; onPoint?: (point: { page: number; x: number; y: number }) => void; highlight?: { page: number; x: number; y: number; width: number; height: number } }; doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; nativeTools?: boolean; worksheetReference?: boolean }) {
   const bankEnabled = useBankGate() && !worksheetReference && !preview;
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
@@ -335,7 +335,16 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   const previewEnabled = !!preview;
   const [presentedPreview, setPresentedPreview] = useState<PreviewLoading | null>(null);
   const previewRendered = usePreviewRendered(pdf, previewLoading, displayedPreview, setPresentedPreview);
+  const previewSources = useRef(new WeakMap<PreviewLoading, PdfByteSource>());
+  const onPreviewPresented = preview?.onPresented;
   useEffect(() => {
+    const source = presentedPreview && previewSources.current.get(presentedPreview);
+    if (source) onPreviewPresented?.(source);
+  }, [presentedPreview, onPreviewPresented]);
+  useEffect(() => {
+    // A final pass can reuse an already accepted byte source. Changing its
+    // authority alone must not reload a painted document.
+    if (preview && !preview.provisional && loadedPdf.current && previewSources.current.get(loadedPdf.current.loadingTask) === preview.source) return;
     if (!preview) { restored.current = false; pageJump.current = null; loadedPdf.current = null; setPdf(null); setPages([]); }
     setError(""); setSelecting(false);
     if (!preview && !doc.available) { requestSyncedFile(doc.id); return; }
@@ -345,9 +354,13 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     void (async () => {
       if (preview && !byteWorker.current) byteWorker.current = acquirePreviewWorker();
       loading = preview ? loadPdfBytes(preview.source.read(), byteWorker.current?.worker) : await loadPdf(doc.id, abort.signal);
+      if (preview) previewSources.current.set(loading, preview.source);
       if (disposed) { void loading.destroy(); return; }
       const loaded = await loading.promise;
       if (disposed) { void loading.destroy(); return; }
+      // A provisional PDF without the current reading page cannot replace the
+      // displayed document. Keep that page until authoritative settlement.
+      if (preview?.provisional && restored.current && loadedPdf.current && loaded.numPages < shownPage.current) { void loading.destroy(); return; }
       // A refresh must not reload the entire history of pages visited. Start
       // with the reading position; all other page proxies remain lazy.
       const firstIndex = preview ? Math.min(shownPage.current - 1, loaded.numPages - 1) : 0;
@@ -371,13 +384,13 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
     })().catch(error => { if (!disposed) setError(error instanceof Error ? error.message : String(error)); });
     return () => { disposed = true; abort.abort(); if (!preview || previewLoading.current !== loading) void loading?.destroy(); };
     // Not keyed on pageCount: saving it must not reload the document.
-  }, [doc.id, doc.available, client, preview?.source]);
+  }, [doc.id, doc.available, client, preview?.source, preview?.provisional]);
 
   // Fetch the pages about to be drawn.
   useEffect(() => {
     if (!pdf || preview && presentedPreview !== pdf.loadingTask) return;
     for (const index of active) {
-      if (requested.current.has(index)) continue;
+      if (index >= pdf.numPages || requested.current.has(index)) continue;
       requested.current.add(index);
       void pdf.getPage(index + 1).then(page => setPages(previous => {
         if (loadedPdf.current !== pdf) return previous;

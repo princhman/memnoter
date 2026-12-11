@@ -62,8 +62,8 @@ export function memoryProject(files: Iterable<readonly [string, string | Uint8Ar
   };
 }
 export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string }
-export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnostics: LatexDiagnostic[]; ms: number }
-export interface LatexCompiler { compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> }
+export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnostics: LatexDiagnostic[]; ms: number; finalPass?: boolean; instant?: boolean; instantDisabled?: boolean }
+export interface LatexCompiler { readonly instantPreview?: boolean; compile(project: LatexProject, signal: AbortSignal, onPreview?: (result: CompileResult) => void): Promise<CompileResult> }
 export type CompileState = { compiling: boolean; result: CompileResult };
 
 // Snapshot source at the compile boundary. Queued edits follow a useful result;
@@ -73,7 +73,9 @@ export class LatexSession {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingSince: number | undefined;
   private queued = false;
+  private previewReady = false;
   private lastCompileMs = 1500;
+  private lastGoodPdf: Uint8Array | undefined;
   state: CompileState = { compiling: false, result: { diagnostics: [], ms: 0 } };
   readonly project: LatexProject;
   private compiler: LatexCompiler;
@@ -81,7 +83,7 @@ export class LatexSession {
   constructor(project: LatexProject, compiler: LatexCompiler, changed: (state: CompileState) => void) {
     this.project = project; this.compiler = compiler; this.changed = changed;
   }
-  schedule(delay = Math.max(25, Math.min(150, this.lastCompileMs / 40))) {
+  schedule(delay = this.compiler.instantPreview ? 8 : Math.max(25, Math.min(150, this.lastCompileMs / 40))) {
     if (delay === 0) this.abort?.abort();
     clearTimeout(this.timer);
     this.pendingSince ??= Date.now();
@@ -92,10 +94,11 @@ export class LatexSession {
     // Let the current engine run produce a usable preview. Restarting it on
     // every short pause can starve the preview indefinitely during typing.
     if (this.state.compiling && this.abort && !this.abort.signal.aborted) {
-      this.queued = true;
-      return;
+      if (this.compiler.instantPreview && this.previewReady) this.abort.abort();
+      else { this.queued = true; return; }
     }
     this.queued = false;
+    this.previewReady = false;
     clearTimeout(this.timer);
     this.pendingSince = undefined;
     this.abort?.abort();
@@ -103,13 +106,28 @@ export class LatexSession {
     this.publish({ ...this.state, compiling: true });
     try {
       const snapshot = memoryProject(this.project.files, this.project.mainFile);
-      const result = await this.compiler.compile(snapshot, abort.signal);
+      const result = await this.compiler.compile(snapshot, abort.signal, preview => {
+        if (abort.signal.aborted || this.abort !== abort) return;
+        const failed = !preview.instant && preview.diagnostics.some(d => d.severity === "error");
+        if (preview.finalPass && !preview.instant && !failed && preview.pdf) this.lastGoodPdf = preview.pdf;
+        this.publish({ compiling: true, result: { ...preview,
+          pdf: failed ? this.lastGoodPdf : preview.pdf ?? this.state.result.pdf,
+          finalPass: failed ? !!this.lastGoodPdf : preview.pdf ? preview.finalPass : this.state.result.finalPass,
+        } });
+        // Diagnostics alone do not mean PhiTeX has finished the bad buffer.
+        // Wait for its error response before aborting exact settlement, so a
+        // queued correction reuses the resident instead of killing it mid-edit.
+        this.previewReady ||= preview.instant === true || (!failed && !!preview.pdf);
+        if (this.queued && this.previewReady) void this.run();
+      });
       if (abort.signal.aborted) return;
       this.lastCompileMs = result.ms;
-      this.publish({ compiling: false, result: { ...result, pdf: result.pdf ?? this.state.result.pdf } });
+      const failed = result.diagnostics.some(d => d.severity === "error");
+      if (!failed && result.pdf) this.lastGoodPdf = result.pdf;
+      this.publish({ compiling: false, result: { ...result, finalPass: true, pdf: failed ? this.lastGoodPdf : result.pdf ?? this.state.result.pdf } });
     } catch (error) {
       if (abort.signal.aborted) return;
-      this.publish({ compiling: false, result: { ...this.state.result, diagnostics: [{ severity: "error", file: this.project.mainFile, line: 1, message: error instanceof Error ? error.message : String(error) }] } });
+      this.publish({ compiling: false, result: { ...this.state.result, pdf: this.lastGoodPdf, finalPass: true, diagnostics: [{ severity: "error", file: this.project.mainFile, line: 1, message: error instanceof Error ? error.message : String(error) }] } });
     } finally {
       if (this.abort === abort && !abort.signal.aborted && this.queued) void this.run();
     }

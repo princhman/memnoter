@@ -100,6 +100,43 @@ pub(crate) fn latex_cancel(service: Service<'_>, request_id: String) {
     service.cancel_request(&request_id);
 }
 #[tauri::command]
+pub(crate) async fn latex_warm_project(
+    service: Service<'_>,
+    request_id: String,
+    project: Project,
+) -> Result<bool, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        service
+            .warm_project(&request_id, &project)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn latex_close_project(
+    service: Service<'_>,
+    id: String,
+    request_id: String,
+) -> Result<(), String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.close_project(&id, &request_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub(crate) async fn latex_disable_instant(
+    service: Service<'_>,
+    id: String,
+    request_id: String,
+) -> Result<(), String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.disable_instant(&id, &request_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
 pub(crate) async fn latex_sync_forward(
     service: Service<'_>,
     id: String,
@@ -153,6 +190,8 @@ mod tests {
             ms: 42,
             sandboxed: true,
             final_pass: false,
+            instant: false,
+            instant_disabled: false,
         };
         let bytes = pack(&result).unwrap();
         let length =

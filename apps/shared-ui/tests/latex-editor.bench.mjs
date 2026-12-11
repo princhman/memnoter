@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { browserHarness } from './support/browser.mjs';
 const {createServer, webkit} = browserHarness(import.meta.url);
 
-test('3000-line source remains responsive during real byte-backed PDF refreshes', {timeout:180000}, async () => {
+test('3000-line source remains responsive during real byte-backed PDF refreshes', {timeout:180000, skip: process.env.LATEX_PHITEX_BENCH === '1'}, async () => {
   const server = await createServer({server:{port:0,strictPort:false},logLevel:'error'});
   let browser;
   const reports = [];
@@ -106,3 +106,6 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
     }
   } finally { await browser?.close(); await server.close(); }
 });
+
+// Production frontend, native sandboxed engines and canvas paint receipts.
+if (process.env.LATEX_PHITEX_BENCH === "1") await import("./latex-preview.bench.mjs");

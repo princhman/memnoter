@@ -74,3 +74,63 @@ test('compile debounce follows engine cost and continuous typing still makes pro
     t.mock.timers.tick(1);await settle();assert.equal(jobs[3].source,'Slow');
   } finally {session.dispose();}
 });
+
+test('instant previews keep progressing during typing and newer edits preempt settlement', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const jobs=[], project=memoryProject([['main.tex','Before']]);
+  const compiler={instantPreview:true,compile(snapshot,signal,instantReady){return new Promise(resolve=>jobs.push({source:snapshot.read('main.tex'),signal,instantReady,resolve}));}};
+  const session=new LatexSession(project,compiler,()=>{});
+  const settle=async()=>{for(let i=0;i<5;i++)await Promise.resolve();};
+  try {
+    session.schedule(0);t.mock.timers.tick(0);await settle();
+    for(let i=0;i<20;i++){project.write('main.tex',`Edit ${i}`);session.schedule();t.mock.timers.tick(8);await settle();}
+    assert.equal(jobs.length,1,'continuous typing must let the resident finish a preview');
+    assert.equal(jobs[0].signal.aborted,false);
+    jobs[0].instantReady({pdf:new Uint8Array([10]),diagnostics:[],ms:5,instant:true});await settle();
+    assert.equal(jobs.length,2,'the latest source starts as soon as the preview arrives, before pdfTeX settles');
+    assert.equal(jobs[1].source,'Edit 19');assert.equal(jobs[0].signal.aborted,true);
+    assert.deepEqual([...session.state.result.pdf],[10],'starting settlement work must retain the freshly delivered preview');
+    jobs[1].instantReady({pdf:new Uint8Array([20]),diagnostics:[],ms:5,instant:true});jobs[1].resolve({pdf:new Uint8Array([2]),diagnostics:[],ms:20});await settle();
+    jobs[0].resolve({pdf:new Uint8Array([1]),diagnostics:[],ms:400});await settle();
+    assert.deepEqual([...session.state.result.pdf],[2],'stale settlement never replaces newer output');
+  } finally {session.dispose();}
+});
+
+test('an exact document error restores the last settled page after a speculative candidate', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const jobs=[],project=memoryProject([['main.tex','Good source']]);
+  const compiler={instantPreview:true,compile(snapshot,signal,preview){return new Promise(resolve=>jobs.push({signal,preview,resolve}));}};
+  const session=new LatexSession(project,compiler,()=>{}),settle=async()=>{for(let i=0;i<5;i++)await Promise.resolve();};
+  try {
+    session.schedule(0);t.mock.timers.tick(0);await settle();jobs[0].resolve({pdf:new Uint8Array([5]),diagnostics:[],ms:10});await settle();
+    project.write('main.tex','Half typed source');session.schedule(0);t.mock.timers.tick(0);await settle();
+    jobs[1].preview({pdf:new Uint8Array([9]),diagnostics:[],ms:2,instant:true});
+    jobs[1].resolve({diagnostics:[{severity:'error',file:'main.tex',line:1,message:'Missing closing brace'}],ms:20});await settle();
+    assert.deepEqual([...session.state.result.pdf],[5],'a pdfTeX error cannot leave an unconfirmed candidate on screen');
+    assert.equal(session.state.result.diagnostics[0].message,'Missing closing brace');
+    project.write('main.tex','Fixed source');session.schedule(0);t.mock.timers.tick(0);await settle();
+    jobs[2].preview({pdf:new Uint8Array([7]),diagnostics:[],ms:2,instant:true});
+    assert.deepEqual([...session.state.result.pdf],[7],'the first correction must still admit the fast preview');
+    jobs[2].resolve({pdf:new Uint8Array([8]),diagnostics:[],ms:10});await settle();
+    assert.deepEqual([...session.state.result.pdf],[8]);
+  } finally {session.dispose();}
+});
+
+test('an exact error cannot cancel the resident before its error response admits the queued correction', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const jobs=[],project=memoryProject([['main.tex','Good']]),compiler={instantPreview:true,compile(snapshot,signal,preview){return new Promise(resolve=>jobs.push({signal,preview,resolve}));}};
+  const session=new LatexSession(project,compiler,()=>{}),settle=async()=>{for(let i=0;i<5;i++)await Promise.resolve();};
+  try {
+    session.schedule(0);t.mock.timers.tick(0);await settle();jobs[0].resolve({pdf:new Uint8Array([1]),diagnostics:[],ms:10});await settle();
+    project.write('main.tex','Incomplete command');session.schedule(0);t.mock.timers.tick(0);await settle();
+    project.write('main.tex','Corrected command');session.schedule();t.mock.timers.tick(8);await settle();
+    const error={diagnostics:[{severity:'error',file:'main.tex',line:1,message:'Incomplete command'}],ms:10};
+    jobs[1].preview(error);await settle();
+    assert.equal(jobs.length,2,'early exact diagnostics must not restart a resident that is still checking that buffer');
+    assert.equal(jobs[1].signal.aborted,false);
+    jobs[1].preview({...error,instant:true});await settle();
+    assert.equal(jobs.length,3,'a resident document-error response admits the very first correction');
+    jobs[1].resolve(error);jobs[2].resolve({pdf:new Uint8Array([2]),diagnostics:[],ms:10});await settle();
+    assert.deepEqual([...session.state.result.pdf],[2]);
+  } finally {session.dispose();}
+});

@@ -27,8 +27,8 @@ function deferred() {
   const promise = new Promise(done => { resolve = done; });
   return { promise, resolve };
 }
-function frame(pdf = [], synctex = []) {
-  const metadata = new TextEncoder().encode(JSON.stringify({ diagnostics: [], ms: 1 }));
+function frame(pdf = [], synctex = [], extra = {}) {
+  const metadata = new TextEncoder().encode(JSON.stringify({ diagnostics: [], ms: 1, ...extra }));
   const bytes = new Uint8Array(12 + metadata.length + pdf.length + synctex.length);
   new DataView(bytes.buffer).setUint32(0, metadata.length, true);
   const header = new DataView(bytes.buffer);
@@ -71,8 +71,8 @@ test("two compiler windows correlate install, compile and abort by request id", 
     }
     throw new Error(`Unexpected command ${command}`);
   }, { shouldMockEvents: true });
-  const progressA = [], progressB = [];
-  const a = new TauriLatexCompiler(undefined, undefined, progress => progressA.push(progress?.bytes ?? null));
+  const progressA = [], progressB = [], stalePreviews = [];
+  const a = new TauriLatexCompiler(result => stalePreviews.push(result), undefined, progress => progressA.push(progress?.bytes ?? null));
   const b = new TauriLatexCompiler(undefined, undefined, progress => progressB.push(progress?.bytes ?? null));
   const abortA = new AbortController(), abortB = new AbortController();
   const project = { mainFile: "main.tex", files: new Map([["main.tex", "source"]]) };
@@ -90,6 +90,8 @@ test("two compiler windows correlate install, compile and abort by request id", 
   assert.ok(calls.filter(call => call.command === "latex_install").every(call =>
     [callA.args.requestId, callB.args.requestId].includes(call.args.requestId)));
   abortA.abort();
+  callA.args.onPreview.onmessage(frame([9], [], { instant: true }));
+  assert.deepEqual(stalePreviews, [], "late instant frames from an aborted request are discarded");
   await emit("latex-install-progress", { requestId: callA.args.requestId, phase: "support", bytes: 9, total: 10 });
   assert.deepEqual(progressA, [3], "cancelled package progress is ignored");
   assert.deepEqual(calls.filter(call => call.command === "latex_cancel").map(call => call.args.requestId), [callA.args.requestId]);
@@ -172,4 +174,93 @@ test('reopening the same source presents cached bytes while native navigation is
   assert.equal(result.pdf,previews[0].pdf,'an identical final packet preserves the active PDF source');
   await new TauriLatexCompiler(undefined,undefined,undefined,'another-document').compile(project,new AbortController().signal);
   assert.notEqual(requests[0].project.id,requests[2].project.id);
+});
+
+
+test('native fallback retires instant scheduling without publishing a blank preview', async t => {
+  t.after(clearMocks);
+  const previews=[],closed=[],ready=[];
+  let compiler;
+  mockIPC((command,args)=>{
+    if(command==='latex_status')return {installed:true,sandboxed:true,reason:null,instantPreview:true};
+    if(command==='latex_missing_blobs')return [];
+    if(command==='latex_compile'){
+      assert.equal(compiler.instantPreview,true);
+      args.onPreview.onmessage(frame([1]));
+      assert.equal(ready.length,1,'cold engine preparation cannot hold newer edits after an exact preview has arrived');
+      args.onPreview.onmessage(frame([],[],{instant_disabled:true}));
+      assert.equal(compiler.instantPreview,false,'slow exact compiles must stop being preempted after fallback');
+      return frame([2]);
+    }
+    if(command==='latex_close_project'){closed.push(args);return;}
+    throw new Error(`Unexpected command ${command}`);
+  },{shouldMockEvents:true});
+  compiler=new TauriLatexCompiler(result=>previews.push(result));
+  const result=await compiler.compile({mainFile:'main.tex',files:new Map([['main.tex','Fallback metadata contract']])},new AbortController().signal,result=>ready.push(result));
+  assert.deepEqual([...result.pdf],[2]);assert.deepEqual(previews.map(result=>[...result.pdf]),[[1]]);
+  compiler.dispose();await Promise.resolve();
+  assert.equal(closed[0].id,compiler.projectId);assert.ok(closed[0].requestId);
+});
+
+test('closing during source preparation stops the last native request owned by that document', async t => {
+  t.after(clearMocks);
+  const blocked=deferred(),entered=deferred(),requests=[],closed=[];let checks=0;
+  mockIPC((command,args)=>{
+    if(command==='latex_status')return {installed:true,sandboxed:true,reason:null};
+    if(command==='latex_missing_blobs'){if(++checks===2){entered.resolve();return blocked.promise;}return [];}
+    if(command==='latex_compile'){requests.push(args);return frame([3]);}
+    if(command==='latex_close_project'){closed.push(args);return;}
+    if(command==='latex_cancel')return;
+    throw new Error(`Unexpected command ${command}`);
+  },{shouldMockEvents:true});
+  const compiler=new TauriLatexCompiler(),project={mainFile:'main.tex',files:new Map([['main.tex','Initial close owner']])};
+  await compiler.compile(project,new AbortController().signal);
+  project.files.set('main.tex','Prepared but not sent');const abort=new AbortController(),pending=compiler.compile(project,abort.signal);
+  await entered.promise;abort.abort();compiler.dispose();
+  assert.equal(closed[0].requestId,requests[0].requestId,'a not-yet-sent request cannot own the native resident');
+  const rejected=assert.rejects(pending,{name:'AbortError'});blocked.resolve([]);await rejected;
+});
+
+test('a large exact cache preview remains the displayed PDF when its final IPC packet arrives', async t => {
+  t.after(clearMocks);
+  const pdf=new Uint8Array(1024*1024+1).fill(42),previews=[];
+  mockIPC((command,args)=>{
+    if(command==='latex_status')return {installed:true,sandboxed:true,reason:null};
+    if(command==='latex_missing_blobs')return [];
+    if(command==='latex_compile'){
+      args.onPreview.onmessage(frame(pdf,[],{final_pass:true}));
+      return frame(pdf,[],{final_pass:true});
+    }
+    throw new Error(`Unexpected command ${command}`);
+  },{shouldMockEvents:true});
+  const compiler=new TauriLatexCompiler(result=>previews.push(result));
+  const result=await compiler.compile({mainFile:'main.tex',files:new Map([['main.tex','Large exact cache transport']])},new AbortController().signal);
+  assert.equal(previews.length,1);
+  assert.equal(result.pdf,previews[0].pdf,'the same authoritative result cannot restart PDF loading after resident warmup');
+});
+
+test('cached residents warm after presentation and a stale warmup cannot disable the next edit', async t => {
+  t.after(clearMocks);
+  const pending=deferred(),warms=[],requests=[],cancelled=[];let autoPresent=false;
+  mockIPC((command,args)=>{
+    if(command==='latex_status')return {installed:true,sandboxed:true,reason:null,instantPreview:true};
+    if(command==='latex_missing_blobs')return [];
+    if(command==='latex_compile'){requests.push(args);args.onPreview.onmessage(frame([7],[],{final_pass:true}));return frame([7],[],{final_pass:true});}
+    if(command==='latex_warm_project'){warms.push(args);return warms.length===1?pending.promise:false;}
+    if(command==='latex_cancel'){cancelled.push(args.requestId);return;}
+    if(command==='latex_close_project')return;
+    throw new Error(`Unexpected command ${command}`);
+  },{shouldMockEvents:true});
+  const compiler=new TauriLatexCompiler(result=>{if(autoPresent)compiler.presented(result.pdf);}),abort=new AbortController(),project={mainFile:'main.tex',files:new Map([['main.tex','Cached warm source']])};
+  const result=await compiler.compile(project,abort.signal);
+  assert.equal(warms.length,0,'resident startup cannot compete with the opening canvas');
+  compiler.presented(result.pdf);await Promise.resolve();
+  assert.equal(warms.length,1,'the presented exact cache should prepare its resident');
+  assert.equal(warms[0].requestId,requests[0].requestId);assert.deepEqual(warms[0].project,requests[0].project);
+  abort.abort();assert.deepEqual(cancelled,[requests[0].requestId]);
+  autoPresent=true;project.files.set('main.tex','A newer edit owns the resident');await compiler.compile(project,new AbortController().signal);
+  assert.equal(warms.length,2,'an exact cache painted before final IPC completion must still warm its resident');
+  pending.resolve(true);for(let i=0;i<5;i++)await Promise.resolve();
+  assert.equal(compiler.instantPreview,true,'late warmup fallback cannot latch a newer source');
+  compiler.dispose();
 });

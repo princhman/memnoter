@@ -19,7 +19,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLatexCompiler } from "@/lib/latex/use-compiler";
-import { memoryProject, LatexSession, type LatexProject, type LatexCompiler, type CompileState, type CompileResult } from "@/lib/latex/project";
+import { memoryProject, LatexSession, type LatexProject, type LatexCompiler, type CompileState } from "@/lib/latex/project";
 import { outline } from "@/lib/latex/source";
 import { SourceEditor, wrap } from "./source-editor";
 import { LatexContextMenu } from "./context-menu";
@@ -51,8 +51,10 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   }, []);
   const diagnostics = useMemo(() => state.result.diagnostics.filter(d => !(d.file === path && d.message.startsWith("Undefined command ") && editingCommand.startsWith(`${d.line}:`))), [state.result.diagnostics, path, editingCommand]);
   const activeEntry = [...entries].reverse().find(entry => entry.line <= selectionLine);
-  const previewResult = useCallback((result: CompileResult) => setState(current => ({ compiling: true, result: { ...result, pdf: result.pdf ?? current.result.pdf } })), []);
-  const { compiler, native, availability, packageProgress, retry } = useLatexCompiler(suppliedCompiler, previewResult, documentId);
+  const [exactPdf, setExactPdf] = useState<Uint8Array>();
+  const settledResult = useCallback((next: CompileState) => { setState(next); if (!next.compiling && next.result.pdf && !next.result.instant && !next.result.diagnostics.some(diagnostic => diagnostic.severity === "error")) setExactPdf(next.result.pdf); }, []);
+  const { compiler, native, availability, packageProgress, retry } = useLatexCompiler(suppliedCompiler, documentId);
+  const presented = useCallback((source: { read(): Uint8Array }) => native?.presented(source.read()), [native]);
   const [pdfHighlight, setPdfHighlight] = useState<{page: number; x: number; y: number; width: number; height: number}>();
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sourceJump = useRef<{ file: string; line: number } | null>(null);
@@ -69,7 +71,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   const previewPane = useRef<HTMLElement>(null);
   const root = useRef<HTMLDivElement>(null), view = useRef<EditorView | null>(null), session = useRef<LatexSession | null>(null), outlineTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), pathRef = useRef(path);
   pathRef.current = path;
-  useEffect(() => { if (!compiler) return; const next = new LatexSession(project, compiler, setState); session.current = next; next.schedule(0); return () => { next.dispose(); if (session.current === next) session.current = null; clearTimeout(outlineTimer.current); }; }, [project, compiler]);
+  useEffect(() => { if (!compiler) return; const next = new LatexSession(project, compiler, settledResult); session.current = next; next.schedule(0); return () => { next.dispose(); if (session.current === next) session.current = null; clearTimeout(outlineTimer.current); }; }, [project, compiler, settledResult]);
   useLayoutEffect(() => { if (!root.current) return; const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width)); observer.observe(root.current); return () => observer.disconnect(); }, []);
   const changed = useCallback(() => { onChange?.(); session.current?.schedule(); clearTimeout(outlineTimer.current); outlineTimer.current = setTimeout(() => { setEntries(outline(String(project.read(pathRef.current) ?? ""))); }, 600); }, [project, onChange]);
   const openFind = useCallback(() => setFinding(true), []);
@@ -177,7 +179,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
         <DropdownMenuItem disabled={blocked} onClick={() => action("new")}>New file</DropdownMenuItem>
         <DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem>
         <DropdownMenuItem disabled={blocked} onClick={() => setRenaming(true)}>Rename project</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => download(path, project.files.get(path) ?? "")}>Download {path}</DropdownMenuItem><DropdownMenuItem onClick={() => { void zip().catch(error => toast.error(String(error))); }}>Download project .zip</DropdownMenuItem><DropdownMenuItem disabled={!state.result.pdf} onClick={() => { if (state.result.pdf) download(name.replace(/\.tex$/i, "") + ".pdf", state.result.pdf); }}>Download PDF</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => download(path, project.files.get(path) ?? "")}>Download {path}</DropdownMenuItem><DropdownMenuItem onClick={() => { void zip().catch(error => toast.error(String(error))); }}>Download project .zip</DropdownMenuItem><DropdownMenuItem disabled={!exactPdf} onClick={() => { if (exactPdf) download(name.replace(/\.tex$/i, "") + ".pdf", exactPdf); }}>Download PDF</DropdownMenuItem>
       </DropdownMenuContent></DropdownMenu>
   </>;
   return <WordFocus.Provider value={() => visible !== "pdf" ? view.current?.contentDOM ?? false : false}><div ref={root} className="latex-editor flex h-full min-h-0 flex-col bg-background text-foreground" data-latex-editor onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files), true); } }} onClickCapture={event => { if ((event.metaKey || event.ctrlKey) && event.target instanceof Element && event.target.closest(".cm-content")) { event.preventDefault(); const editor = view.current; const position = editor?.posAtCoords({ x: event.clientX, y: event.clientY }); if (editor && position !== null && position !== undefined) editor.dispatch({selection:{anchor:position}}); void showInPdf(); } }} onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); void addFiles(files, true); } }}>
@@ -209,7 +211,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
           {!pdfSource && availability.kind !== "ready" && <div className="mx-auto flex max-w-sm flex-col gap-3 p-8 text-sm text-muted-foreground" role="status">
             {availability.kind === "installing" || availability.kind === "checking" ? <><span>Setting up LaTeX</span><progress className="latex-setup-progress h-1 w-full" max={availability.kind === "installing" && availability.progress ? availability.progress.total : undefined} value={availability.kind === "installing" && availability.progress ? availability.progress.bytes : undefined} />{availability.kind === "installing" && availability.progress && <span className="text-xs tabular-nums">{(availability.progress.bytes / 1048576).toFixed(1)} / {(availability.progress.total / 1048576).toFixed(1)} MB</span>}</> : <><span>{availability.message}</span>{availability.kind === "failed" && <Button size="sm" variant="ghost" onClick={retry}>Retry</Button>}</>}
           </div>}
-          {pdfSource && <PdfViewer doc={sampleRecord} fullscreen nativeTools worksheetReference preview={{ source: pdfSource, zoom, onPoint: native ? point => { void showSource(point); } : undefined, highlight: pdfHighlight }} />}
+          {pdfSource && <PdfViewer doc={sampleRecord} fullscreen nativeTools worksheetReference preview={{ source: pdfSource, provisional: state.compiling && state.result.finalPass !== true, onPresented: presented, zoom, onPoint: native ? point => { void showSource(point); } : undefined, highlight: pdfHighlight }} />}
         </section>
       </div>
     </div>

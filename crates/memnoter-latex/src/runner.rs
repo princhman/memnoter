@@ -20,6 +20,9 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "macos_tests.rs"]
 mod macos_tests;
+#[cfg(target_os = "macos")]
+#[path = "phitex.rs"]
+mod phitex;
 static REQUEST_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const LIMIT: u64 = 100 * 1024 * 1024;
 const BLOB_LIMIT: u64 = 500 * 1024 * 1024;
@@ -31,7 +34,9 @@ pub struct Project {
     pub files: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
+    pub instant_preview: bool,
     pub installed: bool,
     pub sandboxed: bool,
     pub reason: Option<String>,
@@ -46,12 +51,50 @@ pub struct CompileOutput {
     pub ms: u64,
     pub sandboxed: bool,
     pub final_pass: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instant: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instant_disabled: bool,
 }
 struct Workspace<'a> {
     input: &'a Path,
     out: &'a Path,
     neutral: &'a Path,
     cache: &'a Path,
+    instant: Option<&'a CompileProgress<'a>>,
+}
+struct CompileProgress<'a> {
+    active: bool,
+    events: std::sync::mpsc::Receiver<(Option<Vec<u8>>, bool)>,
+    preview: &'a dyn Fn(&CompileOutput),
+    cancel: &'a Cancellation,
+    start: Instant,
+    project: &'a str,
+    exact_seen: std::cell::Cell<bool>,
+    candidate_seen: std::cell::Cell<bool>,
+}
+impl CompileProgress<'_> {
+    fn deliver(&self, compiler: &Compiler) {
+        if self.cancel.is_cancelled() || self.exact_seen.get() {
+            return;
+        }
+        if let Ok((pdf, disabled)) = self.events.try_recv() {
+            if pdf.is_some() {
+                self.candidate_seen.set(true);
+                compiler.maps.lock().unwrap().remove(self.project);
+            }
+            (self.preview)(&CompileOutput {
+                pdf,
+                synctex: None,
+                diagnostics: vec![],
+                ms: self.start.elapsed().as_millis() as u64,
+                sandboxed: true,
+                final_pass: false,
+                instant: !disabled,
+                instant_disabled: disabled,
+            });
+        }
+    }
 }
 #[derive(Default)]
 struct Requests {
@@ -70,6 +113,8 @@ pub struct Compiler {
     blob_pins: Mutex<BTreeMap<String, usize>>,
     background: Mutex<Option<(Cancellation, std::thread::JoinHandle<()>)>>,
     low_priority: bool,
+    #[cfg(target_os = "macos")]
+    instant: phitex::Pool,
 }
 struct BlobLease<'a> {
     pins: &'a Mutex<BTreeMap<String, usize>>,
@@ -107,6 +152,8 @@ impl Compiler {
             blob_pins: Mutex::new(BTreeMap::new()),
             background: Mutex::new(None),
             low_priority: false,
+            #[cfg(target_os = "macos")]
+            instant: phitex::Pool::default(),
         }
     }
     pub fn status(&self) -> Status {
@@ -128,6 +175,9 @@ impl Compiler {
                 .is_file();
         let sandboxed = installed && self.sandbox_probe().unwrap_or(false);
         Status {
+            instant_preview: cfg!(target_os = "macos")
+                && cfg!(target_arch = "aarch64")
+                && std::env::var("MEMNOTER_LATEX_PHITEX").as_deref() != Ok("0"),
             installed,
             sandboxed,
             reason: if !installed {
@@ -168,6 +218,65 @@ impl Compiler {
         self.stop_background();
         let _gate = self.gate.lock().unwrap();
         self.stop_background();
+        #[cfg(target_os = "macos")]
+        self.instant.shutdown();
+    }
+    pub fn close_project(&self, id: &str, request: &str) {
+        #[cfg(not(target_os = "macos"))]
+        let _ = id;
+        self.cancel_request(request);
+        #[cfg(target_os = "macos")]
+        if self.instant.close(id, request) {
+            self.maps.lock().unwrap().remove(id);
+        }
+    }
+    pub fn disable_instant(&self, id: &str, request: &str) {
+        #[cfg(not(target_os = "macos"))]
+        let _ = (id, request);
+        #[cfg(target_os = "macos")]
+        self.instant.disable(id, request);
+    }
+    fn pin_project(&self, project: &Project) -> BlobLease<'_> {
+        let hashes = project.files.values().cloned().collect::<BTreeSet<_>>();
+        let mut pins = self.blob_pins.lock().unwrap();
+        for hash in &hashes {
+            *pins.entry(hash.clone()).or_default() += 1;
+        }
+        BlobLease {
+            pins: &self.blob_pins,
+            hashes,
+        }
+    }
+    /// Prepare a cached project's resident after its page is visible. A late
+    /// presentation cannot begin/cancel a newer editor request or reopen a close.
+    pub fn warm_project(&self, request_id: &str, project: &Project) -> Result<bool> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (request_id, project);
+            Ok(false)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if !phitex::enabled() {
+                return Ok(false);
+            }
+            let cancel = {
+                let current = self.current.lock().unwrap();
+                if current.id != request_id {
+                    return Ok(false);
+                }
+                current.cancel.clone().with_timeout(Duration::from_secs(30))
+            };
+            if !self.instant.owns(&project.id, request_id) {
+                return Ok(false);
+            }
+            validate_project(project)?;
+            let _lease = self.pin_project(project);
+            let _gate = self.gate.lock().unwrap();
+            cancel.check()?;
+            let (_, disabled) = self.instant.preview(self, project, request_id, &cancel);
+            Ok(disabled)
+        }
     }
     fn stop_background(&self) {
         if let Some((cancel, thread)) = self.background.lock().unwrap().take() {
@@ -242,6 +351,7 @@ impl Compiler {
             fs::create_dir_all(p)?;
         }
         let workspace = Workspace {
+            instant: None,
             input: &input,
             out: &out,
             cache: &cache,
@@ -360,17 +470,7 @@ impl Compiler {
     ) -> Result<CompileOutput> {
         let cancel = self.begin(request_id)?;
         validate_project(project)?;
-        let hashes = project.files.values().cloned().collect::<BTreeSet<_>>();
-        {
-            let mut pins = self.blob_pins.lock().unwrap();
-            for hash in &hashes {
-                *pins.entry(hash.clone()).or_default() += 1;
-            }
-        }
-        let _lease = BlobLease {
-            pins: &self.blob_pins,
-            hashes,
-        };
+        let _lease = self.pin_project(project);
         let _gate = self.gate.lock().unwrap();
         // A preceding request can schedule its dump after begin() cancelled it
         // but before releasing this gate. Reap it before replacing the stable
@@ -379,6 +479,8 @@ impl Compiler {
         cancel.check()?;
         let cancel = cancel.with_timeout(Duration::from_secs(60));
         let start = Instant::now();
+        #[cfg(target_os = "macos")]
+        self.instant.request(&project.id, request_id);
         let content_key = crate::content_hash(&serde_json::to_vec(&(
             crate::bundle::toolchain_id(),
             &project.main_file,
@@ -420,6 +522,13 @@ impl Compiler {
                     fs::write(pdf_cache.join("used"), [])?;
                     prune(&self.root.join("projects"), 500 * 1024 * 1024)?;
                     result.ms = start.elapsed().as_millis() as u64;
+                    #[cfg(target_os = "macos")]
+                    if phitex::enabled() {
+                        // The authoritative cache packet is also a signal to the
+                        // frontend: warm this project only after its canvas paints.
+                        preview(&result);
+                    }
+                    result.ms = start.elapsed().as_millis() as u64;
                     return Ok(result);
                 }
             }
@@ -427,6 +536,51 @@ impl Compiler {
         if !self.status().sandboxed {
             bail!("A working OS sandbox is required. This document was not compiled.");
         }
+        let mut result = std::thread::scope(|scope| {
+            let (send, events) = std::sync::mpsc::channel();
+            #[cfg(target_os = "macos")]
+            let active = phitex::enabled();
+            #[cfg(not(target_os = "macos"))]
+            let active = false;
+            #[cfg(target_os = "macos")]
+            if active {
+                let cancel = &cancel;
+                scope.spawn(move || {
+                    let _ = send.send(self.instant.preview(self, project, request_id, cancel));
+                });
+            } else {
+                drop(send);
+            }
+            #[cfg(not(target_os = "macos"))]
+            drop(send);
+            let pending = CompileProgress {
+                active,
+                events,
+                preview,
+                cancel: &cancel,
+                start,
+                project: &project.id,
+                exact_seen: std::cell::Cell::new(false),
+                candidate_seen: std::cell::Cell::new(false),
+            };
+            self.compile_fresh(project, &pdf_cache, &pending, progress)
+        });
+        if let Ok(result) = &mut result {
+            result.ms = start.elapsed().as_millis() as u64;
+        }
+        result
+    }
+    fn compile_fresh(
+        &self,
+        project: &Project,
+        pdf_cache: &Path,
+        notifier: &CompileProgress<'_>,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<CompileOutput> {
+        let start = notifier.start;
+        let cancel = notifier.cancel;
+        let preview = notifier.preview;
+        let instant = notifier.active.then_some(notifier);
         let jobs = self.root.join("jobs");
         fs::create_dir_all(&jobs)?;
         let temp = tempfile::tempdir_in(&jobs)?;
@@ -564,12 +718,13 @@ impl Compiler {
         for attempt in 0..=8 {
             cancel.check()?;
             let workspace = Workspace {
+                instant,
                 input: &input,
                 out: &out,
                 neutral: &neutral,
                 cache: &resources,
             };
-            let (console, success) = self.run(&workspace, &main, &cancel, start)?;
+            let (console, success) = self.run(&workspace, &main, cancel, start)?;
             if !explicit_engine
                 && !success
                 && fs::read_to_string(neutral.join("engine"))? == "pdftex"
@@ -604,9 +759,9 @@ impl Compiler {
                     .collect();
                 let hydrated = self
                     .bundle
-                    .hydrate_many_with_progress(&wanted, &cancel, progress)
+                    .hydrate_many_with_progress(&wanted, cancel, progress)
                     .unwrap_or(false);
-                let generated = self.generate_lh_metrics(&wanted, &cancel, start)?;
+                let generated = self.generate_lh_metrics(&wanted, cancel, start)?;
                 if hydrated || generated {
                     continue;
                 }
@@ -645,8 +800,21 @@ impl Compiler {
                         && (message.contains("reference") || message.contains("citation"))
                 });
             if !unresolved {
-                self.update_map(project, &first, &input)?;
-                preview(&first);
+                if let Some(pending) = instant {
+                    pending.deliver(self);
+                    pending.exact_seen.set(true);
+                }
+                // Once a candidate is painted, keep it until exact convergence.
+                // An intermediate pdfTeX pass may still contain old references.
+                if instant.is_none_or(|pending| !pending.candidate_seen.get())
+                    || first
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.severity == Severity::Error)
+                {
+                    self.update_map(project, &first, &input)?;
+                    preview(&first);
+                }
             }
             let needs_full = first.pdf.is_some()
                 && !first
@@ -678,7 +846,7 @@ impl Compiler {
                             &workspace,
                             &crate::engine::binary(&self.bundle.path(), "bibtex"),
                             &[stem.to_string()],
-                            &cancel,
+                            cancel,
                             start,
                         )?;
                         if ok {
@@ -697,7 +865,7 @@ impl Compiler {
                             if !missing.is_empty()
                                 && self
                                     .bundle
-                                    .hydrate_many_with_progress(&missing, &cancel, progress)
+                                    .hydrate_many_with_progress(&missing, cancel, progress)
                                     .unwrap_or(false)
                             {
                                 continue;
@@ -738,7 +906,7 @@ impl Compiler {
                     let mut settled = first;
                     for _ in 1..4 {
                         let previous = auxiliary_signature(&out)?;
-                        let (console, success) = self.run(&workspace, &main, &cancel, start)?;
+                        let (console, success) = self.run(&workspace, &main, cancel, start)?;
                         settled = self.output(&out, project, &main, &console, success, start)?;
                         if !success || previous == auxiliary_signature(&out)? {
                             break;
@@ -777,14 +945,14 @@ impl Compiler {
                 .iter()
                 .any(|d| d.severity == Severity::Error)
         }) {
-            fs::create_dir_all(&pdf_cache)?;
+            fs::create_dir_all(pdf_cache)?;
             atomic_write(
                 &pdf_cache.join("engine"),
                 fs::read(neutral.join("engine"))?.as_slice(),
             )?;
             atomic_write(&pdf_cache.join("aux-key"), aux_key.as_bytes())?;
             atomic_write(&pdf_cache.join("preview.pdf"), pdf)?;
-            copy_intermediates(&out, &pdf_cache)?;
+            copy_intermediates(&out, pdf_cache)?;
             if let Some(sync) = &result.synctex {
                 atomic_write(&pdf_cache.join("preview.synctex.gz"), sync)?;
             }
@@ -817,7 +985,12 @@ impl Compiler {
     fn update_map(&self, project: &Project, result: &CompileOutput, input: &Path) -> Result<()> {
         // A failed compile keeps the displayed PDF and its map. Every new PDF
         // replaces both together, even when its SyncTeX is absent or unusable.
-        if result.pdf.is_none() {
+        if result.pdf.is_none()
+            || result
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error)
+        {
             return Ok(());
         }
         let files = project.files.keys().cloned().collect::<Vec<_>>();
@@ -893,6 +1066,7 @@ impl Compiler {
                 let out = temp.path().join("dump");
                 fs::create_dir_all(&out)?;
                 let workspace = Workspace {
+                    instant: None,
                     input: &input,
                     out: &out,
                     neutral: &temp.path().join("neutral"),
@@ -1012,6 +1186,7 @@ impl Compiler {
             let stem = Path::new(name).file_stem().unwrap().to_string_lossy();
             fs::write(input.join(format!("{stem}.mf")), "input fikparm;\n")?;
             let workspace = Workspace {
+                instant: None,
                 input: &input,
                 out: &out,
                 neutral: &input,
@@ -1122,6 +1297,8 @@ impl Compiler {
             ms: start.elapsed().as_millis() as u64,
             sandboxed: true,
             final_pass: false,
+            instant: false,
+            instant_disabled: false,
         })
     }
     fn sandbox_probe(&self) -> Result<bool> {
@@ -1130,6 +1307,7 @@ impl Compiler {
         fs::create_dir_all(&resources)?;
         let mut cmd = self.command(
             &Workspace {
+                instant: None,
                 input: temp.path(),
                 out: temp.path(),
                 neutral: temp.path(),
@@ -1309,6 +1487,9 @@ impl Compiler {
         let b = std::thread::spawn(move || drain(stderr));
         let mut stopped = None;
         let status = loop {
+            if let Some(pending) = workspace.instant {
+                pending.deliver(self);
+            }
             let oversized =
                 dir_size(out) > 500 * 1024 * 1024 || dir_size(cache) > 500 * 1024 * 1024;
             if cancel.is_cancelled() || start.elapsed() > Duration::from_secs(60) || oversized {
@@ -1348,7 +1529,11 @@ impl Compiler {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(if workspace.instant.is_some() {
+                2
+            } else {
+                10
+            }));
         };
         drop(lifeline.take());
         let stdout = a.join().unwrap_or_default();
@@ -1377,6 +1562,7 @@ impl Compiler {
             out,
             neutral,
             cache,
+            ..
         } = workspace;
         #[cfg(target_os = "linux")]
         {
@@ -1913,6 +2099,8 @@ fn auxiliary_signature(out: &Path) -> Result<String> {
 impl Drop for Compiler {
     fn drop(&mut self) {
         self.stop_background();
+        #[cfg(target_os = "macos")]
+        self.instant.shutdown();
     }
 }
 

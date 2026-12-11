@@ -25,6 +25,8 @@ fn a_new_pdf_replaces_or_clears_its_synctex_map() {
         ms: 1,
         sandboxed: true,
         final_pass: true,
+        instant: false,
+        instant_disabled: false,
     };
     for unusable in [
         None,
@@ -81,6 +83,7 @@ fn macos_profile_confines_files_network_and_executables() {
         fs::create_dir(dir).unwrap();
     }
     let workspace = Workspace {
+        instant: None,
         input: &dirs[0],
         out: &dirs[1],
         neutral: &dirs[2],
