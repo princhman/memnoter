@@ -317,3 +317,54 @@ test('pending Word saves stay quiet and failed saves show a retry', async () => 
     await page.getByText('Document not saved', { exact: true }).waitFor({ state: 'detached' });
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('typing survives a delayed stale list receipt after two Word saves', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await harness.webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    await page.addInitScript(({ base64 }) => {
+      let saves = 0;
+      const record = { id: 'word-stale', moduleId: 'module', moduleName: 'Notes', name: 'Typing.docx', kind: 'docx', size: 100, pageCount: null, createdAt: 0, available: true, contentId: 'base' };
+      window.wordRecord = record;
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+        if (command === 'list_documents') return [{ ...record }];
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
+        if (command === 'read_document_content') {
+          if (window.delayWordRead) { window.wordReadStarted = true; await new Promise(resolve => { window.releaseWordRead = resolve; }); }
+          return { contentId: record.contentId, base64 };
+        }
+        if (command === 'save_document_content') { base64 = args.bytesBase64; record.contentId = `saved-${++saves}`; window.wordSavedBytes = base64; return { ...record }; }
+        if (command === 'publish_document') return { ...record };
+        return [];
+      } } });
+    }, { base64: await documentBytes() });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word-stale`);
+    await page.locator('.layout-page').first().waitFor();
+    await page.waitForFunction(() => !document.querySelector('.word-loading'));
+    const flush = () => page.evaluate(async () => {
+      const { openWordDocument } = await import('/src/lib/word-document-session.ts');
+      await openWordDocument(window.wordRecord).flush(true);
+    });
+    await page.locator('.word-editor [contenteditable=true]').first().focus();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' first save'); await flush();
+    await page.keyboard.type(' second save'); await flush();
+    await page.evaluate(async () => {
+      window.delayWordRead = true;
+      const { queryClient } = await import('/src/lib/query-client.ts');
+      queryClient.setQueriesData({ queryKey: ['documents'] }, [{ ...window.wordRecord, contentId: 'saved-1' }]);
+    });
+    await page.waitForFunction(() => window.wordReadStarted);
+    await page.keyboard.type(' retained typing', { delay: 20 });
+    await page.evaluate(() => { window.delayWordRead = false; window.releaseWordRead(); });
+    await flush();
+    const saved = await JSZip.loadAsync(await page.evaluate(() => window.wordSavedBytes), { base64: true });
+    assert.match(await saved.file('word/document.xml').async('string'), /first save second save retained typing/);
+  } finally { await browser?.close(); await server.close(); }
+});

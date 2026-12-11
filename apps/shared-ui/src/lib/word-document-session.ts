@@ -23,6 +23,7 @@ let suspended = false;
 class WordDocumentSession {
   snapshot: Snapshot = { bytes: null, revision: 0, downloading: true, pending: false, error: null };
   bytesContentId: string | null = null;
+  supersededContentIds = new Set<string>();
   listeners = new Set<() => void>();
   record: DocumentRecord;
   deferredRecord: DocumentRecord | null = null;
@@ -91,14 +92,22 @@ class WordDocumentSession {
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
     if (!this.snapshot.bytes || !record.available) this.record = record;
-    this.update({ downloading: true });
+    const quiet = this.snapshot.bytes !== null && record.available && this.supersededContentIds.has(record.contentId);
+    if (!quiet) this.update({ downloading: true });
     if (!record.available) return;
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
-        const content = await readDocumentContent({ id: record.id });
+        let content = await readDocumentContent({ id: record.id });
         if (epoch !== this.epoch) return;
-        if (this.snapshot.pending) { this.deferredRecord = { ...record, contentId: content.contentId }; this.update({ downloading: false }); return; }
+        if (quiet && content.contentId !== this.bytesContentId && !this.snapshot.pending && !this.hasPendingChanges?.()) {
+          // A superseded hash can also be a real remote revision. Close input
+          // before loading its replacement, just as for a new receipt.
+          this.update({ downloading: true });
+          content = await readDocumentContent({ id: record.id });
+          if (epoch !== this.epoch) return;
+        }
+        if (this.snapshot.pending || this.hasPendingChanges?.()) { this.deferredRecord = { ...record, contentId: content.contentId }; this.update({ downloading: false }); return; }
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
         this.bytesContentId = content.contentId;
@@ -202,7 +211,10 @@ class WordDocumentSession {
             toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.originalId}` });
           }
           if (saved.id !== this.record.id) this.conflict = saved;
-          else this.adopt(saved);
+          else {
+            if (saved.contentId !== this.record.contentId) this.supersededContentIds.add(this.record.contentId);
+            this.adopt(saved);
+          }
           this.savedGeneration = local.generation;
           this.unpublished = true;
           this.update({ bytes: new Uint8Array(local.bytes), ...(!this.serializer ? { revision: this.snapshot.revision + 1 } : {}) });
@@ -259,7 +271,7 @@ class WordDocumentSession {
     });
     return this.saving.then(ok => ok && publish && this.generation > this.savedGeneration ? this.flush(publish, mode) : ok);
   }
-  discard() { this.epoch++; this.attemptStartedAt = null; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.hasPendingChanges = null; this.isComposing = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
+  discard() { this.epoch++; this.supersededContentIds.clear(); this.attemptStartedAt = null; clearTimeout(this.maximum); this.maximum = undefined; this.cancelIdle(); clearTimeout(this.timer); clearTimeout(this.idle); this.serializer = null; this.hasPendingChanges = null; this.isComposing = null; this.detachedCapture = null; this.serialized = null; this.generation = this.savedGeneration = 0; this.unpublished = false; this.deferredRecord = null; this.conflict = null; clearTimeout(this.retry); clearTimeout(this.eviction); this.update({ bytes: null, pending: false, error: null, downloading: true }); }
 }
 const persist = registerWriteParticipant({
   flush: async () => (await Promise.all([...sessions.values()].map(session => session.flush(true)))).every(Boolean),
