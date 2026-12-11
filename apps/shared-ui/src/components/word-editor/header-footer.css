@@ -1,0 +1,14 @@
+.word-editor .paged-editor--editing-header :is(.layout-page-header, [data-hf-slot-kind="header"]),
+.word-editor .paged-editor--editing-footer :is(.layout-page-footer, [data-hf-slot-kind="footer"]) {
+  cursor: text;
+}
+
+/* The visible caret is a Folio overlay. The focused editor lives off-screen. */
+.word-editor .word-engine .paged-editor--hf-editing > [data-testid="hf-caret"] {
+  animation: none !important;
+}
+
+.word-editor .word-engine:not(:has(.paged-editor__hidden-hf-pm [contenteditable="true"]:focus))
+  .paged-editor--hf-editing > [data-testid="hf-caret"] {
+  visibility: hidden;
+}
