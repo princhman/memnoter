@@ -39,7 +39,7 @@ function FilesView({ moduleId }: { moduleId?: string }) {
   useLayoutEffect(() => setToolbar(document.getElementById(FILES_ACTIONS_ID)), []);
   const openFullscreen = (documentId: string) => void navigate({ to: "/files/$documentId", params: { documentId } });
 
-  const preview = active && <PdfViewer key={active.id} doc={active} filesPreview quoteInNote={!!active.moduleId}
+  const preview = active && (!active.kind || active.kind === "pdf") && <PdfViewer key={active.id} doc={active} filesPreview quoteInNote={!!active.moduleId}
     leading={<>
       <ToolButton label="Close preview" className="shrink-0" onClick={() => setPreview(null)}><X /></ToolButton>
       <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>
@@ -51,7 +51,7 @@ function FilesView({ moduleId }: { moduleId?: string }) {
     <div className={active && !IS_MAC
       ? "flex min-h-0 min-w-0 basis-1/3 flex-col @min-[44rem]:max-w-sm"
       : "flex min-h-0 min-w-0 flex-1 flex-col"}>
-      <FileBrowser moduleId={moduleId} activeDocumentId={active?.id} onOpen={doc => setPreview(doc.id)}
+      <FileBrowser moduleId={moduleId} activeDocumentId={active?.id} onOpen={doc => !doc.kind || doc.kind === "pdf" ? setPreview(doc.id) : openFullscreen(doc.id)}
         onUnassigned={() => {
           if (activeId) writeFilesPreview(undefined, activeId);
           void navigate({ to: "/files", search: {} });

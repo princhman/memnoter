@@ -22,7 +22,7 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async (command, args) => {
       if (command === 'modules') return [{ id: 'note', name: 'Research' }];
       if (command === 'add_update') return { id: 1, bytes: args.bytes };
-      if (command === 'list_documents') return [{ id: 'workspace', moduleId: 'note', moduleName: 'Research', name: 'Reading.pdf', size: 2000, pageCount: 3, createdAt: 0, available: true }];
+      if (command === 'list_documents') return [{ id: 'workspace', moduleId: 'note', moduleName: 'Research', name: 'Reading.pdf', size: 2000, pageCount: 3, createdAt: 0, available: true, kind: 'pdf' }];
       if (command === 'document_path') return '/reading.pdf';
       if (command === 'load_annotations' || command === 'save_annotation_update') return window.annotationBackend(command, args);
       if (command === 'get_content') return { state: [], updates: [], files: [] };
@@ -139,7 +139,7 @@ async function regression(run, ios = false, engine = chromium) {
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async (command, args) => {
       if (command === 'modules') return [{ id: 'note', name: 'Research' }];
       if (command === 'add_update') return { id: 1, bytes: args.bytes };
-      if (command === 'list_documents') return [{ id: 'workspace', moduleId: 'note', moduleName: 'Research', name: 'Reading.pdf', size: 2000, pageCount: 3, createdAt: 0, available: true }];
+      if (command === 'list_documents') return [{ id: 'workspace', moduleId: 'note', moduleName: 'Research', name: 'Reading.pdf', size: 2000, pageCount: 3, createdAt: 0, available: true, kind: 'pdf' }];
       if (command === 'document_path') return '/reading.pdf';
       if (command === 'load_annotations' || command === 'save_annotation_update') return window.annotationBackend(command, args);
       if (command === 'get_content') return { state: [], updates: [], files: [] };

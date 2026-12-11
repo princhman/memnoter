@@ -20,6 +20,7 @@ import { ImagePreview } from "./image-preview";
 import { MiddleTruncate } from "./middle-truncate";
 import { PdfFileList } from "./pdf-file-list";
 import { PdfViewer } from "./pdf-viewer";
+import { DocumentViewer } from "./document-viewer";
 import { ResizablePdfPane } from "./resizable-pdf-pane";
 import Tiptap from "./Tiptap";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbPage, BreadcrumbSeparator } from "./ui/breadcrumb";
@@ -319,7 +320,7 @@ function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
           {paneTitle}{closeButton}
         </div>}
         {target.kind === "pdf" ? <div className="min-h-0 flex-1">
-          <ActiveEditorProvider><PdfViewer key={target.doc.id} doc={target.doc} worksheetReference
+          <ActiveEditorProvider><DocumentViewer key={target.doc.id} doc={target.doc} worksheetReference
             leading={compactPdfHeader ? paneTitle : undefined} trailing={compactPdfHeader ? closeButton : undefined} /></ActiveEditorProvider>
         </div> : target.kind === "note" ? <div className="app-scroll-container min-h-0 flex-1 overflow-auto overscroll-contain" aria-label={title}>
           <ActiveEditorProvider><Tiptap key={target.id} moduleId={target.id} beside /></ActiveEditorProvider>
