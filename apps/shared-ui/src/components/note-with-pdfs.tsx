@@ -1,3 +1,5 @@
+import { acceptsDocument } from "@/lib/document-kinds";
+import { dropPdfs } from "./add-pdf";
 import { useBankGate } from "@/lib/question-bank";
 import { setOpenedModule, useModulePage } from "@/lib/store";
 import { QuestionBank } from "./question-bank";
@@ -9,8 +11,8 @@ import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { acceptsPdfShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { registerCommand } from "@/lib/commands";
 import { PdfFileList } from "./pdf-file-list";
-import { PdfViewer } from "./pdf-viewer";
 import { ResizablePdfPane } from "./resizable-pdf-pane";
+import { DocumentViewer } from "./document-viewer";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { PdfQuoteControls } from "./pdf-quote-controls";
 import { ToolButton } from "./ui/tool-button";
@@ -57,10 +59,14 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
   }, [moduleId, pane.open, worksheetOpen]);
-  return <div ref={root} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
+  return <div ref={root} onDragOverCapture={event => { if (Array.from(event.dataTransfer.items).some(item => item.kind === "file" && /pdf|word|officedocument|msword/.test(item.type))) event.preventDefault(); }} onDropCapture={event => {
+    const files = Array.from(event.dataTransfer.files).filter(file => acceptsDocument(file.name));
+    if (!files.length) return;
+    event.preventDefault(); event.stopPropagation(); dropPdfs(files, moduleId);
+  }} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
     <div className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
     {open && <ResizablePdfPane width={pane.width} onWidthChange={setPaneWidth} label="Files" paneRef={aside}>
-      {active ? <div className="min-h-0 flex-1"><PdfViewer key={active.id} doc={active} notePane={!showingQuestions} paneModuleId={moduleId}
+      {active ? <div className="min-h-0 flex-1"><DocumentViewer key={active.id} doc={active} notePane={!showingQuestions} paneModuleId={moduleId}
         leading={<>
           <ToolButton label="All files" onClick={() => updatePdfPane(moduleId, { active: null })}><ChevronLeft /></ToolButton>
           <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>

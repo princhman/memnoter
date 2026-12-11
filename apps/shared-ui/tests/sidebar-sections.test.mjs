@@ -1325,6 +1325,11 @@ for (const sections of [true, false]) {
       await focused.click();
       // macOS Chromium scrolls on Home; Cmd+Left moves to the start of the line.
       await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
+      await page.waitForFunction(() => {
+        const node = document.querySelector(".tiptap > h1.section-focus-start");
+        const selection = node?.parentElement.editor.state.selection;
+        return selection?.empty && selection.$from.parentOffset === 0 && selection.$from.parent.textContent === "Middle";
+      });
       assert.equal(await focused.evaluate(node => {
         const { selection } = node.parentElement.editor.state;
         return selection.empty && selection.$from.parentOffset === 0;

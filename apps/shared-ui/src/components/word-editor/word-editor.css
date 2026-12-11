@@ -1,0 +1,131 @@
+.word-editor { container-type: inline-size; overflow: hidden; background: var(--muted); }
+.word-editor .folio-root { flex: 1; min-height: 0; font-family: inherit; --folio-font-sans: var(--font-sans); }
+.word-editor .folio-page { background: white; color: black; box-shadow: 0 2px 10px #0002; }
+.word-editor .folio-root, .dark .word-editor .folio-root {
+  --doc-page: var(--background); --doc-canvas: #fff; --doc-canvas-text: #171717;
+  --doc-bg: var(--muted); --doc-bg-muted: var(--muted); --doc-bg-subtle: var(--muted);
+  --doc-text: var(--foreground); --doc-text-muted: var(--muted-foreground);
+  --doc-link: var(--primary); --doc-selection: color-mix(in srgb, var(--primary) 25%, transparent);
+  --doc-selection-dark-bg: color-mix(in srgb, var(--primary) 35%, transparent);
+  --doc-border: transparent; --doc-border-dark: transparent;
+}
+.word-editor .layout-page { background: white; color: #171717; box-shadow: 0 2px 10px #0002; }
+.word-editor .folio-root button, .word-editor .folio-root input, .word-editor .folio-root textarea { font-family: var(--font-sans); }
+.word-editor [data-testid="folio-editor"] { width: 0; min-width: 0; flex: 1 1 0%; }
+.word-editor > [role="toolbar"] { color: var(--foreground); }
+.word-folio-dialog { font-family: var(--font-sans); }
+.word-folio-dialog .border-t, .word-folio-dialog .border-b { border: 0; }
+.word-folio-dialog .uppercase { text-transform: none; letter-spacing: normal; }
+.word-folio-dialog select, .word-folio-dialog input { border: 0; border-radius: 8px; background: var(--muted); }
+.word-folio-dialog { max-height: calc(100vh - 48px); overflow-y: auto; }
+.word-folio-dialog .grid-cols-10 { display: grid; grid-template-columns: repeat(10, 20px); gap: 4px; }
+.word-folio-dialog > .flex-col { display: flex; flex-direction: column; gap: 14px; padding: 12px 0; }
+.word-folio-dialog .flex { gap: 12px; }
+.word-editor { position: relative; font-family: var(--font-sans); }
+.word-reader-tools { display: flex; flex: none; align-items: center; gap: 4px; height: 36px; padding: 0 8px; background: var(--background); white-space: nowrap; overflow: auto; }
+.word-reader-tools > * { flex-shrink: 0; }
+.word-reader-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.word-engine { display: flex; flex: 1 1 0%; min-width: 0; min-height: 0; }
+.word-editor .folio-root { min-width: 0; --doc-primary: var(--primary); --doc-primary-foreground: var(--primary-foreground); --doc-text-subtle: var(--muted-foreground); --doc-comment-bg: #fff2b3; --doc-comment-active-bg: #ffe38a; }
+.word-editor .layout-page { background: #fff !important; color: #000; box-shadow: 0 2px 12px #00000024, 0 1px 3px #00000014; color-scheme: light; }
+.word-editor .layout-page [contenteditable=true], .word-editor .layout-page .ProseMirror { caret-color: #111 !important; }
+.word-editor .layout-page ::selection { background: #b4d5ff !important; }
+.word-editor .docx-comment-highlight { background: #fff2b3 !important; }
+.word-editor .docx-comment-highlight-active { background: #ffe38a !important; }
+.word-editor .docx-comments-sidebar { font-family: var(--font-sans); }
+.word-editor .docx-comment-card { border: 0 !important; border-radius: 12px !important; box-shadow: 0 2px 12px #0002; }
+.word-editor .docx-comments-sidebar textarea { min-height: 76px; border: 0 !important; border-radius: 8px; background: var(--muted) !important; color: var(--foreground) !important; }
+.word-editor .docx-comments-sidebar button { border: 0 !important; border-radius: 8px; }
+.word-editor .docx-find-replace-dialog { font-family: var(--font-sans); border: 0; border-radius: 12px; background: var(--popover); color: var(--popover-foreground); }
+.word-editor .docx-find-replace-dialog .border-b { border: 0; }
+.word-editor .docx-find-replace-dialog input { border: 0; border-radius: 8px; background: var(--muted); }
+.word-editor :is(.docx-text-context-menu, [role=menu]) { font-family: var(--font-sans); background: var(--popover); color: var(--popover-foreground); border: 0; border-radius: 8px; box-shadow: 0 4px 20px #0002; }
+.word-editor ::-webkit-scrollbar { width: 6px; height: 6px; }
+.word-editor ::-webkit-scrollbar-thumb { border-radius: 999px; background: color-mix(in srgb, var(--foreground) 20%, transparent); }
+.word-editor ::-webkit-scrollbar-track { background: transparent; }
+.word-loading { position: absolute; inset: 0; z-index: 1; padding: 16px; overflow: hidden; background: var(--muted); pointer-events: none; }
+.word-loading-page { width: min(100%, 816px); aspect-ratio: 8.5 / 11; margin: 0 auto; background: #fff; box-shadow: 0 2px 12px #0002; }
+.word-load-error { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; background: var(--muted); color: var(--muted-foreground); font-size: 14px; }
+.word-load-error form { display: flex; align-items: center; gap: 8px; }
+.word-load-error input { padding: 6px 10px; border-radius: 8px; background: var(--background); }
+.word-review-tools { position: absolute; top: 8px; right: 16px; z-index: 48; font-size: 13px; }
+.word-review-tools > .flex { background: var(--background); border-radius: 10px; }
+.word-review-history { width: 280px; max-height: min(600px, 70vh); overflow: auto; padding: 12px; background: var(--popover); color: var(--popover-foreground); border-radius: 12px; box-shadow: 0 8px 28px #0003; }
+.word-review-change { padding: 12px 0; }
+.word-comment-edit { margin-top: 8px; }
+.word-comment-edit textarea { width: 100%; min-height: 72px; padding: 8px; font: inherit; }
+.word-editor [role=status] { font-family: var(--font-sans); border-radius: 12px !important; }
+
+.word-editor { --word-workspace: #f1f1f2; --word-primary: var(--primary); --word-primary-foreground: var(--primary-foreground); background: var(--word-workspace); }
+.dark .word-editor { --word-workspace: color-mix(in srgb, var(--background) 72%, var(--muted)); }
+.word-editor .folio-root { --primary: var(--word-primary); --primary-foreground: var(--word-primary-foreground); --doc-canvas-surface: var(--word-workspace); --doc-bg: var(--word-workspace); --doc-primary-light: color-mix(in srgb, var(--primary) 12%, transparent); }
+.word-loading { background: var(--word-workspace); }
+.word-editor .docx-comment-card { outline: none !important; box-shadow: 0 3px 14px #0002 !important; }
+.word-editor .docx-comment-card:focus-within { box-shadow: 0 4px 16px #0003 !important; }
+.word-editor .word-comment-menu-edit { display: block; width: 100%; padding: 7px 12px; text-align: left; font-size: 12px; }
+.word-editor .word-comment-menu-edit:hover { background: var(--accent); }
+.word-comment-reply { position: relative; padding-right: 24px; }
+.word-reply-menu { position: absolute; top: 4px; right: 0; }
+.word-editor [data-folio-scroll] { scrollbar-color: color-mix(in srgb, var(--foreground) 20%, transparent) transparent; }
+.word-editor ::-webkit-scrollbar-corner { background: transparent; }
+.word-editor [role=status] { font-size: 11px !important; padding: 5px 9px !important; background: var(--popover) !important; color: var(--muted-foreground) !important; box-shadow: 0 2px 10px #0002 !important; }
+.word-editor [data-folio-comments-surface="drawer"] { background: var(--background); box-shadow: -4px 0 20px #0002; }
+
+.word-change-column { position: relative; width: 100%; pointer-events: auto; }
+.word-change-column .word-review-change { width: 100%; margin-bottom: 12px; padding: 10px; background: var(--background); color: var(--foreground); border-radius: 12px; box-shadow: 0 2px 12px #0002; font-size: 12px; }
+
+.word-editor .layout-page { box-shadow: 0 2px 12px #00000024, 0 1px 3px #00000014 !important; }
+.word-editor .folio-panel-scrim { background: transparent !important; }
+.word-editor .folio-outline-depth-control { display: none; }
+.word-editor .folio-outline-item--active::before { display: none; }
+.word-editor .folio-outline-item--active { background: var(--accent); border-radius: 6px; }
+.word-review-tools { position: absolute; top: 8px; left: 0; right: auto; width: 100%; display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 0; background: var(--doc-canvas-surface); white-space: nowrap; z-index: 48; }
+.word-review-tools > .flex { display: contents; }
+.word-editor .docx-comments-sidebar > div:not(.word-review-tools) { padding-top: 36px; }
+.word-editor [data-folio-comments-surface="drawer"]:has(> .word-review-tools) > div:not(.word-review-tools) { padding-top: 48px !important; }
+.word-review-history { position: absolute; top: 40px; right: 0; }
+
+.word-editor .layout-run-image {
+  max-width: none;
+}
+
+.word-editor .folio-editor { background: var(--word-workspace) !important; }
+
+.word-font-size { appearance: textfield; -moz-appearance: textfield; }
+.word-font-size::-webkit-inner-spin-button, .word-font-size::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+/* Image selection uses the resize overlay's live bounds, not cached text rectangles. */
+.word-editor:has(.image-selection-overlay [data-handle]) [data-folio-selection-rect] { visibility: hidden; }
+.word-editor .image-selection-overlay > div:first-child { background: transparent !important; }
+.word-editor .folio-root { --doc-image-selection: var(--control-accent); }
+.word-editor .image-selection-overlay [data-handle] { width: 12px !important; height: 12px !important; border: 2px solid var(--background) !important; border-radius: 3px !important; background: var(--control-accent) !important; box-shadow: none !important; transform: translate(-1px, -1px); }
+.word-editor .image-selection-overlay :is([data-handle="n"], [data-handle="s"], [data-handle="e"], [data-handle="w"]) { display: none; }
+.word-review-tools { pointer-events: auto; }
+
+/* Only the native input neighbourhood needs browser geometry. The complete
+   ProseMirror document remains available to commands, clipboard and history. */
+.word-editor .paged-editor__hidden-pm-wrapper .ProseMirror > :not(.folio-hidden-laid-out) { display: none; }
+
+.word-editor .layout-page { contain: layout style paint; }
+
+.word-formatting-toolbar { gap: 16px; height: 36px; overflow: visible; }
+.word-tool-group { display: flex; flex: none; align-items: center; gap: 4px; }
+.word-menu-zoom { display: none; }
+.word-reader-tools .word-header-zoom { display: none; }
+.word-reader-tools .word-menu-zoom { display: flex; }
+@media (max-width: 1100px) {
+  .word-header-zoom { display: none; }
+  .word-menu-zoom { display: flex; }
+}
+@container (max-width: 900px) {
+  .word-formatting-toolbar { gap: 12px; }
+}
+@container (max-width: 680px) {
+  .word-formatting-toolbar { gap: 8px; }
+}
+.word-reader-tools > span { flex: 1 1 auto; min-width: 0; }
+
+.word-editor .layout-table-cell-selected { outline: none; }
+.word-editor:has(.layout-table-cell-selected) [data-folio-selection-rect] { visibility: hidden; }
+.word-editor .folio-root { --doc-find-highlight: #ffdf4d; --doc-find-current: #ff9933; }
+.word-editor [data-folio-find-overlay] { mix-blend-mode: multiply; }
+.word-editor [data-find-match-index] { outline: none !important; }

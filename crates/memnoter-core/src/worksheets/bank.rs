@@ -606,7 +606,7 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
             }
             let count: Option<i64> = tx
                 .query_row(
-                    "select page_count from documents where id=?1 and module_id=?2",
+                    "select page_count from documents where kind='pdf' and id=?1 and module_id=?2",
                     rusqlite::params![crop.source_pdf_file_id, module],
                     |r| r.get(0),
                 )

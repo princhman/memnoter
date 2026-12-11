@@ -81,7 +81,7 @@ export function PdfFindHighlights({ layer, matches, selected, ready }: { layer: 
   const active = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = layer.current;
-    if (!element || !ready) { setRects([]); return; }
+    if (!element || !ready || !matches.length) { setRects(previous => previous.length ? [] : previous); return; }
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, { acceptNode: node => node.nodeType === Node.TEXT_NODE || node.nodeName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
     const nodes: { node: Node; start: number; end: number }[] = [];
     let offset = 0;

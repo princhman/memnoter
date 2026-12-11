@@ -79,6 +79,7 @@ test("right click reuses contextual table actions and slash still works", async 
   await filter().fill("table");
   await page.keyboard.press("Tab");
   assert.equal(await page.locator(".tiptap table").count(), 1);
+  await page.waitForFunction(() => editor.view.hasFocus());
   const pos = await page.evaluate(() => editor.state.selection.head);
   await openAt(pos);
   await filter().fill("row below");

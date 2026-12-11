@@ -204,6 +204,11 @@ pub(crate) fn open_db(app_dir: &Path) -> CommandResult<Db> {
     ) {
         crate::sync::lock_offline_preview(&conn)?;
     }
+    conn.execute_batch(
+        "create temp table word_publication_receipts(
+        document_id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, published_id TEXT NOT NULL)",
+    )
+    .map_err(db_err)?;
 
     crate::asset_refs::refresh_worksheet_leases(&conn)?;
     rebase_file_paths(&conn, &files_path)?;
@@ -304,6 +309,8 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     documents::migrate_optional_module,
     // Reserved version 14. Current unfenced vaults can stay on version 13.
     |_| Ok(()),
+    documents::migrate_word,
+    documents::migrate_word_recovery,
 ];
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {

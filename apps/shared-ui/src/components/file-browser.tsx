@@ -2,12 +2,15 @@ import { memo, useCallback, useEffect, useRef, useState, type DragEvent, type Mo
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Ellipsis, FilePlus, FileText, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, Ellipsis, FilePlus, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
 import { documentsKey, useDocumentOwnershipMoves, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
 import { useModules } from "@/lib/modules";
 import { documentName } from "@/lib/pdf-state";
+import { DocumentIcon, documentLabel } from "@/lib/document-kinds";
+import { droppedDocuments } from "@/lib/document-drop";
+import { toast } from "sonner";
 import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions } from "@/components/document-actions";
 import { FolderNameDialog } from "@/components/folder-name-dialog";
@@ -49,9 +52,9 @@ function FolderLabel({ folder, open }: { folder: FileFolder; open: boolean }) {
 
 function FileLabel({ doc }: { doc: DocumentRecord }) {
   return <>
-    <FileText className="size-4 shrink-0 text-muted-foreground" />
+    <DocumentIcon kind={doc.kind} className="size-4 shrink-0 text-muted-foreground" />
     <span className="min-w-0 flex-1 truncate">{documentName(doc.name)}</span>
-    <span className="shrink-0 text-xs text-muted-foreground">{!doc.available ? "Downloading" : doc.pageCount === null ? "PDF" : `${doc.pageCount} pages`}</span>
+    <span className="shrink-0 text-xs text-muted-foreground">{documentLabel(doc)}</span>
   </>;
 }
 
@@ -105,7 +108,7 @@ function receivePdfs(event: DragEvent, moduleId?: string | null) {
   if (!event.dataTransfer.files.length) return;
   event.preventDefault();
   event.stopPropagation();
-  dropPdfs(Array.from(event.dataTransfer.files), moduleId);
+  void droppedDocuments(event.dataTransfer).then(files => dropPdfs(files, moduleId)).catch(error => toast.error(String(error)));
 }
 
 type OpenFile = (doc: DocumentRecord) => void;
@@ -863,7 +866,7 @@ export function FileBrowser({
         <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
           {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
           {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
-          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <p className="text-center text-sm text-muted-foreground">Drop PDFs here{canCreate && isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
+          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <p className="text-center text-sm text-muted-foreground">Drop files here{canCreate && isTauri() && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
           <div className="relative">
             {moduleId ? <div className="relative">
               <ul aria-label="Files">{itemRows(null, 0, moduleId)}
@@ -940,7 +943,7 @@ export function FileBrowser({
       {deletion && <DialogHeader>
         <DialogTitle>Delete “{deletion.folder.name}” and its contents?</DialogTitle>
         <DialogDescription>
-          This removes {pdfCount} {pdfCount === 1 ? "PDF" : "PDFs"} and {subfolderCount} {subfolderCount === 1 ? "subfolder" : "subfolders"} from every device. This cannot be undone.
+          This removes {pdfCount} {pdfCount === 1 ? "file" : "files"} and {subfolderCount} {subfolderCount === 1 ? "subfolder" : "subfolders"} from every device. This cannot be undone.
         </DialogDescription>
       </DialogHeader>}
       {deleteMutation.data && <p role="status" className="text-sm text-muted-foreground">Folder contents changed. Review the updated counts and confirm again.</p>}

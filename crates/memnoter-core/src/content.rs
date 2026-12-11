@@ -119,7 +119,10 @@ fn delete_module_data_inner(
     tx.execute(
         "update files set module_id = (select min(module_id) from shared_image_refs
          where file_id = files.id and module_id <> ?1)
-         where module_id = ?1 and file_type <> 'application/pdf' and exists(select 1 from shared_image_refs
+         where module_id = ?1 and file_type <> 'application/pdf'
+         and not exists(select 1 from documents where id=files.id)
+         and not exists(select 1 from document_assets where content_id=files.id)
+         and exists(select 1 from shared_image_refs
          where file_id = files.id and module_id <> ?1)",
         [module_id],
     )
@@ -194,10 +197,9 @@ fn delete_module_data_inner(
         if is_pdf {
             crate::pdf_annotations::retire(&tx, id)?;
             if local {
-                sync::record_document(&tx, id, true)?;
-                sync::queue_file_delete(&tx, id)?;
+                crate::documents::queue_deletion(&tx, id)?;
             }
-        } else {
+        } else if !tx.query_row("select exists(select 1 from document_assets where content_id=?1)",[id],|r|r.get::<_,bool>(0)).map_err(db_err)? {
             sync::record_file_deleted(&tx, id)?;
         }
         remove.push(id);

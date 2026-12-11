@@ -329,9 +329,7 @@ fn attachment_exports(
 ) -> CommandResult<Vec<ExportFile>> {
     let mut files = Vec::new();
     for (name, id) in attachments {
-        if !attachment_path(&name)
-            || name.split_once('.').map(|(stem, _)| stem) != Some(id.as_str())
-        {
+        if !attachment_path(&name) || Uuid::parse_str(&id).is_err() {
             return Err("Invalid attachment filename".into());
         }
         files.push(ExportFile {
@@ -635,7 +633,18 @@ fn resolve_file(
         if !owners.is_empty() {
             // The normal cleanup also uses prior owners to protect links in edited notes.
             owners.extend(old.modules.iter().cloned());
-            let (asset_id, _) = name.split_once('.').unwrap();
+            let asset_ids: BTreeSet<_> = snapshot
+                .modules
+                .values()
+                .filter_map(|module| match module {
+                    Module::Ready { attachments, .. } => attachments.get(name).cloned(),
+                    _ => None,
+                })
+                .collect();
+            if asset_ids.len() != 1 {
+                return Err("Attachment owners disagree on the current asset".into());
+            }
+            let asset_id = asset_ids.first().ok_or("Attachment has no current asset")?;
             let bytes = attachment_bytes(data_dir, name, asset_id)?;
             replacement = Some((
                 bytes,
@@ -1763,6 +1772,45 @@ mod tests {
         deleted.unassigned_pdfs = Some(BTreeMap::new());
         assert!(backup.run(deleted).is_empty());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn s4_word_backup_uses_stable_filename_and_current_asset_on_write_and_reset() {
+        let backup = Backup::new();
+        let id = "00000000-0000-0000-0000-000000000001";
+        let revision = "00000000-0000-0000-0000-000000000002";
+        assets::write(&backup.source, revision, b"current DOCX").unwrap();
+        let name = format!("{id}.docx");
+        let markdown = format!("[Essay](attachments/{name})");
+        let snapshot = || {
+            with_modules([(
+                "module",
+                ready(
+                    "Notes",
+                    &markdown,
+                    BTreeMap::from([(name.clone(), revision.into())]),
+                ),
+            )])
+        };
+        assert!(backup.run(snapshot()).is_empty());
+        assert_eq!(
+            fs::read(backup.root.join("attachments").join(&name)).unwrap(),
+            b"current DOCX"
+        );
+        let path = format!("attachments/{name}");
+        fs::write(backup.root.join(&path), b"external edit").unwrap();
+        let reviewed = edited_files(&backup.source, &backup.destination)
+            .unwrap()
+            .into_iter()
+            .filter(|file| file.path == path)
+            .map(|file| ReviewedFile {
+                path: file.path,
+                hash: file.hash,
+            })
+            .collect();
+        let result = resolve(&backup.source, &backup.destination, snapshot(), reviewed).unwrap();
+        assert!(result.iter().all(|file| file.error.is_none()));
+        assert_eq!(fs::read(backup.root.join(&path)).unwrap(), b"current DOCX");
     }
 
     #[test]

@@ -216,7 +216,8 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
       Object.keys(pendingBank.bank.questions).length === Object.keys(savedBank.questions).length &&
       Object.entries(pendingBank.bank.questions).every(([id, question]) => savedBank.questions[id]?.revisionId === question.revisionId && savedBank.questions[id]?.order === question.order && savedBank.questions[id]?.deleted === question.deleted)) setPendingBank(null);
   }, [moduleId, pendingBank, savedBank]);
-  const { data: documents = [] } = useDocuments(moduleId);
+  const { data: allDocuments = [] } = useDocuments(moduleId);
+  const documents = allDocuments.filter(doc => doc.kind === "pdf");
   const edit = useBankEdit(moduleId);
   const createWorksheet = useCreateWorksheet(moduleId);
   const [picking, setPicking] = useState(false);

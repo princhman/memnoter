@@ -1,7 +1,7 @@
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 
 import { cn } from "@/lib/utils";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, ChevronRight } from "lucide-react";
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
   return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
@@ -129,8 +129,21 @@ function DropdownMenuSeparator({
   )
 }
 
+function DropdownMenuSub(props: MenuPrimitive.SubmenuRoot.Props) {
+  return <MenuPrimitive.SubmenuRoot {...props} />;
+}
+function DropdownMenuSubTrigger({ children, className, ...props }: MenuPrimitive.SubmenuTrigger.Props) {
+  return <MenuPrimitive.SubmenuTrigger render={<DropdownMenuItem closeOnClick={false} />} className={cn("w-full data-open:bg-accent data-open:text-accent-foreground", className)} {...props}>{children}<ChevronRight className="ml-auto" /></MenuPrimitive.SubmenuTrigger>;
+}
+function DropdownMenuSubContent(props: Parameters<typeof DropdownMenuContent>[0]) {
+  return <DropdownMenuContent side="right" align="start" {...props} />;
+}
+
 export {
   DropdownMenu,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,

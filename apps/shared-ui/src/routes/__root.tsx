@@ -154,6 +154,9 @@ function NavigationButtons() {
 }
 
 const RootLayout = () => {
+  return <NormalRootLayout />;
+};
+const NormalRootLayout = () => {
   useSectionNavigationShortcuts();
   useLocalBackup(notifyOfBackupEdits);
   const isFullscreen = useIsFullscreen();
@@ -275,7 +278,7 @@ const RootLayout = () => {
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
               {isTauri() && IS_MAC && <NavigationButtons />}
-              {!(isTauri() && IS_MAC) && <UndoRedo />}
+              <div id="history-actions">{!(isTauri() && IS_MAC) && <UndoRedo />}</div>
             </div>
           </div>
           <CommandPalette />

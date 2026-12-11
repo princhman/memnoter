@@ -12,7 +12,7 @@ import { queryClient } from "@/lib/query-client";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { PdfQuoteControls } from "@/components/pdf-quote-controls";
 import { PdfFileList } from "@/components/pdf-file-list";
-import { PdfViewer } from "@/components/pdf-viewer";
+import { DocumentViewer } from "@/components/document-viewer";
 import { pdfReaderControls } from "@/lib/pdf-reader-controls";
 import { acceptsPdfShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import type { EditorApi, PdfCommand, PdfReaderState } from "./protocol";
@@ -23,7 +23,7 @@ function PdfPanel({ moduleId }: { moduleId: string }) {
   const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
   const doc = docs.find(doc => doc.id === pane.active && doc.moduleId === moduleId);
-  return doc ? <PdfViewer key={doc.id} doc={doc} nativeTools /> : <PdfFileList moduleId={moduleId} hideHeader />;
+  return doc ? <DocumentViewer key={doc.id} doc={doc} nativeTools /> : <PdfFileList moduleId={moduleId} hideHeader />;
 }
 
 function FullscreenPdf({ documentId }: { documentId: string }) {
@@ -31,8 +31,8 @@ function FullscreenPdf({ documentId }: { documentId: string }) {
   const doc = docs?.find(doc => doc.id === documentId);
   const page = useRouterState({ select: state => state.location.search.page });
   const initialPage = typeof page === "number" && Number.isSafeInteger(page) && page > 0 ? page : undefined;
-  return doc ? <div className="min-h-0 flex-1"><PdfViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen nativeTools initialPage={initialPage} /></div>
-    : <p role={error ? "alert" : "status"} className="p-4 text-sm text-muted-foreground">{error?.message ?? (docs ? "Source PDF is no longer available. Your saved quote is still available." : "Loading PDF…")}</p>;
+  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen nativeTools initialPage={initialPage} /></div>
+    : <p role={error ? "alert" : "status"} className="p-4 text-sm text-muted-foreground">{error?.message ?? (docs ? "Source PDF is no longer available. Your saved quote is still available." : "Loading document…")}</p>;
 }
 
 /** The note stays mounted, with the native host's original scroll container. */

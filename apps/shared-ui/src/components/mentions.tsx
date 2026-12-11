@@ -1,4 +1,5 @@
 import { documentName } from "@/lib/pdf-state";
+import { documentKinds, DocumentIcon } from "@/lib/document-kinds";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { Popover } from "@base-ui/react/popover";
 import { FileText, ArrowUpRight } from "lucide-react";
@@ -229,14 +230,14 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     }
     if (!scope && !pdfScope) {
       const files = catalog.files.filter(file => matches([file.name]));
-      for (const file of files) candidates.push({ id: `file:${file.id}`, title: documentName(file.name), group: "Files", expandable: true, target: { kind: "file", id: file.id, nodeId: null, locator: null } });
+      for (const file of files) candidates.push({ id: `file:${file.id}`, title: documentName(file.name), label: <span className="flex items-center gap-2">{documentKinds[file.kind].editable && <DocumentIcon kind={file.kind} className="size-4 shrink-0" />}{documentName(file.name)}</span>, group: "Files", expandable: file.kind === "pdf", target: { kind: "file", id: file.id, nodeId: null, locator: null } });
       for (const note of notes) for (const image of note.note.images) {
         if (matches([note.name, image.title, "image"])) candidates.push({
           id: `image:${note.id}:${image.id}`, title: image.title, detail: note.name, group: "Images",
           target: { kind: "image", id: note.id, nodeId: image.id, locator: null },
         });
       }
-      for (const file of catalog.files) if (matches([file.name, "pdf pages"])) candidates.push({
+      for (const file of catalog.files) if (file.kind === "pdf" && matches([file.name, "pdf pages"])) candidates.push({
         id: `pdf:${file.id}`, title: `${documentName(file.name)} pages`, group: "PDF pages", expandable: true,
       });
       const noteNames = new Map(notes.map(note => [note.id, note.name]));

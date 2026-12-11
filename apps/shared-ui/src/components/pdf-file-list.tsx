@@ -1,4 +1,4 @@
-import { FilePlus } from "lucide-react";
+import { Upload } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { isNativeHost, isTauri } from "@/lib/backend";
@@ -32,6 +32,6 @@ export function PdfFileList({ moduleId, hideHeader = false, headerActions, canCr
       </div>
       {headerActions}
       {canCreate && newFolderButton}
-      {canCreate && canAdd && <ToolButton label="Add PDF" onClick={() => pickPdfs(moduleId)}><FilePlus /></ToolButton>}
+      {canCreate && canAdd && <ToolButton label="Add file" onClick={() => pickPdfs(moduleId)}><Upload /></ToolButton>}
     </div>} />;
 }

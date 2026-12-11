@@ -17,7 +17,7 @@ import { capabilities, call as invoke } from "../lib/backend.ts";
 import { openDesktopWindow } from "@/lib/desktop-windows";
 import { IS_WINDOWS } from "@/lib/platform";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { FileText, Search, SquareChevronRight } from "lucide-react";
+import { FileType, FileText, Search, SquareChevronRight } from "lucide-react";
 import { headingNumbers } from "@/lib/heading-numbering";
 import { headingTitleHtml } from "@/components/table-of-contents";
 import type { Node as PMNode } from "@tiptap/pm/model";
@@ -621,7 +621,7 @@ export function CommandPalette() {
                     </>
                   ) : (
                     <>
-                      <SquareChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                      {item.command.id.startsWith("document.open.") ? item.command.keywords?.includes("Word") ? <FileType className="mt-0.5 size-4 shrink-0 text-muted-foreground" /> : <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" /> : <SquareChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
                       <span className="min-w-0 flex-1 truncate">
                         {item.command.title}
                       </span>

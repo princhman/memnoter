@@ -15,6 +15,8 @@ pub struct DocumentRecord {
     pub page_count: Option<i64>,
     pub created_at: i64,
     pub available: bool,
+    pub kind: String,
+    pub content_id: String,
 }
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
@@ -67,13 +69,13 @@ fn max_file_bytes() -> u64 {
         "../../../apps/sync/test/fixtures/protocol.json"
     ))
     .expect("valid wire contract");
-    contract["MAX_FILE_BYTES"].as_u64().expect("file limit")
+    contract["MAX_FILE_BYTES"].as_u64().expect("file limit") - 29
 }
 
 fn validate_size(size: u64) -> CommandResult<()> {
     if size > max_file_bytes() {
         let mb = (size as f64 / (1024.0 * 1024.0)).round() as u64;
-        return Err(format!("This PDF is {mb} MB. The limit is 50 MB. Try a PDF compression tool to reduce its size."));
+        return Err(format!("This document is {mb} MB. The limit is 50 MB."));
     }
     Ok(())
 }
@@ -85,12 +87,16 @@ pub fn add_document(
     path: String,
 ) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
+    if path.is_dir() {
+        let name = format!("{}.tex", path.file_name().and_then(|name|name.to_str()).ok_or("Invalid project name")?);
+        return add_document_bytes(data_dir, db, module_id, name, crate::latex_archive::import_folder(path)?);
+    }
     let file = std::fs::File::open(path).map_err(db_err)?;
     validate_size(file.metadata().map_err(db_err)?.len())?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or("Invalid PDF name")?
+        .ok_or("Invalid document name")?
         .to_owned();
     // Bound the read too, in case the source grows after the metadata check.
     let mut bytes = Vec::new();
@@ -108,9 +114,10 @@ pub fn add_document_bytes(
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
     validate_size(bytes.len() as u64)?;
-    if !bytes.starts_with(b"%PDF-") {
-        return Err("This file is not a PDF".into());
-    }
+    let bytes = crate::latex_archive::import(&name, bytes)?;
+    validate_size(bytes.len() as u64)?;
+    let kind = detect_kind(&bytes, &name)?;
+    let file_type = mime(kind);
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;
     if let Some(module_id) = &module_id {
@@ -123,22 +130,23 @@ pub fn add_document_bytes(
     let inserted = (|| -> CommandResult<()> {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
         tx.execute(
-            "insert into files(id,module_id,path,file_type) values (?1,?2,?3,'application/pdf')",
+            "insert into files(id,module_id,path,file_type) values (?1,?2,?3,?4)",
             params![
                 id,
                 module_id.as_deref().unwrap_or_default(),
-                path.to_string_lossy()
+                path.to_string_lossy(),
+                file_type
             ],
         )
         .map_err(db_err)?;
         tx.execute(
-            "insert into documents(id,module_id,name,size,created_at) values (?1,?2,?3,?4,max(?5, (select coalesce(max(created_at), 0) + 1 from documents)))",
+            "insert into documents(id,module_id,name,size,created_at,kind,content_id,published_id,published_size) values (?1,?2,?3,?4,max(?5, (select coalesce(max(created_at), 0) + 1 from documents)),?6,?1,?1,?4)",
             params![
                 id,
                 module_id,
                 name,
                 bytes.len() as i64,
-                Utc::now().timestamp_millis()
+                Utc::now().timestamp_millis(), kind
             ],
         )
         .map_err(db_err)?;
@@ -151,7 +159,17 @@ pub fn add_document_bytes(
             )
             .map_err(db_err)?;
         }
+        track_asset(&tx, &id, &id)?;
         remember_arrivals(&tx)?;
+        tx.execute(
+            "update document_assets set published=1 where content_id=?1",
+            [&id],
+        )
+        .map_err(db_err)?;
+        if editable_kind(kind).is_some() {
+            tx.execute("update documents set published_local=1 where id=?1", [&id])
+                .map_err(db_err)?;
+        }
         sync::record_document(&tx, &id, false)?;
         tx.commit().map_err(db_err)
     })();
@@ -165,7 +183,7 @@ pub fn add_document_bytes(
 
 // Keep the string fields on the command boundary for native library decoders.
 const SELECT_DOCUMENT: &str =
-    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at
+    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at,d.kind,coalesce(d.content_id,d.id)
     from documents d left join modules m on m.id=d.module_id";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
@@ -178,11 +196,13 @@ fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
         page_count: row.get(5)?,
         created_at: row.get(6)?,
         available: false,
+        kind: row.get(7)?,
+        content_id: row.get(8)?,
     })
 }
 
 fn with_availability(data_dir: &Path, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
-    record.available = files::assets::path(data_dir, &record.id)?.is_file();
+    record.available = files::assets::path(data_dir, &record.content_id)?.is_file();
     Ok(record)
 }
 
@@ -551,16 +571,37 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
         }
         return Ok(());
     }
+    let assets = conn
+        .prepare("select content_id from document_assets where document_id=?1")
+        .map_err(db_err)?
+        .query_map([id], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     if remove_rows(&tx, id)? {
         remember_arrivals(&tx)?;
     }
     tx.commit().map_err(db_err)?;
+    for asset in assets {
+        let retained: bool = conn
+            .query_row(
+                "select exists(select 1 from document_assets where content_id=?1)",
+                [&asset],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !retained {
+            remove_bytes(&files::assets::path(data_dir, &asset)?)?;
+        }
+    }
     remove_bytes(&path)
 }
 
 pub(crate) fn remove_rows(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<bool> {
     crate::pdf_annotations::retire(conn, id)?;
+    conn.execute("delete from files where id in (select content_id from document_assets where document_id=?1) and not exists(select 1 from document_assets a where a.content_id=files.id and a.document_id<>?1)",[id]).map_err(db_err)?;
+    conn.execute("delete from sync_file_uploads where file_id in (select content_id from document_assets where document_id=?1)",[id]).map_err(db_err)?;
     let removed = conn
         .execute("delete from documents where id=?1", [id])
         .map_err(db_err)?
@@ -595,6 +636,15 @@ pub(crate) fn validate_deletion(
 
 pub(crate) fn queue_deletion(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<()> {
     sync::record_document(conn, id, true)?;
+    let mut stmt = conn
+        .prepare("select content_id from document_assets where document_id=?1")
+        .map_err(db_err)?;
+    for asset in stmt
+        .query_map([id], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+    {
+        sync::queue_file_delete(conn, &asset.map_err(db_err)?)?;
+    }
     sync::queue_file_delete(conn, id)
 }
 
@@ -612,11 +662,460 @@ pub fn document_path(data_dir: &Path, db: &Db, id: String) -> CommandResult<Stri
     let conn = db.lock()?;
     let record = document_record(data_dir, &conn, &id)?;
     if !record.available {
-        return Err("PDF is unavailable".into());
+        return Err("Document is unavailable".into());
     }
-    std::fs::canonicalize(files::assets::path(data_dir, &id)?)
+    std::fs::canonicalize(files::assets::path(data_dir, &record.content_id)?)
         .map_err(db_err)?
         .to_str()
         .map(str::to_owned)
         .ok_or_else(|| "File path is not valid UTF-8".into())
+}
+
+pub const DOCX_MIME: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+pub struct EditableKind {
+    pub kind: &'static str,
+    pub mime: &'static str,
+    pub extension: &'static str,
+    pub vault_map: &'static str,
+    pub zip_entry: &'static str,
+}
+
+pub static EDITABLE_KINDS: &[EditableKind] = &[
+    EditableKind {
+        kind: "docx",
+        mime: DOCX_MIME,
+        extension: "docx",
+        vault_map: "wordDocuments",
+        zip_entry: "word/document.xml",
+    },
+    EditableKind {
+        kind: "pptx",
+        mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        extension: "pptx",
+        vault_map: "presentationDocuments",
+        zip_entry: "ppt/presentation.xml",
+    },
+    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: "memnoter-latex.json" },
+
+];
+
+pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
+    EDITABLE_KINDS.iter().find(|entry| entry.kind == kind)
+}
+
+pub fn mime(kind: &str) -> &'static str {
+    editable_kind(kind).map_or("application/pdf", |entry| entry.mime)
+}
+
+pub const STALE_DOCUMENT_CONTENT: &str = "STALE_DOCUMENT_CONTENT";
+
+pub(crate) fn migrate_word(conn: &Connection) -> CommandResult<()> {
+    for (name, definition) in [
+        ("kind", "TEXT NOT NULL DEFAULT 'pdf'"),
+        ("content_id", "TEXT"),
+        ("published_id", "TEXT"),
+        ("published_size", "INTEGER"),
+        ("dirty", "INTEGER NOT NULL DEFAULT 0"),
+        ("fallback_id", "TEXT"),
+        ("history", "TEXT NOT NULL DEFAULT '[]'"),
+        ("published_local", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let exists: bool = conn
+            .query_row(
+                "select exists(select 1 from pragma_table_info('documents') where name=?1)",
+                [name],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !exists {
+            conn.execute_batch(&format!(
+                "alter table documents add column {name} {definition}"
+            ))
+            .map_err(db_err)?;
+        }
+    }
+    conn.execute_batch("update documents set content_id=id,published_id=id,published_size=size where content_id is null;
+        create table if not exists document_assets(document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, content_id TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(document_id,content_id));
+        create table if not exists word_asset_retirements(file_id TEXT NOT NULL,replacement_id TEXT NOT NULL,PRIMARY KEY(file_id,replacement_id));
+        create table if not exists word_upload_receipts(file_id TEXT PRIMARY KEY);
+        create table if not exists word_document_conflicts(original_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, base_id TEXT NOT NULL, copy_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, PRIMARY KEY(original_id,base_id));
+        insert or ignore into document_assets(document_id,content_id,published) select id,content_id,1 from documents;").map_err(db_err)?;
+    let has_recovery: bool=conn.query_row("select exists(select 1 from pragma_table_info('word_document_conflicts') where name='recovery_id')",[],|r|r.get(0)).map_err(db_err)?;
+    if !has_recovery {
+        conn.execute_batch("alter table word_document_conflicts add column recovery_id TEXT")
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn migrate_word_recovery(conn: &Connection) -> CommandResult<()> {
+    // Also upgrades preview databases that already ran the original Word migration.
+    migrate_word(conn)?;
+    conn.execute_batch("create table word_document_recoveries(
+        original_id TEXT NOT NULL,
+        base_id TEXT NOT NULL,
+        copy_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        recovery_id TEXT,
+        PRIMARY KEY(original_id,base_id));
+        insert into word_document_recoveries select original_id,base_id,copy_id,recovery_id from word_document_conflicts;
+        drop table word_document_conflicts;
+        alter table word_document_recoveries rename to word_document_conflicts;").map_err(db_err)
+}
+
+fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
+    if bytes.starts_with(b"%PDF-") {
+        return Ok("pdf");
+    }
+    if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
+        return Err(if name.to_lowercase().ends_with(".ppt") {
+            "Legacy PowerPoint .ppt files must be converted to .pptx first"
+        } else {
+            "Legacy Word .doc files must be converted to .docx first"
+        }
+        .into());
+    }
+    if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+        if zip.by_name("memnoter-latex.json").is_ok() { crate::latex_archive::validate(bytes)?; return Ok("latex"); }
+        for entry in EDITABLE_KINDS {
+            if zip
+                .by_name(entry.zip_entry)
+                .is_ok_and(|file| !file.is_dir())
+            {
+                if entry.kind == "latex" { crate::latex_archive::validate(bytes)?; }
+                return Ok(entry.kind);
+            }
+        }
+    }
+    Err("This file is not a PDF, Word (.docx) or PowerPoint (.pptx) document".into())
+}
+
+pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {
+    conn.execute(
+        "insert or ignore into document_assets(document_id,content_id) values (?1,?2)",
+        params![id, asset],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentContent {
+    pub content_id: String,
+    pub base64: String,
+}
+
+pub fn read_document_content(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+) -> CommandResult<DocumentContent> {
+    use base64::Engine;
+    let conn = db.lock()?;
+    let record = document_record(data_dir, &conn, &id)?;
+    let asset = if record.available {
+        record.content_id
+    } else {
+        conn.query_row(
+            "select fallback_id from documents where id=?1",
+            [&id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .map_err(db_err)?
+        .ok_or("Document is unavailable")?
+    };
+    let bytes = std::fs::read(files::assets::path(data_dir, &asset)?).map_err(db_err)?;
+    Ok(DocumentContent {
+        content_id: asset,
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+pub fn save_document_content(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    bytes_base64: String,
+    expected_content_id: String,
+) -> CommandResult<DocumentRecord> {
+    save_content(data_dir, db, id, bytes_base64, expected_content_id, false)
+}
+
+pub fn resolve_document_conflict(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    bytes_base64: String,
+    expected_content_id: String,
+) -> CommandResult<DocumentRecord> {
+    save_content(data_dir, db, id, bytes_base64, expected_content_id, true)
+}
+
+fn save_content(
+    data_dir: &Path,
+    db: &Db,
+    mut id: String,
+    bytes_base64: String,
+    expected_content_id: String,
+    resolve_conflict: bool,
+) -> CommandResult<DocumentRecord> {
+    use base64::Engine;
+    if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
+        return Err("Document exceeds the 50 MB limit".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(bytes_base64)
+        .map_err(db_err)?;
+    validate_size(bytes.len() as u64)?;
+    let conn = db.lock()?;
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    let mapped: Option<(String,Option<String>)> = tx.query_row(
+        "select copy_id,recovery_id from word_document_conflicts where original_id=?1 and base_id=?2",
+        params![id,expected_content_id], |r|Ok((r.get(0)?,r.get(1)?)),
+    ).optional().map_err(db_err)?;
+    let ensure_active = |id: &str| -> CommandResult<()> {
+        let retired: bool = tx
+            .query_row(
+                "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if retired || sync::document_deleted(&tx, id)? {
+            return Err("Document not found or permanently deleted".into());
+        }
+        Ok(())
+    };
+    let record = if let Some((copy_id, recovery)) = mapped {
+        if !resolve_conflict {
+            return Err(STALE_DOCUMENT_CONTENT.into());
+        }
+        ensure_active(&copy_id)?;
+        let copy = document_record(data_dir, &tx, &copy_id)?;
+        if !owns_content(&tx, &copy_id, &expected_content_id, &copy.content_id)?
+            && recovery.as_deref() != Some(copy.content_id.as_str())
+        {
+            let previous =
+                std::fs::read(files::assets::path(data_dir, &copy.content_id)?).map_err(db_err)?;
+            if previous == bytes {
+                return Ok(copy);
+            }
+            return Err("The conflicted copy has newer edits from another window. Keep this document open to preserve your unsaved edits.".into());
+        }
+        id = copy_id;
+        copy
+    } else {
+        ensure_active(&id)?;
+        let original = document_record(data_dir, &tx, &id)?;
+        if editable_kind(&original.kind).is_none() {
+            return Err("PDF documents cannot be edited".into());
+        }
+        // Identical concurrent edits need neither a new asset nor a conflict copy.
+        // Return the durable receipt before making any transactional changes.
+        if original.available {
+            let previous = std::fs::read(files::assets::path(data_dir, &original.content_id)?)
+                .map_err(db_err)?;
+            if previous == bytes {
+                return Ok(original);
+            }
+        }
+        if !owns_content(&tx, &id, &expected_content_id, &original.content_id)? {
+            if !resolve_conflict {
+                return Err(STALE_DOCUMENT_CONTENT.into());
+            }
+            id = crate::sync::preserve_word_conflict(&tx, &id, &expected_content_id)?;
+            document_record(data_dir, &tx, &id)?
+        } else {
+            original
+        }
+    };
+    if detect_kind(&bytes, &record.name)? != record.kind {
+        return Err("Saved content must match the document kind".into());
+    }
+    let asset = Uuid::new_v4().to_string();
+    let path = files::assets::write(data_dir, &asset, &bytes)?;
+    let result = (|| {
+        tx.execute(
+            "insert into files(id,module_id,path,file_type) values (?1,?2,?3,?4)",
+            params![
+                asset,
+                record.module_id,
+                path.to_string_lossy(),
+                mime(&record.kind)
+            ],
+        )
+        .map_err(db_err)?;
+        track_asset(&tx, &id, &asset)?;
+        tx.execute(
+            "update documents set content_id=?2,size=?3,dirty=1 where id=?1",
+            params![id, asset, bytes.len() as i64],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    })();
+    if let Err(error) = result {
+        remove_bytes(&path)?;
+        return Err(error);
+    }
+    // Maintenance must not turn a committed write into an ambiguous failure.
+    if let Err(error) = cleanup_unpublished(data_dir, &conn) {
+        eprintln!("Document cleanup: {error}");
+    }
+    document_record(data_dir, &conn, &id)
+}
+
+// Live editors can retain a draft receipt after sync publishes it. This
+// connection-local lineage lasts exactly as long as those editor sessions.
+fn owns_content(conn: &Connection, id: &str, expected: &str, current: &str) -> CommandResult<bool> {
+    if expected == current {
+        return Ok(true);
+    }
+    conn.query_row(
+        "select exists(select 1 from temp.word_publication_receipts r join documents d on d.id=r.document_id
+         where r.document_id=?1 and r.draft_id=?2 and r.published_id=?3 and d.content_id=?3 and d.published_local=1)",
+        params![id, expected, current],
+        |r| r.get(0),
+    ).map_err(db_err)
+}
+
+pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
+    if !sync::is_enabled(conn)? {
+        return Ok(());
+    }
+    let kind: Option<String> = conn
+        .query_row("select kind from documents where id=?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    let Some(editable) = kind.as_deref().and_then(editable_kind) else {
+        return Ok(());
+    };
+    let row: Option<(String, Option<String>, bool, String)> = conn
+        .query_row(
+            "select content_id,published_id,dirty,history from documents where id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    let Some((local, previous, true, history)) = row else {
+        return Ok(());
+    };
+    let data_dir = Path::new(conn.path().ok_or("Document database has no path")?)
+        .parent()
+        .ok_or("Invalid document path")?;
+    let asset = Uuid::new_v4().to_string();
+    let bytes = std::fs::read(files::assets::path(data_dir, &local)?).map_err(db_err)?;
+    let path = files::assets::write(data_dir, &asset, &bytes)?;
+    conn.execute("insert into files(id,module_id,path,file_type) select ?2,module_id,?3,?4 from documents where id=?1",params![id,asset,path.to_string_lossy(),editable.mime]).map_err(db_err)?;
+    track_asset(conn, id, &asset)?;
+    conn.execute(
+        "insert into temp.word_publication_receipts(document_id,draft_id,published_id) values (?1,?2,?3)
+         on conflict(document_id) do update set draft_id=excluded.draft_id,published_id=excluded.published_id",
+        params![id, local, asset],
+    ).map_err(db_err)?;
+    let mut history: Vec<String> = serde_json::from_str(&history).map_err(db_err)?;
+    if let Some(previous) = &previous {
+        history.insert(0, previous.clone());
+    }
+    history.dedup();
+    history.truncate(20);
+    conn.execute("update documents set content_id=?2,published_id=?2,published_size=size,dirty=0,published_local=1,history=?3 where id=?1",params![id,asset,serde_json::to_string(&history).map_err(db_err)?]).map_err(db_err)?;
+    conn.execute(
+        "update document_assets set published=1 where content_id=?1",
+        [&asset],
+    )
+    .map_err(db_err)?;
+    // Publication may rotate an untouched preserved draft before its live
+    // editor catches up. Only that initial rotation advances the recovery base.
+    conn.execute(
+        "update word_document_conflicts set recovery_id=?2 where copy_id=?1 and recovery_id=?3",
+        params![id, asset, local],
+    )
+    .map_err(db_err)?;
+    sync::record_document(conn, id, false)?;
+    if sync::is_enabled(conn)? {
+        conn.execute(
+            "insert or ignore into sync_file_uploads(file_id) values (?1)",
+            [&asset],
+        )
+        .map_err(db_err)?;
+        if let Some(previous) = previous {
+            if asset != previous {
+                sync::retire_word_asset(conn, &previous, &asset)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn publish_document(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    expected_content_id: Option<String>,
+) -> CommandResult<DocumentRecord> {
+    let conn = db.lock()?;
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    if let Some(expected) = expected_content_id {
+        let current = document_record(data_dir, &tx, &id)?;
+        if !owns_content(&tx, &id, &expected, &current.content_id)? {
+            return Err(STALE_DOCUMENT_CONTENT.into());
+        }
+    }
+    publish(&tx, &id)?;
+    let record = document_record(data_dir, &tx, &id)?;
+    tx.commit().map_err(db_err)?;
+    // Maintenance must not turn a committed write into an ambiguous failure.
+    if let Err(error) = cleanup_unpublished(data_dir, &conn) {
+        eprintln!("Document cleanup: {error}");
+    }
+    Ok(record)
+}
+
+pub fn publish_dirty_documents(db: &Db) -> CommandResult<()> {
+    let conn = db.lock()?;
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    for id in document_ids(&tx)? {
+        publish(&tx, &id)?;
+    }
+    tx.commit().map_err(db_err)?;
+    cleanup_unpublished(&db.data_dir, &conn)
+}
+
+pub fn encode_document_content(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn cleanup_unpublished(data_dir: &Path, conn: &Connection) -> CommandResult<()> {
+    let assets=conn.prepare("select distinct a.content_id from document_assets a where a.published=0
+        and not exists(select 1 from documents where content_id=a.content_id or published_id=a.content_id or fallback_id=a.content_id)
+        and not exists(select 1 from document_assets p where p.content_id=a.content_id and p.published=1)").map_err(db_err)?.query_map([],|r|r.get::<_,String>(0)).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+    for asset in assets {
+        remove_bytes(&files::assets::path(data_dir, &asset)?)?;
+        conn.execute("delete from document_assets where content_id=?1", [&asset])
+            .map_err(db_err)?;
+        conn.execute("delete from files where id=?1", [&asset])
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cleanup_revisions(data_dir: &Path, conn: &Connection) -> CommandResult<()> {
+    let assets=conn.prepare("select distinct a.content_id from document_assets a
+        where not exists(select 1 from documents where content_id=a.content_id or published_id=a.content_id or fallback_id=a.content_id)
+        and not exists(select 1 from sync_file_uploads where file_id=a.content_id)
+        and not exists(select 1 from sync_file_deletes where file_id=a.content_id)").map_err(db_err)?.query_map([],|r|r.get::<_,String>(0)).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+    for asset in assets {
+        if crate::asset_refs::is_leased(conn, &asset)? {
+            continue;
+        }
+        remove_bytes(&files::assets::path(data_dir, &asset)?)?;
+        conn.execute("delete from document_assets where content_id=?1", [&asset])
+            .map_err(db_err)?;
+        conn.execute("delete from files where id=?1", [&asset])
+            .map_err(db_err)?;
+    }
+    Ok(())
 }

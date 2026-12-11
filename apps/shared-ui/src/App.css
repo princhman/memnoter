@@ -1,3 +1,5 @@
+@source "../node_modules/@stll/folio-react/dist";
+@source not inline("group-has-data-[sidebar=menu-action]/menu-item:pr-8");
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -5,6 +7,14 @@
 @import "@fontsource-variable/dm-sans";
 
 @custom-variant dark (&:is(.dark *));
+
+/* Keep :has() on the sidebar item. Tailwind's nested :is(... *) form
+   invalidates unrelated editor subtrees when their content changes. */
+@layer utilities {
+    [data-sidebar="menu-item"]:has([data-sidebar="menu-action"]) :where([data-sidebar="menu-button"]) {
+        padding-right: calc(var(--spacing) * 8);
+    }
+}
 
 :root {
     --background: oklch(1 0 0);
@@ -451,11 +461,6 @@ body {
     border-radius: 0.75rem;
     background: var(--secondary);
     color: var(--secondary-foreground);
-    --code-keyword: #7b267b;
-    --code-literal: #226140;
-    --code-number: #8d3a17;
-    --code-name: #1f558b;
-    --code-comment: #53636f;
 }
 
 .tiptap .note-code-block pre {
@@ -537,11 +542,6 @@ body {
 
 .dark .tiptap .note-code-block {
     background: oklch(0.25 0 0);
-    --code-keyword: #e5a1e7;
-    --code-literal: #9ed4a9;
-    --code-number: #edb294;
-    --code-name: #9cc9f5;
-    --code-comment: #a6b3be;
 }
 
 .note-code-block :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: var(--code-keyword); }
@@ -2015,8 +2015,8 @@ body {
   margin-block: 0.25em;
 }
 /* Paint cell selection behind its contents so the tint never washes out ink. */
-.tiptap .selectedCell { isolation: isolate; }
-.tiptap .selectedCell::after {
+.tiptap .selectedCell, .word-editor .layout-table-cell-selected { isolation: isolate; }
+.tiptap .selectedCell::after, .word-editor .layout-table-cell-selected::after {
   z-index: var(--z-behind);
   content: "";
   position: absolute;
@@ -2576,3 +2576,18 @@ body {
 
 .pdf-off-page-ink { stroke: currentColor; }
 .dark .pdf-off-page-ink { stroke: color-mix(in oklch, currentColor 65%, white); }
+
+:root {
+    --code-keyword: #7b267b;
+    --code-literal: #226140;
+    --code-number: #8d3a17;
+    --code-name: #1f558b;
+    --code-comment: #53636f;
+}
+.dark {
+    --code-keyword: #e5a1e7;
+    --code-literal: #9ed4a9;
+    --code-number: #edb294;
+    --code-name: #9cc9f5;
+    --code-comment: #a6b3be;
+}

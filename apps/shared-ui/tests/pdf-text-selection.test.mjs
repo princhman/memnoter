@@ -103,7 +103,7 @@ test('PDF text menu stays in view on a zoomed PDF panned to the right', async ()
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 300, height: 800 } });
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
-      if (command === 'list_documents') return [{ id: 'pan', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
+      if (command === 'list_documents') return [{ kind: 'pdf', id: 'pan', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';
       if (command === 'load_annotations') return { state: null, revision: 0, generation: 'pan-test' };
       return [];
@@ -147,7 +147,7 @@ test('PDF text menu stays anchored during selection and scrolling', async () => 
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
-      if (command === 'list_documents') return [{ id: 'drag', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
+      if (command === 'list_documents') return [{ kind: 'pdf', id: 'drag', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';
       if (command === 'load_annotations') return { state: null, revision: 0, generation: 'reading-test' };
       return [];

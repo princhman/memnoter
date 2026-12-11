@@ -182,7 +182,7 @@ for (const marginMarks of [false, true]) test(`desktop PDF pinch keeps the point
     browser = await browserHarness(import.meta.url).webkit.launch();
     const page = await browser.newPage({ viewport: { width: 960, height: 760 } });
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
-      if (command === 'list_documents') return [{ id: 'pinch', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
+      if (command === 'list_documents') return [{ kind: 'pdf', id: 'pinch', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';
       if (command === 'load_annotations') return { state: ${JSON.stringify(annotationState)}, revision: 0, generation: 'reading-test' };
       return [];

@@ -1,0 +1,26 @@
+.latex-editor { container-type: inline-size; }
+.latex-toolbar svg, .latex-editor header svg { width: 15px; height: 15px; }
+.latex-preview .pdf-reader-tools { display: none; }
+.latex-preview .pdf-page { box-shadow: 0 2px 12px #0000000d; }
+.latex-splitter { background: color-mix(in srgb, var(--muted) 65%, var(--background)); }
+.latex-source .cm-tooltip-autocomplete { padding: 4px; border-radius: 12px; }
+.latex-source .cm-tooltip-autocomplete > ul { max-height: 256px; font: 13px/24px var(--font-sans); }
+.latex-source .cm-tooltip-autocomplete > ul > li { height: 32px; box-sizing: border-box; display: flex; align-items: center; gap: 24px; padding: 4px 8px; border-radius: 8px; }
+.latex-source .cm-completionDetail { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted-foreground); }
+.latex-source .cm-lint-marker-error { background-image: none; position: relative; }
+.latex-source .cm-lint-marker-error::after { content: ''; display: block; width: 4px; height: 10px; margin: 5px auto; border-radius: 2px; background: var(--destructive); }
+.latex-source .cm-matchingEnvironment { border-radius: 2px; outline: 1px solid color-mix(in srgb, var(--foreground) 20%, transparent); }
+.latex-editor .latex-source .cm-lint-marker-error { content: normal; background-image: none; }
+.latex-editor .latex-source .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--font-sans); font-size: 13px; line-height: 24px; }
+.latex-setup-progress { appearance: none; border: 0; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.latex-setup-progress::-webkit-progress-bar { background: var(--muted); }
+.latex-setup-progress::-webkit-progress-value { background: var(--primary); }
+.latex-setup-progress::-moz-progress-bar { background: var(--primary); }
+
+.latex-editor .latex-source .cm-lint-marker-warning { content: normal; background-image: none; position: relative; }
+.latex-source .cm-lint-marker-warning::after { content: ""; display: block; width: 4px; height: 10px; margin: 5px auto; border-radius: 2px; background: #b88922; }
+/* Keep the note rail's offsets within the source pane, clear of its scrollbar. */
+.latex-source { padding-right: 4.75rem; }
+.latex-editor [aria-label="LaTeX source"] { container-type: inline-size; }
+.latex-editor [aria-label="LaTeX source"] > .toc { position: absolute; right: 1.25rem; }
+.latex-editor .toc-popup { max-width: min(22rem, calc(100cqw - 5rem)); }

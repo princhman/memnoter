@@ -1,6 +1,7 @@
 use memnoter_core::{Core, CoreError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+mod latex;
 mod import_folder;
 mod import_anki;
 mod pdf_picker;
@@ -23,6 +24,7 @@ fn confirm_exit(window: tauri::WebviewWindow) -> Result<(), String> {
     if !windows::exit_ready(&window, false) { return Err("Other windows are still saving.".into()); }
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
+    app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
     app.exit(0);
     Ok(())
 }
@@ -34,6 +36,7 @@ fn confirm_restart(window: tauri::WebviewWindow) -> Result<(), String> {
     if !windows::exit_ready(&window, true) { return Err("Other windows are still saving.".into()); }
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
+    app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
     app.restart();
 }
 
@@ -118,7 +121,11 @@ pub fn run() {
 
     builder
         .plugin(tauri_plugin_opener::init())
+        .manage(latex::WindowProjects::default())
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                latex::close_window(window);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if !window.app_handle().state::<ExitGate>().0.load(Ordering::SeqCst) {
                     // Keep the webview alive until its existing safe-exit flow
@@ -163,6 +170,7 @@ pub fn run() {
                 }
             }));
             app.manage(std::sync::Arc::new(local_backup::BackupGate::default()));
+            app.manage(std::sync::Arc::new(memnoter_latex::Compiler::new(core.data_dir().join("latex"))));
             app.manage(core.clone());
             app.manage(ExitGate::default());
             app.manage(windows::Windows::default());
@@ -195,6 +203,20 @@ pub fn run() {
             import_anki::import_anki_module,
             import_anki::close_anki_package,
             pdf_picker::pick_pdfs,
+            pdf_picker::pick_documents,
+            pdf_picker::save_document_as,
+            pdf_picker::print_document,
+            latex::latex_status,
+            latex::latex_install,
+            latex::latex_put_blob,
+            latex::latex_missing_blobs,
+            latex::latex_compile,
+            latex::latex_cancel,
+            latex::latex_warm_project,
+            latex::latex_close_project,
+            latex::latex_disable_instant,
+            latex::latex_sync_forward,
+            latex::latex_sync_inverse,
             spelling::check_spelling,
             spelling::add_to_dictionary,
             spelling::spelling_languages,
@@ -204,6 +226,9 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
                 if let Some(main) = app.get_webview_window("main") {

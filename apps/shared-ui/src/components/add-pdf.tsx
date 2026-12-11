@@ -1,10 +1,15 @@
+import { markNewLatexDocument } from "@/lib/latex/new-document";
+import { blankProject, importProject, packProject } from "@/lib/latex/archive";
+import { documentKinds } from "@/lib/document-kinds";
+import blankDocumentUrl from "@/assets/blank.docx?url&inline";
+import { documentName } from "@/lib/pdf-state";
 import { MiddleTruncate } from "./middle-truncate";
 import { useEffect, useRef, useState } from "react";
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCommand } from "@/lib/commands";
-import { call, isNativeHost, isTauri, postNativeEvent } from "@/lib/backend";
-import { addDocumentBytes } from "@/lib/documents";
+import { registerCommand, useCommand } from "@/lib/commands";
+import { isNativeHost, isTauri, postNativeEvent } from "@/lib/backend";
+import { addDocumentBytes, pickDocuments, type DocumentRecord } from "@/lib/documents";
 import { useDocuments, documentsKey } from "@/lib/use-documents";
 import { useModules } from "@/lib/modules";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -21,13 +26,26 @@ export function pickPdfs(moduleId?: string | null) {
   if (isNativeHost() && moduleId) { postNativeEvent("pickPdfs", { moduleId }); return; }
   window.dispatchEvent(new CustomEvent(PICK_PDFS_EVENT, { detail: { moduleId } }));
 }
+const NEW_DOCUMENT_EVENT = "memnoter:new-document";
+export function newDocument(moduleId?: string, kind: "docx" | "latex" = "docx") {
+  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId, kind } }));
+}
+let blankDocument: Uint8Array | undefined;
+function blankBytes() {
+  return blankDocument ??= Uint8Array.from(atob(blankDocumentUrl.slice(blankDocumentUrl.indexOf(",") + 1)), character => character.charCodeAt(0));
+}
 export function AddPdf() {
+  const navigate = useNavigate();
   const location = useRouterState({ select: state => state.location });
   const matches = useRouterState({ select: state => state.matches });
   const { data: modules = [] } = useModules();
   const client = useQueryClient();
   const { data: documents = [] } = useDocuments();
-  const [pending, setPending] = useState<{ files: File[] } | null>(null);
+  useEffect(() => {
+    const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), keywords: [doc.moduleName ?? "", documentKinds[doc.kind].label, "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
+    return () => unregister.forEach(remove => remove());
+  }, [documents, navigate]);
+  const [pending, setPending] = useState<{ files: File[]; create?: "docx" | "latex" } | null>(null);
   const [busy, setBusy] = useState(false);
   const match = matches.find(match => "moduleId" in match.params);
   const reader = matches.find(match => "documentId" in match.params);
@@ -35,18 +53,42 @@ export function AddPdf() {
   const readerModule = documents.find(doc => doc.id === readerId)?.moduleId;
   const moduleId = "module" in location.search && typeof location.search.module === "string" ? location.search.module
     : match && "moduleId" in match.params ? String(match.params.moduleId) : readerModule;
-  async function add(target: string | null, files: File[]) {
+  async function add(target: string | null, files: File[], create?: "docx" | "latex") {
+    // Unassigned files can only be PDFs; other kinds need a module.
+    if (target === null) files = files.filter(file => /\.pdf$/i.test(file.name));
     setBusy(true);
     try {
-      if (files.length) {
-        for (const file of files) {
-          try { await addDocumentBytes({ moduleId: target, name: file.name, bytes: Array.from(new Uint8Array(await file.arrayBuffer())) }); }
+      async function store(name: string, bytes: Uint8Array) {
+        if (/\.doc$/i.test(name)) {
+          const conversion = toast("Converting", { duration: Infinity });
+          try {
+            const { convertDocToDocx } = await import("@/lib/doc-import");
+            bytes = await convertDocToDocx(bytes);
+            name = name.replace(/\.doc$/i, ".docx");
+          } finally { toast.dismiss(conversion); }
+        }
+        return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
+      }
+      if (create) {
+        const doc = await store(create === "latex" ? "Untitled article.tex" : "Untitled document.docx", new Uint8Array(create === "latex" ? await packProject(blankProject()) : await blankBytes()));
+        if (create === "latex") markNewLatexDocument(doc.id);
+        client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
+        await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
+      } else if (files.length) {
+        const projectFiles = files.some(file => /\.(tex|zip)$/i.test(file.name) || file.webkitRelativePath);
+        const imports = projectFiles ? [new File([await packProject(await importProject(files))], files[0].name.replace(/\.(zip|tex)$/i, "") + ".tex")] : files;
+        for (const file of imports) {
+          try { await store(file.name, new Uint8Array(await file.arrayBuffer())); }
           catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
         }
       } else {
-        const results = await call<({ Ok: unknown } | { Err: string })[]>("pick_pdfs", { moduleId: target });
-        const failures = results.flatMap(result => "Err" in result ? [result.Err] : []);
-        if (failures.length) toast.error(failures.join("\n"));
+        for (const result of await pickDocuments({ moduleId: target })) {
+          if ("Err" in result) { toast.error(result.Err); continue; }
+          if (result.Ok.kind === "legacy_doc") {
+            try { await store(result.Ok.name, Uint8Array.from(atob(result.Ok.base64), char => char.charCodeAt(0))); }
+            catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
+          }
+        }
       }
     } catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
     finally { setBusy(false); setPending(null); void client.invalidateQueries({ queryKey: documentsKey }); }
@@ -56,7 +98,21 @@ export function AddPdf() {
     if (target !== undefined) return void add(target, []);
     setPending({ files: [] });
   }
-  useCommand({ id: "pdf.add", title: "Add PDF…", run: () => pick(moduleId) });
+  useCommand({ id: "pdf.add", title: "Add file…", run: () => pick(moduleId) });
+  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: "docx" | "latex" = "docx") {
+    void import("@/components/word-editor");
+    if (target) void add(target, [], kind);
+    else setPending({ files: [], create: kind });
+  }
+  useCommand({ id: "document.new", title: "New document", run: () => create() });
+  useCommand({ id: "latex.new", title: "New LaTeX document", run: () => create(undefined, "latex") });
+  const latestCreate = useRef(create);
+  latestCreate.current = create;
+  useEffect(() => {
+    const receive = (event: Event) => latestCreate.current((event as CustomEvent<{ moduleId?: string; kind?: "docx" | "latex" }>).detail.moduleId, (event as CustomEvent<{ kind?: "docx" | "latex" }>).detail.kind);
+    window.addEventListener(NEW_DOCUMENT_EVENT, receive);
+    return () => window.removeEventListener(NEW_DOCUMENT_EVENT, receive);
+  }, []);
   // Listeners outlive renders, so they call through the latest picker.
   const latestPick = useRef(pick);
   latestPick.current = pick;
@@ -77,8 +133,9 @@ export function AddPdf() {
   }, [client]);
   return <>
     <Dialog open={pending !== null} onOpenChange={open => { if (!open && !busy) setPending(null); }}>
-      <DialogContent><DialogHeader><DialogTitle>Choose a destination for the PDFs</DialogTitle></DialogHeader>
-        <div className="grid gap-1"><Button variant="ghost" disabled={busy} onClick={() => void add(null, pending?.files ?? [])}>Unassigned</Button>{modules.map(module => <Button key={module.id} variant="ghost" disabled={busy} onClick={() => void add(module.id, pending?.files ?? [])}><MiddleTruncate text={module.name} /></Button>)}</div>
+      <DialogContent><DialogHeader><DialogTitle>{pending?.create ? "New document in a module" : "Choose a destination for the files"}</DialogTitle></DialogHeader>
+        <div className="grid gap-1">{!pending?.create && <Button variant="ghost" disabled={busy} onClick={() => void add(null, pending?.files ?? [])}>Unassigned</Button>}{modules.map(module => <Button key={module.id} variant="ghost" disabled={busy} onClick={() => void add(module.id, pending?.files ?? [], pending?.create)}><MiddleTruncate text={module.name} /></Button>)}</div>
+        {pending?.create && !modules.length && <p className="text-sm text-muted-foreground">Create a module first.</p>}
       </DialogContent>
     </Dialog>
   </>;
