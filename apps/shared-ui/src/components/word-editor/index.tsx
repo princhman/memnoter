@@ -13,6 +13,7 @@ import "@stll/folio-react/editor.css";
 import "@stll/folio-react/standalone.css";
 import "./word-editor.css";
 import "./header-footer.css";
+import { trackHeaderFooterCaret } from "./header-footer-caret";
 import { createPortal, flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
@@ -123,6 +124,10 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
   const state = useSyncExternalStore(session.subscribe, readDisplayState);
   const editor = useRef<DocxEditorRef>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const host = viewport.current;
+    if (host) return trackHeaderFooterCaret(host, () => editor.current);
+  }, []);
   const store = useMemo(selectionStore, [session]);
   const historyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshHistory = useCallback(() => {
@@ -321,23 +326,7 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     <Chrome store={store} controls={controls} tools={leading} beside={trailing} header={header} fullscreen={fullscreen} title={leading ? "" : doc.name} />
     {!owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     {state.error && !state.bytes && <div className="word-load-error"><p>{state.error}</p><Button variant="ghost" onClick={() => { void session.refresh(doc); }}>Try again</Button></div>}
-    <div ref={viewport} onFocusCapture={event => {
-      const target = event.target;
-      const slot = target.closest<HTMLElement>(".paged-editor__hidden-hf-pm [data-hf-r-id]");
-      const rId = slot?.dataset.hfRId;
-      if (!rId) return;
-      const view = editor.current?.getEditorRef()?.getHfView(rId);
-      if (!view || view.dom !== target || !view.editable) return;
-      const viewportElement = event.currentTarget;
-      // Folio paints the header/footer selection only after a selection transaction.
-      // Opening the story by double-click focuses it without sending one.
-      requestAnimationFrame(() => {
-        const pages = viewportElement.querySelector(".paged-editor--hf-editing");
-        if (!pages || view.isDestroyed || !view.hasFocus()) return;
-        if (pages.querySelector('[data-testid="hf-caret"], [data-testid="hf-selection-rect"]')) return;
-        view.dispatch(view.state.tr.setSelection(view.state.selection));
-      });
-    }} onBeforeInputCapture={event => {
+    <div ref={viewport} onBeforeInputCapture={event => {
       if (!isWriteAdmitted() || session.getSnapshot().downloading || !owned) { event.preventDefault(); event.stopPropagation(); }
     }} onKeyDownCapture={event => {
       if (!isWriteAdmitted() || session.getSnapshot().downloading || !owned) { event.preventDefault(); event.stopPropagation(); }

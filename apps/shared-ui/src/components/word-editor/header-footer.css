@@ -3,12 +3,15 @@
   cursor: text;
 }
 
-/* The visible caret is a Folio overlay. The focused editor lives off-screen. */
-.word-editor .word-engine .paged-editor--hf-editing > [data-testid="hf-caret"] {
-  animation: none !important;
+/* The app projects the caret from the focused story onto its active page. */
+.word-editor .paged-editor--hf-editing > [data-testid="hf-caret"]:not(.word-hf-caret) {
+  display: none;
 }
 
-.word-editor .word-engine:not(:has(.paged-editor__hidden-hf-pm [contenteditable="true"]:focus))
-  .paged-editor--hf-editing > [data-testid="hf-caret"] {
-  visibility: hidden;
+.word-editor .word-hf-caret {
+  position: absolute;
+  width: 2px;
+  background: var(--doc-canvas-text);
+  pointer-events: none;
+  z-index: 11;
 }
