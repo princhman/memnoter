@@ -307,6 +307,42 @@ test('a remote change mid-typing preserves all local keystrokes in one conflicte
     assert.equal((await sourceState(page)).text,expected,'the conflict copy reopens every local keystroke');
   } finally {await browser?.close();await server.close();}
 });
+test('a delayed read of a deleted project cannot replace the recovered LaTeX draft or leave it downloading', {timeout:120000}, async()=>{
+  const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  try {
+    await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage({viewport:{width:1440,height:900}}),origin=`http://localhost:${server.httpServer.address().port}`;
+    observeSource(page);await newLatex(page,origin);await page.keyboard.type('Recovery beginning ');
+    await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    const {text:initial,head}=await sourceState(page);
+    await page.evaluate(async()=>{
+      const {openDocument}=await import('/src/lib/word-document-session.ts');window.recoveringSession=openDocument(latexApp.records[0]);
+      const invoke=window.__TAURI_INTERNALS__.invoke;let holdRead=true;
+      window.__TAURI_INTERNALS__.invoke=async(command,args,...rest)=>{
+        // Query delivery can lag behind recovery. Keep the old host mounted
+        // until its old content response has drained; direct recovery listing
+        // still sees that the original was deleted.
+        if(command==='core'&&args.command==='list_documents'&&recoveringSession.record.id!=='latex-0')await new Promise(resolve=>window.releaseRecoveredList=resolve);
+        const result=await invoke(command,args,...rest);
+        if(command==='core'&&args.command==='read_document_content'&&holdRead){holdRead=false;await new Promise(resolve=>window.releaseDeletedRead=resolve);}
+        return result;
+      };
+      window.deletedRead=recoveringSession.refresh({...latexApp.records[0],contentId:'remote-notification'});
+    });
+    await page.waitForFunction(()=>typeof releaseDeletedRead==='function');
+    await page.evaluate(()=>{latexApp.deletedRecords={'latex-0':latexApp.records[0]};latexApp.records=[];});
+    const ending='typing retained after the original was deleted',expected=initial.slice(0,head)+ending+initial.slice(head);
+    await page.keyboard.type(ending,{delay:20});
+    await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    await page.waitForFunction(()=>recoveringSession.record.id!=='latex-0');
+    await page.evaluate(async()=>{releaseDeletedRead();await deletedRead;});
+    assert.equal((await sourceState(page)).text,expected);
+    assert.deepEqual(await page.evaluate(()=>({error:recoveringSession.getSnapshot().error,downloading:recoveringSession.getSnapshot().downloading})),{error:null,downloading:false});
+    const state=await page.evaluate(()=>JSON.parse(localStorage.getItem('latex-app'))),copy=state.records[0];
+    const zip=await JSZip.loadAsync(state.content[copy.id],{base64:true});assert.equal(await zip.file('main.tex').async('string'),expected);
+    await page.evaluate(()=>releaseRecoveredList());await page.goto(origin+'/files/'+copy.id);await page.locator('.cm-content').waitFor();
+    assert.equal((await sourceState(page)).text,expected);
+  }finally{await browser?.close();await server.close();}
+});
 test('a clean remote revision retires the old editable view before its replacement ZIP finishes opening', {timeout:120000}, async () => {
   const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
   try {

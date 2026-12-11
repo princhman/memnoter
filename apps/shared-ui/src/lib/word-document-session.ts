@@ -106,25 +106,28 @@ class WordDocumentSession {
           do {
             receipt = this.bytesContentId;
             content = await readDocumentContent({ id: record.id });
-          } while (epoch === this.epoch && receipt !== this.bytesContentId);
+          } while (epoch === this.epoch && record.id === this.record.id && receipt !== this.bytesContentId);
           return content;
         };
         let content = await readCurrent();
-        if (epoch !== this.epoch) return;
+        if (epoch !== this.epoch || record.id !== this.record.id) return;
         if (quiet && content.contentId !== this.bytesContentId && !this.snapshot.pending && !this.hasPendingChanges?.()) {
           // A superseded hash can also be a real remote revision. Close input
           // before loading its replacement, just as for a new receipt.
           this.update({ downloading: true });
           content = await readCurrent();
-          if (epoch !== this.epoch) return;
+          if (epoch !== this.epoch || record.id !== this.record.id) return;
         }
         if (this.snapshot.pending || this.hasPendingChanges?.()) { this.deferredRecord = { ...record, contentId: content.contentId }; this.update({ downloading: false }); return; }
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
         this.bytesContentId = content.contentId;
         this.update(unchanged ? { downloading: false, error: null } : { bytes: decodeWordBytes(content.base64), revision: this.snapshot.revision + 1, downloading: false, error: null });
-      } catch (error) { if (epoch === this.epoch) this.update({ downloading: false, error: message(error) }); }
-    })().finally(() => { this.loading = null; });
+      } catch (error) { if (epoch === this.epoch && record.id === this.record.id) this.update({ downloading: false, error: message(error) }); }
+    })().finally(() => {
+      if (epoch === this.epoch && record.id !== this.record.id) this.update({ downloading: false });
+      this.loading = null;
+    });
     await this.loading;
   }
   attach(serializer: Serializer, hasPendingChanges?: () => boolean, loadedBytes = this.snapshot.bytes, isComposing?: () => boolean) {

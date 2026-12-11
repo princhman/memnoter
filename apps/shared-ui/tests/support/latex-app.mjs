@@ -44,17 +44,17 @@ export function latexApp() {
       const record = { id: 'latex-' + state.records.length, moduleId: args.moduleId, moduleName: 'Research', kind: 'latex', name: args.name, size: args.bytes.length, pageCount: null, createdAt: 1, available: true, contentId: 'v0' };
       state.records.push(record); state.content[record.id] = btoa(String.fromCharCode(...args.bytes)); persist(); return structuredClone(record);
     }
-    if (command === 'read_document_content') return { contentId: state.records.find(record => record.id === args.id).contentId, base64: state.content[args.id] };
+    if (command === 'read_document_content') { const record=state.records.find(record=>record.id===args.id); if(!record) throw new Error('Document not found'); return {contentId:record.contentId,base64:state.content[args.id]}; }
     if (command === 'save_document_content') {
       if (state.failSaves) throw new Error('Disk full');
       if (args.bytesBase64.length > Math.ceil(50*1024*1024/3)*4) throw new Error('Document exceeds the 50 MB limit');
       if (state.holdSaves) { state.saveStarted = true; await new Promise(resolve => { window.releaseLatexSave = resolve; }); }
       const record = state.records.find(record => record.id === args.id);
-      if (record.contentId !== args.expectedContentId) throw new Error('STALE_DOCUMENT_CONTENT');
+      if (!record || record.contentId !== args.expectedContentId) throw new Error('STALE_DOCUMENT_CONTENT');
       record.contentId = 'v' + ++state.saves; state.content[record.id] = args.bytesBase64; persist(); return structuredClone(record);
     }
     if (command === 'resolve_document_conflict') {
-      const original = state.records.find(record => record.id === args.id);
+      const original = state.records.find(record => record.id === args.id) ?? state.deletedRecords?.[args.id];
       const record = {...original, id:'latex-conflict-' + state.records.length, name:original.name + ' (conflicted copy)', contentId:'v' + ++state.saves};
       state.records.push(record); state.content[record.id] = args.bytesBase64; persist(); return structuredClone(record);
     }
