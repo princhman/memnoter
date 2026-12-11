@@ -19,6 +19,8 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
   const textTap = useRef<{ pointer: number; x: number; y: number } | null>(null);
   const [draft, setDraft] = useState<InkPoint[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
+  const showTextControls = tool === "text";
+  const textControlSize = IS_IPAD ? 44 : 24;
   const enabled = !disabled && (tool === "pen" || tool === "eraser" || tool === "text");
   useEffect(() => {
     if (!IS_IPAD || !editing) return;
@@ -112,9 +114,10 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
       </g>)}
     </svg>
     {/* Text inputs need an edge against the off-page workspace in both themes. */}
-    {marks.map(mark => mark.kind === "text" && <div key={mark.id} className="absolute rounded border border-border bg-background text-foreground shadow-sm" style={{ left: gutter + mark.x * width, top: mark.y * height, width: 220 * zoom, pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}> {/* lint-allow: surface-outline, PDF text input contrast */}
-      {tool === "text" && <div className="flex justify-end" style={{ height: IS_IPAD ? 44 : 24 }}>
-        <ToolButton style={IS_IPAD ? { minWidth: 44, minHeight: 44, touchAction: "none" } : undefined} size="icon-xs" label="Move text box" onPointerDown={event => {
+    {marks.map(mark => mark.kind === "text" && <div key={mark.id} className="absolute flex items-start rounded border border-border bg-background text-foreground shadow-sm" style={{ left: gutter + mark.x * width, top: mark.y * height, width: 220 * zoom, minWidth: showTextControls ? 2 * textControlSize + 72 + 2 : undefined, pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}> {/* lint-allow: surface-outline, PDF text input contrast */}
+      <textarea aria-label="PDF text box" maxLength={20000} autoFocus={editing === mark.id} readOnly={disabled || tool !== "text"} value={mark.body} onFocus={() => setEditing(mark.id)} onChange={event => actions.update(mark.id, { body: event.target.value })} className="block min-w-0 flex-1 resize-none bg-transparent outline-none" style={{ padding: 8 * zoom, minHeight: showTextControls ? 32 : undefined, height: Math.max(80, (mark.body.split("\n").length + 1) * 24) * zoom }} />
+      {showTextControls && <div className="flex shrink-0">
+        <ToolButton style={IS_IPAD ? { minWidth: textControlSize, minHeight: textControlSize, touchAction: "none" } : undefined} size="icon-xs" label="Move text box" onPointerDown={event => {
           event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
           const start = { x: event.clientX, y: event.clientY };
           const target = event.currentTarget;
@@ -122,9 +125,8 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
           const end = () => { target.removeEventListener("pointermove", move); target.removeEventListener("pointerup", end); target.removeEventListener("pointercancel", end); };
           target.addEventListener("pointermove", move); target.addEventListener("pointerup", end); target.addEventListener("pointercancel", end);
         }}><Move /></ToolButton>
-        <ToolButton style={IS_IPAD ? { minWidth: 44, minHeight: 44 } : undefined} size="icon-xs" label="Delete text box" onClick={() => actions.remove(mark)}><Trash2 /></ToolButton>
+        <ToolButton style={IS_IPAD ? { minWidth: textControlSize, minHeight: textControlSize } : undefined} size="icon-xs" label="Delete text box" onClick={() => actions.remove(mark)}><Trash2 /></ToolButton>
       </div>}
-      <textarea aria-label="PDF text box" maxLength={20000} autoFocus={editing === mark.id} readOnly={disabled || tool !== "text"} value={mark.body} onFocus={() => setEditing(mark.id)} onChange={event => actions.update(mark.id, { body: event.target.value })} className="block w-full resize-none bg-transparent p-2 outline-none" style={{ minHeight: 80 * zoom, height: Math.max(80, (mark.body.split("\n").length + 1) * 24) * zoom }} />
     </div>)}
   </div>;
 }
