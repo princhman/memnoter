@@ -4,9 +4,10 @@ import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { Popover } from "@base-ui/react/popover";
 import { FileText, ArrowUpRight } from "lucide-react";
 import { createContext, useContext, useCallback, useEffect, useMemo, useState, useRef, forwardRef, useImperativeHandle, type ReactNode } from "react";
-import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, type NodeViewProps } from "@tiptap/react";
+import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, useEditorState, type NodeViewProps } from "@tiptap/react";
 import { Extension, type Editor, type Range } from "@tiptap/core";
-import { NodeSelection, Plugin, PluginKey } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { shift, size } from "@floating-ui/dom";
 import Suggestion, { exitSuggestion, type SuggestionProps } from "@tiptap/suggestion";
 import { useNavigate } from "@tanstack/react-router";
@@ -33,7 +34,54 @@ import { InsertMenu, type InsertMenuHandle, type InsertItem } from "./insert-men
 type Target = NonNullable<ReturnType<typeof mentionTarget>>;
 const EMPTY_FILES: DocumentRecord[] = [];
 const MAX_MENTION_RESULTS = 100;
-const mentionSuggestKey = new PluginKey("mention-suggest");
+const mentionSuggestKey = new PluginKey<{ active: boolean; range: Range; query: string | null }>("mention-suggest");
+type DrillReturn = { scope: MentionScope | null; query: string; itemId: string };
+type MentionScope = {
+  trail: string[];
+  pdfId?: string;
+  label: string;
+  parent: DrillReturn;
+};
+type MentionDrill = { scope: MentionScope | null; returnTo?: DrillReturn };
+const mentionDrillKey = new PluginKey<MentionDrill | null>("mention-drill");
+
+const mentionDrill = new Plugin<MentionDrill | null>({
+  key: mentionDrillKey,
+  state: {
+    init: () => null,
+    apply(transaction, previous, oldState, state) {
+      const suggestion = mentionSuggestKey.getState(state);
+      if (!suggestion?.active) return null;
+      const next = transaction.getMeta(mentionDrillKey) as MentionDrill | undefined;
+      if (next) return next;
+      const before = mentionSuggestKey.getState(oldState);
+      if (!previous || !before?.active) return null;
+      const trigger = transaction.mapping.mapResult(before.range.from, 1);
+      if (trigger.deleted || trigger.pos !== suggestion.range.from) return null;
+      if (previous.returnTo && suggestion.query !== before.query) {
+        return previous.scope ? { scope: previous.scope } : null;
+      }
+      return previous;
+    },
+  },
+  props: {
+    decorations(state) {
+      const scope = mentionDrillKey.getState(state)?.scope;
+      const suggestion = mentionSuggestKey.getState(state);
+      if (!scope || !suggestion?.active) return null;
+      return DecorationSet.create(state.doc, [
+        Decoration.widget(suggestion.range.from + 1, () => {
+          const path = document.createElement("span");
+          path.contentEditable = "false";
+          path.className = "text-muted-foreground whitespace-pre-wrap";
+          path.textContent = `${scope.label} › `;
+          return path;
+        }, { side: -1, key: scope.label }),
+      ]);
+    },
+  },
+});
+
 function previewFileId(item: InsertItem | undefined, target: MentionTarget | undefined) {
   if (target?.kind === "file") return target.id;
   if (item?.id?.startsWith("pdf:")) return item.id.slice(4);
@@ -152,11 +200,10 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
   const catalog = useCatalog();
   const navigate = useNavigate();
   const menu = useRef<InsertMenuHandle>(null);
-  // Where Tab has dug to: a module id, then one section id per level below it.
-  const [trail, setTrail] = useState<string[]>([]);
-  const [pdfScope, setPdfScope] = useState<{ id: string; query: string; itemId: string } | null>(null);
-  const [returnTo, setReturnTo] = useState<{ itemId: string; query: string }>();
-  const pdf = catalog.files.find(file => file.id === pdfScope?.id);
+  const drill = useEditorState({ editor: props.editor, selector: ({ editor }) => mentionDrillKey.getState(editor.state) });
+  const scope = drill?.scope;
+  const returnTo = drill?.returnTo;
+  const pdf = catalog.files.find(file => file.id === scope?.pdfId);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [highlightedFileId, setHighlightedFileId] = useState<string>();
   const [warmFileId, setWarmFileId] = useState<string>();
@@ -177,20 +224,18 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
     const query = terms.join(" ");
     const searching = terms.length > 0;
     const matches = (path: string[]) => { const text = path.join(" / ").toLocaleLowerCase(); return terms.every(term => text.includes(term)); };
-    const scope = trail[0];
-    const parent = trail.length > 1 ? trail[trail.length - 1] : null;
-    const enter = new Map<string, string[]>();
+    const trail = scope?.trail;
+    const moduleId = trail?.[0];
+    const parent = trail && trail.length > 1 ? trail[trail.length - 1] : null;
+    const enter = new Map<string, { trail: string[]; label: string }>();
     const candidates: (Pick<InsertItem, "title" | "group" | "icon" | "label" | "detail" | "expandable"> & {
       id: string;
       target?: MentionTarget;
     })[] = [];
-    let header = "";
     let initialIndex = 0;
     const maxResults = MAX_MENTION_RESULTS + Number(!!pdf);
-    if (pdf && pdfScope) {
-      header = documentName(pdf.name);
-      const pageQuery = props.query.startsWith(pdfScope.query) ? props.query.slice(pdfScope.query.length) : props.query;
-      const prefix = pageQuery.trim().toLocaleLowerCase().replace(/^p(?:age)?[. ]*/, "");
+    if (pdf) {
+      const prefix = query.replace(/^p(?:age)?[. ]*/, "");
       const wholeDocumentTitle = "Whole document";
       candidates.push({ id: `whole:${pdf.id}`, title: wholeDocumentTitle, group: "",
         label: <span className="flex items-center gap-1.5 font-medium">
@@ -207,18 +252,17 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       }
       if (prefix && candidates.length > 1) initialIndex = 1;
     } else for (const note of notes) {
-      if (scope && note.id !== scope) continue;
-      if (!scope && matches([note.name])) {
+      if (moduleId && note.id !== moduleId) continue;
+      if (!moduleId && matches([note.name])) {
         const expandable = note.note.headings.length > 0;
         candidates.push({ id: `module:${note.id}`, title: note.name, group: "", expandable, target: { kind: "module", id: note.id, nodeId: null, locator: null } });
-        if (expandable) enter.set(`module:${note.id}`, [note.id]);
+        if (expandable) enter.set(`module:${note.id}`, { trail: [note.id], label: note.name });
       }
-      if (!scope && !searching) continue;
+      if (!moduleId && !searching) continue;
       const byId = new Map(note.note.headings.map(heading => [heading.id, heading]));
       const parents = new Set(note.note.headings.map(heading => heading.parentId));
       // Section ids from the module's top down to (and including) a section.
       const chain = (id: string) => { const ids: string[] = []; for (let at = byId.get(id); at && ids.length < 50; at = at.parentId ? byId.get(at.parentId) : undefined) ids.unshift(at.id); return ids; };
-      if (scope) header = [note.name, ...trail.slice(1).map(id => byId.get(id)?.title ?? "")].join(" / ");
       for (const heading of note.note.headings) {
         const path = [note.name, ...(heading.path ?? [])];
         if (searching ? !matches([...path, heading.title]) : parent ? heading.parentId !== parent : (heading.path ?? []).length > 0) continue;
@@ -226,10 +270,13 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
         const id = `heading:${note.id}:${heading.id}`;
         const expandable = parents.has(heading.id);
         candidates.push({ id, title: heading.title, group: "", expandable, ...(searching ? { detail: path.join(" / ") } : {}), target: { kind: "heading", id: note.id, nodeId: heading.id, locator: null } });
-        if (expandable) enter.set(id, [note.id, ...chain(heading.id)]);
+        if (expandable) {
+          const ids = chain(heading.id);
+          enter.set(id, { trail: [note.id, ...ids], label: [note.name, ...ids.map(id => byId.get(id)?.title)].join(" / ") });
+        }
       }
     }
-    if (!scope && !pdfScope) {
+    if (!scope) {
       const files = catalog.files.filter(file => matches([file.name]));
       for (const file of files) candidates.push({ id: `file:${file.id}`, title: documentName(file.name), icon: documentKinds[file.kind].icon, group: "Files", expandable: file.kind === "pdf", target: { kind: "file", id: file.id, nodeId: null, locator: null } });
       for (const note of notes) for (const image of note.note.images) {
@@ -259,7 +306,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       const text = title.toLocaleLowerCase().trim().replace(/\s+/g, " ");
       return text === query ? 0 : text.startsWith(query) ? 1 : 2;
     };
-    const ranked = searching && !pdfScope
+    const ranked = searching && !pdf
       ? candidates.map(candidate => ({ candidate, rank: rank(candidate.title) }))
         .sort((a, b) => a.rank - b.rank).map(({ candidate }) => candidate)
       : candidates;
@@ -291,60 +338,69 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       ...item, expandable: item.expandable || target?.kind === "module", hint: "", keywords: [],
       run: (editor, range) => { if (target) insertMention(editor, range, target); },
     }));
-    if (!pdfScope && returnTo?.query === props.query) {
+    if (returnTo?.query === props.query) {
       initialIndex = Math.max(0, items.findIndex(item => item.id === returnTo.itemId));
     }
-    return { items, enter, header, targets, initialIndex };
-  }, [catalog.notes, catalog.files, catalog.bankItems, pageCount, pdf, pdfScope, props.query, returnTo, trail]);
+    return { items, enter, targets, initialIndex };
+  }, [catalog.notes, catalog.files, catalog.bankItems, pageCount, pdf, props.query, returnTo, scope]);
   const targetFor = (item: InsertItem | undefined) => model.targets.get(item?.id ?? "");
   const pageFor = (item: InsertItem | undefined) => {
     const target = targetFor(item);
     return target?.kind === "pdf-page" ? mentionPage(target.locator) : undefined;
   };
   const onHighlight = useCallback((item: InsertItem | undefined) => {
-    if (!pdfScope) setHighlightedFileId(previewFileId(item, model.targets.get(item?.id ?? "")));
-  }, [model.targets, pdfScope]);
+    if (!scope?.pdfId) setHighlightedFileId(previewFileId(item, model.targets.get(item?.id ?? "")));
+  }, [model.targets, scope?.pdfId]);
   const retryPreview = (id: string) => {
     if (pdfDocument?.id === id && pdfDocument.kind === "error") retry();
   };
-  const browsePdf = (id: string, itemId: string) => {
-    retryPreview(id);
+  const changeScope = (next: MentionDrill, query: string) => {
+    const { view, state } = props.editor;
+    const suggestion = mentionSuggestKey.getState(state);
+    if (!suggestion?.active) return;
+    const { from, to } = suggestion.range;
+    const transaction = state.tr;
+    if (query !== suggestion.query) {
+      transaction.insertText(query, from + 1, to);
+      transaction.setSelection(TextSelection.create(transaction.doc, from + 1 + query.length));
+    }
+    view.dispatch(transaction.setMeta(mentionDrillKey, next));
+  };
+  const enterScope = (next: Omit<MentionScope, "parent">, itemId: string) => {
     setPreviewOpen(false);
-    setPdfScope({ id, query: props.query, itemId });
+    changeScope({ scope: { ...next, parent: { scope: scope ?? null, itemId, query: props.query } } }, "");
+  };
+  const browsePdf = (id: string, itemId: string) => {
+    const file = catalog.files.find(file => file.id === id && file.kind === "pdf");
+    if (!file) return;
+    retryPreview(id);
+    enterScope({ pdfId: id, trail: [], label: documentName(file.name) }, itemId);
   };
   const onKey = (event: KeyboardEvent, item: InsertItem | undefined) => {
+    if (event.isComposing || event.keyCode === 229) return false;
     const back = event.key === "Escape" || (event.key === "Tab" && event.shiftKey);
-    if (pdfScope && (back || (event.key === "Backspace" && props.query === pdfScope.query))) {
-      setReturnTo({ itemId: pdfScope.itemId, query: props.query });
-      setPdfScope(null);
-      return true;
-    }
     const target = targetFor(item);
     if (previewOpen && target?.kind === "module" && back) {
       setPreviewOpen(false);
       return true;
     }
-    if (event.key === "Tab") {
-      if (pdfScope) return true;
-      if (event.shiftKey) setTrail(current => current.slice(0, -1));
-      else {
-        const fileId = previewFileId(item, target);
-        if (fileId && item?.id) browsePdf(fileId, item.id);
-        else if (!previewOpen && target?.kind === "module") {
-          setPreviewOpen(true);
-        }
-        else {
-          const next = item?.id ? model.enter.get(item.id) : undefined;
-          if (next) {
-            setPreviewOpen(false);
-            setTrail(next);
-          }
-        }
-      }
+    if (scope && ((event.key === "Tab" && event.shiftKey) || (pdf && back) ||
+      (event.key === "Backspace" && !props.query))) {
+      const { parent } = scope;
+      setPreviewOpen(false);
+      changeScope({ scope: parent.scope, returnTo: parent }, parent.query);
       return true;
     }
-    if (event.key === "Backspace" && !props.query && trail.length) { setTrail(current => current.slice(0, -1)); return true; }
-    return false;
+    if (event.key !== "Tab") return false;
+    if (pdf || event.shiftKey) return true;
+    const fileId = previewFileId(item, target);
+    if (fileId && item?.id) browsePdf(fileId, item.id);
+    else if (!previewOpen && target?.kind === "module") setPreviewOpen(true);
+    else if (item?.id) {
+      const next = model.enter.get(item.id);
+      if (next) enterScope(next, item.id);
+    }
+    return true;
   };
   const preview = (item: InsertItem | undefined) => {
     const target = targetFor(item);
@@ -372,7 +428,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
   useImperativeHandle(ref, () => ({ onKeyDown: args => menu.current ? menu.current.onKeyDown(args) : onKey(args.event, undefined) }));
   if (!model.items.length && !pdf && catalog.loading) return null;
   const empty = model.items.length || (pdf && !pageCount) ? undefined : catalog.error ? "Could not load references" : "No matches";
-  return <InsertMenu ref={menu} editor={props.editor} items={model.items} header={model.header} onKey={onKey} onHighlight={onHighlight} wide
+  return <InsertMenu ref={menu} editor={props.editor} items={model.items} onKey={onKey} onHighlight={onHighlight} wide
     initialIndex={model.initialIndex} rangeSelectable={pdf ? item => pageFor(item) !== undefined : undefined}
     empty={empty} preview={preview}
     command={(item, anchor) => {
@@ -420,7 +476,7 @@ export const MentionSuggest = Extension.create({
           onExit: () => { unmount?.(); renderer?.destroy(); renderer = null; unmount = null; },
         };
       },
-    })];
+    }), mentionDrill];
   },
 });
 export function MentionedIn({ target, onOpenChange }: { target: Target; onOpenChange?: (open: boolean) => void }) {
