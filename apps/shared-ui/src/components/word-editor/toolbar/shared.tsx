@@ -3,7 +3,7 @@ import { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
 export { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
 import { CanonicalSessionError } from "@stll/folio-core/canonical/canonicalSession";
 import type { DocxEditorRef, EditorMode, DocxEditorProps } from "@stll/folio-react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Button } from "@/components/ui/button";
@@ -101,28 +101,32 @@ export function Menu({
 export function MenuItem({
   label,
   action,
+  icon: Icon,
   checked,
   disabled,
   style,
 }: {
   label: string;
   action: () => void;
+  icon: LucideIcon;
   checked?: boolean;
   disabled?: boolean;
   style?: React.CSSProperties;
 }) {
   return (
     <DropdownMenuItem disabled={disabled} onClick={action} style={style} className={checked ? "bg-accent text-accent-foreground" : undefined}>
+      <Icon aria-hidden="true" className="size-3.5 shrink-0" />
       {label}
     </DropdownMenuItem>
   );
 }
 
 
-export function SubMenu({ label, value, children }: { label: string; value?: string; children: ReactNode }) {
+export function SubMenu({ label, icon: Icon, value, children }: { label: string; icon: LucideIcon; value?: string; children: ReactNode }) {
   const finalFocus = useContext(WordFocus);
   return <MenuPrimitive.SubmenuRoot>
     <MenuPrimitive.SubmenuTrigger render={<DropdownMenuItem closeOnClick={false} />}>
+      <Icon aria-hidden="true" className="size-3.5 shrink-0" />
       {label}
       {value && <span className="ml-auto pl-6 text-xs text-muted-foreground">{value}</span>}
       <ChevronRight className={value ? "size-3" : "ml-auto size-3"} />

@@ -1,3 +1,4 @@
+import { Heading, Pilcrow, Type } from "lucide-react";
 import { useState, useMemo } from "react";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
@@ -65,7 +66,7 @@ export function StyleFontControls({
           value={query} onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
           onChange={event => setQuery(event.target.value)} />
         {fonts.filter(font => font.toLowerCase().includes(query.toLowerCase())).map(font =>
-          <MenuItem key={font} label={font} checked={fontName === font}
+          <MenuItem icon={Type} key={font} label={font} checked={fontName === font}
             action={() => { setQuery(""); run(commands.setFontFamily(font)); }}
             style={{fontFamily:resolveFontFamily(font).cssFallback}} />)}
       </>;
@@ -77,6 +78,7 @@ export function StyleFontControls({
           return (
             <MenuItem
               key={style.styleId}
+              icon={/^heading\s*[1-9]/i.test(style.styleId) ? Heading : Pilcrow}
               label={style.name ?? style.styleId.replace(/Heading(\d)/, "Heading $1")}
               checked={selectedStyles.size <= 1 && styleId === style.styleId}
               action={() => run(commands.applyStyle(style.styleId))}
@@ -92,7 +94,7 @@ export function StyleFontControls({
         })}
       </Menu>}
       {controls === "font" && <Menu ariaLabel="Font" label={fontName} width={132} disabled={disabled}>{fontItems}</Menu>}
-      {controls === "font-menu" && <SubMenu label="Font" value={fontName}>{fontItems}</SubMenu>}
+      {controls === "font-menu" && <SubMenu label="Font" icon={Type} value={fontName}>{fontItems}</SubMenu>}
     </>
   );
 }

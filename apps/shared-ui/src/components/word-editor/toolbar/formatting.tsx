@@ -7,6 +7,10 @@ import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditor
 import * as commands from "@stll/folio-core/prosemirror";
 import { TextSelection, type Command } from "@tiptap/pm/state";
 import {
+  AArrowDown,
+  AArrowUp,
+  ArrowDownToLine,
+  ArrowUpToLine,
   Bold,
   Italic,
   Underline,
@@ -24,6 +28,13 @@ import {
   AlignVerticalSpaceAround,
   CaseSensitive,
   MoreHorizontal,
+  IndentDecrease,
+  IndentIncrease,
+  RemoveFormatting,
+  Strikethrough,
+  Subscript,
+  Superscript,
+  Type,
 } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
 import { folioComponents } from "../folio-components";
@@ -206,17 +217,15 @@ export function WordToolbar(props: WordControlsProps) {
         : alignment === "both"
           ? AlignJustify
           : AlignLeft;
-  const alignmentItems = <>{[
-                  ["Left", "left", commands.alignLeft],
-                  ["Centre", "center", commands.alignCenter],
-                  ["Right", "right", commands.alignRight],
-                  ["Justify", "both", commands.alignJustify],
-                ].map(([label, value, command]) =>
-                  typeof label === "string" && typeof command === "function" ? (
-                    <MenuItem key={label} label={label} action={() => run(command)}
-                      checked={alignment === value || (!alignment && value === "left")} />
-                  ) : null,
-                )}</>;
+  const alignmentItems = <>{([
+                  ["Left", "left", commands.alignLeft, AlignLeft],
+                  ["Centre", "center", commands.alignCenter, AlignCenter],
+                  ["Right", "right", commands.alignRight, AlignRight],
+                  ["Justify", "both", commands.alignJustify, AlignJustify],
+                ] as const).map(([label, value, command, icon]) => (
+                  <MenuItem key={label} label={label} icon={icon} action={() => run(command)}
+                    checked={alignment === value || (!alignment && value === "left")} />
+                ))}</>;
   const colourTools = <>
               <ColourPicker
                 label="Text colour"
@@ -245,11 +254,13 @@ export function WordToolbar(props: WordControlsProps) {
                   <MenuItem
                     key={value}
                     label={`${value}`}
+                    icon={AlignVerticalSpaceAround}
                     action={() => run(commands.setLineSpacing(value * 240, "auto"))}
                     checked={(selection?.paragraphFormatting.lineSpacing ?? 240) === value * 240}
                   />
                 ))}
                 <label className="flex items-center gap-2 p-1.5 text-sm">
+                  <AlignVerticalSpaceAround aria-hidden="true" className="size-3.5 shrink-0" />
                   Custom
                   <input
                     aria-label="Custom line spacing"
@@ -270,33 +281,35 @@ export function WordToolbar(props: WordControlsProps) {
                 </label>
                 <p className="px-1.5 py-1 text-xs text-muted-foreground">Paragraph spacing</p>
                 <MenuItem
-                  label="Space before paragraph"
+                  label="Space before paragraph" icon={ArrowUpToLine}
                   checked={!!selection?.paragraphFormatting.spaceBefore}
                   action={() => run(setSpaceBefore(selection?.paragraphFormatting.spaceBefore ? 0 : 120))}
                 />
                 <MenuItem
-                  label="Space after paragraph"
+                  label="Space after paragraph" icon={ArrowDownToLine}
                   checked={!!selection?.paragraphFormatting.spaceAfter}
                   action={() => run(setSpaceAfter(selection?.paragraphFormatting.spaceAfter ? 0 : 120))}
                 />
                 <MenuGap />
-                <MenuItem label="Indent less" action={() => run(commands.decreaseIndent())} />
-                <MenuItem label="Indent more" action={() => run(commands.increaseIndent())} /></>;
+                <MenuItem label="Indent less" icon={IndentDecrease} action={() => run(commands.decreaseIndent())} />
+                <MenuItem label="Indent more" icon={IndentIncrease} action={() => run(commands.increaseIndent())} /></>;
   const sizeItems = <>
-    <MenuItem label="Increase font size" disabled={size >= 400} action={() => run(commands.setFontSize(Math.min(400, size + 1) * 2))} />
-    <MenuItem label="Decrease font size" disabled={size <= 1} action={() => run(commands.setFontSize(Math.max(1, size - 1) * 2))} />
+    <MenuItem label="Increase font size" icon={AArrowUp} disabled={size >= 400} action={() => run(commands.setFontSize(Math.min(400, size + 1) * 2))} />
+    <MenuItem label="Decrease font size" icon={AArrowDown} disabled={size <= 1} action={() => run(commands.setFontSize(Math.max(1, size - 1) * 2))} />
     <MenuGap />
     {[8,9,10,11,12,14,16,18,20,24,28,36,48,72].map(value =>
-    <MenuItem key={value} label={String(value)} checked={value === size} action={() => run(commands.setFontSize(value * 2))} />)}
-    <label className="flex items-center gap-2 px-1.5 py-1 text-sm">Custom
+    <MenuItem key={value} label={String(value)} icon={Type} checked={value === size} action={() => run(commands.setFontSize(value * 2))} />)}
+    <label className="flex items-center gap-2 px-1.5 py-1 text-sm">
+      <Type aria-hidden="true" className="size-3.5 shrink-0" />
+      Custom
       <input aria-label="Custom font size" type="number" defaultValue={size} min={1} max={400} className="h-7 w-16 rounded bg-muted px-2"
         onKeyDown={event => { event.stopPropagation(); if (event.key === "Enter") { event.preventDefault(); const value = Number(event.currentTarget.value); if (value >= 1 && value <= 400) run(commands.setFontSize(value * 2)); } }} />
     </label></>;
   const formattingItems = <>
-    <MenuItem label="Strikethrough" checked={selection?.textFormatting.strike} action={() => run(commands.toggleStrike)} />
-    <MenuItem label="Subscript" checked={selection?.textFormatting.vertAlign === "subscript"} action={() => run(commands.toggleSubscript)} />
-    <MenuItem label="Superscript" checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
-    <MenuItem label="Clear formatting" action={() => run(commands.clearFormatting)} />
+    <MenuItem label="Strikethrough" icon={Strikethrough} checked={selection?.textFormatting.strike} action={() => run(commands.toggleStrike)} />
+    <MenuItem label="Subscript" icon={Subscript} checked={selection?.textFormatting.vertAlign === "subscript"} action={() => run(commands.toggleSubscript)} />
+    <MenuItem label="Superscript" icon={Superscript} checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
+    <MenuItem label="Clear formatting" icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
   </>;
   return (
     <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
@@ -345,10 +358,10 @@ export function WordToolbar(props: WordControlsProps) {
                 collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={openImage} />
               {compactSpacing && <Menu label="More tools" icon={<MoreHorizontal className="size-4" />} chevron={false} disabled={readonly}>
                 {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
-                {compactSize && <SubMenu label="Font size" value={String(size)}>{sizeItems}</SubMenu>}
-                {narrow && <SubMenu label="More formatting"><div className="flex gap-1 px-1">{colourTools}</div>{formattingItems}</SubMenu>}
-                {narrow && <SubMenu label="Align">{alignmentItems}</SubMenu>}
-                <SubMenu label="Spacing">{spacingItems}</SubMenu>
+                {compactSize && <SubMenu label="Font size" icon={Type} value={String(size)}>{sizeItems}</SubMenu>}
+                {narrow && <SubMenu label="More formatting" icon={CaseSensitive}><div className="flex gap-1 px-1">{colourTools}</div>{formattingItems}</SubMenu>}
+                {narrow && <SubMenu label="Align" icon={AlignmentIcon}>{alignmentItems}</SubMenu>}
+                <SubMenu label="Spacing" icon={AlignVerticalSpaceAround}>{spacingItems}</SubMenu>
               </Menu>}
             </div>
           </div>

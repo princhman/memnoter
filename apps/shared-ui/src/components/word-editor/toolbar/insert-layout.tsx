@@ -1,3 +1,9 @@
+import {
+  ArrowDownToLine, BookOpenText, CalendarDays, Columns2, Columns3, File, FilePlus,
+  Files, FileText, Hash, Image, Link, ListTree, Maximize2, MessageSquare, Minimize2, Minus,
+  Omega, PanelBottom, PanelTop, RectangleHorizontal, RectangleVertical, RefreshCw,
+  RotateCw, Scan, SeparatorHorizontal, Settings2, Split, Table2, type LucideIcon,
+} from "lucide-react";
 import { TableGrid } from "./pickers";
 import type { ParagraphContent } from "@stll/folio-core/types/document";
 import type { DeepReadonly } from "@stll/folio-core/types/documentModel";
@@ -29,8 +35,8 @@ export function InsertLayoutMenus({
   setScope: (scope: "all" | "section") => void;
   openDialog: (dialog: "symbol" | "page") => void;
 }) {
-  const item = (label: string, action: () => void) => (
-    <MenuItem key={label} label={label} action={action} disabled={disabled} />
+  const item = (label: string, icon: LucideIcon, action: () => void) => (
+    <MenuItem key={label} label={label} icon={icon} action={action} disabled={disabled} />
   );
   const engine = editor.current?.getEditor();
   const sectionIndex = caretSectionIndex(editor);
@@ -52,7 +58,7 @@ export function InsertLayoutMenus({
   const model = useWordModel(editor);
   const properties = model?.package.document.sections?.[sectionIndex]?.properties ?? model?.package.document.finalSectionProperties;
   const multiSection = (model?.package.document.sections?.length ?? 0) > 1;
-  const margins = [{name:"Normal", value:1440}, {name:"Narrow",value:720}, {name:"Wide",value:2880}];
+  const margins = [{name:"Normal", value:1440, icon: Scan}, {name:"Narrow",value:720, icon: Maximize2}, {name:"Wide",value:2880, icon: Minimize2}];
   const sizes = [{name:"A4",width:11906,height:16838}, {name:"Letter",width:12240,height:15840}, {name:"Legal",width:12240,height:20160}];
   const marginName = margins.find(p => [properties?.marginTop,properties?.marginBottom,properties?.marginLeft,properties?.marginRight].every(value => typeof value === "number" && Math.abs(value - p.value) <= 1))?.name ?? "Custom";
   const sizeName = sizes.find(p => Math.min(properties?.pageWidth ?? 11906,properties?.pageHeight ?? 16838) === p.width && Math.max(properties?.pageWidth ?? 11906,properties?.pageHeight ?? 16838) === p.height)?.name ?? "Custom";
@@ -71,71 +77,74 @@ export function InsertLayoutMenus({
   const hasContents = hasToc(model?.package.document.content ?? []);
   const pageItems = <>
         {multiSection && <>
-          <MenuItem label="Whole document" checked={scope === "all"} action={() => setScope("all")} />
-          <MenuItem label="This section" checked={scope === "section"} action={() => setScope("section")} />
+          <MenuItem label="Whole document" icon={Files} checked={scope === "all"} action={() => setScope("all")} />
+          <MenuItem label="This section" icon={FileText} checked={scope === "section"} action={() => setScope("section")} />
           <MenuGap />
         </>}
-        <SubMenu label="Margins" value={marginName}>
-          {margins.map(({name,value}) => <MenuItem key={name} label={name} checked={name===marginName}
+        <SubMenu label="Margins" icon={Scan} value={marginName}>
+          {margins.map(({name,value,icon}) => <MenuItem key={name} label={name} icon={icon} checked={name===marginName}
             action={() => apply({marginTop:value,marginBottom:value,marginLeft:value,marginRight:value})} />)}
         </SubMenu>
-        <SubMenu label="Orientation" value={properties?.orientation === "landscape" ? "Landscape" : "Portrait"}>
-          <MenuItem label="Portrait" checked={properties?.orientation !== "landscape"} action={() => orient("portrait")} />
-          <MenuItem label="Landscape" checked={properties?.orientation === "landscape"} action={() => orient("landscape")} />
+        <SubMenu label="Orientation" icon={RotateCw} value={properties?.orientation === "landscape" ? "Landscape" : "Portrait"}>
+          <MenuItem label="Portrait" icon={RectangleVertical} checked={properties?.orientation !== "landscape"} action={() => orient("portrait")} />
+          <MenuItem label="Landscape" icon={RectangleHorizontal} checked={properties?.orientation === "landscape"} action={() => orient("landscape")} />
         </SubMenu>
-        <SubMenu label="Size" value={sizeName}>
-          {sizes.map(({name,width,height}) => <MenuItem key={name} label={name} checked={name===sizeName}
+        <SubMenu label="Size" icon={Maximize2} value={sizeName}>
+          {sizes.map(({name,width,height}) => <MenuItem key={name} label={name} icon={File} checked={name===sizeName}
             action={() => apply({pageWidth:properties?.orientation==="landscape"?height:width,pageHeight:properties?.orientation==="landscape"?width:height})} />)}
         </SubMenu>
-        <SubMenu label="Columns" value={String(columnCount)}>
-          {[1,2,3].map(count => <MenuItem key={count} label={`${count} column${count===1?"":"s"}`} checked={count===columnCount}
-            action={() => apply({columns:Array.from({length:count},()=>({space:720}))})} />)}
+        <SubMenu label="Columns" icon={Columns2} value={String(columnCount)}>
+          {[RectangleVertical, Columns2, Columns3].map((icon, index) => {
+            const count = index + 1;
+            return <MenuItem key={count} icon={icon} label={`${count} column${count===1?"":"s"}`} checked={count===columnCount}
+              action={() => apply({columns:Array.from({length:count},()=>({space:720}))})} />;
+          })}
         </SubMenu>
         <MenuGap />
-        {item("Page setup…", () => openDialog("page"))}
+        {item("Page setup…", Settings2, () => openDialog("page"))}
       </>;
   return (
     <>
       <Menu label="Insert" disabled={disabled}>
         {collapsed && <>
-          {item("Link", onLink)}
-          {item("Image", onImage)}
-          <SubMenu label="Table">
+          {item("Link", Link, onLink)}
+          {item("Image", Image, onImage)}
+          <SubMenu label="Table" icon={Table2}>
             <div className="p-2"><TableGrid insert={(rows, columns) => run(commands.insertTable(rows,columns))} /></div>
           </SubMenu>
           <MenuGap />
         </>}
-        {narrow && <><SubMenu label="Page">{pageItems}</SubMenu><MenuGap /></>}
-        {item("Page break", () => run(commands.insertPageBreak))}
-        <SubMenu label="Section break">
-          {item("Next page", () => run(commands.singletonManager.requireCommand("insertSectionBreak")("nextPage")))}
-          {item("Continuous", () => run(commands.singletonManager.requireCommand("insertSectionBreak")("continuous")))}
+        {narrow && <><SubMenu label="Page" icon={File}>{pageItems}</SubMenu><MenuGap /></>}
+        {item("Page break", SeparatorHorizontal, () => run(commands.insertPageBreak))}
+        <SubMenu label="Section break" icon={Split}>
+          {item("Next page", FilePlus, () => run(commands.singletonManager.requireCommand("insertSectionBreak")("nextPage")))}
+          {item("Continuous", Split, () => run(commands.singletonManager.requireCommand("insertSectionBreak")("continuous")))}
         </SubMenu>
-        {item("Horizontal line", () => run(insertHorizontalLine))}
+        {item("Horizontal line", Minus, () => run(insertHorizontalLine))}
         <MenuGap />
-        {item("Header", () => editor.current?.editHeaderFooter("header", editor.current?.getCurrentPage()))}
-        {item("Footer", () => editor.current?.editHeaderFooter("footer", editor.current?.getCurrentPage()))}
-        {item("Page number", () => {
+        {item("Header", PanelTop, () => editor.current?.editHeaderFooter("header", editor.current?.getCurrentPage()))}
+        {item("Footer", PanelBottom, () => editor.current?.editHeaderFooter("footer", editor.current?.getCurrentPage()))}
+        {item("Page number", Hash, () => {
           editor.current?.insertField({instruction:"PAGE",displayText:String(editor.current?.getCurrentPage() ?? 1)});
           editor.current?.focus();
         })}
-        {item("Footnote", () => {
+        {item("Footnote", ArrowDownToLine, () => {
           const notes = model?.package.footnotes ?? [];
           run(commands.singletonManager.requireCommand("insertFootnote")(Math.max(0,...notes.map(note => note.id))+1));
         })}
-        {item("Endnote", () => {
+        {item("Endnote", BookOpenText, () => {
           const notes = model?.package.endnotes ?? [];
           run(commands.singletonManager.requireCommand("insertEndnote")(Math.max(0,...notes.map(note => note.id))+1));
         })}
-        {item("Table of contents", () => run(commands.generateTableOfContents({title:"Contents"})))}
-        {hasContents && item("Update table of contents", () => updateTableOfContents(editor.current))}
+        {item("Table of contents", ListTree, () => run(commands.generateTableOfContents({title:"Contents"})))}
+        {hasContents && item("Update table of contents", RefreshCw, () => updateTableOfContents(editor.current))}
         <MenuGap />
-        {item("Comment", onComment)}
-        {item("Date", () => {
+        {item("Comment", MessageSquare, onComment)}
+        {item("Date", CalendarDays, () => {
           editor.current?.insertField({instruction:'DATE \\@ "dd MMMM yyyy"',displayText:new Intl.DateTimeFormat(undefined,{dateStyle:"long"}).format(new Date())});
           editor.current?.focus();
         })}
-        {item("Symbol", () => openDialog("symbol"))}
+        {item("Symbol", Omega, () => openDialog("symbol"))}
       </Menu>
       {!narrow && <Menu label="Page" disabled={disabled}>{pageItems}</Menu>}
     </>

@@ -1,3 +1,4 @@
+import { Files, FileText } from "lucide-react";
 import { useState } from "react";
 import type { ComponentProps } from "react";
 import type { PageSetupDialog as FolioPageSetup } from "@stll/folio-react/dialogs";
@@ -66,8 +67,8 @@ export function PageSetupDialog({ currentProps, onClose, onApply, scope, onScope
           {multiSection && <div className="mt-3 flex items-center justify-between text-sm">
             Apply to
             <Menu ariaLabel="Apply to" label={scope === "all" ? "Whole document" : "This section"}>
-              <MenuItem label="Whole document" checked={scope === "all"} action={() => onScopeChange("all")} />
-              <MenuItem label="This section" checked={scope === "section"} action={() => onScopeChange("section")} />
+              <MenuItem label="Whole document" icon={Files} checked={scope === "all"} action={() => onScopeChange("all")} />
+              <MenuItem label="This section" icon={FileText} checked={scope === "section"} action={() => onScopeChange("section")} />
             </Menu>
           </div>}
           <DialogFooter className="mt-4">
