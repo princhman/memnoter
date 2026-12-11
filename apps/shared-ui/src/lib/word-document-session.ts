@@ -99,7 +99,9 @@ class WordDocumentSession {
     if (this.snapshot.pending || this.conflict || this.hasPendingChanges?.()) { this.deferredRecord = record; return; }
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
-    if (!this.snapshot.bytes || !record.available) this.record = record;
+    // List metadata never authorizes overwriting bytes this view has not read.
+    // A mounted format may keep accepting input while a remote ZIP downloads.
+    if (!this.snapshot.bytes) this.record = record;
     const quiet = this.snapshot.bytes !== null && record.available && this.supersededContentIds.has(record.contentId);
     if (!quiet) this.update({ downloading: true });
     if (!record.available) return;
@@ -243,14 +245,27 @@ class WordDocumentSession {
         }
 
         if ((publish || this.conflict) && this.unpublished) {
-          const saved = await persist(() => publishDocument({ id: (this.conflict ?? this.record).id }));
-          if (this.conflict) this.conflict = saved; else this.adopt(saved);
+          const target = this.conflict ?? this.record;
+          const saved = await persist(() => publishDocument({ id: target.id }));
+          // Sync can replace the row between save and publish. Publication may
+          // rotate our own asset id, but its returned row alone proves no byte
+          // ownership. Keep the old receipt unless the new id has our bytes.
+          let ownsReceipt = saved.contentId === target.contentId;
+          if (!ownsReceipt) {
+            const content = await readDocumentContent({ id: target.id });
+            const publishedBytes = decodeWordBytes(content.base64);
+            const localBytes = this.snapshot.bytes;
+            ownsReceipt = content.contentId === saved.contentId && localBytes !== null && publishedBytes.length === localBytes.length && publishedBytes.every((byte, index) => byte === localBytes[index]);
+          }
+          if (ownsReceipt) {
+            if (this.conflict) this.conflict = saved; else this.adopt(saved);
+          }
           this.unpublished = false;
         }
-        if (this.conflict && this.generation === this.savedGeneration) {
+        if (this.conflict && this.generation === this.savedGeneration && !this.hasPendingChanges?.()) {
           try {
             const remote = await readDocumentContent({ id: this.record.id });
-            if (this.generation === this.savedGeneration) {
+            if (this.generation === this.savedGeneration && !this.hasPendingChanges?.()) {
               this.adopt({ ...this.record, contentId: remote.contentId });
               this.conflict = null;
               this.deferredRecord = null;
@@ -269,6 +284,9 @@ class WordDocumentSession {
             this.deferredRecord = null;
           }
         }
+        // Canonical edits (including IME composition) can precede their host
+        // notification while a write, publish or recovery read is in flight.
+        if (this.generation === this.savedGeneration && this.hasPendingChanges?.()) this.generation++;
         if (this.generation > this.savedGeneration && !this.serializer && !this.detachedCapture) throw new Error("Pending document edits could not be serialized. Reopen the document and retry.");
         this.attempts = 0;
         this.update({ pending: this.generation > this.savedGeneration, error: null });
