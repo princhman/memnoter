@@ -28,7 +28,7 @@ import {
   Underline,
 } from "lucide-react";
 import { HIGHLIGHT_COLORS, highlightColor } from "@/lib/highlight";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { isLinkEditorOpen, TEXT_BUBBLE_MENU_KEY } from "@/lib/link-editor";
@@ -428,11 +428,14 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
             </DropdownMenuTrigger>
             <DropdownMenuContent className="min-w-40" onMouseDown={event => event.preventDefault()}
               finalFocus={() => { editor.commands.focus(); return false; }}>
-              {HIGHLIGHT_COLORS.map(color => <DropdownMenuItem key={color}
-                onClick={() => editor.chain().focus().setHighlight({ color }).run()}>
-                <span className="note-highlight size-4 rounded-sm" data-color={color} />
-                {color[0].toUpperCase() + color.slice(1)}{active.highlight && active.highlightColor === color ? " ✓" : ""}
-              </DropdownMenuItem>)}
+              <DropdownMenuRadioGroup value={active.highlight ? active.highlightColor ?? "" : ""}>
+                {HIGHLIGHT_COLORS.map(color => <DropdownMenuRadioItem key={color} value={color} closeOnClick
+                  onClick={() => editor.chain().focus().setHighlight({ color }).run()}>
+                  <span className="note-highlight size-4 rounded-sm" data-color={color} />
+                  {color[0].toUpperCase() + color.slice(1)}
+                </DropdownMenuRadioItem>)}
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => editor.chain().focus().unsetHighlight().run()}>Remove highlight</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>}

@@ -3,7 +3,6 @@ import { TAP_DURATION_MS, TAP_MOVEMENT_PX, DOUBLE_TAP_MS, DOUBLE_TAP_DISTANCE_PX
 import { useEditorHost } from "@/lib/editor-host-context";
 import { parsePdfSource } from "@/lib/pdf-quote";
 import { PdfSourceCaption } from "./pdf-source-caption";
-import { Menu } from "@base-ui/react/menu";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { SavedImage as ImageSchema, InlineImage as InlineImageSchema } from "@/lib/editor-schema/images";
 import { occlusionCardId } from "@/lib/card-id";
@@ -21,9 +20,9 @@ import { NodeViewWrapper, useEditorState, type NodeViewProps } from "@tiptap/rea
 import { ResizableNodeView } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import { call as invoke, fileUrl as convertFileSrc, isTauri, postNativeEvent } from "../lib/backend.ts";
-import { AlignLeft, AlignCenter, AlignRight, BetweenHorizontalStart, Captions, ChevronRight, Subtitles, Scan, Scaling, Contrast, Crop, Maximize2, LoaderCircle, Pencil, TextCursorInput, Trash2, WrapText } from "lucide-react";
+import { AlignLeft, AlignCenter, AlignRight, BetweenHorizontalStart, Captions, Subtitles, Scan, Scaling, Contrast, Crop, Maximize2, LoaderCircle, Pencil, TextCursorInput, Trash2, WrapText } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
 import type { FileType } from "@/lib/content";
 import { startImagePointerMove } from "@/lib/image-pointer-move";
 import { adaptedUrl, cachedAdaptedUrl, scheduleTrim } from "@/lib/image-adapt";
@@ -599,39 +598,39 @@ export function SavedImageView(props: NodeViewProps) {
               {isNativeTablet && canEditDrawing && <DropdownMenuItem onClick={openDrawing}><Pencil />Edit drawing</DropdownMenuItem>}
               {(!isNativeTablet || hasImage) && <DropdownMenuItem disabled={!hasImage} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => { captionFromMenu.current = true; setEditingCaption(true); }}><Subtitles />{caption ? "Edit caption" : "Add caption"}</DropdownMenuItem>
-              {caption && <Menu.SubmenuRoot>
-                <Menu.SubmenuTrigger render={<DropdownMenuItem />}><AlignCenter />Caption alignment<ChevronRight className="ml-auto" /></Menu.SubmenuTrigger>
-                <DropdownMenuContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-48">
+              {caption && <DropdownMenuSub>
+                <DropdownMenuSubTrigger><AlignCenter />Caption alignment</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-48">
                   <DropdownMenuRadioGroup value={captionAlign ?? "center"}>
                     {IMAGE_ALIGNMENTS.map(([alignment, label, Icon]) => <DropdownMenuRadioItem closeOnClick key={alignment} value={alignment} onClick={() => updateAttributes({ captionAlign: alignment === "center" ? null : alignment })}><Icon />{label}</DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </Menu.SubmenuRoot>}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>}
               {(!isNativeTablet || canEditDrawing || hasImage) && <DropdownMenuSeparator />}
-              {(!isNativeTablet || hasImage) && <Menu.SubmenuRoot>
-                <Menu.SubmenuTrigger render={<DropdownMenuItem />} disabled={!hasImage}><Scaling />Size<ChevronRight className="ml-auto" /></Menu.SubmenuTrigger>
-                <DropdownMenuContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-48">
+              {(!isNativeTablet || hasImage) && <DropdownMenuSub>
+                <DropdownMenuSubTrigger disabled={!hasImage}><Scaling />Size</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-48">
                   {IMAGE_SIZES.map(([fraction, label]) => <DropdownMenuItem key={label} onClick={() => resizeTo(fraction)}>{label}</DropdownMenuItem>)}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => updateAttributes({ width: null, height: null })}>Original size</DropdownMenuItem>
-                </DropdownMenuContent>
-              </Menu.SubmenuRoot>}
-              <Menu.SubmenuRoot>
-                <Menu.SubmenuTrigger render={<DropdownMenuItem />}><WrapText />Text wrapping<ChevronRight className="ml-auto" /></Menu.SubmenuTrigger>
-                <DropdownMenuContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-48">
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>}
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger><WrapText />Text wrapping</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-48">
                   <DropdownMenuRadioGroup value={layout}>
                     {IMAGE_LAYOUTS.filter(([value]) => !isNativeTablet || !inTableCell || value !== "wrap").map(([value, label, hint, Icon]) => <DropdownMenuRadioItem closeOnClick key={value} value={value} title={hint} disabled={inTableCell && value === "wrap"} onClick={() => setLayout(value)}><Icon />{label}</DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </Menu.SubmenuRoot>
-              {!isInline && <Menu.SubmenuRoot>
-                <Menu.SubmenuTrigger render={<DropdownMenuItem />}><AlignLeft />Alignment<ChevronRight className="ml-auto" /></Menu.SubmenuTrigger>
-                <DropdownMenuContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-60">
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              {!isInline && <DropdownMenuSub>
+                <DropdownMenuSubTrigger><AlignLeft />Alignment</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-60">
                   <DropdownMenuRadioGroup value={node.attrs.alignment}>
                     {IMAGE_ALIGNMENTS.filter(([alignment]) => layout !== "wrap" || alignment !== "center").map(([alignment, label, Icon]) => <DropdownMenuRadioItem closeOnClick key={alignment} value={alignment} onClick={() => updateAttributes({ alignment })}><Icon />{layout === "wrap" ? `Image on the ${alignment}, text beside it` : label}</DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </Menu.SubmenuRoot>}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>}
               {!drawingAdapts && (!isNativeTablet || hasImage) && <DropdownMenuItem disabled={!src || failed} onClick={() => updateAttributes({ adaptive: !adaptive })}><Contrast />{adaptive ? "Stop adapting to theme" : "Adapt to theme"}</DropdownMenuItem>}
               {!isNativeTablet && <DropdownMenuSeparator />}
               {flashcards && (!isNativeTablet || canCrop) && <DropdownMenuItem disabled={!canCrop} onClick={() => setOcclusionOpen(true)}><Scan />Occlusion ({validMasks(node.attrs.masks).length})</DropdownMenuItem>}

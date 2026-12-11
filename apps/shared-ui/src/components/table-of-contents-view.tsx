@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, Fragment, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
+import { surfaceClass } from "./ui/surface";
 import { pointInTriangle, type Point } from "@/lib/menu-aim";
 
 export type TocHeading = { id: string; pos: number; originalLevel: number; textContent: string; isScrolledOver: boolean };
@@ -194,7 +195,7 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
         cancelClose(); closeTimer.current = setTimeout(closePopup, 300);
       }
     }}>
-    {hovered && <div ref={popupRef} id={popupId} className="toc-popup" role="region"
+    {hovered && <div ref={popupRef} id={popupId} className={`toc-popup ${surfaceClass}`} role="region"
       aria-label={`Contents of ${label(hovered)}`}
       onWheel={event => event.stopPropagation()}
       onKeyDown={event => {

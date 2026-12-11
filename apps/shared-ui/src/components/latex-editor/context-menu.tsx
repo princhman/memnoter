@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorView } from "@codemirror/view";
+import { menuRowClass } from "@/components/ui/surface";
 import { EditorContextSurface, editorContextListClass } from "@/components/editor-context-surface";
 import { wrap } from "./source-editor";
 import { toggleLineComment } from "@codemirror/commands";
@@ -29,5 +30,5 @@ export function LatexContextMenu({ view, host, insert, inserts, showInPdf }: { s
     if (command === 'paste') insert(await navigator.clipboard.readText());
     else { await navigator.clipboard.writeText(editor.state.sliceDoc(from,to)); if(command === 'cut') editor.dispatch({changes:{from,to,insert:''}}); }
     close();
-  }} onKeyDown={event => { if(event.key==='Escape') close(); if(event.key==='Enter' && actions[0]) { close(); actions[0].run(); } }}><div className={editorContextListClass}>{actions.map(action => <button key={action.label} className="flex w-full items-center rounded-md px-3 py-1.5 text-left text-sm hover:bg-accent" onClick={() => { close(); action.run(); }}>{action.label}{action.id && <ShortcutHint id={action.id} />}</button>)}</div></EditorContextSurface>,document.body);
+  }} onKeyDown={event => { if(event.key==='Escape') close(); if(event.key==='Enter' && actions[0]) { close(); actions[0].run(); } }}><div className={editorContextListClass}>{actions.map(action => <button key={action.label} type="button" className={menuRowClass} onClick={() => { close(); action.run(); }}>{action.label}{action.id && <ShortcutHint id={action.id} />}</button>)}</div></EditorContextSurface>,document.body);
 }

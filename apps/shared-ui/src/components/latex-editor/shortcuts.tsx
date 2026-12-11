@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { Kbd } from "@/components/ui/kbd";
 import { IS_APPLE } from "@/lib/platform";
 import { FIND_EVENT } from "@/lib/app-events";
 import { registerCommand } from "@/lib/commands";
@@ -10,7 +11,7 @@ const fields = 'input, textarea, select, [contenteditable]:not([contenteditable=
 export const hint = (id: string) => formatKeys(action(id).keys);
 
 export function ShortcutHint({ id }: { id: string }) {
-  return <span className="ml-auto pl-3 text-xs text-muted-foreground" aria-hidden>{hint(id)}</span>;
+  return <Kbd className="ml-auto" aria-hidden>{hint(id)}</Kbd>;
 }
 
 type Binding = { id: string; run: () => void; source?: boolean; title?: string };

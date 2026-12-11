@@ -26,6 +26,7 @@ import { IS_MAC } from "@/lib/platform";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
 import { openPdfDestination, type PdfDestination } from "@/lib/pdf-destinations";
 import { toast } from "sonner";
+import { menuRowClass, surfaceClass } from "./ui/surface";
 import { NoteMentionPreview, PdfMentionPreview, usePdfMentionDocument } from "./mention-preview";
 import { InsertMenu, type InsertMenuHandle, type InsertItem } from "./insert-menu";
 
@@ -193,7 +194,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       const wholeDocumentTitle = "Whole document";
       candidates.push({ id: `whole:${pdf.id}`, title: wholeDocumentTitle, group: "",
         label: <span className="flex items-center gap-1.5 font-medium">
-          <documentKinds.pdf.icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <documentKinds.pdf.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
           {wholeDocumentTitle}
         </span>,
         target: { kind: "file", id: pdf.id, nodeId: null, locator: null } });
@@ -454,13 +455,14 @@ export function MentionedIn({ target, onOpenChange }: { target: Target; onOpenCh
         <Popover.Popup
           data-backlink-popover=""
           finalFocus={() => !navigating.current}
-          className="floating-surface max-h-[min(24rem,60vh)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg bg-popover p-1.5 text-popover-foreground shadow-md outline-none"
+          className={`${surfaceClass} max-h-[min(24rem,60vh)] w-max min-w-48 max-w-[min(24rem,calc(100vw-1rem))] overflow-y-auto p-1 outline-none`}
         >
           <Popover.Title className="truncate px-2 pt-1 pb-1.5 text-xs text-muted-foreground">Linked to {fullLabel ?? "this reference"}</Popover.Title>
           {sources.map((source, index) => <button
             key={`${source.moduleId}:${source.mentionId}:${index}`}
             type="button"
-            className="flex w-full items-start gap-2 rounded-md px-2 py-2 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent focus-visible:text-accent-foreground"
+            className={menuRowClass}
+            title={source.heading ? `${source.moduleName} › ${source.heading}` : source.moduleName}
             onClick={() => {
               navigating.current = true;
               setOpen(false);
@@ -469,9 +471,9 @@ export function MentionedIn({ target, onOpenChange }: { target: Target; onOpenCh
               void navigate({ to: "/$moduleId", params: { moduleId: source.moduleId } });
             }}
           >
-            <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 break-words">{source.moduleName}{source.heading && <span className="text-muted-foreground"> › {source.heading}</span>}</span>
-            <ArrowUpRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+            <FileText className="text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">{source.moduleName}{source.heading && <span className="text-muted-foreground"> › {source.heading}</span>}</span>
+            <ArrowUpRight className="text-muted-foreground" />
           </button>)}
           {!sources.length && <p className="px-2 py-3 text-sm text-muted-foreground">No mentions</p>}
         </Popover.Popup>

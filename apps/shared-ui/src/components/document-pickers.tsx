@@ -1,6 +1,6 @@
 import { useContext, useState, type ReactNode } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { Button } from "@/components/ui/button";
+import { menuRowClass, surfaceClass } from "@/components/ui/surface";
 import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "@/components/ui/dropdown-menu";
 import { DocumentEditorFocus as WordFocus } from "./document-editor-focus";
@@ -33,7 +33,7 @@ export function Picker({
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner sideOffset={4} align="start" anchor={anchor ?? undefined} className="z-50">
-          <Popover.Popup finalFocus={focus} className="floating-surface rounded-lg p-2 shadow-md outline-none">
+          <Popover.Popup finalFocus={focus} className={`${surfaceClass} p-1 outline-none`}>
             {children(() => changeOpen(false))}
           </Popover.Popup>
         </Popover.Positioner>
@@ -152,17 +152,16 @@ export function ColourPicker({
   const content = (close: () => void) => (
         <div className={`w-60 ${className ?? ""}`}>
           {beforePalette?.(close)}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="mb-2 w-full justify-start"
+          <button
+            type="button"
+            className={`${menuRowClass} mb-2`}
             onClick={() => {
               onChange(null);
               close();
             }}
           >
             {none}
-          </Button>
+          </button>
           <div className="grid grid-cols-10 gap-1">
             {(highlight ? highlights : palette).map((value) => (
               <button

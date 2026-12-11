@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { BookPlus } from "lucide-react";
 import { toast } from "sonner";
 import { call, capabilities } from "../lib/backend.ts";
+import { menuRowClass } from "./ui/surface";
 import { EditorContextSurface, pasteClipboard } from "./editor-context-surface";
 import { InsertMenu, filterItems, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
 
@@ -67,7 +68,6 @@ function recheckSpelling(dom: HTMLElement) {
 }
 
 function SpellingSection({ editor, misspelling, dismiss }: { editor: Editor; misspelling: Misspelling; dismiss: () => void }) {
-  const itemClass = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent hover:text-accent-foreground";
   const replace = (suggestion: string) => {
     dismiss();
     const { state } = editor.view;
@@ -82,17 +82,18 @@ function SpellingSection({ editor, misspelling, dismiss }: { editor: Editor; mis
       .catch(error => toast.error(`Couldn't add “${misspelling.word}” to the dictionary: ${error instanceof Error ? error.message : String(error)}`));
   };
   return (
-    <div className="mx-1 mb-1 flex shrink-0 flex-col border-b pb-1">
+    <div className="mb-1 flex shrink-0 flex-col">
       {misspelling.suggestions.map(suggestion =>
-        <button key={suggestion} type="button" className={`${itemClass} font-medium`}
+        <button key={suggestion} type="button" className={`${menuRowClass} font-medium`}
           onMouseDown={event => event.preventDefault()} onClick={() => replace(suggestion)}>
           <span className="truncate">{suggestion}</span>
         </button>)}
       {!misspelling.suggestions.length && <p className="px-2 py-1 text-sm text-muted-foreground">No spelling suggestions</p>}
-      <button type="button" className={itemClass} onMouseDown={event => event.preventDefault()} onClick={add}>
-        <BookPlus className="size-3.5 shrink-0 text-muted-foreground" />
+      <button type="button" className={menuRowClass} onMouseDown={event => event.preventDefault()} onClick={add}>
+        <BookPlus className="text-muted-foreground" />
         <span className="truncate">Add to dictionary</span>
       </button>
+      <div role="separator" className="-mx-1 my-1 h-px bg-border" />
     </div>
   );
 }

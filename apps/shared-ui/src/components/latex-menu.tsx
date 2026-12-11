@@ -1,4 +1,4 @@
-import { MENU_PANEL_OVERLAP, surfaceClass } from "./ui/surface";
+import { MENU_PANEL_OVERLAP, menuItemClass, menuRowClass, surfaceClass } from "./ui/surface";
 import {
   forwardRef,
   useEffect,
@@ -257,7 +257,7 @@ function LatexDetails({ item, onPick }: {
   onPick: (entry: LatexEntry) => void;
 }) {
   return (
-    <div className="grid gap-2 p-3">
+    <div className="grid gap-2 p-1">
       <div
         className="flex h-14 items-center justify-center overflow-hidden rounded-md bg-background text-base [&_.katex-display]:m-0"
         dangerouslySetInnerHTML={{ __html: renderIcon(item.preview, true) }}
@@ -272,15 +272,16 @@ function LatexDetails({ item, onPick }: {
         {item.note ?? item.keywords.join(", ")}
       </p>
       {item.similar?.length ? (
-        <div className="grid gap-1 border-t pt-2">
-          <span className="text-[0.7rem] text-muted-foreground">
+        <div className="grid gap-1">
+          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <span className="px-1.5 text-xs text-muted-foreground">
             Similar
           </span>
           {item.similar.map((other) => (
             <button
               key={other.label}
               type="button"
-              className="grid grid-cols-[1.75rem_1fr] items-center gap-x-2 rounded-md px-1 py-1 text-left hover:bg-accent hover:text-accent-foreground"
+              className={cn(menuRowClass, "grid grid-cols-[1.75rem_minmax(0,1fr)]")}
               onClick={() => onPick(other)}
             >
               <span
@@ -289,7 +290,7 @@ function LatexDetails({ item, onPick }: {
               />
               <span className="truncate font-mono text-[0.7rem]">{other.label}</span>
               {other.note ? (
-                <span className="col-span-2 mt-0.5 text-[0.7rem] leading-snug text-muted-foreground">
+                <span className="col-span-2 whitespace-normal text-xs leading-snug text-muted-foreground">
                   {other.note}
                 </span>
               ) : null}
@@ -418,7 +419,7 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
               data-index={index}
               aria-selected={index === selected}
               className={cn(
-                "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left",
+                menuItemClass, "w-full text-left outline-hidden",
                 index === selected && "bg-accent text-accent-foreground",
               )}
               onClick={() => command(item)}
@@ -428,7 +429,7 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
                 className="flex h-6 w-8 shrink-0 items-center justify-center overflow-hidden text-[0.7rem]"
                 dangerouslySetInnerHTML={{ __html: renderIcon(item.preview) }}
               />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">
+              <span className="min-w-0 flex-1 truncate font-mono">
                 {item.label}
               </span>
             </button>

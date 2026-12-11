@@ -1,6 +1,6 @@
 import { Kbd } from "@/components/ui/kbd";
 import { IMAGE_TYPES } from "@/lib/editor-schema/images";
-import { surfaceClass } from "./ui/surface";
+import { menuItemClass, surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { forwardRef, Fragment, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import {
@@ -352,7 +352,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
 
     return (
       <div
-        className={cn(!embedded && surfaceClass, wide ? (side ? "w-[min(30rem,calc(100vw-1rem))]" : "w-[min(18rem,calc(100vw-1rem))]") : !embedded && (notesShortcuts ? "w-max max-w-[calc(100vw-1rem)]" : "w-56"), wide ? "p-1" : "py-1 pl-1", embedded && "flex min-h-0 flex-col")}
+        className={cn(!embedded && surfaceClass, wide ? (side ? "w-[min(30rem,calc(100vw-1rem))]" : "w-[min(18rem,calc(100vw-1rem))]") : !embedded && "w-max max-w-[calc(100vw-1rem)]", !embedded && "p-1", embedded && "flex min-h-0 flex-col")}
         // Keep the editor focused while clicking items.
         onMouseDown={(event) => event.preventDefault()}
       >
@@ -366,7 +366,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
             aria-multiselectable={rangeSelectable ? true : undefined}
             // A stable gutter keeps the rows the same width whether or not
             // filtering leaves enough items to scroll.
-            className={cn("min-h-0 min-w-0 overflow-y-auto pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin]",
+            className={cn("min-h-0 min-w-0 overflow-y-auto [scrollbar-gutter:stable] [scrollbar-width:thin]",
               wide ? "max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))]" : "max-h-[min(18rem,var(--suggestion-max-height,18rem))]")}
           >
             {empty && <div role="status" className="px-2 py-1 text-sm text-muted-foreground">{empty}</div>}
@@ -376,13 +376,9 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                   // Each option's name says what it is; the label is visual only.
                   <div
                     aria-hidden="true"
-                    className={cn(
-                      "text-xs text-muted-foreground",
-                      wide ? "px-1.5 pt-0.5" : "px-2 pb-0.5",
-                      !wide && (index === 0 ? "pt-1" : "mt-1 border-t pt-1.5"),
-                    )}
                   >
-                    {item.group}
+                    {!wide && index > 0 && <div className="my-1 h-px bg-border" />}
+                    <div className="px-1.5 py-0.5 text-xs text-muted-foreground">{item.group}</div>
                   </div>
                 )}
                 <button
@@ -393,8 +389,7 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                   data-index={index}
                   aria-selected={isSelected(index)}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-md py-1 text-left text-sm",
-                    wide ? "gap-1.5 px-1.5 whitespace-nowrap" : cn("gap-3 px-2", notesShortcuts && "whitespace-nowrap"),
+                    menuItemClass, "w-full text-left outline-hidden",
                     isSelected(index) && "bg-accent text-accent-foreground",
                     index === selected && anchor !== null && anchor !== selected && "bg-primary/15",
                   )}
@@ -407,19 +402,16 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
                     else command(item);
                   }}
                 >
-                  <span className={cn(
-                    "flex items-center gap-2",
-                    wide || embedded ? "min-w-0 flex-1" : item.detail !== undefined ? "min-w-0" : "shrink-0",
-                  )}>
-                    {item.icon && <item.icon aria-hidden="true" className="size-3.5 shrink-0" />}
-                    <span className={wide || embedded ? "truncate" : item.detail !== undefined ? "min-w-0 break-words" : undefined}>
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {item.icon && <item.icon aria-hidden="true" className="size-4 shrink-0" />}
+                    <span className="truncate">
                       {item.label ?? item.title}
                     </span>
                   </span>
                   {item.detail && <span className={cn("min-w-0 truncate text-xs text-muted-foreground", wide && "max-w-[45%]")}>{item.detail}</span>}
                   {item.expandable && index === selected && <Kbd aria-hidden="true">Tab</Kbd>}
                   {insertItemHint(item, notesShortcuts) && (
-                    <Kbd className={notesShortcuts ? "shrink-0" : "min-w-0 shrink truncate"}>
+                    <Kbd>
                       {insertItemHint(item, notesShortcuts)}
                     </Kbd>
                   )}
