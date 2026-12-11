@@ -191,6 +191,28 @@ test('failed save retains the draft across leaving, reopening and retry; quit an
     assert.match(await saved.file('main.tex').async('string'), /Lifecycle capture/);
   } finally { await browser?.close(); await server.close(); }
 });
+test('revalidating an unchanged source revision preserves the editor and painted PDF', {timeout:60000}, async () => {
+  const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  try {
+    await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage({viewport:{width:1440,height:900}});
+    await newLatex(page,`http://localhost:${server.httpServer.address().port}`);
+    await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.width>300);
+    await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.width>300);
+    await page.evaluate(async()=>{
+      window.retainedEditor=document.querySelector('.cm-content');window.retainedCanvas=document.querySelector('.pdf-page canvas');
+      const invoke=window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke=async(command,...args)=>{if(command==='core'&&args[0]?.command==='read_document_content')await new Promise(resolve=>window.releaseRevalidation=resolve);return invoke(command,...args);};
+      const {openDocument}=await import('/src/lib/word-document-session.ts');const record=window.latexApp.records[0];
+      window.revalidation=openDocument(record).refresh({...record,contentId:'stale-query-receipt'});
+    });
+    await page.waitForFunction(()=>typeof releaseRevalidation==='function');
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+    assert.equal(await page.evaluate(()=>retainedEditor.isConnected&&retainedCanvas.isConnected),true);
+    await page.evaluate(async()=>{releaseRevalidation();await revalidation;});
+    assert.equal(await page.evaluate(()=>document.querySelector('.cm-content')===retainedEditor&&document.querySelector('.pdf-page canvas')===retainedCanvas),true);
+  } finally {await browser?.close();await server.close();}
+});
 test('a clean remote revision retires the old editable view before its replacement ZIP finishes opening', {timeout:120000}, async () => {
   const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
   try {

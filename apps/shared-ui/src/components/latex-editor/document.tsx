@@ -55,12 +55,12 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [loaded, setLoaded] = useState<Loaded>();
   const [error, setError] = useState<string>();
-  const active = loaded?.revision === snapshot.revision && !snapshot.downloading && snapshot.bytes ? loaded : undefined;
+  const active = loaded?.revision === snapshot.revision && snapshot.bytes ? loaded : undefined;
   const model = useMemo(() => active ? viewModel(active, session) : undefined, [active, session]);
   const [owner, setOwner] = useState<typeof model>();
   useEffect(() => { void session.refresh(doc); }, [session, doc]);
   useEffect(() => {
-    if (!snapshot.bytes || snapshot.downloading) return;
+    if (!snapshot.bytes || snapshot.downloading || loaded?.revision === snapshot.revision) return;
     setError(undefined);
     let disposed = false;
     const { bytes, revision } = snapshot;
@@ -68,7 +68,7 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
       if (!disposed && session.getSnapshot().revision === revision) setLoaded({ project, bytes, revision });
     }).catch(reason => { if (!disposed) setError(String(reason)); });
     return () => { disposed = true; };
-  }, [session, snapshot.revision, snapshot.downloading]);
+  }, [session, snapshot.revision, snapshot.downloading, loaded?.revision]);
   // This controller remains mounted while revisions decode. In particular, a
   // StrictMode view remount must not release and reacquire a new session revision.
   useLayoutEffect(() => {
