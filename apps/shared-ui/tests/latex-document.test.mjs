@@ -588,3 +588,72 @@ test('refresh work before the visible page paints stays bounded after visiting a
     assert.equal(receipts[1],receipts[0],'document length must not add work ahead of the visible page');
   } finally {await browser?.close();await server.close();}
 });
+
+test('scrolling during repeated 78-page refreshes presents the new visible pages without moving the viewport', {timeout:120000}, async () => {
+  const {textPdfBytes} = await import('./browser/pdf-text-selection-pdf.mjs');
+  const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  try {
+    await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage({viewport:{width:1440,height:900}});
+    await page.addInitScript(({app,pdf})=>{
+      (0,eval)(`(${app})()`);
+      window.refreshPdf=pdf;
+      const invoke=window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke=async(command,args,options)=>{
+        if(command!=='latex_compile')return invoke(command,args,options);
+        const json=new TextEncoder().encode(JSON.stringify({diagnostics:[],ms:1})),bytes=new Uint8Array(12+json.length+refreshPdf.length),header=new DataView(bytes.buffer);
+        header.setUint32(0,json.length,true);header.setUint32(4,refreshPdf.length,true);bytes.set(json,12);bytes.set(refreshPdf,12+json.length);return bytes.buffer;
+      };
+      const post=Worker.prototype.postMessage;
+      Worker.prototype.postMessage=function(message,...args){
+        if(window.holdNextPage&&message?.action==='GetPage'){
+          window.holdNextPage=false;window.releasePage=()=>{window.releasePage=null;post.call(this,message,...args);};return;
+        }
+        return post.call(this,message,...args);
+      };
+    },{app:latexApp.toString(),pdf:[...textPdfBytes(78)]});
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
+    await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('.pdf-page .textLayer')?.textContent.includes('first line'));
+    await page.evaluate(()=>{
+      window.scrollRefreshProof={running:true,blankFrames:0,frames:0,painted:new Set()};
+      const inspect=()=>{
+        if(!scrollRefreshProof.running)return;
+        scrollRefreshProof.frames++;
+        const viewport=document.querySelector('.pdf-viewport').getBoundingClientRect();
+        for(const element of document.querySelectorAll('.pdf-page')){
+          const bounds=element.getBoundingClientRect();if(bounds.bottom<=viewport.top||bounds.top>=viewport.bottom)continue;
+          const canvas=element.querySelector('canvas'),id=element.dataset.pdfPage;let ink=false;
+          if(canvas?.height>200){const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;for(let i=0;i<pixels.length;i+=16)if(pixels[i+3]>200&&pixels[i]<180){ink=true;break;}}
+          if(ink)scrollRefreshProof.painted.add(id);
+          else if(scrollRefreshProof.painted.has(id))scrollRefreshProof.blankFrames++;
+        }
+        requestAnimationFrame(inspect);
+      };requestAnimationFrame(inspect);
+    });
+    const viewport=page.locator('.latex-preview .pdf-viewport'),step=await page.locator('.pdf-page').first().evaluate(element=>element.offsetHeight+16);
+    for(let revision=0;revision<6;revision++){
+      const marker=`edit${revision}`;
+      await page.evaluate(pdf=>{window.refreshPdf=pdf;window.holdNextPage=true;},[...Buffer.from(textPdfBytes(78).toString().replaceAll('first',marker))]);
+      await page.locator('.cm-content').click();await page.keyboard.press('a');
+      await page.waitForFunction(()=>!!window.releasePage);
+      const start=await viewport.evaluate(element=>element.scrollTop);
+      await viewport.hover();await page.mouse.wheel(0,step*10);
+      await page.waitForFunction(before=>document.querySelector('.pdf-viewport').scrollTop>=before+100,start);
+      // The page that started loading is now offscreen when it is committed.
+      await page.evaluate(()=>window.releasePage());
+      for(let scroll=0;scroll<4;scroll++){await page.mouse.wheel(0,step/8);await page.waitForTimeout(20);}
+      const before=await viewport.evaluate(element=>element.scrollTop);
+      await page.waitForFunction(marker=>{
+        const viewport=document.querySelector('.pdf-viewport').getBoundingClientRect();
+        return [...document.querySelectorAll('.pdf-page')].some(element=>{
+          const bounds=element.getBoundingClientRect(),canvas=element.querySelector('canvas');
+          return bounds.bottom>viewport.top&&bounds.top<viewport.bottom&&canvas?.height>200&&element.querySelector('.textLayer')?.textContent.includes(marker);
+        });
+      },marker,{timeout:5000});
+      assert.ok(Math.abs(await viewport.evaluate(element=>element.scrollTop)-before)<1,'refresh must preserve the current scroll position');
+    }
+    const proof=await page.evaluate(()=>{scrollRefreshProof.running=false;return {frames:scrollRefreshProof.frames,blankFrames:scrollRefreshProof.blankFrames,pagesPainted:scrollRefreshProof.painted.size};});
+    assert.equal(proof.blankFrames,0,'painted visible pages retain their ink throughout refresh');
+    assert.ok(proof.pagesPainted>=6);console.log('78-page scroll refresh proof',JSON.stringify(proof));
+  } finally {await browser?.close();await server.close();}
+});

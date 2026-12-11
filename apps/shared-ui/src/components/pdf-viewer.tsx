@@ -389,7 +389,11 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
 
   // Fetch the pages about to be drawn.
   useEffect(() => {
-    if (!pdf || preview && presentedPreview !== pdf.loadingTask) return;
+    if (!pdf) return;
+    // Give an available visible page priority through its first paint. If
+    // scrolling moved that page offscreen, load the new render window now:
+    // presentation must never depend on a page that cannot currently paint.
+    if (previewEnabled && presentedPreview !== pdf.loadingTask && active.some(index => pages[index])) return;
     for (const index of active) {
       if (index >= pdf.numPages || requested.current.has(index)) continue;
       requested.current.add(index);
@@ -400,7 +404,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
         return next;
       })).catch(() => { if (loadedPdf.current === pdf) requested.current.delete(index); });
     }
-  }, [pdf, active, previewEnabled, presentedPreview]);
+  }, [pdf, active, pages, previewEnabled, presentedPreview]);
 
   const knownSizes = useRef<Size[]>([]);
   const previewModeForSizes = !!preview;
