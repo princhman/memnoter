@@ -101,6 +101,33 @@ test('destroyed PDF documents release their global page-map listeners', {timeout
     assert.equal(active,0,'a destroyed PDF must not remain rooted by the shared page mapper');
   } finally {await browser?.close();await server.close();}
 });
+test('closing during PDF validation retires documents before terminating their worker', {timeout:60000}, async () => {
+  const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  try {
+    await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage();
+    await newLatex(page,`http://localhost:${server.httpServer.address().port}`);
+    await page.locator('.pdf-page .textLayer span').first().waitFor();
+    const result=await page.evaluate(async()=>{
+      const {InstantValidation}=await import('/src/lib/latex/instant-validation.ts');
+      const bytes=new Uint8Array(await(await fetch('/tests/fixtures/latex/main.pdf')).arrayBuffer());
+      const validation=new InstantValidation(),controller=new AbortController(),post=Worker.prototype.postMessage,terminate=Worker.prototype.terminate;
+      let terminated=0;
+      let started;const reading=new Promise(resolve=>started=resolve);
+      Worker.prototype.postMessage=function(message,...rest){const result=post.call(this,message,...rest);if(message?.action==='GetTextContent')started();return result;};
+      Worker.prototype.terminate=function(){terminated++;return terminate.call(this);};
+      try {
+        const pending=validation.matches(bytes,bytes,controller.signal).then(()=>true,()=>true);
+        await Promise.race([reading,new Promise((_,reject)=>setTimeout(()=>reject(new Error('validation never read the PDF')),10000))]);
+        controller.abort();validation.dispose();
+        const settled=await Promise.race([pending,new Promise(resolve=>setTimeout(()=>resolve(false),2000))]);
+        await new Promise(resolve=>setTimeout(resolve,0));
+        return {settled,terminated};
+      } finally {Worker.prototype.postMessage=post;Worker.prototype.terminate=terminate;validation.dispose();}
+    });
+    assert.equal(result.settled,true,'closing must finish pending document cleanup rather than strand worker acknowledgements');
+    assert.equal(result.terminated,1,'closing must also release the validation worker');
+  } finally {await browser?.close();await server.close();}
+});
 test('portable project import preserves assets, picks main and produces deterministic archives', async () => {
   const project = blankProject(); project.write('figures/image.png', new Uint8Array([1,2,3]));
   const one = await packProject(project);
