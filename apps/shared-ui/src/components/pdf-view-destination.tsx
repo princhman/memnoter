@@ -1,7 +1,7 @@
 import { useSyncExternalStore, type ComponentProps } from "react";
 import { ArrowUpRight, ChevronDown, CircleHelp, ListStart, Maximize2, PanelRight } from "lucide-react";
 import { formatKeys } from "@/lib/shortcuts";
-import { openBesideQuestionsLabel, openBesideWorksheetLabel, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
+import { openBesideQuestionsLabel, openBesideWorksheetLabel, pdfDestinationActions, pdfDestinationLabels, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { IconTooltip } from "./ui/icon-tooltip";
@@ -21,9 +21,9 @@ function BesideQuestionsIcon() {
 }
 
 const modes = {
-  fullscreen: { label: "Open full screen", Icon: Maximize2 },
-  files: { label: "Open in Files", Icon: ListStart },
-  beside: { label: "Open beside note", Icon: BesideIcon },
+  fullscreen: { label: pdfDestinationLabels.fullscreen, Icon: Maximize2 },
+  files: { label: pdfDestinationLabels.files, Icon: ListStart },
+  beside: { label: pdfDestinationLabels.beside, Icon: BesideIcon },
 };
 
 function readDestination(): PdfDestination | null {

@@ -15,6 +15,11 @@ export const pdfDestinationActions = {
   beside: action("pdf.open-beside"),
   files: action("pdf.open-files"),
 };
+export const pdfDestinationLabels = {
+  fullscreen: "Open full screen",
+  beside: "Open beside note",
+  files: "Open in Files",
+};
 export const openBesideWorksheetLabel = "Open beside worksheet";
 export const openBesideQuestionsLabel = "Open beside questions";
 

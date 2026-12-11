@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, type RefObject } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { registerCommand } from "@/lib/commands";
+import { documentKinds } from "@/lib/document-kinds";
 import type { DocumentRecord } from "@/lib/documents";
 import {
   openBesideQuestionsLabel, openBesideWorksheetLabel, openPdfDestination,
-  pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut,
+  pdfDestinationActions, pdfDestinationLabels, pdfDestinations, runPdfDestinationShortcut,
   type PdfDestination, type PdfDestinationHandlers, type PdfPaneOrigin,
 } from "@/lib/pdf-destinations";
 import { readOpenWorksheet } from "@/lib/pdf-pane";
@@ -68,14 +69,17 @@ export function useDocumentDestinations({
   useEffect(() => {
     const besideCommand = worksheetId ? { id: "pdf.open-beside-worksheet", title: openBesideWorksheetLabel }
       : besideQuestions ? { id: "pdf.open-beside-questions", title: openBesideQuestionsLabel } : undefined;
+    const keywords = [kind, "document", "reader"];
+    if (kind !== "pdf") keywords.push(documentKinds[kind].label);
     const unregister = pdfDestinations.flatMap(mode => {
       const run = destinations[mode];
       if (!run) return [];
       const shortcut = pdfDestinationActions[mode];
-      const command = mode === "beside" && besideCommand
-        ? { ...besideCommand, shortcut: formatKeys(shortcut.keys) }
-        : shortcut;
-      return [registerCommand({ ...command, keywords: [kind, "document", "reader"], run })];
+      const documentCommand = kind === "pdf" ? undefined
+        : { id: `document.open-${mode}`, title: pdfDestinationLabels[mode] };
+      const customCommand = (mode === "beside" ? besideCommand : undefined) ?? documentCommand;
+      const command = customCommand ? { ...customCommand, shortcut: formatKeys(shortcut.keys) } : shortcut;
+      return [registerCommand({ ...command, keywords, run })];
     });
     return () => unregister.forEach(remove => remove());
   }, [besideQuestions, destinations, kind, worksheetId]);
