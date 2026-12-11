@@ -82,10 +82,9 @@ const SaveStatus = () => {
 
   useEffect(() => {
     const id = "pdf-annotation-saves";
-    if (!annotations.pending) { toast.dismiss(id); return; }
-    const message = annotations.failing ? "PDF annotations not saved" : "Saving PDF annotations…";
-    toast(message, { id, duration: Infinity, description: annotations.lastError ?? undefined,
-      action: annotations.failing ? { label: "Retry annotations", onClick: event => { event.preventDefault(); if (!blocked) retryPdfAnnotationSaves(); } } : undefined });
+    if (!annotations.failing) { toast.dismiss(id); return; }
+    toast("PDF annotations not saved", { id, duration: Infinity, description: annotations.lastError ?? undefined,
+      action: { label: "Retry annotations", onClick: event => { event.preventDefault(); if (!blocked) retryPdfAnnotationSaves(); } } });
   }, [annotations, blocked]);
 
   useEffect(() => {

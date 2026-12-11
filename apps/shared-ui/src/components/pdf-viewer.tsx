@@ -147,6 +147,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const [selecting, setSelecting] = useState(false);
   const annotations = usePdfAnnotations(doc.id);
   const [canvasTool, setCanvasTool] = useState<PdfCanvasTool>("read");
+  const showAnnotationSaving = annotations.saving && canvasTool !== "text";
   const ipadDrawing = useRef(false);
   ipadDrawing.current = IS_IPAD && (canvasTool === "pen" || canvasTool === "eraser");
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]);
@@ -998,8 +999,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         setAnnotationEditor(null);
       }} onDelete={existing ? () => { annotations.remove(existing.id); setAnnotationEditor(null); } : undefined} />;
     })()}
-    {(!annotations.ready || annotations.saving || annotations.error) && <div className="absolute bottom-3 right-3 z-30 max-w-64 rounded floating-surface p-2 text-xs shadow" role={annotations.error ? "alert" : "status"}>
-      {annotations.error || (annotations.saving ? "Saving annotations…" : "Loading annotations…")}
+    {(!annotations.ready || showAnnotationSaving || annotations.error) && <div className="absolute bottom-3 right-3 z-30 max-w-64 rounded floating-surface p-2 text-xs shadow" role={annotations.error ? "alert" : "status"}>
+      {annotations.error || (!annotations.ready ? "Loading annotations…" : "Saving annotations…")}
       {annotations.error && <button type="button" className="ml-2 underline" disabled={writeBlocked} onClick={() => { try { annotations.retry(); } catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); } }}>Retry annotations</button>}
     </div>}
     {moduleId && bankEnabled && questionDraft && <QuestionCropDialog moduleId={moduleId} draft={questionDraft} onClose={() => setQuestionDraft(null)} onSaved={() => { setQuestionCropping(true); setAnnotationArea(false); setSelecting(true); }} />}
