@@ -341,7 +341,7 @@ test('typing survives a delayed stale list receipt after two Word saves', async 
           if (window.delayWordRead) { window.wordReadStarted = true; await new Promise(resolve => { window.releaseWordRead = resolve; }); }
           return { contentId: record.contentId, base64 };
         }
-        if (command === 'save_document_content') { base64 = args.bytesBase64; record.contentId = `saved-${++saves}`; window.wordSavedBytes = base64; return { ...record }; }
+        if (command === 'save_document_content') { base64 = args.bytesBase64; record.contentId = `saved-${++saves}`; record.name = `Typing revision ${saves}.docx`; window.wordSavedBytes = base64; return { ...record }; }
         if (command === 'publish_document') return { ...record };
         return [];
       } } });
@@ -357,6 +357,9 @@ test('typing survives a delayed stale list receipt after two Word saves', async 
     await page.keyboard.press('End');
     await page.keyboard.type(' first save'); await flush();
     await page.keyboard.type(' second save'); await flush();
+    // Wait until React has rendered the latest list receipt before sending the
+    // older one; otherwise its batched updates can coalesce saved-2 away.
+    await page.getByRole('button', { name: 'Rename document', exact: true }).getByText('Typing revision 2', { exact: true }).waitFor();
     await page.evaluate(async () => {
       window.delayWordRead = true;
       const { queryClient } = await import('/src/lib/query-client.ts');

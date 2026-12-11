@@ -682,7 +682,7 @@ fn save_content(
         }
         ensure_active(&copy_id)?;
         let copy = document_record(data_dir, &tx, &copy_id)?;
-        if copy.content_id != expected_content_id
+        if !owns_content(&tx, &copy_id, &expected_content_id, &copy.content_id)?
             && recovery.as_deref() != Some(copy.content_id.as_str())
         {
             let previous =
@@ -709,7 +709,7 @@ fn save_content(
                 return Ok(original);
             }
         }
-        if original.content_id != expected_content_id {
+        if !owns_content(&tx, &id, &expected_content_id, &original.content_id)? {
             if !resolve_conflict {
                 return Err(STALE_DOCUMENT_CONTENT.into());
             }
@@ -754,6 +754,20 @@ fn save_content(
     document_record(data_dir, &conn, &id)
 }
 
+// Live editors can retain a draft receipt after sync publishes it. This
+// connection-local lineage lasts exactly as long as those editor sessions.
+fn owns_content(conn: &Connection, id: &str, expected: &str, current: &str) -> CommandResult<bool> {
+    if expected == current {
+        return Ok(true);
+    }
+    conn.query_row(
+        "select exists(select 1 from temp.word_publication_receipts r join documents d on d.id=r.document_id
+         where r.document_id=?1 and r.draft_id=?2 and r.published_id=?3 and d.content_id=?3 and d.published_local=1)",
+        params![id, expected, current],
+        |r| r.get(0),
+    ).map_err(db_err)
+}
+
 pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
     if !sync::is_enabled(conn)? {
         return Ok(());
@@ -784,6 +798,11 @@ pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
     let path = files::assets::write(data_dir, &asset, &bytes)?;
     conn.execute("insert into files(id,module_id,path,file_type) select ?2,module_id,?3,?4 from documents where id=?1",params![id,asset,path.to_string_lossy(),editable.mime]).map_err(db_err)?;
     track_asset(conn, id, &asset)?;
+    conn.execute(
+        "insert into temp.word_publication_receipts(document_id,draft_id,published_id) values (?1,?2,?3)
+         on conflict(document_id) do update set draft_id=excluded.draft_id,published_id=excluded.published_id",
+        params![id, local, asset],
+    ).map_err(db_err)?;
     let mut history: Vec<String> = serde_json::from_str(&history).map_err(db_err)?;
     if let Some(previous) = &previous {
         history.insert(0, previous.clone());
@@ -819,16 +838,28 @@ pub(crate) fn publish(conn: &Connection, id: &str) -> CommandResult<()> {
     Ok(())
 }
 
-pub fn publish_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<DocumentRecord> {
+pub fn publish_document(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    expected_content_id: Option<String>,
+) -> CommandResult<DocumentRecord> {
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
+    if let Some(expected) = expected_content_id {
+        let current = document_record(data_dir, &tx, &id)?;
+        if !owns_content(&tx, &id, &expected, &current.content_id)? {
+            return Err(STALE_DOCUMENT_CONTENT.into());
+        }
+    }
     publish(&tx, &id)?;
+    let record = document_record(data_dir, &tx, &id)?;
     tx.commit().map_err(db_err)?;
     // Maintenance must not turn a committed write into an ambiguous failure.
     if let Err(error) = cleanup_unpublished(data_dir, &conn) {
         eprintln!("Document cleanup: {error}");
     }
-    document_record(data_dir, &conn, &id)
+    Ok(record)
 }
 
 pub fn publish_dirty_documents(db: &Db) -> CommandResult<()> {
