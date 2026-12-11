@@ -19,7 +19,6 @@ import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from ".
 import { ImagePreview } from "./image-preview";
 import { MiddleTruncate } from "./middle-truncate";
 import { PdfFileList } from "./pdf-file-list";
-import { PdfViewer } from "./pdf-viewer";
 import { DocumentViewer } from "./document-viewer";
 import { ResizablePdfPane } from "./resizable-pdf-pane";
 import Tiptap from "./Tiptap";
@@ -149,7 +148,7 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
   const showFiles = () => onChoose({ kind: "files" });
   const active = view.kind === "pdf" ? docs.find(doc => doc.id === view.documentId && doc.moduleId === moduleId) : undefined;
   if (active) return <div className="min-h-0 flex-1">
-    <ActiveEditorProvider><PdfViewer key={active.id} doc={active} worksheetReference
+    <ActiveEditorProvider><DocumentViewer key={active.id} doc={active} worksheetReference
       leading={<ReferenceBack label="All files" title={documentName(active.name)} onBack={showFiles} />} /></ActiveEditorProvider>
   </div>;
   if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false}

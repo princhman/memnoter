@@ -15,10 +15,7 @@ import "./word-editor.css";
 import "./header-footer.css";
 import { createPortal, flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
-import { PanelRight, ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ToolButton } from "@/components/ui/tool-button";
-import { openPdfPane } from "@/lib/pdf-pane";
 import { wordCaptionFields } from "@/lib/word-caption-fields";
 import { updateTableOfContents } from "./table-of-contents";
 import { connectChecklist } from "./checklist";
@@ -319,11 +316,9 @@ function WordEditorSession({ doc, fullscreen, leading, trailing }: WordEditorPro
     onDownload: async () => { if (await session.flush()) await downloadDocument({ id: doc.id }); },
     onPrint: () => { void printPages(editor.current); },
   };
-  const beside = fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId!, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId! } }); }}><span className="relative"><PanelRight /><ArrowUpRight strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span></ToolButton>;
-  const tools = <>{leading}{trailing}</>;
   const placeholder = <div className="word-loading" aria-label="Opening document"><div className="word-loading-page" /></div>;
   return <IntlProvider locale="en" messages={messages}><div className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
-    <Chrome store={store} controls={controls} tools={tools} beside={beside} header={header} fullscreen={fullscreen} title={leading ? "" : doc.name} />
+    <Chrome store={store} controls={controls} tools={leading} beside={trailing} header={header} fullscreen={fullscreen} title={leading ? "" : doc.name} />
     {!owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     {state.error && !state.bytes && <div className="word-load-error"><p>{state.error}</p><Button variant="ghost" onClick={() => { void session.refresh(doc); }}>Try again</Button></div>}
     <div ref={viewport} onFocusCapture={event => {

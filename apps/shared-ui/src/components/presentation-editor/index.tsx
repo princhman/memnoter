@@ -2,16 +2,12 @@ import { toast } from "sonner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPptxEditor, textClipboardParagraphs } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
-import { useNavigate } from "@tanstack/react-router";
-import { ArrowUpRight, PanelRight } from "lucide-react";
 import { installPresentationEngine } from "@/lib/presentation";
 import { backgroundPresentationSave } from "@/lib/presentation/background-save";
 import { openWordDocument } from "@/lib/word-document-session";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
-import { openPdfPane } from "@/lib/pdf-pane";
 import type { DocumentRecord } from "@/lib/documents";
-import { ToolButton } from "../ui/tool-button";
 import { PresentationToolbar, PresentationControls, PresentationHistory } from "./toolbar";
 import { needsPresentationSlidePaste, presentationClipboard } from "./clipboard";
 import { PresentationRailMenu } from "./rail-context-menu";
@@ -34,7 +30,6 @@ export { preloadPresentationEngine, preloadPresentationBytes } from "@/lib/prese
 type Props = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
 export default function PresentationEditor(props: Props) { return <ShapeDrawing key={props.doc.id}><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
 function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
-  const navigate = useNavigate();
   const session = useMemo(() => openWordDocument(doc), [doc.id]);
   const read = useMemo(() => {
     let previous = session.getSnapshot();
@@ -178,7 +173,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     presentStart: () => setPresenting("start"),
   };
   usePresentationCommands(editor, root, shortcutControls, presenting !== null);
-  const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={from => setPresenting(from)} find={replace => shortcutControls.current[replace ? "replace" : "find"]()} beside={fullscreen && <ToolButton label="Open beside note" onClick={() => { openPdfPane(doc.moduleId!, doc.id); void navigate({ to: "/$moduleId", params: { moduleId: doc.moduleId! } }); }}><span className="relative"><PanelRight /><ArrowUpRight className="absolute -right-1 -bottom-1 size-2.5 bg-background" /></span></ToolButton>} />;
+  const controls = <PresentationControls editor={editor} doc={doc} flush={() => session.flush(true)} present={from => setPresenting(from)} find={replace => shortcutControls.current[replace ? "replace" : "find"]()} beside={trailing} />;
   return <div ref={root} className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
       activity.current = performance.now();
       if (!presenting && root.current && handlePresentationShortcut(event.nativeEvent, editor, root.current, shortcutControls.current)) {
@@ -203,7 +198,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (text) editor.exec({ type: "pasteText", paragraphs: textClipboardParagraphs({ text }) });
     }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
-    {header ? createPortal(<>{leading}{trailing}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{trailing}{controls}</div>}
+    {header ? createPortal(<>{leading}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{controls}</div>}
     <PresentationToolbar editor={editor} />
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
     {opened && !owned && state.bytes && session.serializer && session.serializer !== serializer && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
