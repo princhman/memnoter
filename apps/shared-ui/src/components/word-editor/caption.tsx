@@ -1,3 +1,4 @@
+import { CanonicalSessionError } from "@stll/folio-core/canonical/canonicalSession";
 import type { DocxEditorRef } from "@stll/folio-react";
 import type { BlockContent, Paragraph, StyleDefinitions } from "@stll/folio-core/types/document";
 import { BUILT_IN_STYLE_NAME, createBuiltInStyleIndex } from "@stll/folio-core/docx/builtInStyles";
@@ -53,8 +54,17 @@ function readCaption(match: ReturnType<typeof captionField>): Caption | undefine
   return { paragraph, label, number, text: tail.slice(1).trim(), fieldIndex };
 }
 
+function captionDocument(instance: DocxEditorRef) {
+  if (instance.getEditorRef()?.getActiveView()?.composing) return null;
+  try { return instance.getDocument(); }
+  catch (error) {
+    if (error instanceof CanonicalSessionError && error.ground.condition === "composing") return null;
+    throw error;
+  }
+}
+
 function captionStyle(instance: DocxEditorRef) {
-  const styles = instance.getDocument()?.package.styles;
+  const styles = captionDocument(instance)?.package.styles;
   return createBuiltInStyleIndex(styles?.styles ?? [], styles?.docDefaults).styleIdForBuiltInName(BUILT_IN_STYLE_NAME.caption);
 }
 
@@ -154,9 +164,10 @@ export function captionAction(instance: DocxEditorRef | null, tablePos?: number)
   const view = engine?.getView();
   if (!instance || !engine || !view?.editable || view !== instance.getEditorRef()?.getActiveView()) return;
   const object = selectedObject(engine, tablePos);
-  const blocks = instance.getDocument()?.package.document.content;
-  const slot = object && blocks && anchorSlot(blocks, object);
-  if (!object || !blocks || !slot) return;
+  if (!object) return;
+  const blocks = captionDocument(instance)?.package.document.content;
+  const slot = blocks && anchorSlot(blocks, object);
+  if (!blocks || !slot) return;
   const current = adjacentCaption(slot, object.label, captionStyle(instance));
   const caption = readCaption(current);
   if (current && !caption) return;
@@ -178,7 +189,7 @@ export function captionTarget(instance: DocxEditorRef | null, tablePos?: number)
 function insertCaption(instance: DocxEditorRef | null, target: Target, text: string) {
   const { engine, object, label } = target;
   if (!object) return false;
-  const model = instance?.getEditor() === engine ? instance.getDocument() : null;
+  const model = instance?.getEditor() === engine ? captionDocument(instance) : null;
   if (!model) return false;
   const pkg = model.package;
   const ids = new Set<string>();
@@ -246,10 +257,10 @@ export function useWordCaptions(editor: { current: DocxEditorRef | null }, ready
     let frame = 0;
     const sync = () => {
       frame = 0;
+      const blocks = captionDocument(instance)?.package.document.content;
+      if (!blocks) return;
       for (const element of marked) element.classList.remove("word-caption-display", "word-caption-clickable");
       marked.clear();
-      const blocks = instance.getDocument()?.package.document.content;
-      if (!blocks) return;
       const styleId = captionStyle(instance);
       if (!styleId) return;
       const ids = new Set<string>();
@@ -289,7 +300,7 @@ export function useWordCaptions(editor: { current: DocxEditorRef | null }, ready
 }
 
 function findCaption(instance: DocxEditorRef, id: string | undefined) {
-  const blocks = instance.getDocument()?.package.document.content;
+  const blocks = captionDocument(instance)?.package.document.content;
   if (!id || !blocks) return;
   const styleId = captionStyle(instance);
   let caption: Caption | undefined;
@@ -316,7 +327,7 @@ function saveCaption(instance: DocxEditorRef | null, target: Target, text: strin
     return engine.applyCanonicalOperations([{ type: "replaceInline", story: "main", blockId: paragraph.paraId!,
       expected: paragraph.content, content }]);
   }
-  const blocks = instance.getDocument()?.package.document.content;
+  const blocks = captionDocument(instance)?.package.document.content;
   const slot = object && blocks && anchorSlot(blocks, object);
   if (!slot || adjacentCaption(slot, target.label, captionStyle(instance))) return false;
   return insertCaption(instance, target, text);

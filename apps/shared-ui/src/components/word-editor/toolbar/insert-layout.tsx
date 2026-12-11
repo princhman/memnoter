@@ -145,7 +145,7 @@ export function InsertLayoutMenus({
         <DropdownMenuSeparator />
         {item("Footnote", ArrowDownToLine, () => insertWordNote(editor, run, "footnote"), wordKeys.footnote)}
         {item("Endnote", BookOpenText, () => insertWordNote(editor, run, "endnote"), wordKeys.endnote)}
-        <MenuItem label="Caption" icon={Subtitles} action={onCaption} hint={wordKeys.caption} disabled={disabled || !captionAction(editor.current)} />
+        <MenuItem label="Caption" icon={Subtitles} action={() => onCaption()} hint={wordKeys.caption} disabled={disabled || !captionAction(editor.current)} />
         {item("Table of contents", ListTree, () => run(commands.generateTableOfContents({title:"Contents"})))}
         {hasContents && item("Update table of contents", RefreshCw, () => updateTableOfContents(editor.current))}
         <DropdownMenuSeparator />
