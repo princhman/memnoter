@@ -343,6 +343,28 @@ test('a delayed read of a deleted project cannot replace the recovered LaTeX dra
     assert.equal((await sourceState(page)).text,expected);
   }finally{await browser?.close();await server.close();}
 });
+test('typing from a loaded project after an unavailable remote notification uses the loaded receipt and preserves both ZIPs', {timeout:120000}, async()=>{
+  const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  try{
+    await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage({viewport:{width:1440,height:900}});
+    observeSource(page);await newLatex(page,`http://localhost:${server.httpServer.address().port}`);await page.keyboard.type('Loaded project ');
+    await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    const {text:initial,head}=await sourceState(page),remote=blankProject();remote.write('main.tex','\\documentclass{article}\n\\begin{document}\nA genuine remote revision\n\\end{document}\n');
+    const remoteBytes=Buffer.from(await packProject(remote)).toString('base64');
+    await page.evaluate(async base64=>{
+      latexApp.records[0].contentId='remote-downloading';latexApp.records[0].available=false;latexApp.content['latex-0']=base64;
+      const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    },remoteBytes);
+    const ending='typing while remote download finishes',expected=initial.slice(0,head)+ending+initial.slice(head);
+    await page.keyboard.type(ending,{delay:15});assert.equal((await sourceState(page)).text,expected);
+    await page.evaluate(async()=>{latexApp.records[0].available=true;const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    const state=await page.evaluate(()=>JSON.parse(localStorage.getItem('latex-app'))),copies=state.records.filter(record=>record.id!=='latex-0');
+    assert.ok(state.content['latex-0']===remoteBytes,'an unread remote receipt must never authorize overwriting the remote bytes');assert.equal(copies.length,1);
+    await page.getByText('Your edits were kept in a conflicted copy',{exact:true}).waitFor();
+    const saved=await JSZip.loadAsync(state.content[copies[0].id],{base64:true});assert.equal(await saved.file('main.tex').async('string'),expected);
+  }finally{await browser?.close();await server.close();}
+});
 test('a clean remote revision retires the old editable view before its replacement ZIP finishes opening', {timeout:120000}, async () => {
   const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
   try {

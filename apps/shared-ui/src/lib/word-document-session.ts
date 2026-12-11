@@ -91,7 +91,9 @@ class WordDocumentSession {
     if (this.snapshot.pending || this.conflict || this.hasPendingChanges?.()) { this.deferredRecord = record; return; }
     if (this.snapshot.bytes && this.record.contentId === record.contentId && !this.snapshot.downloading) { this.record = record; return; }
     if (this.loading) { await this.loading; if (this.record.contentId !== record.contentId) return this.refresh(record); return; }
-    if (!this.snapshot.bytes || !record.available) this.record = record;
+    // List metadata never authorizes overwriting bytes this view has not read.
+    // A mounted format may keep accepting input while a remote ZIP downloads.
+    if (!this.snapshot.bytes) this.record = record;
     const quiet = this.snapshot.bytes !== null && record.available && this.supersededContentIds.has(record.contentId);
     if (!quiet) this.update({ downloading: true });
     if (!record.available) return;
