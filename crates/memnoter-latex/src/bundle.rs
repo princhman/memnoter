@@ -165,7 +165,7 @@ impl BundleStore {
     ) -> Result<bool> {
         let _lock = self.gate.lock().unwrap();
         let mut roots = BTreeSet::new();
-        let ec = regex::Regex::new(r"^ec[a-z]+[0-9]+\.(?:tfm|pfb)$").unwrap();
+        let cm_super = regex::Regex::new(r"^(?:ec|tc)[a-z]+[0-9]+\.(?:tfm|pfb)$").unwrap();
         for name in names {
             validate_name(name)?;
             if lh_metric(name) {
@@ -176,7 +176,7 @@ impl BundleStore {
                     "metafont".into(),
                 ]);
             }
-            if ec.is_match(name) {
+            if cm_super.is_match(name) {
                 roots.insert("cm-super".to_string());
             }
             if let Some(packages) = INDEX.get(name) {

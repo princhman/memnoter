@@ -14,6 +14,8 @@ pub struct Diagnostic {
     pub file: String,
     pub line: u32,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
 }
 // TeX writes diagnostics as blocks: a header, optional wrapped text, then
 // source context (`l.NNN`). Bang errors often have no file/line in the header.
@@ -22,6 +24,8 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
     let located = Regex::new(r"^(error|warning): (.*?):(\d+):\s*(.*)$").unwrap();
     let native = Regex::new(r"^(.*?\.(?:tex|sty|cls|ltx|def|cfg)):(\d+):\s*(.*)$").unwrap();
     let plain = Regex::new(r"^(error|warning):\s*(.*)$").unwrap();
+    let engine_error =
+        Regex::new(r"^(?:!?(?:pdfTeX|XeTeX) error:|xdvipdfmx:(?:fatal|error):)\s*(.*)$").unwrap();
     let warning =
         Regex::new(r"^(?:LaTeX(?: Font)?|Package \S+|Class \S+) Warning:\s*(.*)$").unwrap();
     let input_line = Regex::new(r" on input line (\d+)\.?").unwrap();
@@ -75,19 +79,21 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
                 } else {
                     Severity::Warning
                 },
-                resolve_file(&c[2]).unwrap_or_else(|| current_file.clone()),
-                c[3].parse().unwrap_or(1),
+                resolve_file(&c[2]).unwrap_or_else(|| c[2].to_owned()),
+                c[3].parse().unwrap_or(0),
                 c[4].to_owned(),
             ))
         } else if let Some(c) = native.captures(line) {
             Some((
                 Severity::Error,
-                resolve_file(&c[1]).unwrap_or_else(|| current_file.clone()),
-                c[2].parse().unwrap_or(1),
+                resolve_file(&c[1]).unwrap_or_else(|| c[1].to_owned()),
+                c[2].parse().unwrap_or(0),
                 c[3].to_owned(),
             ))
         } else if let Some(message) = line.strip_prefix("! ") {
-            Some((Severity::Error, current_file.clone(), 1, message.to_owned()))
+            Some((Severity::Error, current_file.clone(), 0, message.to_owned()))
+        } else if let Some(c) = engine_error.captures(line) {
+            Some((Severity::Error, current_file.clone(), 0, c[1].to_owned()))
         } else if let Some(c) = warning.captures(line) {
             Some((Severity::Warning, current_file.clone(), 1, c[1].to_owned()))
         } else if let Some(c) = boxes.captures(line) {
@@ -106,7 +112,7 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
                         Severity::Warning
                     },
                     current_file.clone(),
-                    1,
+                    if &c[1] == "error" { 0 } else { 1 },
                     c[2].to_owned(),
                 )
             })
@@ -117,12 +123,14 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
                 // Missing-file errors are followed by Emergency stop at the
                 // caller's true location. Keep that location on the real error.
                 if let Some(index) = pending {
-                    if number > 1 {
+                    if number > 0 && result[index].line == 0 {
                         result[index].line = number;
-                        result[index].file = file;
+                        result[index].file = file.clone();
                     }
                 }
-                continue;
+                if pending.is_some() || message.starts_with("==> Fatal error") {
+                    continue;
+                }
             }
             if message.starts_with("errors were issued by the TeX engine")
                 || message.starts_with("warnings were issued by the TeX engine")
@@ -144,6 +152,7 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
             }
             pending = Some(result.len());
             result.push(Diagnostic {
+                excerpt: (severity == Severity::Error).then(|| line.chars().take(1000).collect()),
                 severity,
                 file,
                 line: number,
@@ -154,6 +163,12 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
         if let Some(c) = context.captures(line) {
             if let Some(index) = pending {
                 let diagnostic = &mut result[index];
+                if let Some(excerpt) = &mut diagnostic.excerpt {
+                    if !excerpt.contains('\n') {
+                        excerpt.push('\n');
+                        excerpt.extend(line.chars().take(1000));
+                    }
+                }
                 if !diagnostic.message.contains("ended by") {
                     diagnostic.line = c[1].parse().unwrap_or(diagnostic.line);
                 }
@@ -215,7 +230,9 @@ pub fn parse_diagnostics(text: &str, main: &str, project_files: &[String]) -> Ve
         result.retain(|d| !d.message.starts_with("There were undefined references."));
     }
     result.sort();
-    result.dedup();
+    result.dedup_by(|a, b| {
+        (&a.severity, &a.file, a.line, &a.message) == (&b.severity, &b.file, b.line, &b.message)
+    });
     result
 }
 
@@ -397,13 +414,14 @@ pub(crate) fn missing_files(text: &str) -> Vec<String> {
                 .map(|m| m.as_str().to_owned())
         })
         .collect();
-    let ec =
-        Regex::new(r"(?i)(?:font|mktexpk[^\r\n]*) (ec[a-z]+[0-9]+)(?: at| not found|$)").unwrap();
-    for c in ec.captures_iter(text) {
+    let cm_super =
+        Regex::new(r"(?i)(?:font|mktexpk[^\r\n]*) ((?:ec|tc)[a-z]+[0-9]+)(?: at| not found|$)")
+            .unwrap();
+    for c in cm_super.captures_iter(text) {
         missing.insert(format!("{}.tfm", &c[1]));
     }
     let file_font =
-        Regex::new(r"\(file ((?:ec[a-z]+|l[abcdhl][bcdfiorstuvx][a-z]*)[0-9]+)\)").unwrap();
+        Regex::new(r"\(file ((?:(?:ec|tc)[a-z]+|l[abcdhl][bcdfiorstuvx][a-z]*)[0-9]+)\)").unwrap();
     for c in file_font.captures_iter(text) {
         missing.insert(format!("{}.tfm", &c[1]));
     }

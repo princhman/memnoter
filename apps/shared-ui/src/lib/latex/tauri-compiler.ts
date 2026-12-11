@@ -15,7 +15,15 @@ function metadata(value: unknown): Metadata {
   for (const row of value.diagnostics) {
     if (typeof row !== "object" || row === null || !("severity" in row) || !("file" in row) || typeof row.file !== "string" || !("line" in row) || typeof row.line !== "number" || !("message" in row) || typeof row.message !== "string") throw new Error("Invalid LaTeX diagnostic");
     if (row.severity !== "error" && row.severity !== "warning" && row.severity !== "info") throw new Error("Invalid diagnostic severity");
-    diagnostics.push({ severity: row.severity === "info" ? "warning" : row.severity, file: row.file, line: row.line, message: row.message });
+    const excerpt = "excerpt" in row ? row.excerpt : undefined;
+    if (excerpt != null && typeof excerpt !== "string") throw new Error("Invalid LaTeX diagnostic excerpt");
+    diagnostics.push({
+      severity: row.severity === "info" ? "warning" : row.severity,
+      file: row.file,
+      line: row.line,
+      message: row.message,
+      ...(typeof excerpt === "string" ? { excerpt } : {}),
+    });
   }
   return { diagnostics, ms: value.ms, finalPass: "final_pass" in value && value.final_pass === true, instant: "instant" in value && value.instant === true, instantDisabled: "instant_disabled" in value && value.instant_disabled === true };
 }

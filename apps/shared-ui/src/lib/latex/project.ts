@@ -61,7 +61,7 @@ export function memoryProject(files: Iterable<readonly [string, string | Uint8Ar
     write,
   };
 }
-export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string }
+export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string; excerpt?: string }
 export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnostics: LatexDiagnostic[]; ms: number; finalPass?: boolean; instant?: boolean; instantDisabled?: boolean }
 export interface LatexCompiler { readonly instantPreview?: boolean; compile(project: LatexProject, signal: AbortSignal, onPreview?: (result: CompileResult) => void): Promise<CompileResult> }
 export type CompileState = { compiling: boolean; result: CompileResult };
@@ -130,7 +130,7 @@ export class LatexSession {
       this.publish({ compiling: false, result: { ...result, finalPass: true, pdf: failed ? this.lastGoodPdf : result.pdf ?? this.state.result.pdf } });
     } catch (error) {
       if (abort.signal.aborted) return;
-      this.publish({ compiling: false, result: { ...this.state.result, pdf: this.lastGoodPdf, finalPass: true, diagnostics: [{ severity: "error", file: this.project.mainFile, line: 1, message: error instanceof Error ? error.message : String(error) }] } });
+      this.publish({ compiling: false, result: { ...this.state.result, pdf: this.lastGoodPdf, finalPass: true, diagnostics: [{ severity: "error", file: this.project.mainFile, line: 0, message: error instanceof Error ? error.message : String(error) }] } });
     } finally {
       if (this.abort === abort && !abort.signal.aborted && this.queued) void this.run();
     }

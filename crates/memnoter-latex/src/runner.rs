@@ -819,12 +819,13 @@ impl Compiler {
                             })
                             .map(|line| (name.clone(), line as u32 + 1))
                     });
-                let (file_name, line) = location.unwrap_or_else(|| (project.main_file.clone(), 1));
+                let (file_name, line) = location.unwrap_or_else(|| (project.main_file.clone(), 0));
                 first.diagnostics.push(Diagnostic {
                     severity: Severity::Error,
                     file: file_name,
                     line,
                     message: format!("Package {file} isn't available"),
+                    excerpt: None,
                 });
             }
             if first.diagnostics.iter().any(|d| {
@@ -929,7 +930,8 @@ impl Compiler {
                             first.diagnostics.push(Diagnostic {
                                 severity: Severity::Error,
                                 file: project.main_file.clone(),
-                                line: 1,
+                                line: 0,
+                                excerpt: compiler_excerpt(&biblog),
                                 message: format!(
                                     "Bibliography could not be built: {}",
                                     biblog
@@ -944,7 +946,8 @@ impl Compiler {
                     first.diagnostics.push(Diagnostic {
                         severity: Severity::Error,
                         file: project.main_file.clone(),
-                        line: 1,
+                        line: 0,
+                        excerpt: None,
                         message: "Biber is not supported yet. Use biblatex with backend=bibtex."
                             .into(),
                     });
@@ -1281,35 +1284,26 @@ impl Compiler {
         success: bool,
         start: Instant,
     ) -> Result<CompileOutput> {
-        let crash_line = project
-            .files
-            .iter()
-            .filter(|(name, _)| name.ends_with(".tex"))
-            .find_map(|(name, hash)| {
-                fs::read_to_string(self.root.join("blobs").join(hash))
-                    .ok()
-                    .and_then(|text| {
-                        text.lines()
-                            .enumerate()
-                            .find(|(_, line)| {
-                                line.contains("\\setmainfont")
-                                    || line.contains("\\usepackage{fontspec}")
-                                    || line.contains("fontawesome")
-                            })
-                            .map(|(index, _)| (name.clone(), index as u32 + 1))
-                    })
-            });
         let stem = Path::new(main)
             .file_stem()
             .context("Missing main stem")?
             .to_string_lossy();
         let files = project.files.keys().cloned().collect::<Vec<_>>();
-        let log = fs::read_to_string(out.join(format!("{stem}.log"))).unwrap_or_default();
+        let log = fs::read(out.join(format!("{stem}.log"))).unwrap_or_default();
+        let log = String::from_utf8_lossy(&log);
         let mut diagnostics = parse_diagnostics(
             if log.is_empty() { console } else { &log },
             &project.main_file,
             &files,
         );
+        if !success && !log.is_empty() && !diagnostics.iter().any(|d| d.severity == Severity::Error)
+        {
+            diagnostics.extend(
+                parse_diagnostics(console, &project.main_file, &files)
+                    .into_iter()
+                    .filter(|d| d.severity == Severity::Error),
+            );
+        }
         let sources = project
             .files
             .iter()
@@ -1321,27 +1315,33 @@ impl Compiler {
             })
             .collect();
         crate::diagnostics::locate_incomplete(&mut diagnostics, &sources);
-        if console.contains("MEMNOTER_ENGINE_CRASH") {
-            diagnostics.push(Diagnostic{severity:Severity::Error,file:project.main_file.clone(),line:1,message:"The LaTeX engine crashed. A system font or font package (e.g. fontawesome5) is the usual cause.".into()});
-        } else if !success && !diagnostics.iter().any(|d| d.severity == Severity::Error) {
+        if !success && !diagnostics.iter().any(|d| d.severity == Severity::Error) {
+            let excerpt = compiler_excerpt(console).or_else(|| compiler_excerpt(&log));
+            let message = excerpt
+                .as_deref()
+                .and_then(|text| {
+                    text.lines().find(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        ["error", "fatal", "failed", "can't", "cannot", "not found"]
+                            .iter()
+                            .any(|word| lower.contains(word))
+                    })
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if console.lines().any(|line| line == "MEMNOTER_ENGINE_CRASH") {
+                        "The LaTeX engine crashed".into()
+                    } else {
+                        "LaTeX could not complete this document".into()
+                    }
+                });
             diagnostics.push(Diagnostic {
                 severity: Severity::Error,
                 file: project.main_file.clone(),
-                line: 1,
-                message: "LaTeX could not complete this document".into(),
+                line: 0,
+                message,
+                excerpt,
             });
-        }
-
-        if console.contains("MEMNOTER_ENGINE_CRASH") {
-            if let Some((file, line)) = crash_line {
-                if let Some(d) = diagnostics
-                    .iter_mut()
-                    .find(|d| d.message.contains("engine crashed"))
-                {
-                    d.file = file;
-                    d.line = line;
-                }
-            }
         }
         diagnostics.sort();
         diagnostics.dedup();
@@ -1438,6 +1438,7 @@ impl Compiler {
             let cache_errors = parse_diagnostics(&log, main, &files)
                 .into_iter()
                 .filter(|d| d.severity == Severity::Error)
+                .map(|d| (d.file, d.line, d.message))
                 .collect::<Vec<_>>();
             args[1] = format!("-fmt={format}");
             let (normal_log, normal_success) =
@@ -1445,6 +1446,7 @@ impl Compiler {
             let normal_errors = parse_diagnostics(&normal_log, main, &files)
                 .into_iter()
                 .filter(|d| d.severity == Severity::Error)
+                .map(|d| (d.file, d.line, d.message))
                 .collect::<Vec<_>>();
             if normal_success || cache_errors.is_empty() || cache_errors != normal_errors {
                 if let Ok(state) = fs::read(workspace.cache.join("preamble.json")) {
@@ -1899,6 +1901,19 @@ pub fn validate_project(project: &Project) -> Result<()> {
     }
     Ok(())
 }
+fn compiler_excerpt(output: &str) -> Option<String> {
+    let mut lines = output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && *line != "MEMNOTER_ENGINE_CRASH")
+        .take(8)
+        .map(|line| line.chars().take(1000).collect::<String>())
+        .collect::<Vec<_>>();
+    lines.reverse();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 fn drain(mut pipe: impl Read) -> Vec<u8> {
     let mut result = Vec::new();
     let mut buf = [0; 8192];

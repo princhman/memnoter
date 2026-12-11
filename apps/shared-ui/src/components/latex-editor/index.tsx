@@ -18,7 +18,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLatexCompiler } from "@/lib/latex/use-compiler";
-import { memoryProject, LatexSession, type LatexProject, type LatexCompiler, type CompileState } from "@/lib/latex/project";
+import { memoryProject, LatexSession, type LatexProject, type LatexCompiler, type LatexDiagnostic, type CompileState } from "@/lib/latex/project";
 import { outline } from "@/lib/latex/source";
 import { SourceEditor, wrap } from "./source-editor";
 import { LatexContextMenu } from "./context-menu";
@@ -26,6 +26,17 @@ import { ProjectName } from "./project-name";
 import { LatexFind } from "./find";
 import "./latex-editor.css";
 import { pdfByteSource } from "@/lib/pdf-loading";
+
+function DiagnosticDetails({ diagnostic }: { diagnostic: LatexDiagnostic }) {
+  const { message, file, line, excerpt } = diagnostic;
+  return (
+    <div className="flex min-w-0 flex-col gap-1 text-left whitespace-normal [overflow-wrap:anywhere]">
+      <span>{message}</span>
+      {file && <span className="text-xs text-muted-foreground">{file}{line > 0 && `, line ${line}`}</span>}
+      {excerpt && <pre className="whitespace-pre-wrap font-mono text-xs text-muted-foreground">{excerpt}</pre>}
+    </div>
+  );
+}
 
 const sampleRecord: DocumentRecord = { id: "latex-preview", name: "Knowledge that stays with you.pdf", moduleId: "latex-sample", moduleName: "Research", size: 0, pageCount: 15, createdAt: 0, available: true, kind: "pdf", contentId: "sample" };
 type Layout = "source" | "both" | "pdf";
@@ -102,7 +113,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   const text = project.isText(path);
   const sourceNotice = project.textIssue(path) ?? (visible === "source" && availability.kind === "unavailable" ? availability.message : null);
   const jump = (line: number, y: "start" | "center" = "center") => { const editor = view.current; if (!editor) return; const target = editor.state.doc.line(Math.min(Math.max(line, 1), editor.state.doc.lines)); editor.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y }) }); editor.focus(); };
-  useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, diagnostics.filter(d => d.file === path).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, diagnostics]);
+  useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, diagnostics.filter(d => d.file === path && d.line > 0).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, diagnostics]);
   useEffect(() => { const value = project.read(path); setEntries(typeof value === "string" ? outline(value) : []); }, [project, path, filesVersion]);
   async function showInPdf() {
     const editor = view.current; if (!native || !editor || !state.result.pdf) return;
@@ -182,11 +193,15 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       <div className="latex-compile-state w-32 shrink-0 text-right text-xs text-muted-foreground">{packageProgress ? "Downloading package" : diagnostics.length ? <Menu label={errors.length ? `${errors.length} ${errors.length === 1 ? "error" : "errors"}` : `${warnings.length} ${warnings.length === 1 ? "warning" : "warnings"}`}>
         {([["Errors", errors], ["Warnings", warnings]] as const).map(([label, rows]) => rows.length > 0 && <DropdownMenuGroup key={label} aria-label={label}>
           <div className="px-1.5 py-1 text-xs font-medium text-muted-foreground">{label}</div>
-          {rows.map((d, index) => <DropdownMenuItem key={index} onClick={() => {
-            setLayout(narrow ? "source" : "both");
-            if (d.file === path) jump(d.line);
-            else { sourceJump.current = {file: d.file, line: d.line}; setPath(d.file); }
-          }}><span className="flex flex-col"><span>{d.message}</span><span className="text-xs text-muted-foreground">{d.file}, line {d.line}</span></span></DropdownMenuItem>)}
+          {rows.map((d, index) => d.line > 0 && typeof project.read(d.file) === "string" ? (
+            <DropdownMenuItem key={index} className="max-w-md" onClick={() => {
+              setLayout(narrow ? "source" : "both");
+              if (d.file === path) jump(d.line);
+              else { sourceJump.current = {file: d.file, line: d.line}; setPath(d.file); }
+            }}><DiagnosticDetails diagnostic={d} /></DropdownMenuItem>
+          ) : (
+            <div key={index} className="max-w-md px-1.5 py-1 text-sm"><DiagnosticDetails diagnostic={d} /></div>
+          ))}
         </DropdownMenuGroup>)}
       </Menu> : compilingVisible ? "Compiling…" : null}</div>
       <Menu label="View" icon={visible === "both" ? <Columns2 /> : visible === "pdf" ? <FileText /> : <Code />} >{(["source", "both", "pdf"] satisfies Layout[]).filter(mode => !narrow || mode !== "both").map(mode => <DropdownMenuItem key={mode} className={visible === mode ? "bg-accent" : ""} onClick={() => setLayout(mode)}>{mode === "both" ? "Source and PDF" : mode === "source" ? "Source" : "PDF"}</DropdownMenuItem>)}</Menu>
@@ -246,7 +261,11 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
         </section>
         {visible === "both" && <div role="separator" aria-label="Resize source and PDF" aria-orientation="vertical" aria-valuenow={split} aria-valuemin={25} aria-valuemax={75} tabIndex={0} className="latex-splitter w-1 shrink-0 cursor-col-resize touch-none focus-visible:bg-primary hover:bg-primary" onKeyDown={event => { if (["ArrowLeft", "ArrowRight"].includes(event.key)) { event.preventDefault(); setSplit(value => Math.max(25, Math.min(75, value + (event.key === "ArrowLeft" ? -2 : 2)))); } }} onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; const bounds = event.currentTarget.parentElement?.getBoundingClientRect(); if (bounds) setSplit(Math.max(25, Math.min(75, (event.clientX - bounds.left) / bounds.width * 100))); }} onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />}
         <section ref={previewPane} className="latex-preview min-h-0 min-w-0 flex-1 bg-muted/40" style={{ display: visible === "source" ? "none" : "block" }} aria-label="Compiled PDF">
-          {!pdfSource && availability.kind === "ready" && <div role="status" className="p-8 text-sm text-muted-foreground">{packageProgress ? <>Downloading package <span className="tabular-nums">{(packageProgress.bytes / 1048576).toFixed(1)} / {(packageProgress.total / 1048576).toFixed(1)} MB</span></> : !state.compiling && state.result.diagnostics.some(d => d.severity === "error") ? "PDF unavailable" : "Compiling…"}</div>}
+          {!pdfSource && availability.kind === "ready" && <div role="status" className="max-h-full overflow-y-auto p-8 text-sm text-muted-foreground">{packageProgress ? <>Downloading package <span className="tabular-nums">{(packageProgress.bytes / 1048576).toFixed(1)} / {(packageProgress.total / 1048576).toFixed(1)} MB</span></> : errors.length ? (
+            <div className="flex flex-col gap-4 text-foreground">
+              {errors.map((diagnostic, index) => <DiagnosticDetails key={index} diagnostic={diagnostic} />)}
+            </div>
+          ) : "Compiling…"}</div>}
           {!pdfSource && availability.kind !== "ready" && <div className="mx-auto flex max-w-sm flex-col gap-3 p-8 text-sm text-muted-foreground" role="status">
             {availability.kind === "installing" || availability.kind === "checking" ? <><span>Setting up LaTeX</span><progress className="latex-setup-progress h-1 w-full" max={availability.kind === "installing" && availability.progress ? availability.progress.total : undefined} value={availability.kind === "installing" && availability.progress ? availability.progress.bytes : undefined} />{availability.kind === "installing" && availability.progress && <span className="text-xs tabular-nums">{(availability.progress.bytes / 1048576).toFixed(1)} / {(availability.progress.total / 1048576).toFixed(1)} MB</span>}</> : <><span>{availability.message}</span>{availability.kind === "failed" && <Button size="sm" variant="ghost" onClick={retry}>Retry</Button>}</>}
           </div>}
