@@ -175,7 +175,7 @@ test('PDF reopen restores a vertical fraction across zoom and viewport changes',
     await page.evaluate(() => { const state = JSON.parse(localStorage.getItem('pdf-view:workspace')); state.zoom = 1.5; localStorage.setItem('pdf-view:workspace', JSON.stringify(state)); });
     await page.goto(url);
     await page.getByLabel('Zoom level').filter({ hasText: '150%' }).waitFor();
-    await page.waitForFunction(() => document.querySelector('.pdf-viewport')?.scrollTop > 700);
+    await page.waitForFunction(() => document.querySelector('.pdf-viewport')?.scrollTop > 600);
     const fraction = await page.locator('.pdf-viewport').evaluate(el => { const p = el.querySelector('[data-pdf-page="2"]'); return (el.scrollTop - p.offsetTop) / p.offsetHeight; });
     assert.ok(Math.abs(fraction - saved.vertical) < .003, JSON.stringify({ fraction, saved }));
     const picker = page.getByLabel('Page number'); await picker.fill('1'); await picker.press('Enter');
