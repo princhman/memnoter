@@ -3,6 +3,7 @@ import { Download, Keyboard, Mail, Sparkles } from "lucide-react";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
+import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -66,18 +67,18 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
       </IconTooltip>
       <DropdownMenuContent side="top">
         <DropdownMenuItem onClick={onShowShortcuts} aria-keyshortcuts="?">
-          <Keyboard className="size-3" /> Keyboard shortcuts
+          <Keyboard /> Keyboard shortcuts <Kbd className="ml-auto" aria-hidden="true">?</Kbd>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink(version ? `${changelog}#v${version}` : changelog)}>
-          <Sparkles className="size-3" /> What's new
+          <Sparkles /> What's new
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink(`mailto:${feedbackEmail}`)}>
-          <Mail className="size-3" /> Send feedback
+          <Mail /> Send feedback
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/#download")}>
-          <Download className="size-3" /> Download apps
+          <Download /> Download apps
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -93,8 +93,8 @@ export function QuestionCropDialog({ moduleId, draft, onClose, onSaved }: { modu
           <span className={targetName ? "truncate" : "truncate text-muted-foreground"}>{targetName ?? "Add to…"}</span>
           <ChevronsUpDown className="size-3 opacity-60" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent anchor={bar} side="top" align="center" aria-labelledby={undefined} aria-label="Choose where crops go" className="question-crop-target-menu max-h-[min(14rem,var(--available-height))] rounded-xl bg-popover text-popover-foreground shadow-lg data-open:animate-none data-closed:animate-none">
-          {list.map(item => <DropdownMenuItem key={`${item.questionId}:${item.partId}`} style={{ paddingLeft: 8 + item.depth * 12 }} aria-current={item === selected} className="justify-between pr-2 aria-[current=true]:font-semibold" onClick={() => { setBankTarget({ moduleId, questionId: item.questionId, partId: item.partId }); setPicked(true); }}>
+        <DropdownMenuContent anchor={bar} side="top" align="center" aria-labelledby={undefined} aria-label="Choose where crops go" className="question-crop-target-menu max-h-[min(14rem,var(--available-height))] data-open:animate-none data-closed:animate-none">
+          {list.map(item => <DropdownMenuItem key={`${item.questionId}:${item.partId}`} style={{ paddingInlineStart: item.depth ? 6 + item.depth * 12 : undefined }} aria-current={item === selected} className="justify-between aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground" onClick={() => { setBankTarget({ moduleId, questionId: item.questionId, partId: item.partId }); setPicked(true); }}>
             <span className="min-w-0 truncate">{item.label}</span>
             {item.depth === 0 && <span className="min-w-0 truncate text-xs font-normal text-muted-foreground">{sourceName(item.source)}</span>}
           </DropdownMenuItem>)}

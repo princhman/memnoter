@@ -24,7 +24,7 @@ export function FileCreateMenuItems({ item: Item, moduleId }: {
 export function FileCreateMenu({ moduleId }: { moduleId?: string }) {
   return <DropdownMenu>
     <DropdownMenuTrigger render={<ToolButton label="Create or add files" />}><FilePlus /></DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="w-max max-w-(--available-width)">
+    <DropdownMenuContent align="end">
       <FileCreateMenuItems item={DropdownMenuItem} moduleId={moduleId} />
     </DropdownMenuContent>
   </DropdownMenu>;

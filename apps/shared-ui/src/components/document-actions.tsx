@@ -5,8 +5,7 @@ import { FileText, FolderInput, FolderPlus, Maximize2, PanelRight, Pencil, Trash
 import { deleteDocument, renameDocument, type DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
-import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu";
-import { DropdownMenuSeparator } from "./ui/dropdown-menu";
+import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "./ui/context-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -27,7 +26,7 @@ export function DocumentActions({ doc, children, onOpen, alternateOpen, onMove, 
       <ContextMenuItem onClick={() => { mutation.reset(); setName(documentName(doc.name)); setAction("rename"); }}><Pencil />Rename</ContextMenuItem>
       {onMove && <ContextMenuItem onClick={onMove}><FolderInput />Move to…</ContextMenuItem>}
       {onNewFolder && <ContextMenuItem onClick={onNewFolder}><FolderPlus />New folder</ContextMenuItem>}
-      <DropdownMenuSeparator />
+      <ContextMenuSeparator />
       <ContextMenuItem variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}><Trash2 />Delete</ContextMenuItem>
     </ContextMenuContent></ContextMenu>
     <Dialog open={action !== null} onOpenChange={open => { if (!open && !mutation.isPending) setAction(null); }}><DialogContent>

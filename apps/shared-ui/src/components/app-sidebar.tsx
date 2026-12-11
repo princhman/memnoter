@@ -69,17 +69,17 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
   // Shared by the pointer-positioned context menu and the "…" dropdown.
   const items = (Item: typeof DropdownMenuItem | typeof ContextMenuItem) => (
     <>
-      {isTauri() && <Item onClick={() => void openDesktopWindow(moduleId)}><ArrowUpRight className="size-3" />Open in new window</Item>}
+      {isTauri() && <Item onClick={() => void openDesktopWindow(moduleId)}><ArrowUpRight />Open in new window</Item>}
       {sidebarSections && <Item onClick={() => {
         openSidebarSection(moduleId, { kind: "add" }, router);
-      }}><Plus className="size-3" />Add section</Item>}
-      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload className="size-3" />{addFilesLabel}</Item>}
+      }}><Plus />Add section</Item>}
+      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
       <Item onClick={() => setRenameOpen(true)}>
-        <Pencil className="size-3" />
+        <Pencil />
         Rename
       </Item>
       <Item variant="destructive" onClick={() => setDeleteOpen(true)}>
-        <Trash2 className="size-3" />
+        <Trash2 />
         Delete
       </Item>
     </>

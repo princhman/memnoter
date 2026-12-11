@@ -90,8 +90,8 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
         {label}<ChevronDown className="size-3 shrink-0" />
       </DropdownMenuTrigger>
     )}
-    <DropdownMenuContent align="start" className="min-w-56">
-      <DropdownMenuRadioGroup className="space-y-1 p-0.5" value={page} onValueChange={value => { void navigateSection(value as ModuleSection, moduleId); }}>
+    <DropdownMenuContent align="start">
+      <DropdownMenuRadioGroup value={page} onValueChange={value => { void navigateSection(value as ModuleSection, moduleId); }}>
         <SectionTooltip section="notes"><DropdownMenuRadioItem value="notes" showIndicator={false} closeOnClick onClick={() => { if (page === "notes") onNotes?.(); }}><FileText aria-hidden="true" />Notes</DropdownMenuRadioItem></SectionTooltip>
         <SectionTooltip section="files"><DropdownMenuRadioItem value="files" showIndicator={false} closeOnClick onClick={() => { if (page === "files") void navigateSection("files", moduleId); }}><Files aria-hidden="true" />Files</DropdownMenuRadioItem></SectionTooltip>
         {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" showIndicator={false} closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}

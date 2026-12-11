@@ -16,7 +16,7 @@ import { DocumentActions } from "@/components/document-actions";
 import { FileCreateMenuItems } from "@/components/file-create-menu";
 import { FolderNameDialog } from "@/components/folder-name-dialog";
 import { Button } from "@/components/ui/button";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ToolButton } from "@/components/ui/tool-button";
@@ -182,11 +182,11 @@ const FolderRowView = memo(function FolderRowView({
   setDropRef: DragRowBindings["setNodeRef"]; setBeforeRef: DragRowBindings["setNodeRef"]; setAfterRef: DragRowBindings["setNodeRef"];
 }) {
   const RowTrigger = isNativeHost() ? "div" : ContextMenuTrigger;
-  const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) => <>
+  const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem, Separator: typeof ContextMenuSeparator | typeof DropdownMenuSeparator) => <>
     {onNew && <Item onClick={onNew}><FolderPlus />New folder</Item>}
     <Item onClick={onRename}><Pencil />Rename</Item>
     {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
-    <DropdownMenuSeparator />
+    <Separator />
     <Item variant="destructive" onClick={onDelete}><FolderX />Delete folder only</Item>
     {onDeleteContents && <Item variant="destructive" onClick={onDeleteContents}><Trash2 />Delete with contents</Item>}
   </>;
@@ -202,12 +202,12 @@ const FolderRowView = memo(function FolderRowView({
           </button>
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Actions for ${folder.name}`} className="text-muted-foreground hover:bg-transparent" />}><Ellipsis /></DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-max max-w-(--available-width)">
-              {menuItems(DropdownMenuItem)}
+            <DropdownMenuContent align="end">
+              {menuItems(DropdownMenuItem, DropdownMenuSeparator)}
             </DropdownMenuContent>
           </DropdownMenu>
         </RowTrigger>
-        <ContextMenuContent>{menuItems(ContextMenuItem)}</ContextMenuContent>
+        <ContextMenuContent>{menuItems(ContextMenuItem, ContextMenuSeparator)}</ContextMenuContent>
       </ContextMenu>
       <div ref={setDropRef} aria-hidden className={`pointer-events-none absolute inset-x-0 ${draggingFolder ? "inset-y-1/4" : "inset-y-0"}`} />
       <div ref={setBeforeRef} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/4" />
