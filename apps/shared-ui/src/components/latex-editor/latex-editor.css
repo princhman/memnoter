@@ -2,9 +2,7 @@
 .latex-toolbar svg, .latex-editor header svg { width: 15px; height: 15px; }
 .latex-preview .pdf-reader-tools { display: none; }
 .latex-preview .pdf-page { box-shadow: 0 2px 12px #0000000d; }
-.latex-navigation { background: color-mix(in srgb, var(--muted) 35%, var(--background)); }
 .latex-splitter { background: color-mix(in srgb, var(--muted) 65%, var(--background)); }
-@container (max-width: 850px) { .latex-navigation { position: absolute; inset: 0 auto 0 0; z-index: 25; box-shadow: 8px 0 24px #0001; background: var(--background); } }
 .latex-source .cm-tooltip-autocomplete { padding: 4px; border-radius: 12px; }
 .latex-source .cm-tooltip-autocomplete > ul { max-height: 256px; font: 13px/24px var(--font-sans); }
 .latex-source .cm-tooltip-autocomplete > ul > li { height: 32px; box-sizing: border-box; display: flex; align-items: center; gap: 24px; padding: 4px 8px; border-radius: 8px; }
@@ -21,3 +19,8 @@
 
 .latex-editor .latex-source .cm-lint-marker-warning { content: normal; background-image: none; position: relative; }
 .latex-source .cm-lint-marker-warning::after { content: ""; display: block; width: 4px; height: 10px; margin: 5px auto; border-radius: 2px; background: #b88922; }
+/* Keep the note rail's offsets within the source pane, clear of its scrollbar. */
+.latex-source { padding-right: 4.75rem; }
+.latex-editor [aria-label="LaTeX source"] { container-type: inline-size; }
+.latex-editor [aria-label="LaTeX source"] > .toc { position: absolute; right: 1.25rem; }
+.latex-editor .toc-popup { max-width: min(22rem, calc(100cqw - 5rem)); }

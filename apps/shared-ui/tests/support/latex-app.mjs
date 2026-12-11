@@ -78,3 +78,9 @@ export async function projectAction(page, name) {
   await page.getByRole('button',{name:'More options',exact:true}).click();
   await page.getByRole('menuitem',{name,exact:true}).click();
 }
+
+export async function projectFilesAction(page, name) {
+  await page.getByRole('button', { name: 'Project files', exact: true }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+}

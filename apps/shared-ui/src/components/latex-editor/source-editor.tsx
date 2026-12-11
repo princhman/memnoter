@@ -50,6 +50,9 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
         const indent = begin[1] + "  ";
         view.dispatch({ changes: { from: head, insert: `\n${indent}\n${begin[1]}\\end{${begin[2]}}` }, selection: { anchor: head + 1 + indent.length }, userEvent: "input" }); return true;
       } }, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, ...searchKeymap, indentWithTab]),
+      EditorView.domEventHandlers({ scroll: (_event, view) => {
+        view.requestMeasure({ key: onSelection, read: view => view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number, write: line => onSelection(line) });
+      } }),
       EditorView.updateListener.of(update => { if (update.selectionSet || update.docChanged) onSelection(update.state.doc.lineAt(update.state.selection.main.head).number); if (update.docChanged) { notePreviewInput(); edited = true; onChange(); } }),
     ];
     const cached = states.get(path);
@@ -63,7 +66,7 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
       if (from >= 0) view.dispatch({selection:{anchor:from,head:from+placeholder.length}});
       onOpened?.();
     }
-    onView(view); view.focus();
+    onView(view); onSelection(view.state.doc.lineAt(view.state.selection.main.head).number); view.focus();
     return () => { unwatch(); releaseSource(); states.set(path, view.state); onView(null); view.destroy(); };
   }, [project, path, onChange, onView, openFind, states, onSelection, readOnly]);
   return <div ref={host} className="latex-source h-full min-h-0 min-w-0" />;

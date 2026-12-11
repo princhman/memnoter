@@ -1,4 +1,4 @@
-import { newLatex, projectAction } from "./support/latex-app.mjs";
+import { newLatex, projectAction, projectFilesAction } from "./support/latex-app.mjs";
 import JSZip from "jszip";
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,9 +24,7 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
       await projectAction(page, 'New file');
       await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');
       await page.getByRole('button', {name:'Apply',exact:true}).click();
-      const navigation=page.getByRole('button',{name:'Project files and Contents',exact:true});
-      if(await navigation.getAttribute('aria-pressed')!=='true')await navigation.click();
-      await page.getByRole('button', {name:'main.tex',exact:true}).click();
+      await projectFilesAction(page, 'main.tex');
       await page.waitForSelector('.cm-content');
       await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
       await page.evaluate(async url => {
@@ -59,12 +57,14 @@ test('3000-line source remains responsive during real byte-backed PDF refreshes'
       await page.waitForFunction(() => window.latexApp.saves > 0);
       const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
       assert.equal((await saved.file('main.tex').async('string')).split('\n').length, 3000);
-      await page.getByRole('button',{name:'chapter.tex',exact:true}).click();
+      await projectFilesAction(page, 'chapter.tex');
+      await page.getByRole('button', {name:'Project files',exact:true}).click();
+      await page.getByRole('menuitem', {name:'main.tex',exact:true}).waitFor();
       await page.evaluate(() => {
-        const button=[...document.querySelectorAll('.latex-navigation button')].find(button=>button.textContent==='main.tex');
+        const button=[...document.querySelectorAll('[role=menuitem]')].find(button=>button.textContent==='main.tex');
         button.addEventListener('click',()=>{ window.reopenStarted=performance.now(); },{once:true,capture:true});
       });
-      await page.getByRole('button',{name:'main.tex',exact:true}).click();
+      await page.getByRole('menuitem',{name:'main.tex',exact:true}).click();
       await page.waitForFunction(()=>document.querySelector('.cm-editor').contains(document.activeElement));
       const reopening=await page.evaluate(async ()=>{
         window.latexView=CMView.findFromDOM(document.querySelector('.cm-editor'));

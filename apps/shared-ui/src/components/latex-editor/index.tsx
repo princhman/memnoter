@@ -1,16 +1,15 @@
 import { createPortal } from "react-dom";
 import { isWriteAdmitted, watchWriteAdmission } from "@/lib/write-lifecycle";
 import { type EditorState } from "@codemirror/state";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { TableOfContentsView } from "@/components/table-of-contents-view";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import { setDiagnostics } from "@codemirror/lint";
-import { Undo2, Redo2, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, ListTree, ArrowLeft, Columns2, Code, FileText, ImageIcon } from "lucide-react";
+import { Undo2, Redo2, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, FolderOpen, ArrowLeft, Columns2, Code, FileText, ImageIcon } from "lucide-react";
 import { Menu, WordFocus } from "@/components/word-editor/toolbar/shared";
 import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup } from "@/components/ui/dropdown-menu";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { PdfViewer } from "@/components/pdf-viewer";
 import type { DocumentRecord } from "@/lib/documents";
 import { packProject, validateProject, validPath, markerName } from "@/lib/latex/archive";
@@ -37,14 +36,30 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
-  const [path, setPath] = useState(project.mainFile), [layout, setLayout] = useState<Layout>("both"), [width, setWidth] = useState(1440), [split, setSplit] = useState(50), [navigation, setNavigation] = useState(true), [zoom, setZoom] = useState(1), [finding, setFinding] = useState(false), [state, setState] = useState<CompileState>({ compiling: false, result: { diagnostics: [], ms: 0 } }), [entries, setEntries] = useState(() => outline(String(project.read(project.mainFile) ?? "")));
+  const [path, setPath] = useState(project.mainFile), [layout, setLayout] = useState<Layout>("both"), [width, setWidth] = useState(1440), [split, setSplit] = useState(50), [zoom, setZoom] = useState(1), [finding, setFinding] = useState(false), [state, setState] = useState<CompileState>({ compiling: false, result: { diagnostics: [], ms: 0 } }), [entries, setEntries] = useState(() => outline(String(project.read(project.mainFile) ?? "")));
   const editorStates = useRef(new Map<string, EditorState>());
-  const [selectionLine, setSelectionLine] = useState(1);
+  const [activeHeading, setActiveHeading] = useState<string | null>(null);
+  const activeHeadingRef = useRef<string | null>(null), activeLine = useRef(1), entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const updateActiveHeading = useCallback((line: number) => {
+    activeLine.current = line;
+    let low = 0, high = entriesRef.current.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (entriesRef.current[middle].line <= line) low = middle + 1;
+      else high = middle;
+    }
+    const entry = entriesRef.current[Math.max(0, low - 1)];
+    const id = entry ? String(entry.from) : null;
+    if (id !== activeHeadingRef.current) { activeHeadingRef.current = id; setActiveHeading(id); }
+  }, []);
+  useEffect(() => updateActiveHeading(activeLine.current), [entries, updateActiveHeading]);
+  const tocItems = useMemo(() => entries.map(entry => ({ ...entry, id: String(entry.from), pos: entry.from, originalLevel: entry.level, textContent: entry.title, isScrolledOver: String(entry.from) === activeHeading })), [entries, activeHeading]);
+  const sourceScrollContainer = useCallback(() => view.current?.scrollDOM ?? null, []);
   // Errors are actionable immediately. Citation/reference/box warnings belong
   // to the settled exact pass, never a speculative or unconverged preview.
   const diagnostics = useMemo(() => state.result.diagnostics.filter(d => d.severity === "error" || (state.result.finalPass && !state.result.instant)), [state.result]);
   const errors = diagnostics.filter(d => d.severity === "error"), warnings = diagnostics.filter(d => d.severity !== "error");
-  const activeEntry = [...entries].reverse().find(entry => entry.line <= selectionLine);
   const [exactPdf, setExactPdf] = useState<Uint8Array>();
   const settledResult = useCallback((next: CompileState) => { setState(next); if (!next.compiling && next.result.pdf && !next.result.instant && !next.result.diagnostics.some(diagnostic => diagnostic.severity === "error")) setExactPdf(next.result.pdf); }, []);
   const { compiler, native, availability, packageProgress, retry } = useLatexCompiler(suppliedCompiler, documentId);
@@ -84,10 +99,9 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
     const observer = new ResizeObserver(fit); observer.observe(element); fit(); return () => observer.disconnect();
   }, []);
   const narrow = width < 850, visible = narrow && layout === "both" ? "source" : availability.kind === "unavailable" && layout === "both" ? "source" : layout;
-  useEffect(() => { if (narrow) setNavigation(false); }, [narrow]);
   const text = project.isText(path);
   const sourceNotice = project.textIssue(path) ?? (visible === "source" && availability.kind === "unavailable" ? availability.message : null);
-  const jump = (line: number) => { const editor = view.current; if (!editor) return; const target = editor.state.doc.line(Math.min(Math.max(line, 1), editor.state.doc.lines)); editor.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) }); editor.focus(); };
+  const jump = (line: number, y: "start" | "center" = "center") => { const editor = view.current; if (!editor) return; const target = editor.state.doc.line(Math.min(Math.max(line, 1), editor.state.doc.lines)); editor.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y }) }); editor.focus(); };
   useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, diagnostics.filter(d => d.file === path).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, diagnostics]);
   useEffect(() => { const value = project.read(path); setEntries(typeof value === "string" ? outline(value) : []); }, [project, path, filesVersion]);
   async function showInPdf() {
@@ -118,7 +132,6 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   }
   useEffect(() => () => clearTimeout(highlightTimer.current), []);
   function insert(value: string) { const editor = view.current; if (!editor) return; const { from, to } = editor.state.selection.main; editor.dispatch({ changes: { from, to, insert: value }, selection: { anchor: from + (value.includes("{}") ? value.indexOf("{}") + 1 : value.includes("\\item ") ? value.indexOf("\\item ") + 6 : value.startsWith("\\[") ? value.indexOf("  ") + 2 : value.length) }, userEvent: "input" }); editor.focus(); }
-  function selectFile(file: string) { setPath(file); if (narrow) setNavigation(false); }
   async function zip() { download(name.replace(/\.tex$/i, "") + ".zip", await packProject(project)); }
   function action(kind: "new" | "rename" | "delete", path = "") { if (!isWriteAdmitted() || readOnly) return; setFileAction({ kind, path }); setFileName(path); }
   function available(path: string) { return validPath(path) && path.toLowerCase() !== markerName && ![...project.files.keys()].some(other => other !== fileAction?.path && other.toLowerCase() === path.toLowerCase()); }
@@ -195,16 +208,19 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       <div className="flex gap-1"><ToolButton disabled={blocked} label="Undo" onClick={() => { if (view.current) undo(view.current); }}><Undo2 /></ToolButton><ToolButton disabled={blocked} label="Redo" onClick={() => { if (view.current) redo(view.current); }}><Redo2 /></ToolButton></div>
       <div className="flex gap-1"><Menu disabled={blocked} label="Heading">{["section", "subsection", "subsubsection"].map((command, i) => <DropdownMenuItem key={command} onClick={() => { if (view.current) wrap(view.current, command); }}>Heading {i + 1}</DropdownMenuItem>)}</Menu><ToolButton disabled={blocked} label="Bold" hint="⌘B" onClick={() => { if (view.current) wrap(view.current, "textbf"); }}><Bold /></ToolButton><ToolButton disabled={blocked} label="Italic" hint="⌘I" onClick={() => { if (view.current) wrap(view.current, "textit"); }}><Italic /></ToolButton></div>
       <div className="flex gap-1">{width < 520 ? <Menu disabled={blocked} label="More formatting" icon={<MoreHorizontal />}><DropdownMenuItem onClick={() => insert("\\[\n  \n\\]")}>Math</DropdownMenuItem><DropdownMenuItem onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}>List</DropdownMenuItem>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu> : <><ToolButton disabled={blocked} label="Math" onClick={() => insert("\\[\n  \n\\]")}><Sigma /></ToolButton><ToolButton disabled={blocked} label="List" onClick={() => insert("\\begin{itemize}\n  \\item \n\\end{itemize}")}><List /></ToolButton><Menu disabled={blocked} label="Insert" icon={<Plus />}>{inserts.map(([label, value]) => <DropdownMenuItem key={label} onClick={() => insert(value)}>{label}</DropdownMenuItem>)}</Menu></>}</div>
-      <div className="ml-auto flex gap-1"><ToolButton label="Find and replace" onClick={openFind}><Search /></ToolButton><ToolButton label="Project files and Contents" pressed={navigation} onClick={() => setNavigation(value => !value)}><ListTree /></ToolButton></div>
+      <div className="ml-auto flex gap-1"><ToolButton label="Find and replace" onClick={openFind}><Search /></ToolButton><Menu label="Project files" icon={<FolderOpen />}>
+        {[...project.files.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(file => <DropdownMenuItem key={file} onClick={() => setPath(file)}>{/\.(png|jpe?g|gif|webp|svg)$/i.test(file) ? <ImageIcon /> : /\.pdf$/i.test(file) ? <FileText /> : <FileCode2 />}{file}</DropdownMenuItem>)}
+        <DropdownMenuGroup><DropdownMenuItem disabled={blocked} onClick={() => action("new")}>New file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem></DropdownMenuGroup>
+        <DropdownMenuGroup><DropdownMenuItem disabled={blocked} onClick={() => action("rename", path)}>Rename current file</DropdownMenuItem><DropdownMenuItem disabled={blocked || !/\.tex$/i.test(path) || path === project.mainFile} onClick={() => { if (!isWriteAdmitted() || readOnly) return; project.mainFile = path; refreshFiles(value => value + 1); changed(); }}>Set current file as main</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => action("delete", path)}>Delete current file</DropdownMenuItem></DropdownMenuGroup>
+      </Menu></div>
     </div>
     <div className="relative flex min-h-0 flex-1">
-      {navigation && <aside className="latex-navigation w-52 shrink-0 overflow-y-auto px-3 py-4">
-        {project.files.size > 1 && <><div className="mb-7 flex flex-col gap-1"><div className="flex items-center justify-between px-2 text-xs text-muted-foreground">Files<Menu label="Project file actions" icon={<Plus />}><DropdownMenuItem disabled={blocked} onClick={() => action("new")}>New file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => fileInput.current?.click()}>Add images or files</DropdownMenuItem></Menu></div>{[...project.files.keys()].sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).map(file => <div key={file} className="flex items-center"><SidebarMenuButton className="h-7 min-w-0 text-xs" isActive={file === path} onClick={() => selectFile(file)}>{/\.(png|jpe?g|gif|webp|svg)$/i.test(file) ? <ImageIcon /> : /\.pdf$/i.test(file) ? <FileText /> : <FileCode2 />}<span>{file}</span></SidebarMenuButton><Menu label={`Actions for ${file}`} chevron={false} icon={<MoreHorizontal />}><DropdownMenuItem disabled={blocked} onClick={() => action("rename", file)}>Rename</DropdownMenuItem><DropdownMenuItem disabled={blocked || !/\.tex$/i.test(file) || file === project.mainFile} onClick={() => { if (!isWriteAdmitted() || readOnly) return; project.mainFile = file; refreshFiles(value => value + 1); changed(); }}>Set as main file</DropdownMenuItem><DropdownMenuItem disabled={blocked} onClick={() => action("delete", file)}>Delete</DropdownMenuItem></Menu></div>)}</div></>}
-        <div className="mb-3 px-2 text-xs text-muted-foreground">Contents</div>{entries.map(entry => <div key={entry.from} className="toc-row" data-active={activeEntry === entry}><Tooltip><TooltipTrigger render={<button className="toc-item" aria-current={activeEntry === entry ? "location" : undefined} style={{ paddingLeft: `${0.625 + Math.max(0, entry.level - 2) * 0.625}rem` }} onClick={() => { jump(entry.line); if (narrow) setNavigation(false); }} />}><span className="toc-item-title truncate">{entry.title}</span></TooltipTrigger><TooltipContent>{entry.title}</TooltipContent></Tooltip></div>)}
-      </aside>}
       <div className="flex min-w-0 flex-1">
         <section className="relative min-h-0 min-w-0" style={{ display: visible === "pdf" ? "none" : "block", width: visible === "both" ? `${split}%` : "100%" }} aria-label="LaTeX source">
-          {text ? <SourceEditor readOnly={readOnly} selectPlaceholder={selectPlaceholder} onOpened={onOpened} states={editorStates.current} onSelection={setSelectionLine} project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
+          {text ? <SourceEditor readOnly={readOnly} selectPlaceholder={selectPlaceholder} onOpened={onOpened} states={editorStates.current} onSelection={updateActiveHeading} project={project} path={path} onChange={changed} onView={onView} openFind={openFind} /> : <BinaryPreview project={project} path={path} />}
+          {text && <TableOfContentsView items={tocItems} selectionRootId={activeHeading} resetKey={path}
+            scrollContainer={sourceScrollContainer} label={item => item.title} title={item => item.title}
+            onNavigate={item => jump(item.line, "start")} />}
           {finding && <LatexFind view={view} close={() => { setFinding(false); view.current?.focus(); }} />}
           {sourceNotice && <p role="status" className="absolute inset-x-4 bottom-3 rounded-lg bg-background/95 p-3 text-xs text-muted-foreground">{sourceNotice}</p>}
         </section>

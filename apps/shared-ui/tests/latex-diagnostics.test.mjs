@@ -5,7 +5,7 @@ import {mkdtemp, mkdir, rm, cp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {browserHarness} from './support/browser.mjs';
-import {latexApp} from './support/latex-app.mjs';
+import {latexApp, projectFilesAction} from './support/latex-app.mjs';
 import {realLatexHost, installBinaryLatexBridge} from './support/latex-host.mjs';
 import {previewFixture} from './support/latex-preview-fixture.mjs';
 
@@ -79,7 +79,7 @@ test('real pdfTeX diagnostics in 15/78-page multi-file papers locate errors, nav
         await page.waitForFunction(source=>CMView.findFromDOM(document.querySelector('.cm-editor')).state.doc.toString()===source,source);
       };
       const waitSettled=async count=>page.waitForFunction(count=>realCompileCount>count,count);
-      await page.getByRole('button',{name:'chapters/diagnostics.tex',exact:true}).click();
+      await projectFilesAction(page, 'chapters/diagnostics.tex');
       await page.evaluate(()=>{const view=CMView.findFromDOM(document.querySelector('.cm-editor')),line=view.state.doc.line(161);view.dispatch({selection:{anchor:line.from,head:line.to}});view.focus();});
       await page.keyboard.type('\\brokencommand',{delay:35});
       await page.waitForFunction(()=>nativeDiagnostics.some(r=>r.diagnostics.some(d=>d.message==='Undefined command \\brokencommand')));
@@ -90,7 +90,7 @@ test('real pdfTeX diagnostics in 15/78-page multi-file papers locate errors, nav
       let item=page.getByRole('menuitem').filter({hasText:'Undefined command \\brokencommand'});await item.waitFor();
       assert.match(await item.innerText(),/chapters\/diagnostics.tex, line 161/);
       assert.doesNotMatch(await page.getByRole('menu').innerText(),/LaTeX could not complete/);
-      await page.keyboard.press('Escape');await page.getByRole('button',{name:'main.tex',exact:true}).click();
+      await page.keyboard.press('Escape');await page.getByRole('menu').waitFor({state:'detached'});await projectFilesAction(page, 'main.tex');
       await page.getByRole('button',{name:/^\d+ errors?$/}).click();await page.getByRole('menuitem').filter({hasText:'Undefined command \\brokencommand'}).click();
       assert.equal((await read()).line,161);assert.match((await read()).text,/\\brokencommand/);
       receipts.push({length,kind:'undefined',line:161,latencyMs:Math.round(latency)});
