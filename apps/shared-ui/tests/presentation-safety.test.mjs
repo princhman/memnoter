@@ -43,9 +43,10 @@ async function open(bytes = sample, search = '', prepare) {
       if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
       if (command === 'get_content') return { state: [], updates: [], files: [] };
       if (command === 'list_documents') return state.deleted ? (state.recovery ? [state.recovery] : []) : [{ ...state.record }];
-      if (command === 'resolve_document_conflict') { state.recovery = { ...state.record, id: 'recovered', moduleId: 'recovery', contentId: 'recovered-v1' }; state.recoveryBytes = args.bytesBase64; return state.recovery; }
-      if (command === 'read_document_content') { if (state.deleted) throw new Error('Document not found'); const captured = { contentId: state.record.contentId, base64: state.base64 }; if (state.holdRead) await new Promise(resolve => { state.releaseRead = resolve; }); return state.captureReadBeforeWait ? captured : { contentId: state.record.contentId, base64: state.base64 }; }
+      if (command === 'resolve_document_conflict') { state.recoveryBytes = args.bytesBase64; state.recovery = { ...state.record, id: 'recovered', moduleId: 'recovery', contentId: 'recovered-v1' }; state.recoveryBytes = args.bytesBase64; return state.recovery; }
+      if (command === 'read_document_content') { if (state.deleted) throw new Error('Document not found'); if (!state.record.available) throw new Error('Remote bytes unavailable'); const captured = { contentId: state.record.contentId, base64: state.base64 }; if (state.holdRead) await new Promise(resolve => { state.releaseRead = resolve; }); return state.captureReadBeforeWait ? captured : { contentId: state.record.contentId, base64: state.base64 }; }
       if (command === 'save_document_content') {
+        if (args.id === state.recovery?.id) { if (args.expectedContentId !== state.recovery.contentId) throw new Error('STALE_DOCUMENT_CONTENT'); state.recoveryBytes = args.bytesBase64; return { ...state.recovery }; }
         if (state.holdSave) await new Promise(resolve => { state.releaseSave = resolve; });
         if (state.failSaves) throw new Error('Disk full');
         if (state.deleted) { if (args.id === state.record.id) throw new Error('STALE_DOCUMENT_CONTENT'); state.recoveryBytes = args.bytesBase64; return state.recovery; }
@@ -53,7 +54,7 @@ async function open(bytes = sample, search = '', prepare) {
         state.base64 = args.bytesBase64; state.record.contentId = `saved-${++state.saves}`;
         localStorage.setItem('safety-fixture', JSON.stringify(state)); return { ...state.record };
       }
-      if (command === 'publish_document') return { ...(state.deleted ? state.recovery : state.record) };
+      if (command === 'publish_document') return { ...((state.deleted || args.id === state.recovery?.id) ? state.recovery : state.record) };
       if (command === 'print_document') { state.print = { images: document.querySelectorAll('#presentation-print image').length, pending: document.querySelectorAll('#presentation-print [data-pptx-picture-pending]').length }; return; }
       return [];
     } } });
@@ -563,4 +564,42 @@ test('an old in-flight read never replaces typing acknowledged by a newer save',
     const expected=/Acknowledged B Acknowledged C After old response/;
     assert.match(result.text,expected);assert.match(await(await savedZip(page)).file('ppt/slides/slide1.xml').async('string'),expected);
   } finally {await page.evaluate(()=>{window.safetyFixture.holdRead=false;window.safetyFixture.releaseRead?.();}).catch(()=>{});await page.close();}
+});
+
+const unavailableRemoteZip=await JSZip.loadAsync(sample);unavailableRemoteZip.file('ppt/slides/slide1.xml',(await unavailableRemoteZip.file('ppt/slides/slide1.xml').async('string')).replace('Title of the first slide','Remote version'));const unavailableRemoteBase64=await unavailableRemoteZip.generateAsync({type:'base64'});
+test('unavailable remote bytes block clean PowerPoint input and load safely when available',async()=>{
+  const page=await open();
+  try {
+    const oldTitle=await page.locator('.presentation-canvas svg text').filter({hasText:'Title of the first slide'}).first().boundingBox();await page.mouse.dblclick(oldTitle.x+oldTitle.width/2,oldTitle.y+oldTitle.height/2);
+    await page.evaluate(async base64=>{
+      window.safetyFixture.base64=base64;window.safetyFixture.record={...window.safetyFixture.record,contentId:'remote',available:false};
+      const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});
+    },unavailableRemoteBase64);
+    await page.waitForFunction(()=>document.querySelector('button[aria-label="Text box"]')?.disabled);
+    await page.keyboard.type('Must not overwrite remote',{delay:20});
+    await page.evaluate(async()=>{await window.safetySession.flush(true);});
+    const blocked=await page.evaluate(()=>({text:document.querySelector('.presentation-canvas').textContent,saves:window.safetyFixture.saves,bytes:window.safetyFixture.base64,mode:window.safetyEditor.snapshot().mode}));
+    assert.equal(blocked.mode,'view');assert.equal(blocked.saves,0);assert.equal(blocked.bytes,unavailableRemoteBase64);assert.doesNotMatch(blocked.text,/Must not overwrite/);
+    await page.evaluate(async()=>{window.safetyFixture.record={...window.safetyFixture.record,available:true};const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});});
+    await page.waitForFunction(()=>document.querySelector('.presentation-canvas')?.textContent.includes('Remote version')&&!document.querySelector('button[aria-label="Text box"]')?.disabled);
+    const title=page.locator('.presentation-canvas svg text').filter({hasText:'Remote version'}).first();const titleBox=await title.boundingBox();await page.mouse.dblclick(titleBox.x+titleBox.width/2,titleBox.y+titleBox.height/2);await page.keyboard.press('Home');await page.keyboard.type('After download ',{delay:20});
+    await page.evaluate(async()=>{await window.safetySession.flush(true);});
+    assert.match(await(await savedZip(page)).file('ppt/slides/slide1.xml').async('string'),/After download Remote version/);
+  }finally{await page.close();}
+});
+test('admitted local PowerPoint edits survive an unavailable remote revision as a copy',async()=>{
+  const page=await open();
+  try{
+    await page.getByRole('button',{name:'Text box',exact:true}).click();await page.keyboard.type('Draft before remote ',{delay:20});
+    await page.evaluate(async base64=>{window.safetyFixture.base64=base64;window.safetyFixture.record={...window.safetyFixture.record,contentId:'remote',available:false};const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});},unavailableRemoteBase64);
+    await page.keyboard.type('Draft during download ',{delay:20});
+    await page.evaluate(async()=>{await window.safetySession.flush(true);});
+    const during=await page.evaluate(()=>({remote:window.safetyFixture.base64,copy:window.safetyFixture.recoveryBytes,mode:window.safetyEditor.snapshot().mode}));
+    assert.equal(during.remote,unavailableRemoteBase64,'remote bytes were never overwritten');assert.ok(during.copy,'a durable conflicted copy retains admitted edits');
+    const copy=await JSZip.loadAsync(during.copy,{base64:true});assert.match(await copy.file('ppt/slides/slide1.xml').async('string'),/Draft before remote Draft during download/);
+    await page.evaluate(async()=>{window.safetyFixture.record={...window.safetyFixture.record,available:true};const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});await window.safetySession.flush(true);});
+    await page.waitForFunction(()=>document.querySelector('.presentation-canvas')?.textContent.includes('Remote version')&&!document.querySelector('button[aria-label="Text box"]')?.disabled);
+    assert.equal(await page.evaluate(()=>window.safetyFixture.base64),unavailableRemoteBase64);
+    assert.equal(await page.evaluate(()=>window.safetyFixture.recoveryBytes),during.copy);
+  }finally{await page.close();}
 });
