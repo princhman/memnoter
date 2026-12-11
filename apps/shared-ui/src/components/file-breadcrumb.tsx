@@ -108,7 +108,7 @@ export function FileBreadcrumb() {
                 </BreadcrumbItem>
                 <BreadcrumbSeparator>/</BreadcrumbSeparator>
                 {/* Keep the section controls padded without adding to either separator gap. */}
-                <BreadcrumbItem className="-mx-[7px] shrink-0 overflow-visible!">
+                <BreadcrumbItem className="-ml-[7px] shrink-0 overflow-visible! has-[+[data-slot=breadcrumb-separator]]:-mr-[7px]">
                   <ModuleSectionMenu
                     page={page}
                     moduleId={scopedModuleId}
