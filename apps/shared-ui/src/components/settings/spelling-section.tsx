@@ -35,7 +35,7 @@ export default function SpellingSection() {
         </div>
         <select value={selected} disabled={change.isPending}
           onChange={event => change.mutate(event.target.value || null)}
-          className="w-44 shrink-0 rounded bg-muted px-2 py-1 text-sm text-foreground">
+          className="form-menu-select w-44 shrink-0 rounded bg-muted px-2 py-1 text-sm text-foreground">
           <option value="">Windows display language</option>
           {data.available.map(tag => <option key={tag} value={tag}>{languageName(tag)}</option>)}
         </select>

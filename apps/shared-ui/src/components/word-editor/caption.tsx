@@ -94,7 +94,7 @@ export function CaptionDialog({ instance, target, close }: { instance: DocxEdito
   const [label, setLabel] = useState<CaptionLabel>(target.table ? "Table" : "Figure");
   const [position, setPosition] = useState<Position>(target.table ? "above" : "below");
   const [text, setText] = useState("");
-  const selectClass = "h-8 rounded-md bg-muted px-2 text-sm";
+  const selectClass = "form-menu-select h-8 rounded-md bg-muted px-2 text-sm";
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent>
       <DialogHeader><DialogTitle>Insert caption</DialogTitle></DialogHeader>

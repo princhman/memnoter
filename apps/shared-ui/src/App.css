@@ -1947,6 +1947,58 @@ body {
     --ghost-hover: var(--accent);
     box-shadow: var(--floating-shadow);
 }
+/* Opt in per control so other native and vendor pickers keep their defaults. */
+@supports (appearance: base-select) and selector(::picker(select)) {
+    select.form-menu-select,
+    select.form-menu-select::picker(select) {
+        appearance: base-select;
+    }
+
+    select.form-menu-select:focus-visible {
+        outline: 2px solid var(--ring);
+    }
+
+    select.form-menu-select::picker(select) {
+        box-sizing: border-box;
+        inline-size: max-content;
+        min-inline-size: min(8rem, calc(100vw - 1rem));
+        max-inline-size: calc(100vw - 1rem);
+        margin-block: calc(var(--spacing) * 1);
+        padding: var(--spacing);
+        border: 0;
+        border-radius: var(--radius-lg);
+        background: var(--popover);
+        color: var(--popover-foreground);
+        box-shadow: var(--floating-shadow, var(--shadow-md));
+        overflow: auto;
+    }
+
+    select.form-menu-select option {
+        gap: calc(var(--spacing) * 1.5);
+        min-block-size: auto;
+        padding: var(--spacing) calc(var(--spacing) * 1.5);
+        border-radius: var(--radius-md);
+        background: transparent;
+        color: var(--popover-foreground);
+        font-size: var(--text-sm);
+        line-height: var(--text-sm--line-height);
+        white-space: nowrap;
+    }
+
+    select.form-menu-select option:is(:checked, :enabled:hover, :focus-visible) {
+        background: var(--accent);
+        color: var(--accent-foreground);
+    }
+
+    select.form-menu-select option:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: -2px;
+    }
+
+    select.form-menu-select option:disabled {
+        opacity: 0.5;
+    }
+}
 /* Semantic note colours stay softer than amber find matches. Selection's
    opaque indigo decoration takes precedence; clozes retain their underline. */
 :root {
