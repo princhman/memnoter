@@ -6,7 +6,8 @@ import {
 import { HistoryButtons } from "@/components/undo-redo";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Menu, MenuItem, MenuGap, WordFocus, type WordControlsProps } from "./shared";
+import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Menu, MenuItem, WordFocus, type WordControlsProps } from "./shared";
 import { toast } from "sonner";
 
 import { formatKeys } from "@/lib/shortcuts";
@@ -87,7 +88,7 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
           {item("Find and replace", Replace, () => editor.current?.openReplace())}
           {item("Outline", ListTree, () => setOutline(!outline), outline)}
           {item("Ruler", Ruler, () => setRuler(!ruler), ruler)}
-          <MenuGap />
+          <DropdownMenuSeparator />
           <div className="word-menu-zoom items-center gap-1 px-1.5 py-1">
             <Search aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="mr-auto text-sm">Zoom</span>
@@ -97,7 +98,7 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
           </div>
           {item("Fit width", MoveHorizontal, onFitWidth, fitWidth)}
           {item("Actual size", Scan, () => onZoom(1), !fitWidth && zoom === 100)}
-          <MenuGap />
+          <DropdownMenuSeparator />
           {item("Word count", TextCursorInput, () => {
             const state = editor.current?.getEditor()?.getState();
             const text = state?.doc.textBetween(0, state.doc.content.size, "\n", " ") ?? "";
@@ -108,7 +109,7 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
               compact: [...text.replace(/\s/gu, "")].length,
             });
           })}
-          <MenuGap />
+          <DropdownMenuSeparator />
           {item("Download .docx", Download, () => {
             void onDownload().catch((error) =>
               toast.error(error instanceof Error ? error.message : "Could not download document"),

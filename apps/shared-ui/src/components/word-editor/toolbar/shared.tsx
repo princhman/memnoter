@@ -134,4 +134,3 @@ export function SubMenu({ label, icon: Icon, value, children }: { label: string;
     <DropdownMenuContent side="right" finalFocus={finalFocus}>{children}</DropdownMenuContent>
   </MenuPrimitive.SubmenuRoot>;
 }
-export function MenuGap() { return <div className="h-2" role="separator" />; }

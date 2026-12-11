@@ -4,7 +4,8 @@ import type { ListLevel, NumberFormat } from "@stll/folio-core/types/document";
 import { withCanonicalCommand } from "@stll/folio-core/prosemirror/canonicalCommands";
 import * as commands from "@stll/folio-core/prosemirror";
 import type { EditorState } from "@tiptap/pm/state";
-import { Menu, MenuItem, MenuGap, SubMenu } from "./shared";
+import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Menu, MenuItem, SubMenu } from "./shared";
 
 type ListPreset = { label: string; formats: NumberFormat[]; markers: string[]; outline?: boolean };
 const bullets: ListPreset[] = [
@@ -41,7 +42,7 @@ export function ListPresets({ disabled, run, state }: { disabled: boolean; run: 
       {numbers.map(preset => <MenuItem icon={ListOrdered} key={preset.label} label={preset.label} action={() => run(applyListPreset(preset))} />)}
     </SubMenu>
     <MenuItem label="Checklist" icon={ListChecks} action={() => run(checklist())} />
-    <MenuGap />
+    <DropdownMenuSeparator />
     <MenuItem label="Restart numbering" icon={RotateCcw} disabled={!state || commands.listNumberingMenuState(state).type === "none"} action={() => run(commands.restartNumbering)} />
     <MenuItem label="Continue numbering" icon={ListEnd} disabled={!state || !commands.continueNumbering(state)} action={() => run(commands.continueNumbering)} />
     <MenuItem label="Increase list level" icon={IndentIncrease} action={() => run(commands.increaseListLevel)} />

@@ -40,7 +40,8 @@ import { ToolButton } from "@/components/ui/tool-button";
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
 import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
-import { Menu, MenuItem, useWordModel, MenuGap, SubMenu, WordFocus, type WordControlsProps } from "./shared";
+import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Menu, MenuItem, useWordModel, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
 import { WordContextMenu } from "../context-menu";
 import { WordLinkMenu } from "../link-menu";
@@ -279,6 +280,7 @@ export function WordToolbar(props: WordControlsProps) {
                     }}
                   />
                 </label>
+                <DropdownMenuSeparator />
                 <p className="px-1.5 py-1 text-xs text-muted-foreground">Paragraph spacing</p>
                 <MenuItem
                   label="Space before paragraph" icon={ArrowUpToLine}
@@ -290,13 +292,13 @@ export function WordToolbar(props: WordControlsProps) {
                   checked={!!selection?.paragraphFormatting.spaceAfter}
                   action={() => run(setSpaceAfter(selection?.paragraphFormatting.spaceAfter ? 0 : 120))}
                 />
-                <MenuGap />
+                <DropdownMenuSeparator />
                 <MenuItem label="Indent less" icon={IndentDecrease} action={() => run(commands.decreaseIndent())} />
                 <MenuItem label="Indent more" icon={IndentIncrease} action={() => run(commands.increaseIndent())} /></>;
   const sizeItems = <>
     <MenuItem label="Increase font size" icon={AArrowUp} disabled={size >= 400} action={() => run(commands.setFontSize(Math.min(400, size + 1) * 2))} />
     <MenuItem label="Decrease font size" icon={AArrowDown} disabled={size <= 1} action={() => run(commands.setFontSize(Math.max(1, size - 1) * 2))} />
-    <MenuGap />
+    <DropdownMenuSeparator />
     {[8,9,10,11,12,14,16,18,20,24,28,36,48,72].map(value =>
     <MenuItem key={value} label={String(value)} icon={Type} checked={value === size} action={() => run(commands.setFontSize(value * 2))} />)}
     <label className="flex items-center gap-2 px-1.5 py-1 text-sm">
@@ -360,6 +362,7 @@ export function WordToolbar(props: WordControlsProps) {
                 {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
                 {compactSize && <SubMenu label="Font size" icon={Type} value={String(size)}>{sizeItems}</SubMenu>}
                 {narrow && <SubMenu label="More formatting" icon={CaseSensitive}><div className="flex gap-1 px-1">{colourTools}</div>{formattingItems}</SubMenu>}
+                {(compactFont || compactSize || narrow) && <DropdownMenuSeparator />}
                 {narrow && <SubMenu label="Align" icon={AlignmentIcon}>{alignmentItems}</SubMenu>}
                 <SubMenu label="Spacing" icon={AlignVerticalSpaceAround}>{spacingItems}</SubMenu>
               </Menu>}

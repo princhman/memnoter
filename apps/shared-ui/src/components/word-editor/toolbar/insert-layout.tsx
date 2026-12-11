@@ -12,7 +12,8 @@ import { caretSectionIndex } from "./section";
 import { insertHorizontalLine } from "./horizontal-line";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
-import { Menu, MenuItem, useWordModel, MenuGap, SubMenu, type WordControlsProps } from "./shared";
+import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Menu, MenuItem, useWordModel, SubMenu, type WordControlsProps } from "./shared";
 export function InsertLayoutMenus({
   editor,
   disabled,
@@ -79,7 +80,7 @@ export function InsertLayoutMenus({
         {multiSection && <>
           <MenuItem label="Whole document" icon={Files} checked={scope === "all"} action={() => setScope("all")} />
           <MenuItem label="This section" icon={FileText} checked={scope === "section"} action={() => setScope("section")} />
-          <MenuGap />
+          <DropdownMenuSeparator />
         </>}
         <SubMenu label="Margins" icon={Scan} value={marginName}>
           {margins.map(({name,value,icon}) => <MenuItem key={name} label={name} icon={icon} checked={name===marginName}
@@ -100,7 +101,7 @@ export function InsertLayoutMenus({
               action={() => apply({columns:Array.from({length:count},()=>({space:720}))})} />;
           })}
         </SubMenu>
-        <MenuGap />
+        <DropdownMenuSeparator />
         {item("Page setup…", Settings2, () => openDialog("page"))}
       </>;
   return (
@@ -112,22 +113,23 @@ export function InsertLayoutMenus({
           <SubMenu label="Table" icon={Table2}>
             <div className="p-2"><TableGrid insert={(rows, columns) => run(commands.insertTable(rows,columns))} /></div>
           </SubMenu>
-          <MenuGap />
+          <DropdownMenuSeparator />
         </>}
-        {narrow && <><SubMenu label="Page" icon={File}>{pageItems}</SubMenu><MenuGap /></>}
+        {narrow && <><SubMenu label="Page" icon={File}>{pageItems}</SubMenu><DropdownMenuSeparator /></>}
         {item("Page break", SeparatorHorizontal, () => run(commands.insertPageBreak))}
         <SubMenu label="Section break" icon={Split}>
           {item("Next page", FilePlus, () => run(commands.singletonManager.requireCommand("insertSectionBreak")("nextPage")))}
           {item("Continuous", Split, () => run(commands.singletonManager.requireCommand("insertSectionBreak")("continuous")))}
         </SubMenu>
         {item("Horizontal line", Minus, () => run(insertHorizontalLine))}
-        <MenuGap />
+        <DropdownMenuSeparator />
         {item("Header", PanelTop, () => editor.current?.editHeaderFooter("header", editor.current?.getCurrentPage()))}
         {item("Footer", PanelBottom, () => editor.current?.editHeaderFooter("footer", editor.current?.getCurrentPage()))}
         {item("Page number", Hash, () => {
           editor.current?.insertField({instruction:"PAGE",displayText:String(editor.current?.getCurrentPage() ?? 1)});
           editor.current?.focus();
         })}
+        <DropdownMenuSeparator />
         {item("Footnote", ArrowDownToLine, () => {
           const notes = model?.package.footnotes ?? [];
           run(commands.singletonManager.requireCommand("insertFootnote")(Math.max(0,...notes.map(note => note.id))+1));
@@ -138,7 +140,7 @@ export function InsertLayoutMenus({
         })}
         {item("Table of contents", ListTree, () => run(commands.generateTableOfContents({title:"Contents"})))}
         {hasContents && item("Update table of contents", RefreshCw, () => updateTableOfContents(editor.current))}
-        <MenuGap />
+        <DropdownMenuSeparator />
         {item("Comment", MessageSquare, onComment)}
         {item("Date", CalendarDays, () => {
           editor.current?.insertField({instruction:'DATE \\@ "dd MMMM yyyy"',displayText:new Intl.DateTimeFormat(undefined,{dateStyle:"long"}).format(new Date())});
