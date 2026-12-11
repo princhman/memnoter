@@ -31,11 +31,11 @@
 .word-editor .layout-page [contenteditable=true], .word-editor .layout-page .ProseMirror { caret-color: #111 !important; }
 .word-editor .layout-page ::selection { background: #b4d5ff !important; }
 /* Folio paints both the hover band and its ::after hint on the empty slot. */
-.word-editor .paged-editor:not(.paged-editor--hf-editing) :is(.layout-page-header, .layout-page-footer):empty {
+.word-editor .paged-editor__pages:not(.paged-editor--hf-editing) :is(.layout-page-header, .layout-page-footer):empty {
   opacity: 0;
   transition: none;
 }
-.word-editor .paged-editor:not(.paged-editor--hf-editing) :is(.layout-page-header, .layout-page-footer):empty:hover {
+.word-editor .paged-editor__pages:not(.paged-editor--hf-editing) :is(.layout-page-header, .layout-page-footer):empty:hover {
   opacity: 1;
   transition: opacity 0s 1.75s;
 }
