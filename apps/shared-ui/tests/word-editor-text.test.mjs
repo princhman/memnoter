@@ -174,6 +174,8 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       const persisted = await xml();
       const numbering = await (await parts()).file('word/numbering.xml').async('string'); assert.match(numbering, /w:val="☐"/); assert.match(numbering, /w:val="☑"/);
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), persisted);
+      // The toolbar can be ready before the reopened document has painted.
+      await page.locator('.layout-page [role=checkbox][aria-checked=true]').waitFor();
       assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 1);
       await saved(() => page.locator('.layout-page [role=checkbox][aria-checked=false]').click());
       assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 2);
