@@ -24,7 +24,7 @@ export function ResizablePdfPane({ width, onWidthChange, label, paneRef, childre
   }, [onWidthChange]);
   useEffect(() => () => finishResize(false), [finishResize]);
   return <>
-    <div role="separator" aria-label="Resize files panel" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={320} aria-valuemax={4000} tabIndex={0} className="relative w-1 shrink-0 touch-none cursor-col-resize bg-border hover:bg-primary focus-visible:bg-primary focus-visible:outline-none" onKeyDown={event => {
+    <div role="separator" aria-label="Resize files panel" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={320} aria-valuemax={4000} tabIndex={0} className="relative z-20 w-1 shrink-0 touch-none cursor-col-resize bg-border hover:bg-primary focus-visible:bg-primary focus-visible:outline-none" onKeyDown={event => {
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); finishResize(false); onWidthChange(clampWidth(width + (event.key === "ArrowLeft" ? 20 : -20))); }
     }} onPointerDown={event => {
       if (event.button !== 0 || !event.isPrimary || resize.current) return;

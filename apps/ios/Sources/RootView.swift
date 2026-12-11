@@ -60,6 +60,7 @@ struct RootView: View {
     @State private var sidebarSectionRevisions: [String: Int] = [:]
     @State private var sidebarEditMode: EditMode = .inactive
     @State private var detailWidth: CGFloat = 0
+    @State private var pdfToolsContentWidth: CGFloat = 0
     @State private var primaryLibraryDocumentId: String?
     @State private var standaloneLibraryDocument: LibraryDocument?
     var module: NoteModule? { store.modules.first { $0.id == selected } }
@@ -81,7 +82,7 @@ struct RootView: View {
         let leading: CGFloat = tabletShowsSidebarButton ? 100 : 48
         let trailing: CGFloat
         if session?.pdfReader != nil {
-            trailing = tabletPdfToolsWidth + (primaryFileContent ? 24 : 112)
+            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 112)
         } else if selected == "questions" {
             trailing = 180
         } else {
@@ -91,7 +92,7 @@ struct RootView: View {
     }
     private var tabletPdfToolsWidth: CGFloat {
         // Leave room for the breadcrumb, sidebar and the pane toggle in the navigation bar.
-        min(400, max(88, detailWidth - (primaryFileContent ? 200 : 290)))
+        max(88, detailWidth - (primaryFileContent ? 320 : 410))
     }
     private var currentSection: String {
         if selected == "questions" { return primaryFileContent ? "files" : "questions" }
@@ -744,7 +745,7 @@ struct RootView: View {
                     }
                 } else if primaryFileContent, let reader = session.pdfReader {
                     ToolbarItem(placement: .primaryAction) {
-                        TabletPdfTools(session: session, reader: reader, maximumWidth: tabletPdfToolsWidth) {
+                        TabletPdfTools(session: session, reader: reader, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 }) {
                             if let id = module?.id { beginPdfImport(id) }
                         }
                     }
@@ -754,10 +755,10 @@ struct RootView: View {
                 if !isPhone && !primaryFileContent && session.worksheetChrome == nil {
                     // One stable item prevents native glass groups from morphing when a PDF opens.
                     if #available(iOS 26.0, *) {
-                        ToolbarItem(placement: .topBarTrailing) { tabletTrailingControls(session) }
+                        ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
                             .sharedBackgroundVisibility(.hidden)
                     } else {
-                        ToolbarItem(placement: .topBarTrailing) { tabletTrailingControls(session) }
+                        ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
                     }
                 } else if isPhone && session.pdfReader == nil {
                     if selected == "questions", let chrome = session.worksheetChrome {
@@ -832,7 +833,7 @@ struct RootView: View {
             }),
             pdfTools: AnyView(Group {
                 if let reader = session.pdfReader {
-                    TabletPdfTools(session: session, reader: reader, maximumWidth: tabletPdfToolsWidth) {
+                    TabletPdfTools(session: session, reader: reader, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 }) {
                         if let id = module?.id { beginPdfImport(id) }
                     }
                     .padding(.horizontal, 4)
@@ -1571,6 +1572,7 @@ private struct PdfPageButton: View {
         }
         .disabled(reader.pageCount == 0)
         .accessibilityLabel("Page \(reader.page) of \(reader.pageCount)")
+        .accessibilityValue("\(reader.page) of \(reader.pageCount)")
         .accessibilityHint("Go to page")
         .alert("Go to Page", isPresented: $asking) {
             TextField("Page", text: $text).keyboardType(.numberPad)
@@ -1597,6 +1599,7 @@ private struct PdfQuestionCropToggle: View {
         .foregroundStyle(reader.questionCropping ? Color("BrandAccent") : Color.primary)
         .padding(6)
         .background(reader.questionCropping ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityLabel("Crop question")
         .accessibilityValue(reader.questionCropping ? "On" : "Off")
         .disabled(!reader.canCropQuestion && !reader.questionCropping)
         .help("Crop question")
@@ -1614,6 +1617,8 @@ private struct PdfViewMenu: View {
         } label: {
             Label("More PDF actions", image: "Pdf-ellipsis")
         }
+        .accessibilityLabel("More PDF actions")
+        .accessibilityValue("Zoom \(reader.zoom)%")
     }
     @ViewBuilder var actions: some View {
             Section("Zoom \(reader.zoom)%") {
@@ -1678,14 +1683,25 @@ private struct TabletPdfTools: View {
     let session: WebSession
     let reader: PdfReaderState
     let maximumWidth: CGFloat
+    let measuredWidth: (CGFloat) -> Void
     let addPdf: () -> Void
+    // Stay compact until measured so the system doesn't overflow the whole group first.
+    @State private var controlsWidth: CGFloat = 36
 
     var body: some View {
         HStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                controls.fixedSize(horizontal: true, vertical: false)
-                ScrollView(.horizontal) { controls }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    controls.fixedSize(horizontal: true, vertical: false)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
+                }
+                    .frame(width: min(controlsWidth, max(0, maximumWidth - (reader.activeId != nil && reader.fullscreen ? 44 : 0))))
                     .scrollIndicators(.hidden)
+                    .onChange(of: reader.drawingTool) { _, tool in
+                        if tool == "pen" || tool == "eraser" || tool == "text" {
+                            proxy.scrollTo("drawing-controls", anchor: .trailing)
+                        }
+                    }
             }
             if reader.activeId != nil && reader.fullscreen {
                 PdfModeButton(title: "Exit full screen", image: "Pdf-open-beside", active: false, enabled: true) {
@@ -1694,26 +1710,88 @@ private struct TabletPdfTools: View {
                 .frame(minWidth: 36)
             }
         }
-        .frame(maxWidth: maximumWidth)
         .frame(height: 44)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measuredWidth($0) }
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    private var drawing: Bool { reader.drawingTool == "pen" || reader.drawingTool == "eraser" }
+    // Matches --primary in App.css; BrandAccent uses a lighter dark-mode UI tint.
+    private var primaryInk: Color {
+        colorScheme == .dark ? Color(red: 55/255, green: 42/255, blue: 172/255) : Color(red: 67/255, green: 45/255, blue: 215/255)
+    }
+    private var toolDivider: some View {
+        Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 1, height: 22).padding(.horizontal, 4)
+            .accessibilityHidden(true)
+    }
+    private var historyButtons: some View {
+        Group {
+            PdfModeButton(title: "Undo", image: "Pdf-undo-2", active: false, enabled: reader.canUndo) { session.pdfCommand(.undo) }
+                .accessibilityValue(reader.canUndo ? "Available" : "Unavailable")
+            PdfModeButton(title: "Redo", image: "Pdf-redo-2", active: false, enabled: reader.canRedo) { session.pdfCommand(.redo) }
+                .accessibilityValue(reader.canRedo ? "Available" : "Unavailable")
+        }
+    }
+    private func inkButton(_ title: String, value: String, color: Color) -> some View {
+        Button {
+            session.pdfCommand(.setDrawingColor, value)
+            session.pdfCommand(.setDrawingTool, "pen")
+        } label: {
+            Circle().fill(color).frame(width: 14, height: 14)
+                .frame(width: 32, height: 32)
+                .background(reader.drawingColor == value ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .frame(minWidth: 36, minHeight: 44)
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(reader.drawingColor == value ? "Selected" : "Not selected")
     }
 
     private var controls: some View {
         HStack(spacing: 4) {
             PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf)
+                .frame(minWidth: 36, minHeight: 44)
             if reader.activeId != nil {
                 if reader.pageCount > 1 {
                     PdfPageButton(session: session, reader: reader)
+                        .frame(minWidth: 36, minHeight: 44)
                 }
                 PdfModeButton(title: "Quote region", image: "Pdf-square-dashed-mouse-pointer", active: reader.selecting,
                               enabled: reader.canSelect || reader.selecting) { session.pdfCommand(.toggleSelect) }
                 PdfQuestionCropToggle(session: session, reader: reader)
+                    .frame(minWidth: 36, minHeight: 44)
                 PdfModeButton(title: "Annotate area", image: "Pdf-highlighter", active: reader.annotating,
                               enabled: reader.canAnnotate || reader.annotating) { session.pdfCommand(.toggleAnnotate) }
+                PdfModeButton(title: "Draw", image: "Pdf-pen", active: reader.drawingTool == "pen",
+                              enabled: reader.canDraw || drawing) {
+                    session.pdfCommand(.setDrawingTool, reader.drawingTool == "pen" ? "read" : "pen")
+                }
+                if drawing {
+                    PdfModeButton(title: "Eraser", image: "Pdf-eraser", active: reader.drawingTool == "eraser", enabled: reader.canDraw || drawing) {
+                        session.pdfCommand(.setDrawingTool, reader.drawingTool == "eraser" ? "pen" : "eraser")
+                    }
+                    toolDivider
+                    inkButton("Purple ink", value: "primary", color: primaryInk)
+                    inkButton("Red ink", value: "#dc2626", color: Color(red: 220/255, green: 38/255, blue: 38/255))
+                    inkButton("Green ink", value: "#16834b", color: Color(red: 22/255, green: 131/255, blue: 75/255))
+                    inkButton("Blue ink", value: "#2563eb", color: Color(red: 37/255, green: 99/255, blue: 235/255))
+                    historyButtons
+                    toolDivider
+                }
+                PdfModeButton(title: "Text box", image: "Pdf-type", active: reader.drawingTool == "text",
+                              enabled: reader.canDraw || reader.drawingTool == "text") {
+                    session.pdfCommand(.setDrawingTool, reader.drawingTool == "text" ? "read" : "text")
+                }
+                if reader.drawingTool == "text" {
+                    toolDivider
+                    historyButtons
+                    toolDivider
+                }
+                Color.clear.frame(width: 0, height: 1).id("drawing-controls")
                 PdfModeButton(title: "Find in PDF", image: "Pdf-search", active: false, enabled: true) { session.pdfCommand(.toggleFind) }
                 PdfViewMenu(session: session, reader: reader)
+                    .frame(minWidth: 36, minHeight: 44)
             }
         }
         .padding(.horizontal, 6)
@@ -1729,11 +1807,17 @@ private struct PdfModeButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { Label(title, image: image) }
+        Button(action: action) {
+            Label(title, image: image)
+                .padding(6)
+                .background(active ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .frame(minWidth: 36, minHeight: 44)
+                .contentShape(Rectangle())
+        }
             .foregroundStyle(active ? Color("BrandAccent") : Color.primary)
-            .padding(6)
-            .background(active ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityLabel(title)
             .accessibilityValue(active ? "On" : "Off")
+            .opacity(enabled ? 1 : 0.35)
             .disabled(!enabled)
     }
 }

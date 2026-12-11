@@ -2573,3 +2573,6 @@ body {
         opacity: 1;
     }
 }
+
+.pdf-off-page-ink { stroke: currentColor; }
+.dark .pdf-off-page-ink { stroke: color-mix(in oklch, currentColor 65%, white); }

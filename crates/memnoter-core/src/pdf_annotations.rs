@@ -124,7 +124,7 @@ fn deletion_only(old: Option<&[u8]>, state: &[u8]) -> CommandResult<bool> {
     } // CRDT delete sets add no structs.
     let roots = |txn: &yrs::Transaction<'_>| {
         txn.root_refs()
-            .filter(|(key, _)| *key != "pdfAnnotationDeletions")
+            .filter(|(key, _)| !["pdfAnnotationDeletions", "pdfCanvasDeletions"].contains(key))
             .map(|(key, value)| (key.to_owned(), value.to_json(txn)))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
@@ -133,23 +133,23 @@ fn deletion_only(old: Option<&[u8]>, state: &[u8]) -> CommandResult<bool> {
     }
     drop(a);
     drop(b);
-    let old_map = before.get_or_insert_map("pdfAnnotationDeletions");
-    let new_map = after.get_or_insert_map("pdfAnnotationDeletions");
-    let a = before.transact();
-    let b = after.transact();
     let mut fresh = 0;
-    for (id, value) in new_map.iter(&b) {
-        if Uuid::parse_str(id).is_err() || value != Out::Any(Any::Bool(true)) {
+    for root in ["pdfAnnotationDeletions", "pdfCanvasDeletions"] {
+        let old_map = before.get_or_insert_map(root);
+        let new_map = after.get_or_insert_map(root);
+        let a = before.transact();
+        let b = after.transact();
+        for (id, value) in new_map.iter(&b) {
+            if Uuid::parse_str(id).is_err() || value != Out::Any(Any::Bool(true)) {
+                return Ok(false);
+            }
+            if old_map.get(&a, id).is_none() { fresh += 1; }
+        }
+        if !old_map.iter(&a).all(|(id, value)| new_map.get(&b, id) == Some(value)) {
             return Ok(false);
         }
-        if old_map.get(&a, id).is_none() {
-            fresh += 1;
-        }
     }
-    Ok(added == fresh
-        && old_map
-            .iter(&a)
-            .all(|(id, value)| new_map.get(&b, id) == Some(value)))
+    Ok(added == fresh)
 }
 
 fn store(conn: &Connection, id: &str, state: &[u8]) -> CommandResult<bool> {
@@ -452,6 +452,12 @@ mod tests {
         let deleted = doc.get_or_insert_map("pdfAnnotationDeletions");
         deleted.insert(&mut doc.transact_mut(), Uuid::new_v4().to_string(), true);
         assert!(deletion_only(Some(&before), &encoded(&doc)).unwrap());
+        let canvas_deleted = doc.get_or_insert_map("pdfCanvasDeletions");
+        canvas_deleted.insert(&mut doc.transact_mut(), Uuid::new_v4().to_string(), true);
+        assert!(deletion_only(Some(&before), &encoded(&doc)).unwrap());
+        canvas_deleted.insert(&mut doc.transact_mut(), "invalid-id", true);
+        assert!(!deletion_only(Some(&before), &encoded(&doc)).unwrap());
+        canvas_deleted.remove(&mut doc.transact_mut(), "invalid-id");
         map.insert(&mut doc.transact_mut(), "new", "content");
         assert!(!deletion_only(Some(&before), &encoded(&doc)).unwrap());
 
