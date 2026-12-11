@@ -107,15 +107,26 @@ class WordDocumentSession {
     this.loading = (async () => {
       try {
         performance.mark("document:read-start");
-        let content = await readDocumentContent({ id: record.id });
+        // A read can capture old bytes before an in-flight local save is
+        // acknowledged. Content hashes are unordered: validate again rather
+        // than publishing a response overtaken by an accepted receipt.
+        const readCurrent = async () => {
+          let receipt, content;
+          do {
+            receipt = this.bytesContentId;
+            content = await readDocumentContent({ id: record.id });
+          } while (epoch === this.epoch && record.id === this.record.id && receipt !== this.bytesContentId);
+          return content;
+        };
+        let content = await readCurrent();
         performance.mark("document:read-end");
-        if (epoch !== this.epoch) return;
+        if (epoch !== this.epoch || record.id !== this.record.id) return;
         if (quiet && content.contentId !== this.bytesContentId && !this.snapshot.pending && !this.hasPendingChanges?.()) {
           // A superseded hash can also be a real remote revision. Close input
           // before loading its replacement, just as for a new receipt.
           this.update({ downloading: true });
-          content = await readDocumentContent({ id: record.id });
-          if (epoch !== this.epoch) return;
+          content = await readCurrent();
+          if (epoch !== this.epoch || record.id !== this.record.id) return;
         }
         if (this.snapshot.pending || this.hasPendingChanges?.()) { this.deferredRecord = { ...record, contentId: content.contentId }; this.update({ downloading: false }); return; }
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
@@ -124,8 +135,11 @@ class WordDocumentSession {
         const bytes = unchanged ? null : decodeWordBytes(content.base64);
         performance.mark("document:decode-end");
         this.update(unchanged ? { downloading: false, error: null } : { bytes, revision: this.snapshot.revision + 1, downloading: false, error: null });
-      } catch (error) { if (epoch === this.epoch) this.update({ downloading: false, error: message(error) }); }
-    })().finally(() => { this.loading = null; });
+      } catch (error) { if (epoch === this.epoch && record.id === this.record.id) this.update({ downloading: false, error: message(error) }); }
+    })().finally(() => {
+      if (epoch === this.epoch && record.id !== this.record.id) this.update({ downloading: false });
+      this.loading = null;
+    });
     await this.loading;
   }
   attach(serializer: Serializer, hasPendingChanges?: () => boolean, loadedBytes = this.snapshot.bytes, isComposing?: () => boolean) {
