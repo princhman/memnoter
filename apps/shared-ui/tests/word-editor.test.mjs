@@ -71,6 +71,8 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     await page.waitForTimeout(1800);
     const closed = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true }); assert.match(await closed.file('word/document.xml').async('string'), /Before close/);
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    // Finish reopening before starting the explicit reload.
+    await page.locator('.word-editor .layout-page').getByText('Plain Original paragraph', { exact: true }).last().waitFor();
     await page.reload(); await page.locator('.word-editor .layout-page').getByText('Plain Original paragraph', { exact: true }).last().click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100);
     await page.evaluate(() => { window.wordFixture.record.contentId = 'remote-version'; }); await page.keyboard.type('Local conflict ', { delay: 20 });
     await page.waitForFunction(() => window.wordFixture.copies.length === 1);

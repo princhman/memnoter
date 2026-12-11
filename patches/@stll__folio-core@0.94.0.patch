@@ -360,7 +360,7 @@ index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..aaa7bfa60fe5e346b1c79e89e5170c63
    markCanonicalSaved?: HiddenEditorApi["markCanonicalSaved"];
    hasCanonicalPendingChanges?: HiddenEditorApi["hasCanonicalPendingChanges"];
 diff --git a/dist/controller/hiddenEditorApi.js b/dist/controller/hiddenEditorApi.js
-index 2a941e7b708471c9a73752a3fa6678418b16e041..0a10de45f4dc946a073b0961a9fddf0f684885bc 100644
+index 2a941e7b708471c9a73752a3fa6678418b16e041..884b2bffb0e66f8726db4cc7084a8e2f5999c43d 100644
 --- a/dist/controller/hiddenEditorApi.js
 +++ b/dist/controller/hiddenEditorApi.js
 @@ -55,6 +55,7 @@ const createHiddenEditorApi = (deps) => {
@@ -380,21 +380,92 @@ index 2a941e7b708471c9a73752a3fa6678418b16e041..0a10de45f4dc946a073b0961a9fddf0f
  		applyCanonicalOperations: (ops) => deps.canonicalOperations?.applyCanonicalOperations(ops) ?? false,
  		getCanonicalStorySelection: (story) => deps.canonicalOperations?.getCanonicalStorySelection(story) ?? null,
  		getCanonicalStoryProjection: (story) => deps.canonicalOperations?.getCanonicalStoryProjection(story) ?? null,
+@@ -93,6 +94,7 @@ const createHiddenEditorApi = (deps) => {
+ 		focus: () => {
+ 			const view = deps.getView();
+ 			if (!view || view.hasFocus()) return;
++
+ 			view.focus();
+ 		},
+ 		blur: () => {
+diff --git a/dist/controller/hiddenEditorManager.d.ts b/dist/controller/hiddenEditorManager.d.ts
+index 66dd49f60db2e64d411e2137e2f46e8c9c1fca9f..470a66778154ce6f1ff5bc03368cfd5fa473ed66 100644
+--- a/dist/controller/hiddenEditorManager.d.ts
++++ b/dist/controller/hiddenEditorManager.d.ts
+@@ -134,6 +134,7 @@ export type HiddenEditorManager = {
+   /** Re-attempt a previously-requested-but-deferred creation (no-op otherwise). */
+   retryViewCreation: () => void;
+   isViewRequested: () => boolean;
++  readInitialLayoutState: () => EditorState | null;
+   destroyView: () => void;
+   syncExternalDocument: () => void;
+   syncEditable: () => void;
 diff --git a/dist/controller/hiddenEditorManager.js b/dist/controller/hiddenEditorManager.js
-index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2c0e05730 100644
+index 73a870cfefe846ffe80794c54c068d3279e2334f..3d6211df9cdc1c13f1f6da1e605938bb7d4eb9d2 100644
 --- a/dist/controller/hiddenEditorManager.js
 +++ b/dist/controller/hiddenEditorManager.js
-@@ -796,13 +796,23 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1,3 +1,5 @@
++import { isWebKitEngine } from "../utils/isWebKitEngine.js";
++import { textCaretOf } from "../prosemirror/nativeSelection.js";
+ import { Result, TaggedError } from "better-result";
+ import { DOMParser, DOMSerializer } from "prosemirror-model";
+ import { EditorState, Plugin, Selection, TextSelection } from "prosemirror-state";
+@@ -49,6 +51,23 @@ import { prepareCanonicalAutoformat, prepareCanonicalCommands, prepareCanonicalS
+ import { createHiddenEditorApi } from "./hiddenEditorApi.js";
+ import { handleReadOnlySelectionKeyDown } from "./readOnlySelection.js";
+ // src/controller/hiddenEditorManager.ts
++// Keep every focus caller (including find and toolbar commands) on the same
++// native caret contract, without changing Chromium's EditorView.
++class WebKitHiddenEditorView extends EditorView {
++    focus() {
++        const view = this;
++            // Focus must see the concrete caret, not a stale root boundary left
++            // by replacing the old native window. WebKit reveals that boundary
++            // by laying out the hidden document even with preventScroll.
++            if ( !view.composing && view.state.selection.empty && view.state.selection.$from.parent.inlineContent) {
++                const caret = textCaretOf(view) ?? view.domAtPos(view.state.selection.head, 1);
++                const native = view.dom.ownerDocument.getSelection();
++                if (native && (native.anchorNode !== caret.node || native.anchorOffset !== caret.offset || !native.isCollapsed)) native.collapse(caret.node, caret.offset);
++            }
++        super.focus();
++    }
++}
++
+ /**
+ * Hidden-editor view lifecycle manager
+ *
+@@ -208,6 +227,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		room = void 0;
+ 	};
+ 	const seedSession = (document) => {
++        initialLayoutState = null;
+ 		autocomplete.clear();
+ 		offAutocompleteEdits();
+ 		offAutocompleteEdits = () => {};
+@@ -796,15 +816,40 @@ const createHiddenEditorManager = (hostDeps) => {
  	let isInitialized = false;
  	let lastDocumentId = null;
  	let lastCanonicalRoom = null;
 +	let initialViewTimer = null;
 +	let initialSeed = null;
++    let initialLayoutState = null;
 +	const clearInitialViewTimer = () => {
 +		if (initialViewTimer !== null) clearTimeout(initialViewTimer);
 +		initialViewTimer = null;
 +	};
 +	const sameInitialSeed = (document) => initialSeed?.document === document && initialSeed.identity === deps.getDocumentIdentity() && initialSeed.room === (deps.getCanonicalRoom?.() ?? null) && editorSession.type === "canonical";
++    // Initial painting and native input consume the same canonical projection.
++    // Creating its EditorState does not construct any native editor DOM.
++    const readInitialLayoutState = () => {
++        if (view) return view.state;
++        const document = deps.getDocument();
++        if (!document) return null;
++        if (!sameInitialSeed(document)) {
++            if (!seedSession(document) || editorSession.type !== "canonical") return null;
++            initialSeed = { document, identity: deps.getDocumentIdentity(), room: deps.getCanonicalRoom?.() ?? null };
++        }
++        return initialLayoutState ??= canonicalState(editorSession.session);
++    };
  	const tryCreate = () => {
  		if (!requested || view !== null || isDestroying) return;
  		const host = deps.getHost();
@@ -406,10 +477,24 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
 +		const seeded = sameInitialSeed(document) || seedSession(document);
 +		initialSeed = null;
 +		if (!seeded || editorSession.type !== "canonical") return;
++        const state = initialLayoutState ?? canonicalState(editorSession.session);
++        initialLayoutState = null;
  		const editorProps = {
- 			state: canonicalState(editorSession.session),
+-			state: canonicalState(editorSession.session),
++			state,
  			attributes: HIDDEN_EDITOR_ATTRIBUTES,
-@@ -1001,11 +1011,31 @@ const createHiddenEditorManager = (hostDeps) => {
+ 			markViews: editingMarkViews(document),
+ 			editable: () => !deps.getReadOnly() && editorSession.type !== "refused",
+@@ -973,7 +1018,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 			}
+ 		};
+ 		const viewStartedAt = performance.now();
+-		view = new EditorView(host, editorProps);
++		view = isWebKitEngine() ? new WebKitHiddenEditorView(host, editorProps) : new EditorView(host, editorProps);
+ 		if (editorSession.type === "canonical") registerClipboardIntentHandler(view, (slice, plain) => {
+ 			if (!view || editorSession.type !== "canonical") return false;
+ 			if (deps.getReadOnly()) {
+@@ -1001,11 +1046,32 @@ const createHiddenEditorManager = (hostDeps) => {
  		requested = true;
  		tryCreate();
  	};
@@ -431,6 +516,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  	};
  	const isViewRequested = () => requested;
  	const destroyView = () => {
++        initialLayoutState = null;
 +		clearInitialViewTimer();
 +		if (initialSeed && !view) {
 +			offHistoryDrop();
@@ -442,7 +528,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  		if (view && !isDestroying) {
  			isDestroying = true;
  			autocomplete.clear();
-@@ -1024,7 +1054,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1024,7 +1090,7 @@ const createHiddenEditorManager = (hostDeps) => {
  	const syncExternalDocument = () => {
  		if (isDestroying) return;
  		if (!view) {
@@ -451,7 +537,15 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  			return;
  		}
  		const document = deps.getDocument();
-@@ -1190,6 +1220,14 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1163,6 +1229,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		ensureView,
+ 		retryViewCreation,
+ 		isViewRequested,
++        readInitialLayoutState,
+ 		destroyView,
+ 		syncExternalDocument,
+ 		syncEditable,
+@@ -1190,6 +1257,14 @@ const createHiddenEditorManager = (hostDeps) => {
  				return canonicalSaved?.session !== session || session.version !== canonicalSaved.version;
  			},
  			captureCanonicalSave: () => editorSession.type === "canonical" ? editorSession.session.captureSaveSnapshot() : null,
@@ -466,7 +560,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  			getCanonicalDocument: () => editorSession.type === "canonical" ? editorSession.session.document : null,
  			autocomplete: autocompleteApi,
  			insertField,
-@@ -1242,7 +1280,7 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1242,7 +1317,7 @@ const createHiddenEditorManager = (hostDeps) => {
  				canRedo: () => editorSession.type === "canonical" && editorSession.session.canRedo
  			} : null,
  			canonicalOperations: {
@@ -475,7 +569,7 @@ index 73a870cfefe846ffe80794c54c068d3279e2334f..28daf15bb83168c87c17fb1ab4785ae2
  					ensureView();
  					const fail = (message, ground) => {
  						refuse(message, ground);
-@@ -1256,7 +1294,12 @@ const createHiddenEditorManager = (hostDeps) => {
+@@ -1256,7 +1331,12 @@ const createHiddenEditorManager = (hostDeps) => {
  					if (!view || deps.getReadOnly() || isDestroying) return fail("The document is not editable.", { condition: CANONICAL_CONDITION.notEditable });
  					const session = editorSession.session;
  					if (session.isComposing) return fail("Section properties cannot change during composition.", { condition: CANONICAL_CONDITION.composing });
@@ -501,10 +595,24 @@ index 022c584231bbd26c8c71c4263ac2d84401676d25..0498a774284ecae5402e702c117f50be
  export {};
 \ No newline at end of file
 diff --git a/dist/controller/layoutPipelineExecution.js b/dist/controller/layoutPipelineExecution.js
-index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782fa1446fbe 100644
+index 7d390e0e953f46a09571034fad9d705b1c06894f..ecaa6b4be694bebd0a9fc685dd45c75e2fe311c0 100644
 --- a/dist/controller/layoutPipelineExecution.js
 +++ b/dist/controller/layoutPipelineExecution.js
-@@ -27,7 +27,7 @@ import { recordLayoutComplete, recordLayoutError, recordLayoutPhase, recordLayou
+@@ -1,3 +1,5 @@
++import { yieldOpeningWork } from "../utils/yieldOpeningWork.js";
++import { isWebKitEngine } from "../utils/isWebKitEngine.js";
+ import { survivingComments } from "@stll/docx-core/ops";
+ import { displayCommentsFrom } from "../display-list/build/commentAnnotations.js";
+ import { displayListFurnitureFrom } from "../display-list/editor/pageRenderer.js";
+@@ -20,6 +22,7 @@ import "../layout-bridge/convert/wordFontSize.js";
+ import { getColumns } from "../layout-bridge/sectionColumns.js";
+ import { resolveAnchorLayoutInCellCompatibility } from "../layout-engine/anchorLayoutInCellCompatibility.js";
+ import { footnoteHeadHeights, settleFootnoteContinuation } from "../layout-engine/footnoteContinuation.js";
++import { hasPageBreakBefore } from "../layout-engine/keep-together.js";
+ import { layoutDocument } from "../layout-engine/index.js";
+ import { resolveJustificationCompatibility } from "../layout-engine/justificationCompatibility.js";
+ import { keepNextOverflowForCompatibility } from "../layout-engine/keepNextCompatibility.js";
+@@ -27,7 +30,7 @@ import { recordLayoutComplete, recordLayoutError, recordLayoutPhase, recordLayou
  import { resolveLineBreakRules } from "../layout-engine/lineBreakRulesCompatibility.js";
  import { labelMeasureCachesFontSet, syncMeasureCachesToFontSet } from "../layout-engine/measure/cache.js";
  import { collectRequestedHyphenationDictionaries } from "../layout-engine/measure/hyphenationDictionaries.js";
@@ -513,7 +621,17 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782f
  import { installCanvasMeasureProvider, resetCanvasContext } from "../layout-engine/measure/measureContainer.js";
  import { settleRaisedTableWrap } from "../layout-engine/measure/raisedTableWrap.js";
  import { forgetTableMeasures } from "../layout-engine/measure/tableMeasureMemo.js";
-@@ -133,11 +133,25 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
+@@ -38,7 +41,8 @@ import { tableHeaderGroupStartForCompatibility } from "../layout-engine/tableHea
+ import { resolveTableIndentCompatibility } from "../layout-engine/tableIndentCompatibility.js";
+ import "../layout-engine/types.js";
+ import { renderPages } from "../layout-painter/renderPage.js";
+-import { tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
++import { reusePagination } from "../paged-layout/reusePagination.js";
++import { hasIndependentMeasures, tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
+ import { computePerBlockMeasureInputs } from "../paged-layout/sectionBlockWidths.js";
+ import { getMargins, getPageNumbering, getPageSize, twipsToPixels } from "../paged-layout/sectionGeometry.js";
+ import { markupViewNotes } from "../prosemirror/markupViewNotes.js";
+@@ -133,11 +137,26 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
  	} : layout;
  }
  function runLayoutPipelineWithPainter(deps, state, options = {}) {
@@ -530,22 +648,75 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782f
 -function runLayoutPipelineMeasured(deps, state, options) {
 +async function runLayoutPipelineWithPainterCooperatively(deps, state, options = {}) {
 +	const steps = runLayoutPipelineMeasured(deps, state, { ...options, cooperative: true });
++    const yieldNextStep = isWebKitEngine() ? yieldOpeningWork : () => new Promise(resolve => setTimeout(resolve, 0));
 +	for (;;) {
 +		const { result: step, missing } = collectRequestedHyphenationDictionaries(() => steps.next());
 +		deps.hyphenationReadiness.track(missing);
 +		if (step.done) return step.value;
-+		await new Promise((resolve) => setTimeout(resolve, 0));
++		await yieldNextStep();
 +	}
 +}
 +function* runLayoutPipelineMeasured(deps, state, options) {
  	const { contentWidth, columns, pageSize, margins, pageGap, showMarginGuides, marginGuideColor, syncCoordinator, headerContent, footerContent, firstPageHeaderContent, firstPageFooterContent, headerContentRId, footerContentRId, firstPageHeaderContentRId, firstPageFooterContentRId, sectionHeaderFooterRefs, theme: _theme, sectionProperties, document: model, defaultTabStop, mirrorMargins, styles, layout, hfPMs, painter, pagesContainer, session, renderHfFromContentOrPm, renderHeaderFooterContentByRId, readFontSetSignature, buildFootnoteRenderItems, describeInvalidHighlightMarks, displayListPagePainter, emptyTemplatePreviewEntries: EMPTY_TEMPLATE_PREVIEW_ENTRIES, emptyTemplatePreviewHidden: EMPTY_TEMPLATE_PREVIEW_HIDDEN, markupView, showCommentHighlights = true, altChunkMarkerText } = deps;
  	const document = model && readModel(model);
  	let outcome = {};
-@@ -399,7 +413,22 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -382,6 +401,41 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			columnCount: blockMeasureInputs.columnCounts,
+ 			sectionAdvances: blockMeasureInputs.sectionAdvances
+ 		};
++		const buildLayoutOpts = () => {
++			const nextLayoutOpts = {
++				pageSize,
++				margins: initialBodyMargins,
++				pageNumbering: bodyLayoutConfig.pageNumbering,
++				pageGap,
++				mirrorMargins,
++				columnBalancing: columnBalancingForCompatibility(document?.package.settings?.noColumnBalance, document?.package.settings?.compatibilityMode),
++				tableHeaderGroupStart: tableHeaderGroupStartForCompatibility(document?.package.settings?.compatibilityMode),
++				keepNextOverflow: keepNextOverflowForCompatibility(document?.package.settings?.compatibilityMode),
++				paragraphStartBreakSpacing: paragraphStartBreakSpacingForCompatibility(document?.package.settings?.compatibilityMode)
++			};
++			if (document?.package.document.sections !== void 0) nextLayoutOpts.sectionVerticalAlignments = document.package.document.sections.map(({ properties }) => properties.verticalAlign);
++			else if (sectionProperties !== null && sectionProperties !== void 0) nextLayoutOpts.sectionVerticalAlignments = [sectionProperties.verticalAlign];
++			if (sectionFirstPageMargins !== void 0) nextLayoutOpts.sectionFirstPageMargins = sectionFirstPageMargins;
++			else if (hasTitlePg) nextLayoutOpts.firstPageMargins = bodyMarginsClearHeaderFooter({
++				authoredMargins: margins,
++				pageHeight: pageSize.h,
++				preparedHeader: firstPageHeaderForRender,
++				preparedFooter: firstPageFooterForRender
++			});
++			if (finalSectionProperties) {
++				nextLayoutOpts.finalPageSize = finalLayoutConfig.pageSize;
++				nextLayoutOpts.finalMargins = finalLayoutConfig.margins;
++				nextLayoutOpts.finalColumns = finalLayoutConfig.columns ?? {
++					count: 1,
++					gap: 0
++				};
++				nextLayoutOpts.finalPageNumbering = finalLayoutConfig.pageNumbering;
++			}
++			if (columns !== void 0) nextLayoutOpts.columns = columns;
++			if (sectionHeaderFooterRefs !== void 0) nextLayoutOpts.sectionHeaderFooterRefs = sectionHeaderFooterRefs;
++			if (sectionEvenPageMargins !== void 0) nextLayoutOpts.sectionEvenPageMargins = sectionEvenPageMargins;
++			return nextLayoutOpts;
++		};
+ 		const measureBody = (inputs = {}) => measureBlocks(newBlocks, blockWidths, blockMeasureInputs.marginTops, bodyMeasureGeometry, inputs.fieldValues, inputs);
+ 		const previousArtifacts = session.artifacts;
+ 		const dirtyRange = options.measure === LAYOUT_MEASURE.incremental ? incrementalDirtyRange({
+@@ -399,7 +453,46 @@ function runLayoutPipelineMeasured(deps, state, options) {
  			dirtyRange,
  			measureBlock: measureSingleBlockWithoutFloatingZones
  		}) : null;
 -		let forwardMeasures = incrementalResult?.measures ?? measureBody();
++        // A sealed first page with no fields, notes, floating content or section
++        // transitions is independent of the remaining pages. Paint it while the
++        // complete, authoritative measure/layout continues cooperatively.
++        const firstBreak = options.cooperative && !layout ? newBlocks.findIndex((block, index) => index > 0 && (block.kind === "pageBreak" || hasPageBreakBefore(block))) : -1;
++        const previewEnd = firstBreak > 0 && firstBreak < 128 ? firstBreak + 1 : 0;
++        let previewPending = !!(options.cooperative && !layout && pagesContainer && painter && !displayListPagePainter
++            && previewEnd && !headerContentForRender && !footerContentForRender && !firstPageHeaderForRender && !firstPageFooterForRender
++            && !document?.package.headers?.size && !document?.package.footers?.size
++            && newBlocks.every(block => block.kind !== "sectionBreak" && hasIndependentMeasures(block))
++            && newBlocks.slice(0, firstBreak + 1).every(block => block.attrs?.keepNext !== true));
 +		let forwardMeasures = incrementalResult?.measures;
 +		if (forwardMeasures === void 0) {
 +			if (!options.cooperative) forwardMeasures = measureBody();
@@ -554,6 +725,20 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782f
 +				let deadline = performance.now() + 6;
 +				for (const measured of measureBlocksSteps(newBlocks, blockWidths, blockMeasureInputs.marginTops, bodyMeasureGeometry)) {
 +					forwardMeasures.push(measured);
++                    if (previewPending && forwardMeasures.length === previewEnd) {
++                        previewPending = false;
++                        const prefix = newBlocks.slice(0, previewEnd);
++                        const preview = layoutDocument(prefix, forwardMeasures, buildLayoutOpts());
++                        const lookup = new Map(prefix.map((block, index) => [String(block.id), { block, measure: forwardMeasures[index] }]));
++                        const renderOpts = { ...embeddedFontFamilies, ...documentFontFacts === undefined ? {} : { documentFontFacts },
++                            pageGap, showShadow: true, blockLookup: lookup, titlePg: hasTitlePg,
++                            showMarginGuides, marginGuideColor, pageBorders: sectionProperties?.pageBorders, theme: _theme };
++                        renderPages(preview.pages.slice(0, 1), pagesContainer, renderOpts);
++                        pagesContainer.dispatchEvent(new CustomEvent("painter:first-page", { bubbles: true }));
++                        yield;
++                        if (options.shouldAbort?.()) { syncCoordinator.onLayoutComplete(currentEpoch); return {}; }
++                        deadline = performance.now() + 6;
++                    }
 +					if (performance.now() >= deadline) {
 +						yield;
 +						if (options.shouldAbort?.()) { syncCoordinator.onLayoutComplete(currentEpoch); return {}; }
@@ -565,7 +750,75 @@ index 7d390e0e953f46a09571034fad9d705b1c06894f..4775adf995dcb913c6dfe7bc7e7e782f
  		let newMeasures = forwardMeasures;
  		newBlocks = resolveEffectiveParagraphSpacingTree(newBlocks);
  		outcome.blocks = newBlocks;
-@@ -742,4 +771,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
+@@ -494,42 +587,9 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 		let footnoteContentMap = /* @__PURE__ */ new Map();
+ 		let footnoteSeparator;
+ 		let footnoteContinuationSeparator;
+-		const buildLayoutOpts = () => {
+-			const nextLayoutOpts = {
+-				pageSize,
+-				margins: initialBodyMargins,
+-				pageNumbering: bodyLayoutConfig.pageNumbering,
+-				pageGap,
+-				mirrorMargins,
+-				columnBalancing: columnBalancingForCompatibility(document?.package.settings?.noColumnBalance, document?.package.settings?.compatibilityMode),
+-				tableHeaderGroupStart: tableHeaderGroupStartForCompatibility(document?.package.settings?.compatibilityMode),
+-				keepNextOverflow: keepNextOverflowForCompatibility(document?.package.settings?.compatibilityMode),
+-				paragraphStartBreakSpacing: paragraphStartBreakSpacingForCompatibility(document?.package.settings?.compatibilityMode)
+-			};
+-			if (document?.package.document.sections !== void 0) nextLayoutOpts.sectionVerticalAlignments = document.package.document.sections.map(({ properties }) => properties.verticalAlign);
+-			else if (sectionProperties !== null && sectionProperties !== void 0) nextLayoutOpts.sectionVerticalAlignments = [sectionProperties.verticalAlign];
+-			if (sectionFirstPageMargins !== void 0) nextLayoutOpts.sectionFirstPageMargins = sectionFirstPageMargins;
+-			else if (hasTitlePg) nextLayoutOpts.firstPageMargins = bodyMarginsClearHeaderFooter({
+-				authoredMargins: margins,
+-				pageHeight: pageSize.h,
+-				preparedHeader: firstPageHeaderForRender,
+-				preparedFooter: firstPageFooterForRender
+-			});
+-			if (finalSectionProperties) {
+-				nextLayoutOpts.finalPageSize = finalLayoutConfig.pageSize;
+-				nextLayoutOpts.finalMargins = finalLayoutConfig.margins;
+-				nextLayoutOpts.finalColumns = finalLayoutConfig.columns ?? {
+-					count: 1,
+-					gap: 0
+-				};
+-				nextLayoutOpts.finalPageNumbering = finalLayoutConfig.pageNumbering;
+-			}
+-			if (columns !== void 0) nextLayoutOpts.columns = columns;
+-			if (sectionHeaderFooterRefs !== void 0) nextLayoutOpts.sectionHeaderFooterRefs = sectionHeaderFooterRefs;
+-			if (sectionEvenPageMargins !== void 0) nextLayoutOpts.sectionEvenPageMargins = sectionEvenPageMargins;
+-			return nextLayoutOpts;
+-		};
++
+ 		const layoutOpts = buildLayoutOpts();
++        const paginationInputs = JSON.stringify(layoutOpts);
+ 		let layoutOptsUsed = layoutOpts;
+ 		if (hasFootnotes) {
+ 			footnoteContentMap = buildFootnoteContentMap(documentFootnotes, footnoteRefs, contentWidth, buildNoteOptions());
+@@ -539,7 +599,11 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			newLayout = layoutWithNoteAreas(layoutOptsUsed);
+ 			pageFootnoteMap = /* @__PURE__ */ new Map();
+ 			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
+-		} else newLayout = layoutWithNoteAreas(layoutOpts);
++		} else newLayout = (incrementalResult && endnoteAreas === undefined && session.lastPaginationInputs === paginationInputs ? reusePagination({
++            layout, previousBlocks: previousArtifacts.blocks, previousMeasures: previousArtifacts.measures,
++            blocks: newBlocks, measures: newMeasures, measuredBlockIndexes: incrementalResult.measuredBlockIndexes,
++            beforeDoc: session.lastPmDoc, doc: state.doc
++        }) : null) ?? layoutWithNoteAreas(layoutOpts);
+ 		const rebuildFootnotePageMap = () => {
+ 			pageFootnoteMap = /* @__PURE__ */ new Map();
+ 			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
+@@ -725,7 +789,8 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 		}
+ 		const measuredFontSet = readFontSetSignature();
+ 		labelMeasureCachesFontSet(measuredFontSet);
+-		session.artifacts = pendingArtifacts;
++		session.lastPaginationInputs = paginationInputs;
++        session.artifacts = pendingArtifacts;
+ 		session.lastTemplatePreview = pendingTemplatePreview;
+ 		session.lastEditorState = state;
+ 		session.lastPmDoc = state.doc;
+@@ -742,4 +807,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
  	syncCoordinator.onLayoutComplete(currentEpoch);
  	return outcome;
  }
@@ -881,8 +1134,17 @@ index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6af
  			lineEl.prepend(marker);
  		}
  		fragmentEl.append(lineEl);
+diff --git a/dist/paged-layout/incrementalMeasure.d.ts b/dist/paged-layout/incrementalMeasure.d.ts
+index 21a3061c30b6d3c4b602b656d4a5aeb53a832e1f..05b218e55b75d034c894a56920657349d146017e 100644
+--- a/dist/paged-layout/incrementalMeasure.d.ts
++++ b/dist/paged-layout/incrementalMeasure.d.ts
+@@ -18,3 +18,4 @@ export type IncrementalMeasureResult = {
+ };
+ export declare function findDirtyBlockIndexes(blocks: FlowBlock[], dirtyRange: DirtyRange): number[];
+ export declare function tryBuildIncrementalMeasures({ previousBlocks, previousMeasures, previousBlockWidths, nextBlocks, nextBlockWidths, dirtyRange, measureBlock }: IncrementalMeasureInput): IncrementalMeasureResult | null;
++export declare function hasIndependentMeasures(block: FlowBlock): boolean;
 diff --git a/dist/paged-layout/incrementalMeasure.js b/dist/paged-layout/incrementalMeasure.js
-index 9a451064c51e5c3ebf28adb281ce10a05b272b21..21e8137cea4f94e2dc7ece6da80dc65057df12e9 100644
+index 9a451064c51e5c3ebf28adb281ce10a05b272b21..8ed2ce86bbd4e29930c42a8701acf520e3316e89 100644
 --- a/dist/paged-layout/incrementalMeasure.js
 +++ b/dist/paged-layout/incrementalMeasure.js
 @@ -1,3 +1,5 @@
@@ -925,6 +1187,125 @@ index 9a451064c51e5c3ebf28adb281ce10a05b272b21..21e8137cea4f94e2dc7ece6da80dc650
  	if (block.kind !== "paragraph") return false;
  	const paragraph = block;
  	if (paragraph.attrs?.listMarker || paragraph.attrs?.contextualSpacing || paragraph.attrs?.borders) return false;
+@@ -55,4 +67,4 @@ function isIncrementalMeasureEligibleBlock(block) {
+ 		return !("footnoteRefId" in run || "endnoteRefId" in run || "isInsertion" in run || "isDeletion" in run || "changeRevisionId" in run);
+ 	});
+ }
+-export { findDirtyBlockIndexes, tryBuildIncrementalMeasures };
++export { findDirtyBlockIndexes, hasIndependentMeasures, tryBuildIncrementalMeasures };
+diff --git a/dist/paged-layout/reusePagination.d.ts b/dist/paged-layout/reusePagination.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c1c7f105ddd9d907be54c326debe5e682df906f
+--- /dev/null
++++ b/dist/paged-layout/reusePagination.d.ts
+@@ -0,0 +1,12 @@
++import { Node } from "prosemirror-model";
++import { FlowBlock, Layout, Measure } from "../layout-engine/types.js";
++export declare function reusePagination(input: {
++  layout: Layout | null;
++  previousBlocks: FlowBlock[];
++  previousMeasures: Measure[];
++  blocks: FlowBlock[];
++  measures: Measure[];
++  measuredBlockIndexes: number[];
++  beforeDoc: Node | null;
++  doc: Node;
++}): Layout | null;
+diff --git a/dist/paged-layout/reusePagination.js b/dist/paged-layout/reusePagination.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..92dfc564cab48004c175adcc3c59f87f6a19842b
+--- /dev/null
++++ b/dist/paged-layout/reusePagination.js
+@@ -0,0 +1,89 @@
++import { getParagraphFragmentPmRange } from "../layout-engine/paragraphFragmentRange.js";
++
++// An independent text edit whose measured line advances did not change cannot
++// move a page boundary. Keep the geometry and translate untouched page anchors
++// only when a consumer reads those pages. Never retain a chain of translations.
++const translations = new WeakMap();
++const ranges = new WeakMap();
++function rangeOf(page) {
++  let range = ranges.get(page);
++  if (!range) {
++    let from = Infinity, to = -Infinity;
++    for (const fragment of page.fragments) {
++      if (fragment.pmStart === undefined || fragment.pmEnd === undefined) { from = -Infinity; to = Infinity; break; }
++      from = Math.min(from, fragment.pmStart); to = Math.max(to, fragment.pmEnd);
++    }
++    ranges.set(page, range = { from, to });
++  }
++  return range;
++}
++const shiftRange = (value, delta) => ({
++  ...value,
++  ...(value.pmStart === undefined ? {} : { pmStart: value.pmStart + delta }),
++  ...(value.pmEnd === undefined ? {} : { pmEnd: value.pmEnd + delta }),
++  ...(value.sdtGroups === undefined ? {} : { sdtGroups: value.sdtGroups.map(group => ({ ...group, pmPos: group.pmPos + delta })) })
++});
++function translatedPage(page, delta) {
++  if (!delta) return page;
++  const previous = translations.get(page);
++  const source = previous?.source ?? page;
++  const offset = (previous?.offset ?? 0) + delta;
++  if (!offset) return source;
++  let fragments;
++  const moved = { ...source, get fragments() {
++    return fragments ??= source.fragments.map(fragment => shiftRange(fragment, offset));
++  } };
++  translations.set(moved, { source, offset });
++  const range = rangeOf(source);
++  ranges.set(moved, { from: range.from + offset, to: range.to + offset });
++  return moved;
++}
++function textOnly(before, after) {
++  if (before === after) return true;
++  if (!before || !after || !before.sameMarkup(after) || before.childCount !== after.childCount) return false;
++  if (before.isText) return true;
++  for (let i = 0; i < before.childCount; i++) if (!textOnly(before.child(i), after.child(i))) return false;
++  return true;
++}
++function sameLineAdvances(before, after) {
++  if (before?.kind === "table" && after?.kind === "table") {
++    return before.totalHeight === after.totalHeight && before.totalWidth === after.totalWidth
++      && before.bandSkipBefore === after.bandSkipBefore && before.rows.length === after.rows.length
++      && before.columnWidths.length === after.columnWidths.length && before.columnWidths.every((width, index) => width === after.columnWidths[index])
++      && before.rows.every((row, index) => {
++        const next = after.rows[index];
++        return row.height === next.height && row.cells.length === next.cells.length && row.cells.every((cell, index) => {
++          const other = next.cells[index];
++          return cell.width === other.width && cell.height === other.height && cell.colSpan === other.colSpan && cell.rowSpan === other.rowSpan
++            && cell.blocks.length === other.blocks.length && cell.blocks.every((block, index) => sameLineAdvances(block, other.blocks[index]));
++        });
++      });
++  }
++  return before?.kind === "paragraph" && after?.kind === "paragraph"
++    && before.totalHeight === after.totalHeight && before.lines.length === after.lines.length
++    && before.lines.every((line, index) => {
++      const next = after.lines[index];
++      return line.ascent === next.ascent && line.descent === next.descent
++        && line.lineHeight === next.lineHeight && line.floatSkipBefore === next.floatSkipBefore
++        && line.renderedPageBreakBefore === next.renderedPageBreakBefore;
++    });
++}
++function reusePagination({ layout, previousBlocks, previousMeasures, blocks, measures, measuredBlockIndexes, beforeDoc, doc }) {
++  if (!layout || measuredBlockIndexes.length !== 1 || !beforeDoc || !doc || !beforeDoc.sameMarkup(doc)) return null;
++  const index = measuredBlockIndexes[0], before = previousBlocks[index], block = blocks[index];
++  if ((before?.kind !== "paragraph" && before?.kind !== "table") || block?.kind !== before.kind || before.id !== block.id
++    || !sameLineAdvances(previousMeasures[index], measures[index])) return null;
++  if (typeof before.pmStart !== "number" || typeof before.pmEnd !== "number" || typeof block.pmStart !== "number" || typeof block.pmEnd !== "number") return null;
++  if (!textOnly(beforeDoc.nodeAt(before.pmStart), doc.nodeAt(block.pmStart))) return null;
++  const delta = doc.content.size - beforeDoc.content.size;
++  return { ...layout, pages: layout.pages.map(page => {
++    const range = rangeOf(page);
++    if (range.to <= before.pmStart) return page;
++    if (range.from >= before.pmEnd) return translatedPage(page, delta);
++    return { ...page, fragments: page.fragments.map(fragment => {
++      if (fragment.blockId === before.id) return { ...fragment, ...(block.kind === "paragraph" ? getParagraphFragmentPmRange(block, measures[index], fragment.fromLine, fragment.toLine) : { pmStart: block.pmStart, pmEnd: block.pmEnd }) };
++      return fragment.pmStart >= before.pmEnd ? shiftRange(fragment, delta) : fragment;
++    }) };
++  }) };
++}
++export { reusePagination };
 diff --git a/dist/prosemirror/canonicalCommands.d.ts b/dist/prosemirror/canonicalCommands.d.ts
 index cd5070c57ecf0b31d41480ad1a277eb36184c103..dc57ae140baeb1ab6e0762e9fbb807d31f8bde1b 100644
 --- a/dist/prosemirror/canonicalCommands.d.ts
@@ -1042,10 +1423,16 @@ index 3697abb9a817986f2b36801992f0c2da2cc3cb41..843b246dd5f006df2a6ff02b5de8cea2
  					native.collapse(caret.node, caret.offset);
  				} else if (caret === null && stale && anchorNode && focusNode) {
 diff --git a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
-index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc8010f22b9a 100644
+index 2b6fae3664f59d045860db1a42731ea19df1a1e6..5c2c9f3c73c2828189222a27bd9b04bdb74b9212 100644
 --- a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
 +++ b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
-@@ -22,7 +22,8 @@ const windowOf = (state, previous, docChanged) => {
+@@ -1,3 +1,5 @@
++import { DOMSerializer } from "prosemirror-model";
++import { isWebKitEngine } from "../../utils/isWebKitEngine.js";
+ import { Plugin } from "prosemirror-state";
+ import { Decoration, DecorationSet } from "prosemirror-view";
+ import { createPluginKeyOwner } from "../pluginKeyOwner.js";
+@@ -22,7 +24,8 @@ const windowOf = (state, previous, docChanged) => {
  		to = Math.max(to, range.$to.pos);
  	}
  	const $from = doc.resolve(from);
@@ -1055,7 +1442,7 @@ index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc80
  	const last = Math.min(doc.childCount - 1, blockIndexAt(doc, to) + 1);
  	if (!docChanged && previous !== void 0 && previous.first === first && previous.last === last) return previous;
  	let index = $from.index(0);
-@@ -35,6 +36,22 @@ const windowOf = (state, previous, docChanged) => {
+@@ -35,6 +38,22 @@ const windowOf = (state, previous, docChanged) => {
  	for (; index <= last; index += 1) {
  		const block = doc.child(index);
  		decorations.push(Decoration.node(position, position + block.nodeSize, LAID_OUT));
@@ -1078,6 +1465,44 @@ index 2b6fae3664f59d045860db1a42731ea19df1a1e6..8faa34981d95b1a281c3c02a0f5efc80
  		position += block.nodeSize;
  	}
  	return {
+@@ -43,6 +62,25 @@ const windowOf = (state, previous, docChanged) => {
+ 		decorations: DecorationSet.create(doc, decorations)
+ 	};
+ };
++// Opaque off-window views retain their whole model. Selection expands the
++// native DOM before ProseMirror publishes the corresponding native selection.
++const laidOut = decorations => decorations.some(decoration => decoration.type.attrs?.class?.split(" ").includes(HIDDEN_EDITOR_LAID_OUT_CLASS));
++const nativeBlockView = (node, view, getPos, decorations) => {
++    const pos = getPos();
++    if (pos === undefined || view.state.doc.resolve(pos).depth !== 0 || !node.type.spec.toDOM) return null;
++    const visible = laidOut(decorations);
++    const rendered = visible ? DOMSerializer.renderSpec(view.dom.ownerDocument, node.type.spec.toDOM(node)) : { dom: view.dom.ownerDocument.createElement("div") };
++    if (!visible) { rendered.dom.hidden = true; rendered.dom.contentEditable = "false"; }
++    let current = node;
++    return {
++        ...rendered,
++        update(next, outerDecorations) {
++            if (laidOut(outerDecorations) !== visible || next.type !== current.type || visible && !current.sameMarkup(next)) return false;
++            current = next; return true;
++        },
++        ...visible ? {} : { ignoreMutation: () => true }
++    };
++};
+ /** Mark the hidden body editor's blocks around the selection as laid out. */
+ const createHiddenEditorLayoutWindowPlugin = () => {
+ 	const key = layoutWindowOwner.createKey();
+@@ -52,7 +90,10 @@ const createHiddenEditorLayoutWindowPlugin = () => {
+ 			init: (_config, state) => windowOf(state, void 0, true),
+ 			apply: (transaction, previous, _before, state) => transaction.docChanged || transaction.selectionSet ? windowOf(state, previous, transaction.docChanged) : previous
+ 		},
+-		props: { decorations: (state) => key.getState(state)?.decorations }
++		props: {
++            decorations: (state) => key.getState(state)?.decorations,
++            ...isWebKitEngine() ? { nodeViews: Object.fromEntries(["paragraph", "table", "blockSdt", "blockCustomXml", "textBox", "preservedBlock"].map(name => [name, nativeBlockView])) } : {}
++        }
+ 	});
+ };
+ export { HIDDEN_EDITOR_LAID_OUT_CLASS, createHiddenEditorLayoutWindowPlugin };
 diff --git a/dist/utils/findMatchView.js b/dist/utils/findMatchView.js
 index 4771afdd97348c92a1de272eaf51e258a9c0794f..467c5774e55d261af1dcd8b74ace3955dffdf7a5 100644
 --- a/dist/utils/findMatchView.js
@@ -1094,3 +1519,39 @@ index 4771afdd97348c92a1de272eaf51e258a9c0794f..467c5774e55d261af1dcd8b74ace3955
  	if (slot?.dataset["noteKind"]) return `${slot.dataset["noteKind"]}:${slot.dataset["noteId"]}`;
  	return "body";
  };
+diff --git a/dist/utils/isWebKitEngine.d.ts b/dist/utils/isWebKitEngine.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f3fdf68a1c7bf5d1f58efe7588f1358c3ec142b4
+--- /dev/null
++++ b/dist/utils/isWebKitEngine.d.ts
+@@ -0,0 +1 @@
++export declare const isWebKitEngine: () => boolean;
+diff --git a/dist/utils/isWebKitEngine.js b/dist/utils/isWebKitEngine.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b00fadb07311865e4630bf2c3c7f03897230358
+--- /dev/null
++++ b/dist/utils/isWebKitEngine.js
+@@ -0,0 +1,3 @@
++// iOS browsers share WebKit; desktop Chromium advertises Chrome/Chromium.
++const isWebKitEngine = () => typeof navigator !== "undefined" && /AppleWebKit\//.test(navigator.userAgent) && !/(?:Chrome|Chromium|Edg|OPR|SamsungBrowser)\//.test(navigator.userAgent);
++export { isWebKitEngine };
+diff --git a/dist/utils/yieldOpeningWork.js b/dist/utils/yieldOpeningWork.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..c13ef27878d404e208f8392c07823e45d808e903
+--- /dev/null
++++ b/dist/utils/yieldOpeningWork.js
+@@ -0,0 +1,14 @@
++// Keep cooperative opening slices outside the nested setTimeout clamp. A
++// posted task returns control to WebKit so input and paint can run between
++// slices; it does not transfer or clone the document and its source metadata.
++let channel;
++const waiting = [];
++const yieldOpeningWork = () => new Promise(resolve => {
++    if (!channel) {
++        channel = new MessageChannel();
++        channel.port1.onmessage = () => waiting.shift()?.();
++    }
++    waiting.push(resolve);
++    channel.port2.postMessage(null);
++});
++export { yieldOpeningWork };
