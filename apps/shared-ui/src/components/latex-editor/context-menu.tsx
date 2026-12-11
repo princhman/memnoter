@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import type { EditorView } from "@codemirror/view";
 import { EditorContextSurface, editorContextListClass } from "@/components/editor-context-surface";
 import { wrap } from "./source-editor";
-import { toggleComment } from "@codemirror/commands";
+import { toggleLineComment } from "@codemirror/commands";
+import { ShortcutHint } from "./shortcuts";
 export function LatexContextMenu({ view, host, insert, inserts, showInPdf }: { showInPdf?: () => void; view: RefObject<EditorView | null>; host: RefObject<HTMLElement | null>; insert: (text: string) => void; inserts: string[][] }) {
   const [position, setPosition] = useState<{x: number; y: number} | null>(null), [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -16,17 +17,17 @@ export function LatexContextMenu({ view, host, insert, inserts, showInPdf }: { s
     return () => { element?.removeEventListener('contextmenu',open); document.removeEventListener('pointerdown',dismiss); };
   }, [host]);
   if (!position || !view.current) return null;
-  const actions = [
-    ...(showInPdf ? [{ label: "Show in PDF", run: showInPdf }] : []),
-    { label: 'Bold', run: () => { if (view.current) wrap(view.current,'textbf'); } },
-    { label: 'Italic', run: () => { if (view.current) wrap(view.current,'textit'); } },
-    { label: 'Comment', run: () => { if (view.current) toggleComment(view.current); } },
-    ...inserts.map(([label,text]) => ({label:`Insert ${label.toLowerCase()}`,run:()=>insert(text)})),
+  const actions: { label: string; run: () => void; id?: string }[] = [
+    ...(showInPdf ? [{ label: "Show in PDF", id: "latex.show-pdf", run: showInPdf }] : []),
+    ...(!view.current.state.readOnly ? [{ label: 'Bold', id: 'text.bold', run: () => { if (view.current) wrap(view.current,'textbf'); } },
+    { label: 'Italic', id: 'text.italic', run: () => { if (view.current) wrap(view.current,'textit'); } },
+    { label: 'Toggle line comment', id: 'latex.comment', run: () => { if (view.current) toggleLineComment(view.current); } },
+    ...inserts.map(([label,text]) => ({label:`Insert ${label.toLowerCase()}`,run:()=>insert(text)}))] : []),
   ].filter(action => action.label.toLowerCase().includes(query.toLowerCase()));
   return createPortal(<EditorContextSurface {...position} query={query} setQuery={setQuery} input={input} hasSelection={!view.current.state.selection.main.empty} clipboard={async command => {
     const editor = view.current; if (!editor) return; const {from,to} = editor.state.selection.main;
     if (command === 'paste') insert(await navigator.clipboard.readText());
     else { await navigator.clipboard.writeText(editor.state.sliceDoc(from,to)); if(command === 'cut') editor.dispatch({changes:{from,to,insert:''}}); }
     close();
-  }} onKeyDown={event => { if(event.key==='Escape') close(); if(event.key==='Enter' && actions[0]) { close(); actions[0].run(); } }}><div className={editorContextListClass}>{actions.map(action => <button key={action.label} className="block w-full rounded-md px-3 py-1.5 text-left text-sm hover:bg-accent" onClick={() => { close(); action.run(); }}>{action.label}</button>)}</div></EditorContextSurface>,document.body);
+  }} onKeyDown={event => { if(event.key==='Escape') close(); if(event.key==='Enter' && actions[0]) { close(); actions[0].run(); } }}><div className={editorContextListClass}>{actions.map(action => <button key={action.label} className="flex w-full items-center rounded-md px-3 py-1.5 text-left text-sm hover:bg-accent" onClick={() => { close(); action.run(); }}>{action.label}{action.id && <ShortcutHint id={action.id} />}</button>)}</div></EditorContextSurface>,document.body);
 }

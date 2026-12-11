@@ -6,21 +6,22 @@ import { environmentMatching } from "./environment-matching";
 import { memo, useLayoutEffect, useRef } from "react";
 import { Compartment, StateEffect, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap, autocompletion, completionKeymap } from "@codemirror/autocomplete";
-import { search, searchKeymap } from "@codemirror/search";
+import { SearchQuery, search, searchKeymap, setSearchQuery } from "@codemirror/search";
 import { lintGutter } from "@codemirror/lint";
 import type { LatexProject } from "@/lib/latex/project";
 import { latexLanguage, latexCompletions } from "./language";
 export function wrap(view: EditorView, command: string) {
+  if (view.state.readOnly) return false;
   const { from, to } = view.state.selection.main;
   const selected = view.state.sliceDoc(from, to);
   const prefix = `\\${command}{`;
   view.dispatch({ changes: { from, to, insert: prefix + selected + "}" }, selection: { anchor: from + prefix.length, head: from + prefix.length + selected.length }, userEvent: "input" });
   view.focus(); return true;
 }
-export const SourceEditor = memo(function SourceEditor({ project, path, onChange, onView, openFind, states, onSelection, selectPlaceholder, onOpened, readOnly = false }: { readOnly?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; project: LatexProject; path: string; onChange: () => void; onView: (view: EditorView | null) => void; openFind: () => void; states: Map<string, EditorState>; onSelection: (line: number) => void }) {
+export const SourceEditor = memo(function SourceEditor({ project, path, onChange, onView, states, onSelection, selectPlaceholder, onOpened, readOnly = false }: { readOnly?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; project: LatexProject; path: string; onChange: () => void; onView: (view: EditorView | null) => void; states: Map<string, EditorState>; onSelection: (line: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -49,7 +50,7 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
         ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--selection) 30%, transparent)" },
         ".cm-scroller:has(.cm-selectionBackground) .cm-activeLine": { backgroundColor: "transparent" },
       }),
-      keymap.of([{ key: "Mod-b", run: view => wrap(view, "textbf") }, { key: "Mod-i", run: view => wrap(view, "textit") }, { key: "Mod-/", run: toggleComment }, { key: "Mod-f", run: () => { openFind(); return true; } }, { key: "Mod-h", run: () => { openFind(); return true; } }, { key: "Enter", run: view => {
+      keymap.of([{ key: "Enter", run: view => {
         const { head, empty } = view.state.selection.main, line = view.state.doc.lineAt(head);
         const begin = /^(\s*)\\begin\{([^}]+)\}\s*$/.exec(line.text);
         if (!empty || !begin || head !== line.to || view.state.sliceDoc(head, head + 100).includes(`\\end{${begin[2]}}`)) return false;
@@ -73,7 +74,7 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
       onOpened?.();
     }
     onView(view); onSelection(view.state.doc.lineAt(view.state.selection.main.head).number); view.focus();
-    return () => { unwatch(); releaseSource(); states.set(path, view.state); onView(null); view.destroy(); };
-  }, [project, path, onChange, onView, openFind, states, onSelection, readOnly]);
+    return () => { unwatch(); releaseSource(); states.set(path, view.state.update({ effects: setSearchQuery.of(new SearchQuery({ search: "" })) }).state); onView(null); view.destroy(); };
+  }, [project, path, onChange, onView, states, onSelection, readOnly]);
   return <div ref={host} className="latex-source h-full min-h-0 min-w-0" />;
 });
