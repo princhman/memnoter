@@ -39,7 +39,7 @@ export function latexApp() {
     if(command==='plugin:event|unlisten'){const listener=eventListeners.get(args.eventId);if(listener)window.__TAURI_INTERNALS__.unregisterCallback(listener.handler);eventListeners.delete(args.eventId);return;}
     if (command.startsWith('plugin:')) return 1;
     if (command === 'modules') return [{ id: 'module', name: 'Research' }];
-    if (command === 'list_documents') return structuredClone(state.records);
+    if (command === 'list_documents') return structuredClone(state.records).map(record => ({...record, ...(state.listReceipt ? {contentId:state.listReceipt} : {}), ...(state.metadataName ? {name:state.metadataName} : {})}));
     if (command === 'add_document_bytes') {
       const record = { id: 'latex-' + state.records.length, moduleId: args.moduleId, moduleName: 'Research', kind: 'latex', name: args.name, size: args.bytes.length, pageCount: null, createdAt: 1, available: true, contentId: 'v0' };
       state.records.push(record); state.content[record.id] = btoa(String.fromCharCode(...args.bytes)); persist(); return structuredClone(record);
@@ -52,6 +52,11 @@ export function latexApp() {
       const record = state.records.find(record => record.id === args.id);
       if (record.contentId !== args.expectedContentId) throw new Error('STALE_DOCUMENT_CONTENT');
       record.contentId = 'v' + ++state.saves; state.content[record.id] = args.bytesBase64; persist(); return structuredClone(record);
+    }
+    if (command === 'resolve_document_conflict') {
+      const original = state.records.find(record => record.id === args.id);
+      const record = {...original, id:'latex-conflict-' + state.records.length, name:original.name + ' (conflicted copy)', contentId:'v' + ++state.saves};
+      state.records.push(record); state.content[record.id] = args.bytesBase64; persist(); return structuredClone(record);
     }
     if (command === 'publish_document') return structuredClone(state.records.find(record => record.id === args.id));
     if (command === 'rename_document') { state.records.find(record => record.id === args.id).name = args.name; persist(); }

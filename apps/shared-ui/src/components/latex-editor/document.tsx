@@ -58,7 +58,7 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
   const active = loaded?.revision === snapshot.revision && snapshot.bytes ? loaded : undefined;
   const model = useMemo(() => active ? viewModel(active, session) : undefined, [active, session]);
   const [owner, setOwner] = useState<typeof model>();
-  useEffect(() => { void session.refresh(doc); }, [session, doc]);
+  useEffect(() => { void session.refresh(doc); }, [session, doc.id, doc.contentId, doc.available]);
   useEffect(() => {
     if (!snapshot.bytes || snapshot.downloading || loaded?.revision === snapshot.revision) return;
     setError(undefined);

@@ -218,26 +218,93 @@ test('failed save retains the draft across leaving, reopening and retry; quit an
     assert.match(await saved.file('main.tex').async('string'), /Lifecycle capture/);
   } finally { await browser?.close(); await server.close(); }
 });
-test('revalidating an unchanged source revision preserves the editor and painted PDF', {timeout:60000}, async () => {
+const sourceModules=new WeakMap();
+function observeSource(page) { page.on('request',request=>{if(request.url().includes('codemirror_view.js'))sourceModules.set(page,request.url());}); }
+async function sourceState(page) {
+  return page.evaluate(async url=>{const {EditorView}=await import(url);const view=EditorView.findFromDOM(document.querySelector('.cm-editor'));return {text:view.state.doc.toString(),head:view.state.selection.main.head};},sourceModules.get(page));
+}
+test('typing through own saves survives every document-list receipt before, during and after acknowledgement', {timeout:120000}, async () => {
   const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
   try {
     await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage({viewport:{width:1440,height:900}});
-    await newLatex(page,`http://localhost:${server.httpServer.address().port}`);
-    await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.width>300);
-    await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
-    await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.width>300);
-    await page.evaluate(async()=>{
-      window.retainedEditor=document.querySelector('.cm-content');window.retainedCanvas=document.querySelector('.pdf-page canvas');
+    observeSource(page);await newLatex(page,`http://localhost:${server.httpServer.address().port}`);
+    await page.keyboard.type('Receipt matrix: ');
+    const flush=()=>page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
+    await flush();
+    await page.evaluate(()=>{
+      window.retainedEditor=document.querySelector('.cm-content');window.receiptReads=[];
       const invoke=window.__TAURI_INTERNALS__.invoke;
-      window.__TAURI_INTERNALS__.invoke=async(command,...args)=>{if(command==='core'&&args[0]?.command==='read_document_content')await new Promise(resolve=>window.releaseRevalidation=resolve);return invoke(command,...args);};
-      const {openDocument}=await import('/src/lib/word-document-session.ts');const record=window.latexApp.records[0];
-      window.revalidation=openDocument(record).refresh({...record,contentId:'stale-query-receipt'});
+      window.__TAURI_INTERNALS__.invoke=async(command,...args)=>{
+        const result=await invoke(command,...args);
+        if(command==='core'&&args[0]?.command==='read_document_content'&&window.holdReceiptReads)await new Promise(resolve=>receiptReads.push(resolve));
+        return result;
+      };
     });
-    await page.waitForFunction(()=>typeof releaseRevalidation==='function');
-    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
-    assert.equal(await page.evaluate(()=>retainedEditor.isConnected&&retainedCanvas.isConnected),true);
-    await page.evaluate(async()=>{releaseRevalidation();await revalidation;});
-    assert.equal(await page.evaluate(()=>document.querySelector('.cm-content')===retainedEditor&&document.querySelector('.pdf-page canvas')===retainedCanvas),true);
+    const {text:initial,head}=await sourceState(page);let typed='';
+    const expected=()=>initial.slice(0,head)+typed+initial.slice(head);
+    const type=async text=>{
+      await page.keyboard.type(text,{delay:12});typed+=text;
+      assert.equal((await sourceState(page)).text,expected(),'every keystroke must remain in the live source');
+      assert.equal(await page.evaluate(()=>document.querySelector('.cm-content')===retainedEditor&&retainedEditor.isContentEditable&&retainedEditor.contains(document.activeElement)),true,'metadata must preserve editable ownership and focus');
+    };
+    for(const stage of ['before','in-flight','after-ack'])for(const receipt of ['stale','older','equal','newer']){
+      await flush();
+      if(stage==='in-flight'){
+        await type(`[${stage}/${receipt}/start]`);
+        await page.evaluate(()=>{latexApp.holdSaves=true;latexApp.saveStarted=false;window.pendingReceiptSave=import('/src/lib/write-lifecycle.ts').then(({flushAll})=>flushAll());});
+        await page.waitForFunction(()=>latexApp.saveStarted);
+      } else if(stage==='after-ack'){
+        await type(`[${stage}/${receipt}/saved]`);await flush();
+      }
+      const readCount=await page.evaluate(()=>receiptReads.length);
+      await page.evaluate(async({stage,receipt})=>{
+        window.holdReceiptReads=true;
+        const current=latexApp.records[0].contentId;
+        latexApp.listReceipt=receipt==='equal'?current:receipt==='older'?'v0':`${receipt}-list-receipt`;
+        latexApp.metadataName=`Metadata ${stage} ${receipt}`;
+        const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      },{stage,receipt});
+      if(stage!=='in-flight'&&receipt!=='equal')await page.waitForFunction(count=>receiptReads.length>count,readCount);
+      await type(`[${stage}/${receipt}/typing]`);
+      if(stage==='after-ack')await flush(); // A read that captured old bytes may complete after our next save.
+      await page.evaluate(()=>{window.holdReceiptReads=false;for(const release of receiptReads)release();if(latexApp.holdSaves){latexApp.holdSaves=false;releaseLatexSave();}});
+      if(stage==='in-flight')await page.evaluate(()=>pendingReceiptSave);
+      await page.evaluate(async()=>{const {openDocument}=await import('/src/lib/word-document-session.ts');await openDocument(latexApp.records[0]).loading;});
+      await type(`[${stage}/${receipt}/after-read]`);
+      await flush();
+      const stored=await JSZip.loadAsync(await page.evaluate(()=>JSON.parse(localStorage.getItem('latex-app')).content['latex-0']),{base64:true});
+      assert.equal(await stored.file('main.tex').async('string'),expected(),'the accepted archive must contain every typed character');
+    }
+    await page.reload();await page.locator('.cm-content').waitFor();
+    assert.equal((await sourceState(page)).text,expected(),'reopening from persisted ZIP must retain all stages');
+  } finally {await browser?.close();await server.close();}
+});
+test('a remote change mid-typing preserves all local keystrokes in one conflicted ZIP and retains the remote original', {timeout:120000}, async () => {
+  const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
+  try {
+    await server.listen();browser=await harness.webkit.launch();const page=await browser.newPage({viewport:{width:1440,height:900}}),origin=`http://localhost:${server.httpServer.address().port}`;
+    observeSource(page);await newLatex(page,origin);await page.keyboard.type('Local beginning ');
+    const {text:initial,head}=await sourceState(page);
+    await page.evaluate(()=>{latexApp.holdSaves=true;window.pendingLocalSave=import('/src/lib/write-lifecycle.ts').then(({flushAll})=>flushAll());});
+    await page.waitForFunction(()=>latexApp.saveStarted);
+    const remote=blankProject();remote.write('main.tex','\\documentclass{article}\n\\begin{document}\nRemote text\n\\end{document}\n');
+    const remoteBytes=Buffer.from(await packProject(remote)).toString('base64');
+    await page.evaluate(async base64=>{
+      latexApp.content['latex-0']=base64;latexApp.records[0].contentId='remote-revision';
+      const {queryClient}=await import('/src/lib/query-client.ts');await queryClient.invalidateQueries({queryKey:['documents']});
+    },remoteBytes);
+    const ending='typing during the remote conflict',expected=initial.slice(0,head)+ending+initial.slice(head);await page.keyboard.type(ending,{delay:20});
+    assert.equal((await sourceState(page)).text,expected);
+    await page.evaluate(async()=>{latexApp.holdSaves=false;releaseLatexSave();await pendingLocalSave;});
+    await page.getByText('Your edits were kept in a conflicted copy',{exact:true}).waitFor();
+    const state=await page.evaluate(()=>JSON.parse(localStorage.getItem('latex-app')));
+    const copies=state.records.filter(record=>record.id!=='latex-0');assert.equal(copies.length,1);
+    const copy=await JSZip.loadAsync(state.content[copies[0].id],{base64:true});
+    assert.equal(await copy.file('main.tex').async('string'),expected);
+    assert.equal(state.content['latex-0'],remoteBytes,'the remote original must not be overwritten');
+    await page.goto(origin+'/files/'+copies[0].id);await page.locator('.cm-content').waitFor();
+    assert.equal((await sourceState(page)).text,expected,'the conflict copy reopens every local keystroke');
   } finally {await browser?.close();await server.close();}
 });
 test('a clean remote revision retires the old editable view before its replacement ZIP finishes opening', {timeout:120000}, async () => {

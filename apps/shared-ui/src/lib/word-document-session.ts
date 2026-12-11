@@ -98,13 +98,24 @@ class WordDocumentSession {
     const epoch = this.epoch;
     this.loading = (async () => {
       try {
-        let content = await readDocumentContent({ id: record.id });
+        // A read can capture old bytes before an in-flight local save is
+        // acknowledged. Content hashes are unordered: validate again rather
+        // than publishing a response overtaken by an accepted receipt.
+        const readCurrent = async () => {
+          let receipt, content;
+          do {
+            receipt = this.bytesContentId;
+            content = await readDocumentContent({ id: record.id });
+          } while (epoch === this.epoch && receipt !== this.bytesContentId);
+          return content;
+        };
+        let content = await readCurrent();
         if (epoch !== this.epoch) return;
         if (quiet && content.contentId !== this.bytesContentId && !this.snapshot.pending && !this.hasPendingChanges?.()) {
           // A superseded hash can also be a real remote revision. Close input
           // before loading its replacement, just as for a new receipt.
           this.update({ downloading: true });
-          content = await readDocumentContent({ id: record.id });
+          content = await readCurrent();
           if (epoch !== this.epoch) return;
         }
         if (this.snapshot.pending || this.hasPendingChanges?.()) { this.deferredRecord = { ...record, contentId: content.contentId }; this.update({ downloading: false }); return; }
