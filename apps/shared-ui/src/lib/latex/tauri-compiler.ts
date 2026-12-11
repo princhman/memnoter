@@ -153,7 +153,9 @@ export class TauriLatexCompiler implements LatexCompiler {
     const requestId = `${this.editorId}:${crypto.randomUUID()}`;
     this.lastRequestId = requestId; this.pendingWarm = undefined; this.pendingValidation = undefined; this.validationAbort?.abort();
     let instantPdf: Uint8Array | undefined;
-    let cachedExact: Uint8Array | undefined;
+    let presentedExact: Uint8Array | undefined;
+    let settleExact: ((packet: unknown) => void) | undefined;
+    const exactPacket = new Promise<unknown>(resolve => { settleExact = resolve; });
     const cancel = () => { void invoke("latex_cancel", { requestId }).catch(() => {}); };
     signal.addEventListener("abort", cancel, { once: true });
     try {
@@ -202,14 +204,14 @@ export class TauriLatexCompiler implements LatexCompiler {
           result.diagnostics = this.exactDiagnostics;
         }
         const delivered = result.instant ? result : rememberPreview(cacheKey, result);
-        // Only a cache hit emits an authoritative final result before returning
-        // that same result from this RPC. Keep its already displayed IPC bytes,
-        // including large PDFs that deliberately bypass synchronous comparison.
-        if (result.finalPass && !result.instant) cachedExact = delivered.pdf;
+        // Cache hits and exact results that finish before cold preparation may
+        // settle through the channel. Retain the already presented IPC bytes.
+        if (result.finalPass && !result.instant) presentedExact = delivered.pdf;
         this.onPreview?.(delivered);
         // A useful exact pass also admits the next edit during cold preparation.
         // Ordinary document errors admit the correction even without a new PDF.
         publishPreview?.(delivered);
+        if (result.finalPass && !result.instant) settleExact?.(value);
       };
       const unlisten = await listen<LatexInstallProgress & { requestId: string }>("latex-install-progress", event => {
         if (!signal.aborted && event.payload.requestId === requestId) this.onPackageProgress?.(event.payload);
@@ -219,13 +221,13 @@ export class TauriLatexCompiler implements LatexCompiler {
       try {
         signal.throwIfAborted();
         this.nativeRequestId = requestId;
-        bytes = await invoke<unknown>("latex_compile", { requestId, project: nativeProject, onPreview });
+        bytes = await Promise.race([invoke<unknown>("latex_compile", { requestId, project: nativeProject, onPreview }), exactPacket]);
       } finally { unlisten(); this.onPackageProgress?.(null); }
       signal.throwIfAborted();
       const final = unpack(bytes);
-      const result = rememberPreview(cacheKey, cachedExact && final.finalPass ? { ...final, pdf: cachedExact } : final);
+      const result = rememberPreview(cacheKey, presentedExact && final.finalPass ? { ...final, pdf: presentedExact } : final);
       this.exactDiagnostics = result.diagnostics;
-      if (cachedExact && result.pdf && this.instantPreview) this.pendingWarm = { exact: result.pdf, project: nativeProject, requestId, signal };
+      if (presentedExact && result.pdf && this.instantPreview) this.pendingWarm = { exact: result.pdf, project: nativeProject, requestId, signal };
       // Parsing both PDFs competes with final painting. The viewer admits this
       // background check only after its real canvas presentation notification.
       if (instantPdf && result.pdf) this.pendingValidation = { instant: instantPdf, exact: result.pdf, requestId, signal };

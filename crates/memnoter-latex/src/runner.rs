@@ -536,17 +536,20 @@ impl Compiler {
         if !self.status().sandboxed {
             bail!("A working OS sandbox is required. This document was not compiled.");
         }
+        #[cfg(target_os = "macos")]
+        let active = phitex::enabled();
+        #[cfg(not(target_os = "macos"))]
+        let active = false;
+        let instant_done = AtomicBool::new(!active);
         let mut result = std::thread::scope(|scope| {
             let (send, events) = std::sync::mpsc::channel();
             #[cfg(target_os = "macos")]
-            let active = phitex::enabled();
-            #[cfg(not(target_os = "macos"))]
-            let active = false;
-            #[cfg(target_os = "macos")]
             if active {
                 let cancel = &cancel;
+                let done = &instant_done;
                 scope.spawn(move || {
                     let _ = send.send(self.instant.preview(self, project, request_id, cancel));
+                    done.store(true, Ordering::Release);
                 });
             } else {
                 drop(send);
@@ -563,7 +566,14 @@ impl Compiler {
                 exact_seen: std::cell::Cell::new(false),
                 candidate_seen: std::cell::Cell::new(false),
             };
-            self.compile_fresh(project, &pdf_cache, &pending, progress)
+            let result = self.compile_fresh(project, &pdf_cache, &pending, progress);
+            // A cold resident can take longer than exact compilation. Deliver
+            // pdfTeX's completed result before joining that optional preparation;
+            // the next editor request can still cancel it through begin().
+            if let (Ok(result), false) = (&result, instant_done.load(Ordering::Acquire)) {
+                preview(result);
+            }
+            result
         });
         if let Ok(result) = &mut result {
             result.ms = start.elapsed().as_millis() as u64;

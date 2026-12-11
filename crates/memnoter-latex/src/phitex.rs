@@ -759,6 +759,7 @@ mod tests {
                 if r.instant && r.pdf.is_some() {
                     instant.set(true)
                 } else if instant.get()
+                    && !r.final_pass
                     && !r
                         .diagnostics
                         .iter()

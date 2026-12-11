@@ -221,22 +221,26 @@ test('closing during source preparation stops the last native request owned by t
   const rejected=assert.rejects(pending,{name:'AbortError'});blocked.resolve([]);await rejected;
 });
 
-test('a large exact cache preview remains the displayed PDF when its final IPC packet arrives', async t => {
+test('an exact packet settles without waiting for native preview preparation and retains its displayed bytes', async t => {
   t.after(clearMocks);
-  const pdf=new Uint8Array(1024*1024+1).fill(42),previews=[];
+  const pdf=new Uint8Array(1024*1024+1).fill(42),previews=[],native=deferred();
   mockIPC((command,args)=>{
     if(command==='latex_status')return {installed:true,sandboxed:true,reason:null};
     if(command==='latex_missing_blobs')return [];
     if(command==='latex_compile'){
       args.onPreview.onmessage(frame(pdf,[],{final_pass:true}));
-      return frame(pdf,[],{final_pass:true});
+      return native.promise;
     }
     throw new Error(`Unexpected command ${command}`);
   },{shouldMockEvents:true});
   const compiler=new TauriLatexCompiler(result=>previews.push(result));
-  const result=await compiler.compile({mainFile:'main.tex',files:new Map([['main.tex','Large exact cache transport']])},new AbortController().signal);
-  assert.equal(previews.length,1);
-  assert.equal(result.pdf,previews[0].pdf,'the same authoritative result cannot restart PDF loading after resident warmup');
+  try {
+    const pending=compiler.compile({mainFile:'main.tex',files:new Map([['main.tex','Large exact cache transport']])},new AbortController().signal);
+    const result=await Promise.race([pending,new Promise(resolve=>setTimeout(()=>resolve(null),1000))]);
+    assert.ok(result,'an authoritative packet must settle before optional native preparation completes');
+    assert.equal(previews.length,1);
+    assert.equal(result.pdf,previews[0].pdf,'the same authoritative result cannot restart PDF loading after resident warmup');
+  } finally {native.resolve(frame(pdf,[],{final_pass:true}));}
 });
 
 test('cached residents warm after presentation and a stale warmup cannot disable the next edit', async t => {

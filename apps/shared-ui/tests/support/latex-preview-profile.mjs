@@ -92,10 +92,11 @@ export function installPreviewProfiler() {
         window.received.push(performance.now());
         if(m&&!m.bytes){m.bytes=performance.now();const data=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes),view=new DataView(data.buffer,data.byteOffset,data.byteLength);m.previewMs=JSON.parse(new TextDecoder().decode(data.subarray(12,12+view.getUint32(0,true)))).ms;}
         onmessage(bytes);
+        if(m&&meta.final_pass===true&&!meta.instant){m.final??=performance.now();m.ms=meta.ms;}
       };
     }
     const result=await invoke(command,args,options);
-    if(command==='latex_compile'){request.finished=performance.now();window.received.push(performance.now());if(m){m.final=performance.now();m.ms=lastRealCompile.ms;m.bytes??=m.final;m.previewMs??=m.ms;}}
+    if(command==='latex_compile'){request.finished=performance.now();window.received.push(performance.now());if(m){m.final??=performance.now();m.ms??=lastRealCompile.ms;m.bytes??=m.final;m.previewMs??=m.ms;}}
     return result;
   };
   document.addEventListener('keydown',event=>{if(!event.target.closest('.cm-content'))return;const start=performance.now();if(activeEdit&&!activeEdit.key)activeEdit.key=start;requestAnimationFrame(()=>setTimeout(()=>typing.push(performance.now()-start),0));},true);
