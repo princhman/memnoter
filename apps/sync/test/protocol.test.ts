@@ -27,6 +27,48 @@ it("accepts every protocol version from the oldest supported to the current", ()
 
 import { SELF } from "cloudflare:test";
 import { BASE, signIn } from "./helpers";
+declare const __MEMNOTER_RELEASED_PROTOCOL__: {
+  version: number;
+  protocol: string;
+  authPrefix: string;
+  paths: { sync: string; authStart: string; authVerify: string };
+};
+
+it("accepts hello and push frames from the latest released client", async () => {
+  const released = __MEMNOTER_RELEASED_PROTOCOL__;
+  const email = "released-protocol@example.com";
+  const start = await SELF.fetch(BASE + released.paths.authStart, {
+    method: "POST", body: JSON.stringify({ email }),
+  });
+  expect(start.status).toBe(200);
+  const { devCode } = await start.json<{ devCode: string }>();
+  const verify = await SELF.fetch(BASE + released.paths.authVerify, {
+    method: "POST", body: JSON.stringify({ email, code: devCode }),
+  });
+  expect(verify.status).toBe(200);
+  const { token } = await verify.json<{ token: string }>();
+  const response = await SELF.fetch(BASE + released.paths.sync, {
+    headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": `${released.protocol}, ${released.authPrefix}${token}` },
+  });
+  expect(response.status).toBe(101);
+  const ws = response.webSocket;
+  if (!ws) throw new Error("Released client must receive a WebSocket upgrade");
+  ws.accept();
+  const next = () => new Promise<unknown>(resolve => ws.addEventListener("message", event => {
+    resolve(JSON.parse(String(event.data)));
+  }, { once: true }));
+  try {
+    const ready = next();
+    ws.send(JSON.stringify({ t: "hello", cursor: 0, v: released.version }));
+    expect(await ready).toEqual({ t: "ready", head: 0 });
+    const ack = next();
+    ws.send(JSON.stringify({ t: "push", id: 17, entries: [{ doc: "released-client", data: "AA==" }] }));
+    expect(await ack).toEqual({ t: "ack", id: 17, seq: 1 });
+  } finally {
+    ws.close();
+  }
+});
+
 it("negotiates the fixture protocol and refuses incompatible hello versions", async () => {
   const { token } = await signIn("protocol-contract@example.com");
   const response = await SELF.fetch(BASE + contract.paths.sync, {

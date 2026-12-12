@@ -12,6 +12,8 @@ mod selection_limit;
 mod spelling;
 mod windows;
 mod sync_credentials;
+#[cfg(debug_assertions)]
+mod development_data;
 #[cfg(target_os = "macos")]
 mod drawing;
 #[derive(Default)]
@@ -130,17 +132,14 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(debug_assertions)]
+            let data_dir = development_data::directory(
+                std::env::var_os("MEMNOTER_DATA_DIR"), &app.path().app_data_dir()?,
+            )?;
+            #[cfg(not(debug_assertions))]
+            let data_dir = app.path().app_data_dir()?;
             let core = std::sync::Arc::new(
-                Core::open({
-                    #[cfg(debug_assertions)]
-                    if let Some(dir) = std::env::var_os("MEMNOTER_DATA_DIR") {
-                        std::path::PathBuf::from(dir)
-                    } else {
-                        app.path().app_data_dir()?
-                    }
-                    #[cfg(not(debug_assertions))]
-                    app.path().app_data_dir()?
-                })
+                Core::open(data_dir)
                 .expect("Failed to init db."),
             );
             #[cfg(debug_assertions)]

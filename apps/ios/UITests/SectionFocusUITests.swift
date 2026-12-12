@@ -110,9 +110,11 @@ final class SectionFocusUITests: XCTestCase {
         let contents = app.buttons["Contents"]
         if contents.exists && contents.isHittable { contents.tap() }
         else {
-            let title = app.buttons["module.title"]
-            XCTAssertTrue(title.existsOrWait(timeout: 10))
-            title.tap()
+            let actions = app.navigationBars.buttons["Note actions"]
+            XCTAssertTrue(actions.existsOrWait(timeout: 10))
+            actions.tap()
+            XCTAssertTrue(contents.existsOrWait(timeout: 5))
+            contents.tap()
         }
         XCTAssertTrue(app.buttons["Done"].existsOrWait(timeout: 10))
     }

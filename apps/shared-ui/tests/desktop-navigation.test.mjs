@@ -91,6 +91,23 @@ test("long breadcrumbs remain within the desktop header", async () => {
     });
     await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
     await page.locator(".tiptap[contenteditable=true]").waitFor();
+    const scope = page.getByRole("button", { name: "Select notes module", exact: true });
+    await scope.click();
+    const menu = page.getByRole("menu");
+    await menu.getByRole("menuitemradio").first().waitFor();
+    const menuGeometry = await menu.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const label = element.querySelector('[title]');
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return { left: box.left, right: box.right, width: box.width, viewport: innerWidth,
+        lineHeight: parseFloat(getComputedStyle(label).lineHeight), labelHeight: range.getBoundingClientRect().height };
+    });
+    assert.ok(menuGeometry.width > (await scope.boundingBox()).width, "long menu labels determine width, rather than the trigger");
+    assert.ok(menuGeometry.left >= 0 && menuGeometry.right <= menuGeometry.viewport);
+    assert.ok(menuGeometry.labelHeight <= menuGeometry.lineHeight + 1, "one-line label remains readable without wrapping");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
     for (const width of [1280, 800, 1100]) {
       await page.setViewportSize({ width, height: 800 });
       for (let i = 0; i < 2; i++) {
@@ -131,7 +148,7 @@ test("the desktop header hides Review while a worksheet is open and restores it 
     page.setDefaultTimeout(8000);
     await page.addInitScript(() => {
       Object.defineProperty(navigator, "platform", { value: "MacIntel" });
-      localStorage.setItem("app-state", JSON.stringify({ modulePageByModule: { m1: "questions" } }));
+      if (!localStorage.getItem("app-state")) localStorage.setItem("app-state", JSON.stringify({ modulePageByModule: { m1: "questions" } }));
       window.installTestBridge({ tauri: { invoke: async command => {
         if (command.startsWith("plugin:")) return 1;
         if (command === "modules") return [{ id: "m1", name: "Algebra" }];
@@ -157,8 +174,26 @@ test("the desktop header hides Review while a worksheet is open and restores it 
     const question = scroller.getByRole("button", { name: "Question 1: Linear equations", exact: true });
     assert.equal(await question.innerText(), "1");
     await review.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Toggle sidebar", exact: true }).click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("app-state")).sidebarOpen === false);
+    await page.reload();
+    await header.getByRole("button", { name: "Finish", exact: true }).waitFor();
+    await page.locator('[data-slot="sidebar"][data-state="collapsed"]').waitFor({ state: "attached" });
+    await question.waitFor();
+    await review.waitFor({ state: "hidden" });
+    assert.match(page.url(), /\/m1$/);
     await header.getByRole("button", { name: "Back to questions" }).click();
     await review.waitFor();
+    await page.reload();
+    await page.getByRole("region", { name: "Question bank", exact: true }).waitFor();
+    await header.getByRole("button", { name: "Select module section" }).getByText("Questions", { exact: true }).waitFor();
+    await header.getByRole("button", { name: "Select module section" }).click();
+    await page.getByRole("menuitemradio", { name: "Notes", exact: true }).click();
+    await page.locator(".tiptap[contenteditable=true]").waitFor();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("app-state")).modulePageByModule.m1 === "notes");
+    await page.reload();
+    await page.locator(".tiptap[contenteditable=true]").waitFor();
+    await header.getByRole("button", { name: "Select module section" }).getByText("Notes", { exact: true }).waitFor();
   } finally {
     await server.close();
   }
@@ -313,4 +348,190 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
     await browser?.close();
     await server.close();
   }
+});
+
+test("deep note breadcrumbs keep two headings, expose parents and ignore a side PDF", async () => {
+  const server = await createServer({ logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(8000);
+    const doc = new Y.Doc();
+    doc.getXmlFragment("default").insert(0, ["Foundations", "Numbers", "Systems", "Stack frames"].flatMap((title, i) => {
+      const heading = new Y.XmlElement("heading");
+      heading.setAttribute("level", i + 1);
+      heading.insert(0, [new Y.XmlText(title)]);
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText(`Body of ${title}`)]);
+      return [heading, paragraph];
+    }));
+    const state = Array.from(Y.encodeStateAsUpdate(doc));
+    doc.destroy();
+    await page.addInitScript(state => {
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Algebra", heading_numbering: false }];
+        if (command === "get_content") return { state, updates: [], files: [] };
+        if (command === "add_update") return { id: 1, bytes: args.bytes };
+        if (command === "list_documents") return [{ id: "side", moduleId: "m1", name: "Side reader.pdf", available: false }];
+        return [];
+      } } });
+    }, state);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
+    await page.locator(".tiptap").waitFor();
+    await page.locator(".tiptap h4").filter({ hasText: "Stack frames" }).hover();
+    await page.getByRole("toolbar", { name: "Heading controls" }).getByRole("button", { name: "Focus on this section" }).click();
+    const crumbs = page.getByRole("navigation", { name: "breadcrumb" });
+    await crumbs.getByText("Stack frames", { exact: true }).waitFor();
+    const labels = () => crumbs.locator('[data-slot="breadcrumb-item"]').allTextContents();
+    assert.deepEqual(await labels(), ["Algebra", "Notes", "More", "Systems", "Stack frames"]);
+    assert.deepEqual(await crumbs.locator('[data-slot="breadcrumb-separator"]').allTextContents(), ["/", "", "/", "/"]);
+    await page.evaluate(async () => (await import("/src/lib/pdf-pane.ts")).openPdfPane("m1", "side"));
+    await page.getByRole("complementary", { name: "Files", exact: true }).getByText("Side reader", { exact: true }).waitFor();
+    assert.deepEqual(await labels(), ["Algebra", "Notes", "More", "Systems", "Stack frames"], "side PDF cannot replace or duplicate the primary note's path");
+    await crumbs.getByRole("button", { name: "Show parent sections" }).click();
+    const parents = page.getByRole("menu").getByRole("menuitem");
+    await parents.first().waitFor();
+    assert.deepEqual(await parents.allTextContents(), ["Foundations", "Numbers"]);
+    await parents.getByText("Numbers", { exact: true }).click();
+    await crumbs.getByText("Numbers", { exact: true }).waitFor();
+    assert.equal(await crumbs.getByRole("button", { name: "Show parent sections" }).count(), 0);
+    assert.deepEqual(await labels(), ["Algebra", "Notes", "Foundations", "Numbers"]);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test("section shortcuts preserve module scope and global sidebar routes expose hints only on hover", async () => {
+  const server = await createServer({ logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Algebra", heading_numbering: false }];
+        if (command === "get_content") return { state: [], updates: [], files: [] };
+        if (command === "add_update") return { id: 1, bytes: args.bytes };
+        if (command === "question_bank_enabled") return true;
+        if (command === "question_bank_get" || command === "question_bank_index") return null;
+        return [];
+      } } });
+    });
+    const origin = `http://localhost:${server.httpServer.address().port}`;
+    await page.goto(`${origin}/m1`);
+    await page.locator(".tiptap[contenteditable=true]").waitFor();
+    const sidebar = page.locator('[data-sidebar="sidebar"]');
+    const selectedModule = sidebar.getByRole("link", { name: "Algebra", exact: true });
+    const sidebarSection = label => sidebar.locator("[data-sidebar=menu-button]").filter({ has: page.getByText(label, { exact: true }) });
+    assert.equal(await sidebar.getByRole("button", { name: "Notes", exact: true }).count(), 0);
+    const trigger = page.getByRole("button", { name: "Select module section" });
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    const notes = menu.getByRole("menuitemradio", { name: "Notes", exact: true });
+    assert.equal(await notes.getAttribute("aria-checked"), "true");
+    await menu.getByRole("menuitemradio", { name: "Files", exact: true }).hover();
+    assert.notEqual(await notes.evaluate(element => getComputedStyle(element).backgroundColor),
+      await menu.getByRole("menuitemradio", { name: "Review", exact: true }).evaluate(element => getComputedStyle(element).backgroundColor),
+      "selected rows retain their highlight when another row is hovered");
+    assert.equal(await menu.locator('[data-slot="dropdown-menu-radio-item-indicator"]').count(), 0, "selection uses fill rather than extra checkmarks");
+    assert.equal(await menu.locator("kbd").count(), 0, "hints do not occupy menu rows");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    for (const [key, label, path] of [["f", "Files", "/files?module=m1"], ["q", "Questions", "/m1"], ["r", "Review", "/review?module=m1"]]) {
+      await page.keyboard.press(`Alt+${key}`);
+      await page.waitForURL(origin + path);
+      await trigger.getByText(label, { exact: true }).waitFor();
+      assert.notEqual(await selectedModule.getAttribute("data-active"), null);
+      assert.equal(await sidebarSection(label).getAttribute("data-active"), null);
+      await page.keyboard.press("Alt+n");
+      await trigger.getByText("Notes", { exact: true }).waitFor();
+    }
+    for (const [key, label, path] of [["f", "Files", "/files"], ["q", "Questions", "/questions"], ["r", "Review", "/review"]]) {
+      await page.keyboard.press(`Alt+Shift+${key}`);
+      await page.waitForURL(origin + path);
+      await trigger.getByText(label, { exact: true }).waitFor();
+      const global = sidebarSection(label);
+      assert.notEqual(await global.getAttribute("data-active"), null);
+      assert.equal(await selectedModule.getAttribute("data-active"), null);
+      assert.equal(await global.locator("kbd").count(), 0);
+      await global.hover();
+      const tooltip = page.getByRole("tooltip").filter({ hasText: label });
+      await tooltip.waitFor();
+      assert.match(await tooltip.innerText(), new RegExp(`⌥⇧${key.toUpperCase()}`));
+      await page.mouse.move(5, 5);
+      await tooltip.waitFor({ state: "hidden" });
+    }
+    await page.keyboard.press("g"); await page.keyboard.press("n");
+    assert.equal(page.url(), origin + "/review", "old G sequences never navigate");
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test("question rows retain geometry during reorder and only a two-second valid hover opens a temporary fold", async () => {
+  const server = await createServer({ logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Algebra", heading_numbering: false }];
+        if (command === "get_content") return { state: [], updates: [], files: [] };
+        if (command === "add_update") return { id: 1, bytes: args.bytes };
+        if (command === "question_bank_enabled") return true;
+        if (command === "question_bank_get") return {
+          schemaVersion: 1,
+          questions: { q1: { title: "1", order: 0, revisionId: "r1", deleted: false }, q2: { title: "2", order: 1, revisionId: "r2", deleted: false } },
+          revisions: {
+            r1: { questionId: "q1", rootPartId: "root1", crops: {}, parts: {
+              root1: { parentId: null, order: 0, label: "", cropIds: [] },
+              child: { parentId: "root1", order: 0, label: "a", cropIds: [] },
+            } },
+            r2: { questionId: "q2", rootPartId: "root2", crops: {}, parts: { root2: { parentId: null, order: 0, label: "", cropIds: [] } } },
+          }, attempts: {}, answers: {},
+        };
+        return [];
+      } } });
+    });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
+    await page.locator(".tiptap[contenteditable=true]").waitFor();
+    await page.keyboard.press("Alt+q");
+    const bank = page.getByRole("region", { name: "Question bank", exact: true });
+    const target = bank.locator('[data-bank-row="m1:q1:root1"]');
+    const child = bank.locator('[data-bank-row="m1:q1:child"]');
+    await child.waitFor();
+    const readingFolds = await page.evaluate(() => localStorage.getItem("bank-folds"));
+    const readingLabel = await target.locator('[data-bank-drag-label]').boundingBox();
+    await page.getByRole("button", { name: "Reorder questions", exact: true }).click();
+    await child.waitFor({ state: "hidden" });
+    const reorderLabel = await target.locator('[data-bank-drag-label]').boundingBox();
+    assert.deepEqual([reorderLabel.width, reorderLabel.height], [readingLabel.width, readingLabel.height], "mode does not resize the existing label");
+    assert.equal(await bank.getByRole("button", { name: /^Drag / }).count(), 0, "desktop rows need no separate grips");
+    const source = bank.locator('[data-bank-row="m1:q2:root2"]');
+    const [from, over] = await Promise.all([source.boundingBox(), target.boundingBox()]);
+    await page.clock.install();
+    await page.mouse.move(from.x + 45, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(over.x + 45, over.y + over.height / 2, { steps: 8 });
+    await page.clock.runFor(1900);
+    assert.equal(await child.count(), 0, "hover cannot open before two seconds");
+    await page.clock.runFor(200);
+    await child.waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("bank-folds")), readingFolds, "temporary hover never writes reading folds");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await page.clock.resume();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await child.waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("bank-folds")), readingFolds);
+  } finally { await browser?.close(); await server.close(); }
 });

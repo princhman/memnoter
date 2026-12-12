@@ -22,7 +22,7 @@ class SelectionTests(unittest.TestCase):
         self.base = self.git('rev-parse', 'HEAD').stdout.strip()
 
     def git(self, *args):
-        return subprocess.run(['git', *args], cwd=self.repo, text=True,
+        return subprocess.run(['git', '-c', 'commit.gpgsign=false', *args], cwd=self.repo, text=True,
                               capture_output=True, check=True)
 
     def commit(self, path):
@@ -59,12 +59,16 @@ class SelectionTests(unittest.TestCase):
             '.github/pull_request_template.md': set(),
             '.github/workflows/pr-description.yml': set(),
             'scripts/ci/check-pr-description.py': set(),
-            '.codex/config.toml': set(), 'scripts/agent-hooks/run.sh': set(),
+            '.codex/config.toml': {'frontend'}, '.codex/hooks.json': {'frontend'},
+            '.claude/settings.json': {'frontend'},
+            'scripts/agent-hooks/run.sh': {'frontend'},
+            '.cargo/config.toml': FULL,
             'apps/marketing/src/page.ts': {'frontend'},
             'apps/desktop/src/lib.rs': {'frontend', 'rust'},
             'apps/ios/Sources/Screen.swift': {'frontend'},
             'apps/apple-shared/DrawingDocument.swift': {'frontend'},
             'apps/shared-ui/src/components/Editor.tsx': {'frontend', 'browser', 'benchmark'},
+            'apps/shared-ui/src/editor-host/main.ts': {'frontend', 'browser', 'benchmark'},
             'apps/shared-ui/public/help.md': {'frontend', 'browser', 'benchmark'},
             'apps/shared-ui/vite.config.ts': {'frontend', 'browser', 'benchmark'},
             'apps/shared-ui/tests/editor.test.mjs': {'browser'},

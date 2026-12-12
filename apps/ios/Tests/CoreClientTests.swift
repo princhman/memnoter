@@ -92,14 +92,13 @@ final class SyncTransportTests: XCTestCase {
 }
 
 final class NativeSyncEndToEndTests: XCTestCase {
-    /// Run with scripts/sync-dev.sh's Worker on localhost:8787. No real account/data is used.
+    /// scripts/check-ios.sh owns the Worker. No real account/data is used.
     @MainActor func testTwoNativeDatabasesMergeConcurrentYjsEdits() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 3
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        do { _ = try await session.data(from: URL(string: "http://localhost:8787")!) }
-        catch { throw XCTSkip("Start the local sync Worker on port 8787 for native E2E") }
+        _ = try await session.data(from: URL(string: "http://localhost:8787")!)
         try requireKeychainAccess()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -169,6 +168,30 @@ private final class UpdateGateServer: URLProtocol, @unchecked Sendable {
 }
 
 final class UpdateNoticeTests: XCTestCase {
+    func testRequiredNoticeOverridesOptionalDismissalAndNeverReopens() {
+        var state = UpdateNoticePresentation()
+        XCTAssertEqual(state.next(required: false, availableVersion: "2.0", dismissedVersion: nil,
+                                  lastOptionalShown: 0, now: 90_000), .optionalUpdate)
+        XCTAssertEqual(state.next(required: true, availableVersion: "2.0", dismissedVersion: "2.0",
+                                  lastOptionalShown: 90_000, now: 90_001), .requiredUpdate)
+        for required in [true, false, true] {
+            XCTAssertNil(state.next(required: required, availableVersion: "3.0", dismissedVersion: nil,
+                                    lastOptionalShown: 0, now: 200_000))
+        }
+    }
+
+    func testOptionalNoticeRespectsDismissedVersionAndDailyThrottle() {
+        var state = UpdateNoticePresentation()
+        XCTAssertNil(state.next(required: false, availableVersion: "2.0", dismissedVersion: "2.0",
+                                lastOptionalShown: 0, now: 90_000))
+        XCTAssertNil(state.next(required: false, availableVersion: "3.0", dismissedVersion: "2.0",
+                                lastOptionalShown: 90_000, now: 90_001))
+        XCTAssertEqual(state.next(required: false, availableVersion: "3.0", dismissedVersion: "2.0",
+                                  lastOptionalShown: 90_000, now: 176_400), .optionalUpdate)
+        XCTAssertNil(state.next(required: false, availableVersion: "4.0", dismissedVersion: nil,
+                                lastOptionalShown: 0, now: 300_000))
+    }
+
     @MainActor func testFileAndBlobRefusalsRequireUpdate() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

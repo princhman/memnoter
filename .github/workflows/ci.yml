@@ -16,6 +16,8 @@ jobs:
   # PR merge-base diff; main push before..HEAD; manual dispatch validates everything.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       frontend: ${{ steps.diff.outputs.frontend }}
       rust: ${{ steps.diff.outputs.rust }}
@@ -24,10 +26,23 @@ jobs:
       web: ${{ steps.diff.outputs.web }}
       web-shards: ${{ steps.diff.outputs.web-shards }}
       sync: ${{ steps.diff.outputs.sync }}
+      released-tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/github-script@v7
+        id: release
+        with:
+          script: |
+            const release = await github.rest.repos.getLatestRelease(context.repo);
+            core.setOutput('tag', release.data.tag_name);
+      - name: Repository and released-client contracts
+        env:
+          BRANCH: ${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || '' }}
+          POLICY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RELEASED_TAG: ${{ steps.release.outputs.tag }}
+        run: python3 scripts/ci/check-repository-policy.py --branch "$BRANCH" --head "$POLICY_HEAD" --released-ref "$RELEASED_TAG"
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
@@ -48,9 +63,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: node scripts/check-marketing-demo.mjs
       - run: pnpm lint
-      - run: python3 -m unittest discover -s scripts/tests -p 'test_ci_selection.py'
-      - run: node --test scripts/tests/ios-live-plist.test.mjs
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+      - run: python3 scripts/ios-build-inputs.py check-generated
+      - run: python3 scripts/agent-hooks/test_hooks.py
+      - run: node --test scripts/tests/*.test.mjs
 
   rust:
     needs: changes
@@ -107,6 +125,14 @@ jobs:
         run: sudo python3 scripts/ci/normalize-ubuntu-mirrors.py
       - run: pnpm --filter memnoter-shared-ui exec playwright install --with-deps webkit chromium
         if: matrix.shard != 'benchmark'
+      - uses: actions/setup-python@v5
+        if: matrix.shard != 'benchmark'
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/proof-requirements.txt
+      - run: python3 -m pip install -r scripts/proof-requirements.txt
+        if: matrix.shard != 'benchmark'
       - run: pnpm --filter memnoter-shared-ui test:ci --skip-benchmark --test-shard=${{ matrix.shard }}/16
         if: matrix.shard != 'benchmark'
       - name: Run the benchmark with preinstalled browsers
@@ -118,8 +144,7 @@ jobs:
             --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             --workdir "$GITHUB_WORKSPACE/apps/shared-ui" \
             "mcr.microsoft.com/playwright:v$playwright_version-noble" \
-            node --experimental-strip-types --import ./tests/support/register.mjs \
-            --test --test-timeout=240000 tests/copy-large-note.bench.mjs
+            node tests/support/run-ci.mjs --skip-benchmark tests/copy-large-note.bench.mjs
 
   # Preserve the existing required check name across the job split.
   check:
@@ -136,12 +161,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.sync == 'true'
     runs-on: ubuntu-latest
+    env:
+      MEMNOTER_RELEASED_TAG: ${{ needs.changes.outputs.released-tag }}
     defaults:
       run:
         working-directory: apps/sync
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
 

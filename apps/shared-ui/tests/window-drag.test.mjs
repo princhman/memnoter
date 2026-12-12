@@ -10,7 +10,7 @@ const { createServer, webkit } = browserHarness(import.meta.url);
 
 // Exercise the actual drag listener shipped by our locked Tauri Rust runtime,
 // not a test copy of its clickable-element and double-click rules.
-test("the entire top bar drags while controls and overlays remain interactive", async t => {
+test("the entire top bar drags while controls and overlays remain interactive", async () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const lock = await readFile(join(root, "../../Cargo.lock"), "utf8");
   const version = lock.match(/name = "tauri"\nversion = "([^"]+)"/)[1];
@@ -21,7 +21,7 @@ test("the entire top bar drags while controls and overlays remain interactive", 
       try { dragScript = await readFile(join(registry, source, `tauri-${version}/src/window/scripts/drag.js`), "utf8"); break; } catch {}
     }
   } catch {}
-  if (!dragScript) { t.skip("Run cargo fetch to install the locked Tauri drag listener"); return; }
+  assert.ok(dragScript, "Run cargo fetch --locked to install the locked Tauri drag listener before testing window dragging");
   const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
   try {

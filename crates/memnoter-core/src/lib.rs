@@ -88,6 +88,9 @@ pub struct Core {
 impl Core {
     pub fn open(data_dir: impl AsRef<Path>) -> CommandResult<Self> {
         let data_dir = data_dir.as_ref().to_path_buf();
+        if !data_dir.is_absolute() {
+            return Err("The application data directory must be absolute".into());
+        }
         let db = initialize_data(&data_dir)?;
         Ok(Self { db, data_dir })
     }
