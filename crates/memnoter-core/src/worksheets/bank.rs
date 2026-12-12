@@ -606,7 +606,7 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
             }
             let count: Option<i64> = tx
                 .query_row(
-                    "select page_count from documents where id=?1 and module_id=?2",
+                    "select page_count from documents where kind='pdf' and id=?1 and module_id=?2",
                     rusqlite::params![crop.source_pdf_file_id, module],
                     |r| r.get(0),
                 )
@@ -840,7 +840,7 @@ mod tests {
             crate::add_document_bytes(
                 &dir,
                 &core.db,
-                module.clone(),
+                Some(module.clone()),
                 name.into(),
                 b"%PDF-1.7".to_vec(),
             )
@@ -917,7 +917,7 @@ mod tests {
         let pdf = crate::add_document_bytes(
             &dir,
             &core.db,
-            module.clone(),
+            Some(module.clone()),
             "Questions.pdf".into(),
             b"%PDF-1.7".to_vec(),
         )

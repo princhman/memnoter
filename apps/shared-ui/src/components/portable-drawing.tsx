@@ -10,7 +10,7 @@ import { Check, Ellipsis, Eraser, Highlighter, Lasso, Pencil, PenLine, Redo2, Un
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { DialogOverlay, DialogHeader, DialogFooter } from "./ui/dialog";
-import { surfaceClass } from "./ui/surface";
+import { menuRowClass, surfaceClass } from "./ui/surface";
 
 const PENS = { pen: { label: "Pen", Icon: PenLine }, pencil: { label: "Pencil", Icon: Pencil }, marker: { label: "Marker", Icon: Highlighter } } as const;
 const PAPER_STYLES = { blank: "Blank", lined: "Lined", grid: "Grid" } as const;
@@ -372,13 +372,13 @@ function PortableDrawing({ request, initial, base, recovered, finish }: { reques
             <Popover.Popup aria-label="Pen variants" className={`${surfaceClass} min-w-32 p-1 outline-none`} data-drawing-popup>
               {(["pen", "pencil", "marker"] as const).map(variant => {
                 const { label, Icon } = PENS[variant];
-                return <Button key={variant} variant="ghost" size="sm" className="w-full justify-start" aria-pressed={pen === variant} onClick={() => {
+                return <button key={variant} type="button" className={menuRowClass} aria-pressed={pen === variant} onClick={() => {
                   setPen(variant);
                   chooseTool(variant);
                   setPenMenuOpen(false);
                 }}>
                   <Icon />{label}{pen === variant && <Check aria-hidden="true" className="ml-auto" />}
-                </Button>;
+                </button>;
               })}
             </Popover.Popup>
           </Popover.Positioner>
@@ -394,13 +394,13 @@ function PortableDrawing({ request, initial, base, recovered, finish }: { reques
           <Popover.Positioner side="top" sideOffset={8} className="z-20">
             <Popover.Popup aria-label="Eraser variants" className={`${surfaceClass} w-max p-1 outline-none`} data-drawing-popup>
               {(["object", "pixel"] as const).map(variant => (
-                <Button key={variant} variant="ghost" size="sm" className="w-full justify-start" aria-pressed={eraser === variant} onClick={() => {
+                <button key={variant} type="button" className={menuRowClass} aria-pressed={eraser === variant} onClick={() => {
                   setEraser(variant);
                   setEraserMenuOpen(false);
                 }}>
                   {variant === "object" ? "Object eraser" : "Pixel eraser"}
                   {eraser === variant && <Check aria-hidden="true" className="ml-auto" />}
-                </Button>
+                </button>
               ))}
             </Popover.Popup>
           </Popover.Positioner>

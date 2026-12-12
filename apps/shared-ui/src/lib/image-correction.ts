@@ -70,7 +70,7 @@ export function correctImagePixels(data: Uint8ClampedArray): boolean {
   return true;
 }
 
-async function isStaticRaster(file: File) {
+export async function isStaticRaster(file: Blob) {
   if (file.type === "image/jpeg") return true;
   if (file.type === "image/webp") {
     const header = new Uint8Array(await file.slice(0, 21).arrayBuffer());

@@ -108,38 +108,14 @@ export function LinkMenu({ editor }: { editor: Editor | null }) {
       ) : (
         state.href && (
           // Buttons keep the editor's caret where it is.
-          <div
-            className="flex items-center gap-0.5"
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            <span className="max-w-60 truncate px-1.5 text-xs text-muted-foreground">
-              {state.href}
-            </span>
-            <IconButton
-              label="Open link"
-              hint={formatKeys(action("link.open").keys)}
-              onClick={() => openLink(state.href!)}
-            >
-              <ExternalLink />
-            </IconButton>
-            <IconButton
-              label="Edit link"
-              hint={formatKeys(action("link.edit").keys)}
-              onClick={() => editor.commands.openLinkEditor()}
-            >
-              <Pencil />
-            </IconButton>
-            <IconButton label="Remove link" onClick={remove}>
-              <Unlink />
-            </IconButton>
-          </div>
+          <LinkPreview href={state.href} onEdit={() => editor.commands.openLinkEditor()} onRemove={remove} />
         )
       )}
     </BubbleMenu>
   );
 }
 
-function LinkField({
+export function LinkField({
   initial,
   canRemove,
   onApply,
@@ -222,4 +198,13 @@ function IconButton({
   children: ReactNode;
 }) {
   return (<ToolButton label={label} hint={hint} type={type} onClick={onClick}>{children}</ToolButton>);
+}
+
+export function LinkPreview({ href, onEdit, onRemove, onOpen = openLink }: { href: string; onEdit: () => void; onRemove: () => void; onOpen?: (href: string) => void }) {
+  return <div className="flex items-center gap-0.5" onMouseDown={event => event.preventDefault()}>
+    <span className="max-w-60 truncate px-1.5 text-xs text-muted-foreground">{href}</span>
+    <IconButton label="Open link" hint={formatKeys(action("link.open").keys)} onClick={() => onOpen(href)}><ExternalLink /></IconButton>
+    <IconButton label="Edit link" hint={formatKeys(action("link.edit").keys)} onClick={onEdit}><Pencil /></IconButton>
+    <IconButton label="Remove link" onClick={onRemove}><Unlink /></IconButton>
+  </div>;
 }

@@ -10,15 +10,24 @@ private func validPdfDocumentId(_ value: String) -> Bool {
 private struct PdfViewStateRecord: Codable {
     let page: Int
     let zoom: Double
+    let horizontal: Double?
+    let vertical: Double?
     init?(_ value: Any) {
         guard let object = value as? [String: Any], JSONSerialization.isValidJSONObject(object),
               let bytes = try? JSONSerialization.data(withJSONObject: object),
               let decoded = try? JSONDecoder().decode(Self.self, from: bytes),
               decoded.page > 0, decoded.page <= 9_007_199_254_740_991,
-              decoded.zoom.isFinite, (0.25...3).contains(decoded.zoom) else { return nil }
+              decoded.zoom.isFinite, (0.25...3).contains(decoded.zoom),
+              decoded.horizontal.map({ $0.isFinite && $0 >= 0 }) ?? true,
+              decoded.vertical.map({ $0.isFinite && (0...1).contains($0) }) ?? true else { return nil }
         self = decoded
     }
-    var payload: [String: Any] { ["page": page, "zoom": zoom] }
+    var payload: [String: Any] {
+        var result: [String: Any] = ["page": page, "zoom": zoom]
+        if let horizontal { result["horizontal"] = horizontal }
+        if let vertical { result["vertical"] = vertical }
+        return result
+    }
 }
 
 /// Paths are decoded once by URLComponents and confined to one bundle/data child.

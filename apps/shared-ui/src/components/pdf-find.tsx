@@ -43,19 +43,22 @@ export function usePdfFind(pdf: PDFDocumentProxy | null, root: RefObject<HTMLDiv
   const close = () => { setOpen(false); setQuery(""); setCurrent(0); root.current?.focus(); };
   const step = (delta: number) => { if (matches.length) setCurrent(value => (value + delta + matches.length) % matches.length); };
   useEffect(() => {
+    const scopes = () => [root.current, fullscreen ? document.getElementById("pdf-toolbar") : null];
+    const canFindFrom = (target: EventTarget | null) => target instanceof Element &&
+      scopes().some(scope => scope?.contains(target)) &&
+      !target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') &&
+      (target === input.current || !target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'));
     const handle = (event: KeyboardEvent) => {
       const target = event.target;
-      if (!(target instanceof Element) || !(root.current?.contains(target) || fullscreen && document.getElementById("pdf-toolbar")?.contains(target))) return;
-      if (target.closest('[role="dialog"], [role="menu"]')) return;
+      if (!canFindFrom(target) || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (matchesShortcut(event, action("find.open").keys)) { event.preventDefault(); event.stopPropagation(); show(); }
-      else if (open && !event.defaultPrevented && !event.repeat && !event.isComposing && (target === input.current || acceptsPdfShortcut(event, [root.current, fullscreen ? document.getElementById("pdf-toolbar") : null])) && (matchesShortcut(event, action("find.next").keys) || matchesShortcut(event, action("find.previous").keys))) {
+      else if (open && !event.defaultPrevented && !event.repeat && !event.isComposing && (target === input.current || acceptsPdfShortcut(event, scopes())) && (matchesShortcut(event, action("find.next").keys) || matchesShortcut(event, action("find.previous").keys))) {
         event.preventDefault(); event.stopPropagation(); step(matchesShortcut(event, action("find.previous").keys) ? -1 : 1);
       }
       else if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
     };
     const nativeFind = (event: Event) => {
-      const focused = document.activeElement;
-      if (focused && (root.current?.contains(focused) || fullscreen && document.getElementById("pdf-toolbar")?.contains(focused))) {
+      if (canFindFrom(document.activeElement)) {
         event.stopImmediatePropagation(); show();
       }
     };
@@ -81,7 +84,7 @@ export function PdfFindHighlights({ layer, matches, selected, ready }: { layer: 
   const active = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = layer.current;
-    if (!element || !ready) { setRects([]); return; }
+    if (!element || !ready || !matches.length) { setRects(previous => previous.length ? [] : previous); return; }
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, { acceptNode: node => node.nodeType === Node.TEXT_NODE || node.nodeName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
     const nodes: { node: Node; start: number; end: number }[] = [];
     let offset = 0;

@@ -11,6 +11,7 @@ import { SavedImage } from "@/lib/editor-schema/images";
 import { PdfViewer } from "@/components/pdf-viewer";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+const moved = new URLSearchParams(location.search).has("moved");
 const source = { documentId: "links-pdf", page: 1, name: "Links.pdf", region: { x: .1, y: .2, width: .8, height: .3 } };
 const heading = (text: string) => ({ type: "heading", attrs: { level: 1 }, content: [{ type: "text", text }] });
 const image = (imageId: string) => ({ type: "image", attrs: { fileId: "same-file", imageId, pdfSource: source } });
@@ -28,7 +29,7 @@ function Fixture() {
     <button onClick={() => { editor?.commands.setTextSelection(0); setSelected(""); window.getSelection()?.removeAllRanges(); }}>Reset target</button>
     <button onClick={() => editor?.commands.insertContentAt(editor.state.doc.content.size, [heading("Detailed analysis"), image("quote-second")])}>Add another use</button>
     <button onClick={() => pendingPdfQuote.setState(() => ({ id: crypto.randomUUID(), kind: "image", moduleId: "links-module", source: { ...source, region: { x: .1, y: .6, width: .8, height: .2 } }, file: new File([], "draft.png"), status: "draft" }))}>Stage pending</button>
-    <div id="viewer" style={{ height: 550 }}><PdfViewer doc={{ id: "links-pdf", moduleId: "links-module", moduleName: "Links", name: "Links.pdf", size: 1000, pageCount: 1, available: true, createdAt: 0 }} /></div>
+    <div id="viewer" style={{ height: 550 }}><PdfViewer doc={{ id: "links-pdf", moduleId: moved ? "destination" : "links-module", moduleName: moved ? "Destination" : "Links", name: "Links.pdf", size: 1000, pageCount: 1, available: true, createdAt: 0 }} /></div>
     <PdfQuoteNavigation moduleId="links-module" />
   </>;
 }

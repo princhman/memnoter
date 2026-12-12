@@ -8,7 +8,7 @@ const regionKey = (region: PdfQuoteRegion) => `${region.x},${region.y},${region.
 /** Visuals pass through to PDF text; only the small corner controls take pointer input. */
 export const PdfQuoteRegions = memo(function PdfQuoteRegions({ regions, onNavigate, disabled = false }: {
   regions: readonly PdfQuoteRegion[] | undefined;
-  onNavigate?: (quoteId: string) => void;
+  onNavigate?: (quoteId: string, sourceModuleId?: string) => void;
   disabled?: boolean;
 }) {
   const overlay = useRef<HTMLDivElement>(null);
@@ -18,7 +18,7 @@ export const PdfQuoteRegions = memo(function PdfQuoteRegions({ regions, onNaviga
     if (disabled || !onNavigate) return;
     const [first] = region.uses;
     if (region.uses.length > 1) { navigating.current = false; setOpen(regionKey(region)); }
-    else if (first) onNavigate(first.quoteId);
+    else if (first) onNavigate(first.quoteId, first.moduleId);
   }, [disabled, onNavigate]);
   useEffect(() => {
     if (disabled) setOpen(null);
@@ -69,7 +69,7 @@ export const PdfQuoteRegions = memo(function PdfQuoteRegions({ regions, onNaviga
             <DropdownMenuContent finalFocus={() => !navigating.current}>
               {region.uses.map(use => {
                 const suffixStart = use.label.match(/, quote \d+$/)?.index ?? use.label.length;
-                return <DropdownMenuItem key={use.quoteId} aria-label={use.label} label={use.label} className="gap-0" onClick={() => { navigating.current = true; setOpen(null); onNavigate(use.quoteId); }}>
+                return <DropdownMenuItem key={JSON.stringify([use.moduleId, use.quoteId])} aria-label={use.label} label={use.label} className="gap-0" onClick={() => { navigating.current = true; setOpen(null); onNavigate(use.quoteId, use.moduleId); }}>
                   <span className="min-w-0 truncate">{use.label.slice(0, suffixStart)}</span><span className="shrink-0">{use.label.slice(suffixStart)}</span>
                 </DropdownMenuItem>;
               })}

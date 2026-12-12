@@ -1,11 +1,11 @@
 import { isNativeHost, postNativeEvent } from "./backend";
-export const documentName = (name: string) => name.replace(/\.pdf$/i, "");
+export { documentDisplayName as documentName } from "./document-kinds";
 export function parsePage(value: string, count: number): number | null {
   if (!/^\d+$/.test(value.trim())) return null;
   const page = Number(value);
   return Number.isSafeInteger(page) && page >= 1 && page <= count ? page : null;
 }
-export function visiblePages(heights: number[], top: number, height: number) {
+export function visiblePages(heights: number[], top: number, height: number, overscan = 1) {
   let offset = 0;
   const visible: number[] = [];
   heights.forEach((size, index) => {
@@ -13,11 +13,13 @@ export function visiblePages(heights: number[], top: number, height: number) {
     offset += size;
   });
   if (!visible.length) return [];
-  return Array.from({ length: Math.min(heights.length - 1, visible[visible.length - 1] + 1) - Math.max(0, visible[0] - 1) + 1 }, (_, i) => Math.max(0, visible[0] - 1) + i);
+  return Array.from({ length: Math.min(heights.length - 1, visible[visible.length - 1] + overscan) - Math.max(0, visible[0] - overscan) + 1 }, (_, i) => Math.max(0, visible[0] - overscan) + i);
 }
-export function parsePdfView(value: unknown) {
+export function parsePdfView(value: unknown): { page: number; zoom: number; horizontal?: number; vertical?: number } {
   if (typeof value !== "object" || value === null) return { page: 1, zoom: 1 };
   return {
+    ...("vertical" in value && typeof value.vertical === "number" && Number.isFinite(value.vertical) && value.vertical >= 0 && value.vertical <= 1 ? { vertical: value.vertical } : {}),
+    ...("horizontal" in value && typeof value.horizontal === "number" && Number.isFinite(value.horizontal) && value.horizontal >= 0 ? { horizontal: value.horizontal } : {}),
     page: "page" in value && typeof value.page === "number" && Number.isSafeInteger(value.page) && value.page > 0 ? value.page : 1,
     zoom: "zoom" in value && typeof value.zoom === "number" && Number.isFinite(value.zoom) ? Math.max(0.25, Math.min(3, value.zoom)) : 1,
   };
@@ -31,7 +33,7 @@ export function readPdfView(id: string) {
   catch { return parsePdfView(null); }
 }
 
-export function writePdfView(id: string, view: { page: number; zoom: number }) {
+export function writePdfView(id: string, view: { page: number; zoom: number; horizontal?: number; vertical?: number }) {
   const value = parsePdfView(view);
   try { localStorage.setItem(`pdf-view:${id}`, JSON.stringify(value)); } catch { /* Native hosts also persist through UserDefaults. */ }
   if (isNativeHost()) {

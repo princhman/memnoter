@@ -44,7 +44,7 @@ function samplePdf() {
   return `${pdf}xref\n0 6\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
 }
 
-test("opening, resizing and closing a note beside a worksheet preserves both edits", async () => {
+test("opening, resizing and hiding worksheet Files preserves edits to the worksheet and its module note", async () => {
   const { createServer } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
@@ -75,11 +75,13 @@ test("opening, resizing and closing a note beside a worksheet preserves both edi
           bank.answers[key] = { text: "Subtract 3, then divide by 2. x = 4." };
           return { bank, expected: "base" };
         }
-        if (command === "get_content") return args.moduleId === "equations" ? {
-          state, updates: window.noteUpdates, files: [{ id: "diagram", path: "/diagram.svg", file_type: "image/svg+xml" }],
+        if (command === "get_content") return args.moduleId === "algebra" ? {
+          state, updates: window.noteUpdates, files: [],
         } : { state: [], updates: [], files: [] };
-        if (command === "resolve_card_image") return "/diagram.svg";
-        if (command === "list_documents") return [{ id: "proof-pdf", moduleId: "equations", moduleName: "Equation rules", name: "Example.pdf", size: 600, pageCount: 1, createdAt: 0, available: true }];
+        if (command === "list_documents") return [
+          { id: "proof-pdf", moduleId: "algebra", moduleName: "Algebra", name: "Example.pdf", size: 600, pageCount: 1, createdAt: 0, available: true },
+          { id: "other-pdf", moduleId: "equations", moduleName: "Equation rules", name: "Other.pdf", size: 600, pageCount: 1, createdAt: 0, available: true },
+        ].filter(doc => !args?.moduleId || doc.moduleId === args.moduleId);
         if (command === "document_path") return "/example.pdf";
         if (command === "add_update") {
           assertNoteModule(args.moduleId);
@@ -91,14 +93,10 @@ test("opening, resizing and closing a note beside a worksheet preserves both edi
         return [];
       } } });
       function assertNoteModule(moduleId) {
-        if (moduleId !== "equations") throw new Error("Wrong note persisted");
+        if (moduleId !== "algebra") throw new Error("Wrong note persisted");
       }
     };
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${setup.toString()})(${JSON.stringify({ state: noteState(), bank: algebraBank() })});`);
-    await page.route("**/diagram.svg", route => route.fulfill({
-      contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="seagreen"/></svg>',
-    }));
     await page.route("**/example.pdf", route => route.fulfill({ contentType: "application/pdf", body: samplePdf() }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/algebra`);
     await page.getByRole("button", { name: /Algebra practice/ }).click();
@@ -106,16 +104,22 @@ test("opening, resizing and closing a note beside a worksheet preserves both edi
     await answer.waitFor();
     // The side pane button sits to the right of Finish in the header.
     const finishBox = await page.getByRole("button", { name: "Finish", exact: true }).boundingBox();
-    const besideBox = await page.getByRole("button", { name: "Open beside", exact: true }).boundingBox();
-    assert.ok(besideBox.x > finishBox.x + finishBox.width, "Open beside follows Finish");
+    const showFiles = page.getByRole("button", { name: "Show files", exact: true });
+    const hideFiles = page.getByRole("button", { name: "Hide files", exact: true });
+    const aside = page.getByRole("complementary", { name: "Files", exact: true });
+    const besideBox = await showFiles.boundingBox();
+    assert.ok(besideBox.x > finishBox.x + finishBox.width, "Show files follows Finish");
     const proof = process.env.PROOF_DIR;
     const pause = () => proof ? page.waitForTimeout(900) : Promise.resolve();
     await pause();
     await page.keyboard.press("Meta+k");
-    await page.getByRole("combobox").fill("Open beside");
-    await page.getByRole("option", { name: /Open beside/ }).click();
-    await page.getByRole("dialog", { name: "Open beside" }).getByRole("button", { name: "Equation rules", exact: true }).click();
-    const aside = page.getByRole("complementary", { name: "Worksheet side pane" });
+    await page.getByRole("combobox").fill("Toggle files panel");
+    await page.getByRole("option", { name: /Toggle files panel/ }).click();
+    const example = aside.getByRole("button").filter({ has: page.getByText("Example", { exact: true }) });
+    await example.waitFor();
+    assert.equal(await aside.getByText("Other", { exact: true }).count(), 0);
+    assert.equal(await aside.getByRole("button", { name: "Add PDF", exact: true }).count(), 0);
+    await aside.getByRole("button", { name: "Notes", exact: true }).click();
     const note = aside.locator(".tiptap[contenteditable=true]");
     await note.waitFor();
     await pause();
@@ -127,7 +131,7 @@ test("opening, resizing and closing a note beside a worksheet preserves both edi
     // Click below the note's only paragraph, in the editor's trailing padding.
     await note.click();
     const waitForNoteCaret = selectPosition => page.waitForFunction(selectPosition => {
-      const element = document.querySelector(".worksheet-beside-content .tiptap");
+      const element = document.querySelector('aside[aria-label="Files"] .tiptap');
       const { state, view } = element.editor;
       const position = selectPosition === "end" ? state.doc.content.size - 1 : selectPosition;
       const selection = window.getSelection();
@@ -151,7 +155,7 @@ test("opening, resizing and closing a note beside a worksheet preserves both edi
     await page.mouse.click(lastLine.x + 2, lastLine.y + lastLine.height / 2);
     await waitForNoteCaret("The same operation on both sides preserves an equation.".length + 3);
     assert.equal(await page.getByRole("alert").filter({ hasText: /acknowledge|Couldn't save/ }).count(), 0);
-    const separator = page.getByRole("separator", { name: "Resize side pane" });
+    const separator = page.getByRole("separator", { name: "Resize files panel" });
     const before = await aside.boundingBox();
     const handle = await separator.boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
@@ -168,46 +172,17 @@ test("opening, resizing and closing a note beside a worksheet preserves both edi
       await page.waitForTimeout(250);
       await page.screenshot({ path: join(proof, "desktop-dark.png") });
     }
-    await aside.getByRole("button", { name: "Close side pane" }).click();
+    await hideFiles.click();
     await aside.waitFor({ state: "hidden" });
     assert.match(await answer.innerText(), /x = 4/);
     await pause();
-    await page.getByRole("button", { name: "Open beside", exact: true }).click();
-    await page.getByRole("button", { name: "Equation rules", exact: true }).click();
+    await showFiles.click();
     await note.waitFor();
     assert.match(await note.innerText(), /Check by substituting/);
-    if (engine === chromium) {
-      const touch = await page.context().newCDPSession(page);
-      await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-      await page.setViewportSize({ width: 1180, height: 820 });
-      assert.ok((await separator.boundingBox()).height > (await separator.boundingBox()).width);
-      if (proof) {
-        await page.waitForTimeout(250);
-        await page.screenshot({ path: join(proof, "ipad-landscape-dark.png") });
-        await page.emulateMedia({ colorScheme: "light" });
-        await page.locator("html:not(.dark)").waitFor({ state: "attached" });
-        await page.waitForTimeout(250);
-        await page.screenshot({ path: join(proof, "ipad-landscape-light.png") });
-      }
-      await page.setViewportSize({ width: 820, height: 1180 });
-      const portrait = await separator.boundingBox();
-      assert.ok(portrait.width > portrait.height);
-      const start = { x: Math.round(portrait.x + portrait.width / 2), y: Math.round(portrait.y + portrait.height / 2) };
-      const portraitHeight = (await aside.boundingBox()).height;
-      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [start] });
-      await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: start.x, y: start.y - 50 }] });
-      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      assert.ok((await aside.boundingBox()).height > portraitHeight + 30);
-    }
-    const openBeside = page.getByRole("button", { name: "Open beside", exact: true });
-    await openBeside.click();
-    await page.getByRole("button", { name: /Example Equation rules/ }).click();
+    await aside.getByRole("button", { name: "All files", exact: true }).click();
+    await example.click();
     await aside.locator(".textLayer").getByText("Example equation").waitFor();
-    await openBeside.click();
-    await page.getByRole("button", { name: "Browse images in Equation rules" }).click();
-    await page.getByRole("button", { name: "Image 1" }).click();
-    await aside.getByRole("img", { name: "Image 1" }).waitFor();
-    await aside.getByRole("button", { name: "Close side pane" }).click();
+    await hideFiles.click();
     assert.match(await answer.innerText(), /x = 4/);
     await page.close();
     assert.deepEqual(errors, []);
@@ -227,7 +202,7 @@ test("native Files opens a same-module PDF while a worksheet is hidden in Questi
     page.setDefaultTimeout(10000);
     const pdf = Buffer.from(samplePdf());
     await page.addInitScript(({ bank, data, total }) => {
-      const documents = [{ id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
+      const documents = [{ kind: "pdf", contentId: "pdf-content", id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
         name: "Example.pdf", size: total, pageCount: 1, createdAt: 0, available: true }];
       window.installTestBridge({ native(message) {
         if (message.kind !== "call") return;

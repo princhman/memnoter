@@ -59,7 +59,7 @@ export function UndoRedo() {
   );
 }
 
-function HistoryButtons({
+export function HistoryButtons({
   canUndo,
   canRedo,
   onUndo,

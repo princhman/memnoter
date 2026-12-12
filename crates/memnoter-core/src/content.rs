@@ -110,6 +110,7 @@ fn delete_module_data_inner(
     local: bool,
 ) -> CommandResult<()> {
     let tx = conn.transaction().map_err(db_err)?;
+    let ownership = sync::ownership_mode(&tx)?;
     // Only surviving notes can retain files; the deleted history may be corrupt.
     asset_refs::retain_all(&tx, Some(module_id))?;
     // Stored faces (including retired ones) also retain assets. Transfer shared
@@ -118,7 +119,10 @@ fn delete_module_data_inner(
     tx.execute(
         "update files set module_id = (select min(module_id) from shared_image_refs
          where file_id = files.id and module_id <> ?1)
-         where module_id = ?1 and file_type <> 'application/pdf' and exists(select 1 from shared_image_refs
+         where module_id = ?1 and file_type <> 'application/pdf'
+         and not exists(select 1 from documents where id=files.id)
+         and not exists(select 1 from document_assets where content_id=files.id)
+         and exists(select 1 from shared_image_refs
          where file_id = files.id and module_id <> ?1)",
         [module_id],
     )
@@ -132,7 +136,7 @@ fn delete_module_data_inner(
         .map_err(db_err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
-    for survivor in survivors {
+    for survivor in survivors.into_iter().filter(|_| local || !ownership) {
         let doc = crate::worksheets::load(&tx, &survivor)?;
         if matches!(crate::worksheets::read(&doc), Ok(None)) {
             continue;
@@ -157,7 +161,14 @@ fn delete_module_data_inner(
     tx.execute("update documents set module_id=(select files.module_id from files where files.id=documents.id)
         where module_id=?1 and exists(select 1 from files where files.id=documents.id and files.module_id<>?1)", [module_id]).map_err(db_err)?;
     for id in moved_documents {
-        sync::record_document(&tx, &id, false)?;
+        let owner: String = tx
+            .query_row(
+                "select module_id from documents where id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        sync::record_document_retention(&tx, &id, module_id, &owner)?;
     }
     // Other devices learn the new owner, or a new device would look for the
     // image under the deleted note and never download it.
@@ -171,27 +182,37 @@ fn delete_module_data_inner(
             .map_err(db_err)?;
         rows.collect::<Result<Vec<_>>>().map_err(db_err)?
     };
+    let mut remove = Vec::new();
     for id in &files {
         let is_pdf: bool = tx.query_row(
             "select exists(select 1 from documents where id=?1) or exists(select 1 from files where id=?1 and file_type='application/pdf')",
             [id], |r| r.get(0),
         ).map_err(db_err)?;
+        if is_pdf && ownership {
+            // The current owner's deletion hides the PDF (via the document
+            // foreign key). Keep its bytes and wire checkpoints: an offline
+            // owner move may still supersede this cascade.
+            continue;
+        }
         if is_pdf {
             crate::pdf_annotations::retire(&tx, id)?;
             if local {
-                sync::record_document(&tx, id, true)?;
-                sync::queue_file_delete(&tx, id)?;
+                crate::documents::queue_deletion(&tx, id)?;
             }
-        } else {
+        } else if !tx.query_row("select exists(select 1 from document_assets where content_id=?1)",[id],|r|r.get::<_,bool>(0)).map_err(db_err)? {
             sync::record_file_deleted(&tx, id)?;
         }
+        remove.push(id);
     }
-    let files = files
-        .iter()
+    let files = remove
+        .into_iter()
         .map(|id| files::assets::path(files_dir.parent().ok_or("Invalid files directory")?, id))
         .collect::<CommandResult<Vec<_>>>()?;
-    tx.execute("delete from files where module_id = ?1", [module_id])
-        .map_err(db_err)?;
+    tx.execute(
+        "delete from files where module_id = ?1 and (not ?2 or file_type <> 'application/pdf')",
+        params![module_id, ownership],
+    )
+    .map_err(db_err)?;
     tx.execute("delete from search_index where module_id = ?1", [module_id])
         .map_err(db_err)?;
     // Foreign keys cascade to the document snapshot and all pending updates.

@@ -4,6 +4,7 @@ import { PluginKey } from "@tiptap/pm/state";
 import Suggestion from "@tiptap/suggestion";
 import { flip, shift, size } from "@floating-ui/dom";
 import { InsertMenu, filterItems, type InsertMenuHandle, type InsertMenuProps, type InsertItem, type InsertCommandOptions } from "./insert-menu";
+import { noteShortcutPlugin } from "./note-shortcuts";
 import { editorContextMenu } from "./editor-context-menu";
 
 // Typing  /  in raw text such as formulas or code is literal.
@@ -23,6 +24,7 @@ export const SlashCommand = Extension.create<InsertCommandOptions>({
     const suggestionKey = new PluginKey("slash-command");
     return [
       editorContextMenu(this.editor, options, suggestionKey),
+      ...(options.notesShortcuts ? [noteShortcutPlugin(this.editor, options, suggestionKey)] : []),
       Suggestion<InsertItem, InsertItem>({
         editor: this.editor,
         pluginKey: suggestionKey,
@@ -55,7 +57,7 @@ export const SlashCommand = Extension.create<InsertCommandOptions>({
           return {
             onStart: (props) => {
               renderer = new ReactRenderer(InsertMenu, {
-                props,
+                props: { ...props, notesShortcuts: options.notesShortcuts },
                 editor: props.editor,
                 // The wrapper is what gets positioned, so it carries the layer.
                 className: "z-50",

@@ -61,6 +61,8 @@ state the user reported, on that build. It should take a minute or two; if it
 would take longer, skip it and say so. Batch related fixes into one device
 build. The editor scroll/caret exception in `apps/shared-ui/AGENTS.md` still
 applies.
+Commit each point separately after the user explicitly approves it. Leave
+unapproved points uncommitted.
 Split the user's feedback by file area into as many parallel delegates as it
 splits into, and show each fix as soon as it lands; edits that touch the same
 files stay with one delegate. These delegates don't build, so the heavy cap

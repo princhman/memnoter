@@ -220,7 +220,7 @@ export async function flushAll({ permit, navigation = false }: { permit?: WriteP
   if (permit !== drainPermit) assertWritable();
   await settleWork();
   for (const flush of flushers.values()) await (navigation ? flush.navigation : flush.durable)(permit);
-  if ((await Promise.all([...participants].map(owner => owner.flush()))).some(saved => !saved)) throw new Error("PDF annotations could not be saved. Please retry saving first.");
+  if ((await Promise.all([...participants].map(owner => owner.flush()))).some(saved => !saved)) throw new Error("Document changes could not be saved. Please retry saving first.");
   if (!await flushSaves()) throw new Error("Pending edits could not be saved. Please retry saving first.");
   await drainMutations(undefined, true);
 }

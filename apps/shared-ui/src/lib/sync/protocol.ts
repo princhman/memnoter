@@ -16,11 +16,21 @@ export const PROTOCOL_VERSION = contract.version;
 // PROTOCOL_VERSION goes up, leave this alone; raise it only after a release
 // with the new version has shipped.
 export const OLDEST_PROTOCOL_VERSION = contract.oldestVersion;
-export function isSupportedProtocol(version: unknown): boolean {
+export const CAPABILITY_PDF_OWNERSHIP_MOVES = contract.capabilities.pdfOwnershipMoves;
+export const OWNERSHIP_MOVES_PROTOCOL = contract.ownershipMovesVersion;
+export function parseProtocolVersion(version: unknown): number | null {
   const v = typeof version === "string" && /^\d+$/.test(version) ? Number(version) : version;
-  return typeof v === "number" && Number.isInteger(v) && v >= OLDEST_PROTOCOL_VERSION && v <= PROTOCOL_VERSION;
+  return typeof v === "number" && Number.isInteger(v) ? v : null;
+}
+export function isSupportedProtocol(version: unknown): boolean {
+  const v = parseProtocolVersion(version);
+  return v !== null && v >= OLDEST_PROTOCOL_VERSION && v <= OWNERSHIP_MOVES_PROTOCOL;
 }
 export const PROTOCOL_HEADER = "X-Memnoter-Protocol-Version";
+export const CLOSE_OWNERSHIP_FENCE_CHANGED = 4004;
+export const OWNERSHIP_FENCE_HEADER = "X-Memnoter-Ownership-Fence";
+export type OwnershipFence = { id: string; head: number };
+export type VaultCapabilities = { canEnable: boolean; pending: boolean; fence: OwnershipFence | null };
 export const UPDATE_REQUIRED_MESSAGE = "Please update Memnoter to keep syncing";
 // WebSocket subprotocols: this one, plus "auth.<token>", because browsers
 // cannot set headers on a WebSocket request.
@@ -48,7 +58,7 @@ export type WireEntry = { seq: number; doc: string; data: string };
 export type PushEntry = { doc: string; data: string } | { doc: string; drop: true };
 
 export type ClientMessage =
-  | { t: "hello"; cursor: number; v: number }
+  | { t: "hello"; cursor: number; v: number; fence?: string; ownershipAware?: true }
   // `id` is chosen by the client and echoed in the ack.
   | { t: "push"; id: number; entries: PushEntry[] }
   // A snapshot that contains every entry of `doc` up to and including `upTo`.

@@ -350,6 +350,7 @@ private struct FormatSectionMenu: View {
 
     var body: some View {
         Menu {
+            Button("Parent section", systemImage: "arrow.up.to.line") { session.exec(.insertSection, ["kind": "parent"]) }
             Button("New section", systemImage: "text.badge.plus") { session.exec(.insertSection, ["kind": "sibling"]) }
             Button("Subsection", systemImage: "text.insert") { session.exec(.insertSection, ["kind": "subsection"]) }
             Button(session.state.folded ? "Unfold current section" : "Fold current section",

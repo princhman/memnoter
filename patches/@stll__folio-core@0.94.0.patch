@@ -1,0 +1,1557 @@
+diff --git a/dist/canonical/canonicalSession.d.ts b/dist/canonical/canonicalSession.d.ts
+index 00a6ca2791dea115e9906800f13f91a1844bbe54..bd9321a7361ba6c7fc72db9c4b696b2b638444cc 100644
+--- a/dist/canonical/canonicalSession.d.ts
++++ b/dist/canonical/canonicalSession.d.ts
+@@ -2,6 +2,7 @@ import { Err, Ok, Result, TaggedErrorClass } from "better-result";
+ import { Node } from "prosemirror-model";
+ import { EditorState, Transaction } from "prosemirror-state";
+ import { ClientDocumentChange, DocumentOp, DocumentOpRefusal, EditorIntent, IdLease, InsertBlocksOp, InsertContentOp, InsertTextOp, OP_STORIES, OpStory, TextPosition, TouchedBlocks } from "@stll/docx-core/ops";
++export { DOCUMENT_OP_SCHEMA_VERSION } from "@stll/docx-core/ops";
+ import { CommentMarkerCache } from "../docx/commentAnchorIndex.js";
+ import { ListNormalizationCache } from "../docx/listModelNormalization.js";
+ import { RelationshipStory } from "../docx/storyRelationshipRehoming.js";
+diff --git a/dist/canonical/canonicalSession.js b/dist/canonical/canonicalSession.js
+index 9fc5572cd34f106d294598a43e1d36d0844cb9a1..8f33b86fd3ba238e19da07df096e75540c82ccfb 100644
+--- a/dist/canonical/canonicalSession.js
++++ b/dist/canonical/canonicalSession.js
+@@ -4,7 +4,7 @@ import { AllSelection, NodeSelection, Selection, TextSelection } from "prosemirr
+ import { CellSelection } from "prosemirror-tables";
+ import { hasIllegalXmlCharacters } from "@stll/docx-core";
+ import { lockedControlMessage, tableReviewGeometry, tableWithPhysicalColumns } from "@stll/docx-core/model";
+-import { DOCUMENT_OP_REFUSAL_REASONS, DOCUMENT_OP_TYPES, ID_LEASE_KINDS, OP_STORIES, combineRecordedRevisions, commentOpeningAtAcceptedCaret, documentStories, editorParagraphGroups, findStoryBody, formatParaId, freshLeasedIds, isBlockBoundary, normalizeForOps, packageParagraphIds, paragraphIdsIn, paragraphsThroughTextBoxes, sameStory, suggestedCommentIds, suggestionRevisionInfos, survivingComments, validateOpsDocument, withParagraphCopies } from "@stll/docx-core/ops";
++import { DOCUMENT_OP_SCHEMA_VERSION, DOCUMENT_OP_REFUSAL_REASONS, DOCUMENT_OP_TYPES, ID_LEASE_KINDS, OP_STORIES, combineRecordedRevisions, commentOpeningAtAcceptedCaret, documentStories, editorParagraphGroups, findStoryBody, formatParaId, freshLeasedIds, isBlockBoundary, normalizeForOps, packageParagraphIds, paragraphIdsIn, paragraphsThroughTextBoxes, sameStory, suggestedCommentIds, suggestionRevisionInfos, survivingComments, validateOpsDocument, withParagraphCopies } from "@stll/docx-core/ops";
+ import { splitsGraphemeCluster, splitsSurrogatePair } from "../ai-edits/character-boundaries.js";
+ import { getTrackedChangeGroupsForIds } from "../ai-edits/read.js";
+ import { CommentMarkerCache, paragraphCommentMarkers, positionedCommentGaps, visitCommentMarkerItems } from "../docx/commentAnchorIndex.js";
+@@ -2218,6 +2218,16 @@ var CanonicalSession = class {
+ 			},
+ 			patch: { styleId: nextStyle }
+ 		});
++		const numbering = source?.source.formatting?.numPr;
++		const definitions = this.currentDocument.package.numbering;
++		if (numbering?.kind === "reference" && definitions) {
++			const instance = definitions.nums.find(num => num.numId === numbering.numId);
++			const definition = definitions.abstractNums.find(abstract => abstract.abstractNumId === instance?.abstractNumId);
++			if (definition?.levels.find(level => level.ilvl === (numbering.ilvl ?? 0))?.lvlText === "☑") {
++				const unchecked = definitions.nums.find(num => definitions.abstractNums.find(abstract => abstract.abstractNumId === num.abstractNumId)?.levels.every(level => level.numFmt === "bullet" && level.lvlText === "☐"));
++				if (unchecked) intents.push({ type: "formatParagraph", at: { ...from.value, offset: 0 }, patch: { numPr: { kind: "reference", numId: unchecked.numId, ilvl: numbering.ilvl ?? 0 } } });
++			}
++		}
+ 		return this.prepareIntents(state, { intents });
+ 	}
+ 	/** Join the paragraph at the caret of the editor showing `story` with its neighbour. */
+@@ -3120,4 +3130,4 @@ const createCanonicalSessionTaking = (document, styles, options = {}) => createD
+ 	...options,
+ 	mutationOps: options.mutationOps ?? DEFAULT_CANONICAL_MUTATION_OPS
+ });
+-export { CANONICAL_PROJECTION_META, CanonicalSessionError, createCanonicalSession, createCanonicalSessionTaking, createDeferredCanonicalSession, createDeferredCanonicalSessionTaking, deletionRange, isCanonicalJoinBoundary, isCanonicalProjectionTransaction, measuredDeletionRange, newStoryProjectionCaches, project as projectCanonicalStory, publishCanonicalProjection };
++export { DOCUMENT_OP_SCHEMA_VERSION, CANONICAL_PROJECTION_META, CanonicalSessionError, createCanonicalSession, createCanonicalSessionTaking, createDeferredCanonicalSession, createDeferredCanonicalSessionTaking, deletionRange, isCanonicalJoinBoundary, isCanonicalProjectionTransaction, measuredDeletionRange, newStoryProjectionCaches, project as projectCanonicalStory, publishCanonicalProjection };
+diff --git a/dist/controller/canonicalClipboard.js b/dist/controller/canonicalClipboard.js
+index c85566cf572b44156ca224c31cad85dd1711a232..8fc550641b0640890677fd513637369b143a8081 100644
+--- a/dist/controller/canonicalClipboard.js
++++ b/dist/controller/canonicalClipboard.js
+@@ -23,6 +23,7 @@ import { CANONICAL_CONDITION } from "../types/canonicalCapabilities.js";
+ import { readModel } from "../types/documentModel.js";
+ import { bytesToDataUrl } from "../utils/base64.js";
+ import { base64ToBytes } from "../utils/textEncoding.js";
++import { createBuiltInStyleIndex } from "../docx/builtInStyles.js";
+ import { createPartCopier, storyRelationshipsOf } from "./canonicalClipboardParts.js";
+ import { flattenClipboardStyleReferences, importClipboardStyles } from "./canonicalClipboardResources.js";
+ // src/controller/canonicalClipboard.ts
+@@ -692,6 +693,16 @@ const prepareCanonicalPaste = ({ session, state, slice: copied, plain = false, m
+ 	const tables = clipboardTables(blocks);
+ 	if (moveTarget === void 0 && (plain || sourceDocument === void 0)) {
+ 		flattenClipboardStyleReferences(paragraphs);
++		if (!plain) {
++			const styles = readModel(session.document).package.styles;
++			const builtIns = createBuiltInStyleIndex(styles?.styles ?? [], styles?.docDefaults);
++			for (const paragraph of paragraphs) {
++				const outline = paragraph.formatting?.outlineLevel;
++				if (outline?.kind !== "heading") continue;
++				const styleId = builtIns.styleIdForHeadingLevel(outline.level);
++				if (styleId !== void 0) paragraph.formatting.styleId = styleId;
++			}
++		}
+ 		for (const table of tables) delete table.formatting?.styleId;
+ 	}
+ 	const overCells = state.selection instanceof CellSelection && pasteTarget === void 0 && moveSource === void 0 && moveTarget === void 0;
+@@ -1332,8 +1343,12 @@ const prepareCanonicalPaste = ({ session, state, slice: copied, plain = false, m
+ 			after: imported
+ 		}));
+ 	}
+-	const openStart = importedSlice.openStart === 0 ? 0 : 1;
+-	const openEnd = importedSlice.openEnd === 0 ? 0 : 1;
++	// Empty destinations have no text to merge at either edge. Closing both
++	// edges preserves each pasted paragraph's own properties, including the tail.
++	const emptyDestination = from.value !== void 0 && to.value !== void 0 && from.value.blockId === to.value.blockId && projection.paragraph(from.value.blockId)?.source.content.length === 0;
++	const keepParagraphs = !plain && moveSource === void 0 && pasteTarget === void 0 && emptyDestination;
++	const openStart = keepParagraphs || importedSlice.openStart === 0 ? 0 : 1;
++	const openEnd = keepParagraphs || importedSlice.openEnd === 0 ? 0 : 1;
+ 	const topParagraphs = blocks.filter((block) => block.type === "paragraph");
+ 	const pasted = (range) => {
+ 		if (annotations !== void 0) return {
+diff --git a/dist/controller/canonicalInput.js b/dist/controller/canonicalInput.js
+index 1c6a82abbf53c9645bef40799e862ac2a6a315e4..68dd97fa125fcbc1d1d69c8c23e9d526a903b0f8 100644
+--- a/dist/controller/canonicalInput.js
++++ b/dist/controller/canonicalInput.js
+@@ -1,3 +1,6 @@
++import { executeEditorCommand } from "../prosemirror/executeEditorCommand.js";
++import { singletonManager } from "../prosemirror/schema/index.js";
++import { getTableContext, isInTable, goToNextCell, goToPrevCell } from "../prosemirror/extensions/nodes/TableExtension.js";
+ import { Selection, TextSelection } from "prosemirror-state";
+ import { CellSelection } from "prosemirror-tables";
+ import { ReplaceStep } from "prosemirror-transform";
+@@ -248,6 +251,13 @@ const createCanonicalInputBoundary = (options) => {
+ 				view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Selection.atStart(view.state.doc).from, Selection.atEnd(view.state.doc).to)));
+ 				return true;
+ 			}
++			if (modifier && !event.altKey && (event.key === "Home" || event.key === "End" || event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown"))) {
++				event.preventDefault();
++				const edge = event.key === "End" || event.key === "ArrowDown" ? Selection.atEnd(view.state.doc) : Selection.atStart(view.state.doc);
++				const selection = event.shiftKey ? TextSelection.between(view.state.doc.resolve(view.state.selection.anchor), view.state.doc.resolve(edge.head)) : edge;
++				view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
++				return true;
++			}
+ 			if (modifier && (event.key.toLowerCase() === "b" || event.key.toLowerCase() === "i" || event.key.toLowerCase() === "u") && options.command !== void 0) {
+ 				event.preventDefault();
+ 				switch (event.key.toLowerCase()) {
+@@ -278,6 +288,20 @@ const createCanonicalInputBoundary = (options) => {
+ 			}
+ 			if (event.key === "Tab" && !modifier && !event.altKey && options.structure !== void 0) {
+ 				event.preventDefault();
++				if (isInTable(view.state)) {
++					const dispatch = (tr) => view.dispatch(tr);
++					if (event.shiftKey) {
++						goToPrevCell()(view.state, dispatch, view);
++						return true;
++					}
++					if (goToNextCell()(view.state, dispatch, view)) return true;
++					const rows = getTableContext(view.state).rowCount;
++					if (executeEditorCommand(view, singletonManager.requireCommand("addRowBelow")())) {
++						const context = getTableContext(view.state);
++						if (context.rowIndex === rows - 1) goToNextCell()(view.state, dispatch, view);
++					}
++					return true;
++				}
+ 				const action = tabKeyAction(view.state, event.shiftKey ? "decrease" : "increase");
+ 				if (action.kind === "list") options.structure(event.shiftKey ? "outdent" : "indent");
+ 				else if (action.kind === "indent") options.structure(event.shiftKey ? "outdentParagraphs" : "indentParagraphs");
+diff --git a/dist/controller/canonicalStructure.js b/dist/controller/canonicalStructure.js
+index 269cbf4fb1d8e6f03f76dc3faf02abde2ff62c67..1679df4db1fd3e9722f8cafad10ded703d2096aa 100644
+--- a/dist/controller/canonicalStructure.js
++++ b/dist/controller/canonicalStructure.js
+@@ -127,7 +127,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 	const container = positions.at(0)?.container ?? [];
+ 	const first = positions.at(0)?.index ?? 0;
+ 	const last = positions.at(-1)?.index ?? first;
+-	const neighbor = [itemBefore(container, first), container.at(last + 1)].find((item) => {
++	const neighbor = request.levels ? void 0 : [itemBefore(container, first), container.at(last + 1)].find((item) => {
+ 		if (item?.type !== "paragraph" || goesOnAccept(item) || item.formatting?.numPr?.kind !== "reference" || item.formatting.numPrFromStyle !== void 0) return false;
+ 		const level = map?.getLevel(item.formatting.numPr.numId, item.formatting.numPr.ilvl ?? 0);
+ 		if (level == null || numberingLevelUsesBulletMarker(level) !== (request.kind === "bullet")) return false;
+@@ -136,7 +136,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 	let numId;
+ 	let ilvl = 0;
+ 	let target;
+-	const unused = map === void 0 ? void 0 : unusedListInstanceFor(map, referencedNumIds(readModel(session.document)), request);
++	const unused = request.levels || map === void 0 ? void 0 : unusedListInstanceFor(map, referencedNumIds(readModel(session.document)), request);
+ 	if (neighbor?.type === "paragraph" && neighbor.formatting?.numPr?.kind === "reference") {
+ 		numId = neighbor.formatting.numPr.numId;
+ 		ilvl = neighbor.formatting.numPr.ilvl ?? 0;
+@@ -153,7 +153,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 	} else {
+ 		numId = maxOf(definitions?.nums.map((num) => num.numId) ?? [], 0) + 1;
+ 		const abstractNumId = maxOf(definitions?.abstractNums.map((num) => num.abstractNumId) ?? [], -1) + 1;
+-		const levels = Array.from({ length: 9 }, (_, level) => ({
++		const levels = request.levels ? structuredClone(request.levels) : Array.from({ length: 9 }, (_, level) => ({
+ 			ilvl: level,
+ 			start: level === 0 ? request.start ?? 1 : 1,
+ 			numFmt: request.kind === "bullet" ? "bullet" : request.format?.numFmt ?? "decimal",
+@@ -187,7 +187,7 @@ const numberingIntent = (session, positions, request, story = OP_STORIES.MAIN) =
+ 				blockId: paragraph.paraId ?? "",
+ 				offset: 0
+ 			},
+-			ilvl
++			ilvl: request.levels ? effectiveNumbering(paragraph).ilvl ?? 0 : ilvl
+ 		}))
+ 	};
+ };
+@@ -518,6 +518,46 @@ const prepareCanonicalCommands = (session, state, requested, story = OP_STORIES.
+ 			});
+ 			break;
+ 		}
++		case "toggleChecklistItem": {
++			const at = projection.addressAt(command.at);
++			if (at.isErr()) return at;
++			const paragraph = projection.paragraph(at.value.blockId)?.source;
++			const numbering = effectiveNumbering(paragraph);
++			const definitions = readModel(session.document).package.numbering;
++			const map = definitions && getCachedNumberingMap(definitions);
++			const level = numbering.kind === "reference" ? map?.getLevel(numbering.numId, numbering.ilvl ?? 0) : void 0;
++			if (!paragraph || level?.numFmt !== "bullet" || !["☐", "☑"].includes(level.lvlText)) return noChange("The paragraph is not a checklist item.");
++			const marker = level.lvlText === "☐" ? "☑" : "☐";
++			const existing = definitions.nums.find(num => definitions.abstractNums.find(abstract => abstract.abstractNumId === num.abstractNumId)?.levels.every(level => level.numFmt === "bullet" && level.lvlText === marker));
++			if (existing) intents.push({ type: "formatParagraph", at: at.value, patch: { numPr: paragraphNumberingReference({ numId: existing.numId, ilvl: numbering.ilvl ?? 0 }) } });
++			else {
++				const positions = paragraphPositions(projection, [paragraph]);
++				if (positions.isErr()) return positions;
++				const levels = Array.from({ length: 9 }, (_, ilvl) => ({ ilvl, start: 1, numFmt: "bullet", lvlText: marker, suffix: "tab", pPr: { indentLeft: (ilvl + 1) * 720, indentFirstLine: 360, hangingIndent: true } }));
++				intents.push(numberingIntent(session, positions.value, { kind: "bullet", levels }, story));
++			}
++			break;
++		}
++		case "setListPreset": {
++			if (command.levels.length !== 9 || command.levels.some((level, index) => level.ilvl !== index)) return refuse("List presets require nine ordered levels.", CANONICAL_CONDITION.invalidRequest);
++			const listIds = new Set(paragraphs.flatMap(paragraph => {
++				const numbering = effectiveNumbering(paragraph);
++				return numbering.kind === "reference" ? [numbering.numId] : [];
++			}));
++			const selected = new Set(paragraphs.map(paragraph => paragraph.paraId));
++			const items = [];
++			projection.doc.descendants(node => {
++				if (node.type.name !== "paragraph") return;
++				const paragraph = projection.paragraph(node.attrs.paraId)?.source;
++				if (!paragraph) return;
++				const numbering = effectiveNumbering(paragraph);
++				if (selected.has(paragraph.paraId) || numbering.kind === "reference" && listIds.has(numbering.numId)) items.push(paragraph);
++			});
++			const positions = paragraphPositions(projection, items);
++			if (positions.isErr()) return positions;
++			intents.push(numberingIntent(session, positions.value, { kind: command.levels[0].numFmt === "bullet" ? "bullet" : "numbered", levels: command.levels }, story));
++			break;
++		}
+ 		case "toggleList": {
+ 			const positions = paragraphPositions(projection, paragraphs);
+ 			if (positions.isErr()) return positions;
+diff --git a/dist/controller/folioEditor.js b/dist/controller/folioEditor.js
+index 73bbd7dc0cc5d6d393d605e054bb01325f5a4518..571e509461d333e4637031ec9d23b2f8546a80eb 100644
+--- a/dist/controller/folioEditor.js
++++ b/dist/controller/folioEditor.js
+@@ -20,14 +20,14 @@ const createFolioEditor = (deps) => {
+ 		updateCanonicalInputLifecycle: (action) => deps.getEditorApi()?.updateCanonicalInputLifecycle(action) ?? false,
+ 		applyCanonicalStoryHistory: (options) => deps.getEditorApi()?.applyCanonicalStoryHistory(options) ?? false,
+ 		applyCanonicalComment: (request) => deps.getEditorApi()?.applyCanonicalComment(request) ?? null,
+-		applyCanonicalSectionProperties: (patch) => {
++		applyCanonicalSectionProperties: (patch, scope = "all") => {
+ 			const api = deps.getEditorApi();
+ 			if (!api) return {
+ 				status: "refused",
+ 				ground: { condition: CANONICAL_CONDITION.notReady },
+ 				message: "The editor is not ready for section changes."
+ 			};
+-			return api.applyCanonicalSectionProperties(patch);
++			return api.applyCanonicalSectionProperties(patch, scope);
+ 		},
+ 		applyCanonicalOperations: (ops) => deps.getEditorApi()?.applyCanonicalOperations(ops) ?? false,
+ 		getCanonicalStorySelection: (story) => deps.getEditorApi()?.getCanonicalStorySelection(story) ?? null,
+@@ -45,6 +45,7 @@ const createFolioEditor = (deps) => {
+ 		},
+ 		hasCanonicalPendingChanges: () => deps.getEditorApi()?.hasCanonicalPendingChanges() ?? null,
+ 		captureCanonicalSave: () => deps.getEditorApi()?.captureCanonicalSave() ?? null,
++		observeCanonicalSaves: (listener) => deps.getEditorApi()?.observeCanonicalSaves(listener) ?? null,
+ 		applyCanonicalDocumentOperations: (options) => deps.getEditorApi()?.applyCanonicalDocumentOperations(options) ?? null,
+ 		undoCanonicalDocumentOperations: (handle) => deps.getEditorApi()?.undoCanonicalDocumentOperations(handle) ?? null,
+ 		getCanonicalComments: () => deps.getEditorApi()?.getCanonicalComments() ?? null,
+diff --git a/dist/controller/folioEditorEvents.d.ts b/dist/controller/folioEditorEvents.d.ts
+index b699f28808b36035567247702e5a681e175689cc..774bea631dc7ec223341616bea8af9ef4deca609 100644
+--- a/dist/controller/folioEditorEvents.d.ts
++++ b/dist/controller/folioEditorEvents.d.ts
+@@ -16,6 +16,7 @@ export type FolioEditorEmitter = {
+   on: <K extends FolioEditorEventName>(event: K, listener: FolioEditorEventListener<K>) => () => void;
+   /** Emit an event to all current listeners. */
+   emit: <K extends FolioEditorEventName>(event: K, payload: FolioEditorEventMap[K]) => void;
++  emitLazy: <K extends FolioEditorEventName>(event: K, payload: () => FolioEditorEventMap[K]) => void;
+   /** Drop all listeners (call on controller teardown). */
+   clear: () => void;
+ };
+diff --git a/dist/controller/folioEditorEvents.js b/dist/controller/folioEditorEvents.js
+index 2a24d17880c450d44adb5c50e8eabcdb41611a30..b54b47ff0dbff25410c0b1c5d9c15cb5245680ec 100644
+--- a/dist/controller/folioEditorEvents.js
++++ b/dist/controller/folioEditorEvents.js
+@@ -15,6 +15,12 @@ const createFolioEditorEmitter = () => {
+ 		emit: (event, payload) => {
+ 			for (const listener of [...channels[event]]) listener(payload);
+ 		},
++		emitLazy: (event, payload) => {
++			const listeners = [...channels[event]];
++			if (listeners.length === 0) return;
++			const value = payload();
++			for (const listener of listeners) listener(value);
++		},
+ 		clear: () => {
+ 			for (const channel of Object.values(channels)) channel.clear();
+ 		}
+diff --git a/dist/controller/fontReadiness.js b/dist/controller/fontReadiness.js
+index ba617459263593cd5ef9ed19923073c233ae1447..a0919ad6fa5a2a03d91b0c3576e35ac5f47235ed 100644
+--- a/dist/controller/fontReadiness.js
++++ b/dist/controller/fontReadiness.js
+@@ -25,24 +25,30 @@ function getDocumentFontSet() {
+ */
+ function readFontSetSignature(fontSet = getDocumentFontSet()) {
+ 	if (!fontSet) return NO_FONT_SET_SIGNATURE;
++	// Retain wrappers while their faces belong to this set. WebKit can recreate
++	// an otherwise weakly held FontFace wrapper after GC; that is not a new font.
++	let ids = fontFaceIds.get(fontSet);
++	if (!ids) { ids = new Map(); fontFaceIds.set(fontSet, ids); }
++	const present = new Set(fontSet);
++	for (const face of ids.keys()) if (!present.has(face)) ids.delete(face);
+ 	let loadedFaces = 0;
+ 	let loadedFaceIdSum = 0;
+-	for (const face of fontSet) {
++	for (const face of present) {
+ 		if (face.status !== "loaded" || !isLayoutFontFamily(face.family)) continue;
+ 		loadedFaces += 1;
+-		loadedFaceIdSum += fontFaceId(face);
++		loadedFaceIdSum += fontFaceId(face, ids);
+ 	}
+ 	return `${loadedFaces}:${loadedFaceIdSum}`;
+ }
+ const NO_FONT_SET_SIGNATURE = "none";
+ const fontFaceIds = /* @__PURE__ */ new WeakMap();
+ let nextFontFaceId = 1;
+-const fontFaceId = (face) => {
+-	const known = fontFaceIds.get(face);
++const fontFaceId = (face, ids) => {
++	const known = ids.get(face);
+ 	if (known !== void 0) return known;
+ 	const id = nextFontFaceId;
+ 	nextFontFaceId += 1;
+-	fontFaceIds.set(face, id);
++	ids.set(face, id);
+ 	return id;
+ };
+ /**
+diff --git a/dist/controller/hiddenEditorApi.d.ts b/dist/controller/hiddenEditorApi.d.ts
+index b1724a568dce08e70f5dcf690ecfd31bef91ee6b..aaa7bfa60fe5e346b1c79e89e5170c634be2d9c5 100644
+--- a/dist/controller/hiddenEditorApi.d.ts
++++ b/dist/controller/hiddenEditorApi.d.ts
+@@ -11,7 +11,7 @@ import { Command, EditorState, Transaction } from "prosemirror-state";
+ import { EditorView } from "prosemirror-view";
+ import { DocumentOp, FormattingPatch, OpStory, TextPosition } from "@stll/docx-core/ops";
+ import { CanonicalPublicOperationOptions } from "../canonical/canonicalPublicOperations.js";
+-import { CanonicalSessionMode } from "../canonical/canonicalSession.js";
++import { CanonicalCommittedBatch, CanonicalSessionMode } from "../canonical/canonicalSession.js";
+ import { FolioDocumentOperationResult, FolioDocumentOperationUndoHandle, FolioDocumentOperationUndoResult } from "../document-operations.js";
+ import { FolioAutocompleteApi, FolioAutocompleteState } from "../types/autocomplete.js";
+ import { CanonicalCommentRequest, CanonicalCommentResult } from "../types/canonicalComments.js";
+@@ -88,6 +88,7 @@ export type HiddenEditorApi = {
+   getCanonicalCommittedVersion: () => string | null;
+   getCanonicalDocument: () => document_d_exports.Document | null;
+   captureCanonicalSave: () => CanonicalSaveSnapshot | null;
++  observeCanonicalSaves: (listener: (batch: CanonicalCommittedBatch) => void) => { buffer: ArrayBuffer; version: number; isCurrent: (version: number) => boolean; dispose: () => void } | null;
+   /** A save cannot acknowledge newer edits or an unfinished composition. */
+   isCanonicalSaveCurrent: (version: number) => boolean;
+   /**
+@@ -114,7 +115,7 @@ export type HiddenEditorApi = {
+   applyCanonicalOperations: (ops: readonly DocumentOp[]) => boolean;
+   applyCanonicalComment: (request: CanonicalCommentRequest) => CanonicalCommentResult | null;
+   /** Apply a final-section patch to the canonical session. */
+-  applyCanonicalSectionProperties: (patch: FormattingPatch<document_d_exports.SectionProperties>) => CanonicalSectionPropertiesResult | null;
++  applyCanonicalSectionProperties: (patch: FormattingPatch<document_d_exports.SectionProperties>, scope?: number | "all") => CanonicalSectionPropertiesResult | null;
+   /**
+    * Where the editor of a header, footer or note shows its text selection in
+    * the story's current projection: the selection it last reported or
+@@ -216,6 +217,7 @@ export type HiddenEditorApiDeps = {
+   insertField?: (field: FolioFieldInsertion) => boolean;
+   autocomplete?: HiddenEditorAutocomplete;
+   captureCanonicalSave?: HiddenEditorApi["captureCanonicalSave"];
++  observeCanonicalSaves?: HiddenEditorApi["observeCanonicalSaves"];
+   isCanonicalSaveCurrent?: HiddenEditorApi["isCanonicalSaveCurrent"];
+   markCanonicalSaved?: HiddenEditorApi["markCanonicalSaved"];
+   hasCanonicalPendingChanges?: HiddenEditorApi["hasCanonicalPendingChanges"];
+diff --git a/dist/controller/hiddenEditorApi.js b/dist/controller/hiddenEditorApi.js
+index 2a941e7b708471c9a73752a3fa6678418b16e041..884b2bffb0e66f8726db4cc7084a8e2f5999c43d 100644
+--- a/dist/controller/hiddenEditorApi.js
++++ b/dist/controller/hiddenEditorApi.js
+@@ -55,6 +55,7 @@ const createHiddenEditorApi = (deps) => {
+ 		getCanonicalComments: () => deps.getCanonicalComments?.() ?? null,
+ 		getCanonicalCommittedVersion: () => deps.getCanonicalCommittedVersion?.() ?? null,
+ 		captureCanonicalSave: () => deps.captureCanonicalSave?.() ?? null,
++		observeCanonicalSaves: (listener) => deps.observeCanonicalSaves?.(listener) ?? null,
+ 		isCanonicalSaveCurrent: (version) => deps.isCanonicalSaveCurrent?.(version) ?? false,
+ 		markCanonicalSaved: (version, saved) => {
+ 			deps.markCanonicalSaved?.(version, saved);
+@@ -77,7 +78,7 @@ const createHiddenEditorApi = (deps) => {
+ 		updateCanonicalInputLifecycle: (action) => deps.canonicalOperations?.updateCanonicalInputLifecycle(action) ?? false,
+ 		applyCanonicalStoryHistory: (options) => deps.canonicalOperations?.applyCanonicalStoryHistory(options) ?? false,
+ 		applyCanonicalComment: (request) => deps.canonicalOperations?.applyCanonicalComment(request) ?? null,
+-		applyCanonicalSectionProperties: (patch) => deps.canonicalOperations?.applyCanonicalSectionProperties(patch) ?? null,
++		applyCanonicalSectionProperties: (patch, scope = "all") => deps.canonicalOperations?.applyCanonicalSectionProperties(patch, scope) ?? null,
+ 		applyCanonicalOperations: (ops) => deps.canonicalOperations?.applyCanonicalOperations(ops) ?? false,
+ 		getCanonicalStorySelection: (story) => deps.canonicalOperations?.getCanonicalStorySelection(story) ?? null,
+ 		getCanonicalStoryProjection: (story) => deps.canonicalOperations?.getCanonicalStoryProjection(story) ?? null,
+@@ -93,6 +94,7 @@ const createHiddenEditorApi = (deps) => {
+ 		focus: () => {
+ 			const view = deps.getView();
+ 			if (!view || view.hasFocus()) return;
++
+ 			view.focus();
+ 		},
+ 		blur: () => {
+diff --git a/dist/controller/hiddenEditorManager.d.ts b/dist/controller/hiddenEditorManager.d.ts
+index 66dd49f60db2e64d411e2137e2f46e8c9c1fca9f..470a66778154ce6f1ff5bc03368cfd5fa473ed66 100644
+--- a/dist/controller/hiddenEditorManager.d.ts
++++ b/dist/controller/hiddenEditorManager.d.ts
+@@ -134,6 +134,7 @@ export type HiddenEditorManager = {
+   /** Re-attempt a previously-requested-but-deferred creation (no-op otherwise). */
+   retryViewCreation: () => void;
+   isViewRequested: () => boolean;
++  readInitialLayoutState: () => EditorState | null;
+   destroyView: () => void;
+   syncExternalDocument: () => void;
+   syncEditable: () => void;
+diff --git a/dist/controller/hiddenEditorManager.js b/dist/controller/hiddenEditorManager.js
+index 73a870cfefe846ffe80794c54c068d3279e2334f..3d6211df9cdc1c13f1f6da1e605938bb7d4eb9d2 100644
+--- a/dist/controller/hiddenEditorManager.js
++++ b/dist/controller/hiddenEditorManager.js
+@@ -1,3 +1,5 @@
++import { isWebKitEngine } from "../utils/isWebKitEngine.js";
++import { textCaretOf } from "../prosemirror/nativeSelection.js";
+ import { Result, TaggedError } from "better-result";
+ import { DOMParser, DOMSerializer } from "prosemirror-model";
+ import { EditorState, Plugin, Selection, TextSelection } from "prosemirror-state";
+@@ -49,6 +51,23 @@ import { prepareCanonicalAutoformat, prepareCanonicalCommands, prepareCanonicalS
+ import { createHiddenEditorApi } from "./hiddenEditorApi.js";
+ import { handleReadOnlySelectionKeyDown } from "./readOnlySelection.js";
+ // src/controller/hiddenEditorManager.ts
++// Keep every focus caller (including find and toolbar commands) on the same
++// native caret contract, without changing Chromium's EditorView.
++class WebKitHiddenEditorView extends EditorView {
++    focus() {
++        const view = this;
++            // Focus must see the concrete caret, not a stale root boundary left
++            // by replacing the old native window. WebKit reveals that boundary
++            // by laying out the hidden document even with preventScroll.
++            if ( !view.composing && view.state.selection.empty && view.state.selection.$from.parent.inlineContent) {
++                const caret = textCaretOf(view) ?? view.domAtPos(view.state.selection.head, 1);
++                const native = view.dom.ownerDocument.getSelection();
++                if (native && (native.anchorNode !== caret.node || native.anchorOffset !== caret.offset || !native.isCollapsed)) native.collapse(caret.node, caret.offset);
++            }
++        super.focus();
++    }
++}
++
+ /**
+ * Hidden-editor view lifecycle manager
+ *
+@@ -208,6 +227,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		room = void 0;
+ 	};
+ 	const seedSession = (document) => {
++        initialLayoutState = null;
+ 		autocomplete.clear();
+ 		offAutocompleteEdits();
+ 		offAutocompleteEdits = () => {};
+@@ -796,15 +816,40 @@ const createHiddenEditorManager = (hostDeps) => {
+ 	let isInitialized = false;
+ 	let lastDocumentId = null;
+ 	let lastCanonicalRoom = null;
++	let initialViewTimer = null;
++	let initialSeed = null;
++    let initialLayoutState = null;
++	const clearInitialViewTimer = () => {
++		if (initialViewTimer !== null) clearTimeout(initialViewTimer);
++		initialViewTimer = null;
++	};
++	const sameInitialSeed = (document) => initialSeed?.document === document && initialSeed.identity === deps.getDocumentIdentity() && initialSeed.room === (deps.getCanonicalRoom?.() ?? null) && editorSession.type === "canonical";
++    // Initial painting and native input consume the same canonical projection.
++    // Creating its EditorState does not construct any native editor DOM.
++    const readInitialLayoutState = () => {
++        if (view) return view.state;
++        const document = deps.getDocument();
++        if (!document) return null;
++        if (!sameInitialSeed(document)) {
++            if (!seedSession(document) || editorSession.type !== "canonical") return null;
++            initialSeed = { document, identity: deps.getDocumentIdentity(), room: deps.getCanonicalRoom?.() ?? null };
++        }
++        return initialLayoutState ??= canonicalState(editorSession.session);
++    };
+ 	const tryCreate = () => {
+ 		if (!requested || view !== null || isDestroying) return;
+ 		const host = deps.getHost();
+ 		if (!host) return;
+ 		const document = deps.getDocument();
++		clearInitialViewTimer();
+ 		input.reset();
+-		if (!seedSession(document) || editorSession.type !== "canonical") return;
++		const seeded = sameInitialSeed(document) || seedSession(document);
++		initialSeed = null;
++		if (!seeded || editorSession.type !== "canonical") return;
++        const state = initialLayoutState ?? canonicalState(editorSession.session);
++        initialLayoutState = null;
+ 		const editorProps = {
+-			state: canonicalState(editorSession.session),
++			state,
+ 			attributes: HIDDEN_EDITOR_ATTRIBUTES,
+ 			markViews: editingMarkViews(document),
+ 			editable: () => !deps.getReadOnly() && editorSession.type !== "refused",
+@@ -973,7 +1018,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 			}
+ 		};
+ 		const viewStartedAt = performance.now();
+-		view = new EditorView(host, editorProps);
++		view = isWebKitEngine() ? new WebKitHiddenEditorView(host, editorProps) : new EditorView(host, editorProps);
+ 		if (editorSession.type === "canonical") registerClipboardIntentHandler(view, (slice, plain) => {
+ 			if (!view || editorSession.type !== "canonical") return false;
+ 			if (deps.getReadOnly()) {
+@@ -1001,11 +1046,32 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		requested = true;
+ 		tryCreate();
+ 	};
++	const requestInitialView = () => {
++		requested = true;
++		if (view || isDestroying || initialViewTimer !== null) return;
++		initialViewTimer = setTimeout(() => {
++			initialViewTimer = null;
++			if (view || isDestroying || !deps.getHost()) return;
++			const document = deps.getDocument();
++			if (!sameInitialSeed(document) && !seedSession(document)) return;
++			initialSeed = { document, identity: deps.getDocumentIdentity(), room: deps.getCanonicalRoom?.() ?? null };
++			initialViewTimer = setTimeout(() => { initialViewTimer = null; tryCreate(); }, 0);
++		}, 0);
++	};
+ 	const retryViewCreation = () => {
+-		tryCreate();
++		if (requested) requestInitialView();
+ 	};
+ 	const isViewRequested = () => requested;
+ 	const destroyView = () => {
++        initialLayoutState = null;
++		clearInitialViewTimer();
++		if (initialSeed && !view) {
++			offHistoryDrop();
++			offAutocompleteEdits();
++			leaveRoom();
++			editorSession = { type: "unopened" };
++		}
++		initialSeed = null;
+ 		if (view && !isDestroying) {
+ 			isDestroying = true;
+ 			autocomplete.clear();
+@@ -1024,7 +1090,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 	const syncExternalDocument = () => {
+ 		if (isDestroying) return;
+ 		if (!view) {
+-			if (deps.getDocument() !== null) ensureView();
++			if (deps.getDocument() !== null) requestInitialView();
+ 			return;
+ 		}
+ 		const document = deps.getDocument();
+@@ -1163,6 +1229,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 		ensureView,
+ 		retryViewCreation,
+ 		isViewRequested,
++        readInitialLayoutState,
+ 		destroyView,
+ 		syncExternalDocument,
+ 		syncEditable,
+@@ -1190,6 +1257,14 @@ const createHiddenEditorManager = (hostDeps) => {
+ 				return canonicalSaved?.session !== session || session.version !== canonicalSaved.version;
+ 			},
+ 			captureCanonicalSave: () => editorSession.type === "canonical" ? editorSession.session.captureSaveSnapshot() : null,
++			observeCanonicalSaves: (listener) => {
++				if (editorSession.type !== "canonical") return null;
++				const { session } = editorSession;
++				// A mirror starts from the parsed source and consumes every committed
++				// operation. Refuse late observers rather than missing earlier edits.
++				if (session.version !== 0 || !session.document.originalBuffer) return null;
++				return { buffer: session.document.originalBuffer, version: session.version, isCurrent: (version) => editorSession.type === "canonical" && editorSession.session === session && !session.isComposing && session.version === version, dispose: session.onCommitted(listener) };
++			},
+ 			getCanonicalDocument: () => editorSession.type === "canonical" ? editorSession.session.document : null,
+ 			autocomplete: autocompleteApi,
+ 			insertField,
+@@ -1242,7 +1317,7 @@ const createHiddenEditorManager = (hostDeps) => {
+ 				canRedo: () => editorSession.type === "canonical" && editorSession.session.canRedo
+ 			} : null,
+ 			canonicalOperations: {
+-				applyCanonicalSectionProperties: (patch) => {
++				applyCanonicalSectionProperties: (patch, scope = "all") => {
+ 					ensureView();
+ 					const fail = (message, ground) => {
+ 						refuse(message, ground);
+@@ -1256,7 +1331,12 @@ const createHiddenEditorManager = (hostDeps) => {
+ 					if (!view || deps.getReadOnly() || isDestroying) return fail("The document is not editable.", { condition: CANONICAL_CONDITION.notEditable });
+ 					const session = editorSession.session;
+ 					if (session.isComposing) return fail("Section properties cannot change during composition.", { condition: CANONICAL_CONDITION.composing });
+-					const prepared = session.prepareOperations(view.state, [createCanonicalSectionPropertiesOperation(readModel(session.document), patch)]);
++					const model = readModel(session.document);
++					const count = model.package.document.content.filter(block => block.type === "paragraph" && block.sectionProperties !== void 0).length + 1;
++					if (scope !== "all" && (!Number.isInteger(scope) || scope < 0 || scope >= count)) return fail("The section no longer exists.", { condition: CANONICAL_CONDITION.notReady });
++					const indices = scope === "all" ? Array.from({ length: count }, (_, index) => index) : [scope];
++					const operations = indices.map(sectionIndex => ({ ...createCanonicalSectionPropertiesOperation(model, patch), sectionIndex }));
++					const prepared = session.prepareOperations(view.state, operations);
+ 					if (prepared.isErr()) return fail(prepared.error.message, prepared.error.ground);
+ 					let failure = {
+ 						message: "The section projection could not publish.",
+diff --git a/dist/controller/layoutPipelineExecution.d.ts b/dist/controller/layoutPipelineExecution.d.ts
+index 022c584231bbd26c8c71c4263ac2d84401676d25..0498a774284ecae5402e702c117f50be79f4593b 100644
+--- a/dist/controller/layoutPipelineExecution.d.ts
++++ b/dist/controller/layoutPipelineExecution.d.ts
+@@ -91,4 +91,5 @@ type LayoutPipelineExecutionDeps<THfPMs> = Omit<LayoutPipelineDeps<THfPMs>, "pag
+   displayListPagePainter?: DisplayListPagePainterFactory;
+ };
+ export declare function runLayoutPipelineWithPainter<THfPMs>(deps: LayoutPipelineExecutionDeps<THfPMs>, state: EditorState, options?: LayoutRunOptions): LayoutOutcome;
++export declare function runLayoutPipelineWithPainterCooperatively<THfPMs>(deps: LayoutPipelineExecutionDeps<THfPMs>, state: EditorState, options?: LayoutRunOptions & { shouldAbort?: () => boolean }): Promise<LayoutOutcome>;
+ export {};
+\ No newline at end of file
+diff --git a/dist/controller/layoutPipelineExecution.js b/dist/controller/layoutPipelineExecution.js
+index 7d390e0e953f46a09571034fad9d705b1c06894f..ecaa6b4be694bebd0a9fc685dd45c75e2fe311c0 100644
+--- a/dist/controller/layoutPipelineExecution.js
++++ b/dist/controller/layoutPipelineExecution.js
+@@ -1,3 +1,5 @@
++import { yieldOpeningWork } from "../utils/yieldOpeningWork.js";
++import { isWebKitEngine } from "../utils/isWebKitEngine.js";
+ import { survivingComments } from "@stll/docx-core/ops";
+ import { displayCommentsFrom } from "../display-list/build/commentAnnotations.js";
+ import { displayListFurnitureFrom } from "../display-list/editor/pageRenderer.js";
+@@ -20,6 +22,7 @@ import "../layout-bridge/convert/wordFontSize.js";
+ import { getColumns } from "../layout-bridge/sectionColumns.js";
+ import { resolveAnchorLayoutInCellCompatibility } from "../layout-engine/anchorLayoutInCellCompatibility.js";
+ import { footnoteHeadHeights, settleFootnoteContinuation } from "../layout-engine/footnoteContinuation.js";
++import { hasPageBreakBefore } from "../layout-engine/keep-together.js";
+ import { layoutDocument } from "../layout-engine/index.js";
+ import { resolveJustificationCompatibility } from "../layout-engine/justificationCompatibility.js";
+ import { keepNextOverflowForCompatibility } from "../layout-engine/keepNextCompatibility.js";
+@@ -27,7 +30,7 @@ import { recordLayoutComplete, recordLayoutError, recordLayoutPhase, recordLayou
+ import { resolveLineBreakRules } from "../layout-engine/lineBreakRulesCompatibility.js";
+ import { labelMeasureCachesFontSet, syncMeasureCachesToFontSet } from "../layout-engine/measure/cache.js";
+ import { collectRequestedHyphenationDictionaries } from "../layout-engine/measure/hyphenationDictionaries.js";
+-import { measureBlocks, measureSingleBlockWithoutFloatingZones } from "../layout-engine/measure/measureBlocks.js";
++import { measureBlocks, measureBlocksSteps, measureSingleBlockWithoutFloatingZones } from "../layout-engine/measure/measureBlocks.js";
+ import { installCanvasMeasureProvider, resetCanvasContext } from "../layout-engine/measure/measureContainer.js";
+ import { settleRaisedTableWrap } from "../layout-engine/measure/raisedTableWrap.js";
+ import { forgetTableMeasures } from "../layout-engine/measure/tableMeasureMemo.js";
+@@ -38,7 +41,8 @@ import { tableHeaderGroupStartForCompatibility } from "../layout-engine/tableHea
+ import { resolveTableIndentCompatibility } from "../layout-engine/tableIndentCompatibility.js";
+ import "../layout-engine/types.js";
+ import { renderPages } from "../layout-painter/renderPage.js";
+-import { tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
++import { reusePagination } from "../paged-layout/reusePagination.js";
++import { hasIndependentMeasures, tryBuildIncrementalMeasures } from "../paged-layout/incrementalMeasure.js";
+ import { computePerBlockMeasureInputs } from "../paged-layout/sectionBlockWidths.js";
+ import { getMargins, getPageNumbering, getPageSize, twipsToPixels } from "../paged-layout/sectionGeometry.js";
+ import { markupViewNotes } from "../prosemirror/markupViewNotes.js";
+@@ -133,11 +137,26 @@ function attachAuthoredMarginsToLayoutPages(layout, options) {
+ 	} : layout;
+ }
+ function runLayoutPipelineWithPainter(deps, state, options = {}) {
+-	const { result, missing } = collectRequestedHyphenationDictionaries(() => runLayoutPipelineMeasured(deps, state, options));
++	const { result, missing } = collectRequestedHyphenationDictionaries(() => {
++		const steps = runLayoutPipelineMeasured(deps, state, options);
++		let step;
++		do { step = steps.next(); } while (!step.done);
++		return step.value;
++	});
+ 	deps.hyphenationReadiness.track(missing);
+ 	return result;
+ }
+-function runLayoutPipelineMeasured(deps, state, options) {
++async function runLayoutPipelineWithPainterCooperatively(deps, state, options = {}) {
++	const steps = runLayoutPipelineMeasured(deps, state, { ...options, cooperative: true });
++    const yieldNextStep = isWebKitEngine() ? yieldOpeningWork : () => new Promise(resolve => setTimeout(resolve, 0));
++	for (;;) {
++		const { result: step, missing } = collectRequestedHyphenationDictionaries(() => steps.next());
++		deps.hyphenationReadiness.track(missing);
++		if (step.done) return step.value;
++		await yieldNextStep();
++	}
++}
++function* runLayoutPipelineMeasured(deps, state, options) {
+ 	const { contentWidth, columns, pageSize, margins, pageGap, showMarginGuides, marginGuideColor, syncCoordinator, headerContent, footerContent, firstPageHeaderContent, firstPageFooterContent, headerContentRId, footerContentRId, firstPageHeaderContentRId, firstPageFooterContentRId, sectionHeaderFooterRefs, theme: _theme, sectionProperties, document: model, defaultTabStop, mirrorMargins, styles, layout, hfPMs, painter, pagesContainer, session, renderHfFromContentOrPm, renderHeaderFooterContentByRId, readFontSetSignature, buildFootnoteRenderItems, describeInvalidHighlightMarks, displayListPagePainter, emptyTemplatePreviewEntries: EMPTY_TEMPLATE_PREVIEW_ENTRIES, emptyTemplatePreviewHidden: EMPTY_TEMPLATE_PREVIEW_HIDDEN, markupView, showCommentHighlights = true, altChunkMarkerText } = deps;
+ 	const document = model && readModel(model);
+ 	let outcome = {};
+@@ -382,6 +401,41 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			columnCount: blockMeasureInputs.columnCounts,
+ 			sectionAdvances: blockMeasureInputs.sectionAdvances
+ 		};
++		const buildLayoutOpts = () => {
++			const nextLayoutOpts = {
++				pageSize,
++				margins: initialBodyMargins,
++				pageNumbering: bodyLayoutConfig.pageNumbering,
++				pageGap,
++				mirrorMargins,
++				columnBalancing: columnBalancingForCompatibility(document?.package.settings?.noColumnBalance, document?.package.settings?.compatibilityMode),
++				tableHeaderGroupStart: tableHeaderGroupStartForCompatibility(document?.package.settings?.compatibilityMode),
++				keepNextOverflow: keepNextOverflowForCompatibility(document?.package.settings?.compatibilityMode),
++				paragraphStartBreakSpacing: paragraphStartBreakSpacingForCompatibility(document?.package.settings?.compatibilityMode)
++			};
++			if (document?.package.document.sections !== void 0) nextLayoutOpts.sectionVerticalAlignments = document.package.document.sections.map(({ properties }) => properties.verticalAlign);
++			else if (sectionProperties !== null && sectionProperties !== void 0) nextLayoutOpts.sectionVerticalAlignments = [sectionProperties.verticalAlign];
++			if (sectionFirstPageMargins !== void 0) nextLayoutOpts.sectionFirstPageMargins = sectionFirstPageMargins;
++			else if (hasTitlePg) nextLayoutOpts.firstPageMargins = bodyMarginsClearHeaderFooter({
++				authoredMargins: margins,
++				pageHeight: pageSize.h,
++				preparedHeader: firstPageHeaderForRender,
++				preparedFooter: firstPageFooterForRender
++			});
++			if (finalSectionProperties) {
++				nextLayoutOpts.finalPageSize = finalLayoutConfig.pageSize;
++				nextLayoutOpts.finalMargins = finalLayoutConfig.margins;
++				nextLayoutOpts.finalColumns = finalLayoutConfig.columns ?? {
++					count: 1,
++					gap: 0
++				};
++				nextLayoutOpts.finalPageNumbering = finalLayoutConfig.pageNumbering;
++			}
++			if (columns !== void 0) nextLayoutOpts.columns = columns;
++			if (sectionHeaderFooterRefs !== void 0) nextLayoutOpts.sectionHeaderFooterRefs = sectionHeaderFooterRefs;
++			if (sectionEvenPageMargins !== void 0) nextLayoutOpts.sectionEvenPageMargins = sectionEvenPageMargins;
++			return nextLayoutOpts;
++		};
+ 		const measureBody = (inputs = {}) => measureBlocks(newBlocks, blockWidths, blockMeasureInputs.marginTops, bodyMeasureGeometry, inputs.fieldValues, inputs);
+ 		const previousArtifacts = session.artifacts;
+ 		const dirtyRange = options.measure === LAYOUT_MEASURE.incremental ? incrementalDirtyRange({
+@@ -399,7 +453,46 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			dirtyRange,
+ 			measureBlock: measureSingleBlockWithoutFloatingZones
+ 		}) : null;
+-		let forwardMeasures = incrementalResult?.measures ?? measureBody();
++        // A sealed first page with no fields, notes, floating content or section
++        // transitions is independent of the remaining pages. Paint it while the
++        // complete, authoritative measure/layout continues cooperatively.
++        const firstBreak = options.cooperative && !layout ? newBlocks.findIndex((block, index) => index > 0 && (block.kind === "pageBreak" || hasPageBreakBefore(block))) : -1;
++        const previewEnd = firstBreak > 0 && firstBreak < 128 ? firstBreak + 1 : 0;
++        let previewPending = !!(options.cooperative && !layout && pagesContainer && painter && !displayListPagePainter
++            && previewEnd && !headerContentForRender && !footerContentForRender && !firstPageHeaderForRender && !firstPageFooterForRender
++            && !document?.package.headers?.size && !document?.package.footers?.size
++            && newBlocks.every(block => block.kind !== "sectionBreak" && hasIndependentMeasures(block))
++            && newBlocks.slice(0, firstBreak + 1).every(block => block.attrs?.keepNext !== true));
++		let forwardMeasures = incrementalResult?.measures;
++		if (forwardMeasures === void 0) {
++			if (!options.cooperative) forwardMeasures = measureBody();
++			else {
++				forwardMeasures = [];
++				let deadline = performance.now() + 6;
++				for (const measured of measureBlocksSteps(newBlocks, blockWidths, blockMeasureInputs.marginTops, bodyMeasureGeometry)) {
++					forwardMeasures.push(measured);
++                    if (previewPending && forwardMeasures.length === previewEnd) {
++                        previewPending = false;
++                        const prefix = newBlocks.slice(0, previewEnd);
++                        const preview = layoutDocument(prefix, forwardMeasures, buildLayoutOpts());
++                        const lookup = new Map(prefix.map((block, index) => [String(block.id), { block, measure: forwardMeasures[index] }]));
++                        const renderOpts = { ...embeddedFontFamilies, ...documentFontFacts === undefined ? {} : { documentFontFacts },
++                            pageGap, showShadow: true, blockLookup: lookup, titlePg: hasTitlePg,
++                            showMarginGuides, marginGuideColor, pageBorders: sectionProperties?.pageBorders, theme: _theme };
++                        renderPages(preview.pages.slice(0, 1), pagesContainer, renderOpts);
++                        pagesContainer.dispatchEvent(new CustomEvent("painter:first-page", { bubbles: true }));
++                        yield;
++                        if (options.shouldAbort?.()) { syncCoordinator.onLayoutComplete(currentEpoch); return {}; }
++                        deadline = performance.now() + 6;
++                    }
++					if (performance.now() >= deadline) {
++						yield;
++						if (options.shouldAbort?.()) { syncCoordinator.onLayoutComplete(currentEpoch); return {}; }
++						deadline = performance.now() + 6;
++					}
++				}
++			}
++		}
+ 		let newMeasures = forwardMeasures;
+ 		newBlocks = resolveEffectiveParagraphSpacingTree(newBlocks);
+ 		outcome.blocks = newBlocks;
+@@ -494,42 +587,9 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 		let footnoteContentMap = /* @__PURE__ */ new Map();
+ 		let footnoteSeparator;
+ 		let footnoteContinuationSeparator;
+-		const buildLayoutOpts = () => {
+-			const nextLayoutOpts = {
+-				pageSize,
+-				margins: initialBodyMargins,
+-				pageNumbering: bodyLayoutConfig.pageNumbering,
+-				pageGap,
+-				mirrorMargins,
+-				columnBalancing: columnBalancingForCompatibility(document?.package.settings?.noColumnBalance, document?.package.settings?.compatibilityMode),
+-				tableHeaderGroupStart: tableHeaderGroupStartForCompatibility(document?.package.settings?.compatibilityMode),
+-				keepNextOverflow: keepNextOverflowForCompatibility(document?.package.settings?.compatibilityMode),
+-				paragraphStartBreakSpacing: paragraphStartBreakSpacingForCompatibility(document?.package.settings?.compatibilityMode)
+-			};
+-			if (document?.package.document.sections !== void 0) nextLayoutOpts.sectionVerticalAlignments = document.package.document.sections.map(({ properties }) => properties.verticalAlign);
+-			else if (sectionProperties !== null && sectionProperties !== void 0) nextLayoutOpts.sectionVerticalAlignments = [sectionProperties.verticalAlign];
+-			if (sectionFirstPageMargins !== void 0) nextLayoutOpts.sectionFirstPageMargins = sectionFirstPageMargins;
+-			else if (hasTitlePg) nextLayoutOpts.firstPageMargins = bodyMarginsClearHeaderFooter({
+-				authoredMargins: margins,
+-				pageHeight: pageSize.h,
+-				preparedHeader: firstPageHeaderForRender,
+-				preparedFooter: firstPageFooterForRender
+-			});
+-			if (finalSectionProperties) {
+-				nextLayoutOpts.finalPageSize = finalLayoutConfig.pageSize;
+-				nextLayoutOpts.finalMargins = finalLayoutConfig.margins;
+-				nextLayoutOpts.finalColumns = finalLayoutConfig.columns ?? {
+-					count: 1,
+-					gap: 0
+-				};
+-				nextLayoutOpts.finalPageNumbering = finalLayoutConfig.pageNumbering;
+-			}
+-			if (columns !== void 0) nextLayoutOpts.columns = columns;
+-			if (sectionHeaderFooterRefs !== void 0) nextLayoutOpts.sectionHeaderFooterRefs = sectionHeaderFooterRefs;
+-			if (sectionEvenPageMargins !== void 0) nextLayoutOpts.sectionEvenPageMargins = sectionEvenPageMargins;
+-			return nextLayoutOpts;
+-		};
++
+ 		const layoutOpts = buildLayoutOpts();
++        const paginationInputs = JSON.stringify(layoutOpts);
+ 		let layoutOptsUsed = layoutOpts;
+ 		if (hasFootnotes) {
+ 			footnoteContentMap = buildFootnoteContentMap(documentFootnotes, footnoteRefs, contentWidth, buildNoteOptions());
+@@ -539,7 +599,11 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 			newLayout = layoutWithNoteAreas(layoutOptsUsed);
+ 			pageFootnoteMap = /* @__PURE__ */ new Map();
+ 			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
+-		} else newLayout = layoutWithNoteAreas(layoutOpts);
++		} else newLayout = (incrementalResult && endnoteAreas === undefined && session.lastPaginationInputs === paginationInputs ? reusePagination({
++            layout, previousBlocks: previousArtifacts.blocks, previousMeasures: previousArtifacts.measures,
++            blocks: newBlocks, measures: newMeasures, measuredBlockIndexes: incrementalResult.measuredBlockIndexes,
++            beforeDoc: session.lastPmDoc, doc: state.doc
++        }) : null) ?? layoutWithNoteAreas(layoutOpts);
+ 		const rebuildFootnotePageMap = () => {
+ 			pageFootnoteMap = /* @__PURE__ */ new Map();
+ 			for (const page of newLayout.pages) if (page.footnoteIds && page.footnoteIds.length > 0) pageFootnoteMap.set(page.number, page.footnoteIds);
+@@ -725,7 +789,8 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 		}
+ 		const measuredFontSet = readFontSetSignature();
+ 		labelMeasureCachesFontSet(measuredFontSet);
+-		session.artifacts = pendingArtifacts;
++		session.lastPaginationInputs = paginationInputs;
++        session.artifacts = pendingArtifacts;
+ 		session.lastTemplatePreview = pendingTemplatePreview;
+ 		session.lastEditorState = state;
+ 		session.lastPmDoc = state.doc;
+@@ -742,4 +807,4 @@ function runLayoutPipelineMeasured(deps, state, options) {
+ 	syncCoordinator.onLayoutComplete(currentEpoch);
+ 	return outcome;
+ }
+-export { runLayoutPipelineWithPainter };
++export { runLayoutPipelineWithPainter, runLayoutPipelineWithPainterCooperatively };
+diff --git a/dist/controller/layoutScheduler.d.ts b/dist/controller/layoutScheduler.d.ts
+index 2242e614548fdb8118830ecdc8a3e1ed4b85a3b2..68b6768ed143dc5acddbb6b18169d9ff2f6b8936 100644
+--- a/dist/controller/layoutScheduler.d.ts
++++ b/dist/controller/layoutScheduler.d.ts
+@@ -17,6 +17,8 @@ export type LayoutSchedulerConfig<TState> = {
+   runLayout: RunLayout<TState>;
+   /** Quiet-window debounce before an interactive layout pass. */
+   debounceMs: number;
++  /** Coalesce the current input event without postponing painting to another frame. */
++  microtask?: boolean;
+   /** Run the first edit after a max-delay-sized idle period on the next frame. */
+   leadingFrame?: boolean;
+   /** Hard cap on latency from the first edit in a burst. */
+@@ -30,8 +32,9 @@ export type LayoutSchedulerConfig<TState> = {
+ };
+ /** Interactive transaction layout timing shared by framework adapters. */
+ export declare const TRANSACTION_LAYOUT_TIMING: {
+-  readonly debounceMs: 32;
+-  readonly maxDelayMs: 96;
++  readonly debounceMs: 0;
++  readonly maxDelayMs: 0;
++  readonly microtask: true;
+   readonly leadingFrame: true;
+ };
+ export type LayoutScheduler = {
+diff --git a/dist/controller/layoutScheduler.js b/dist/controller/layoutScheduler.js
+index 5d205b9dd37fce312773f1b1b04e932620ae5af4..957ce47a64de52f76b38505d6dd373589f7ae044 100644
+--- a/dist/controller/layoutScheduler.js
++++ b/dist/controller/layoutScheduler.js
+@@ -9,14 +9,17 @@ const browserClock = {
+ };
+ /** Interactive transaction layout timing shared by framework adapters. */
+ const TRANSACTION_LAYOUT_TIMING = {
+-	debounceMs: 32,
+-	maxDelayMs: 96,
++	debounceMs: 0,
++	maxDelayMs: 0,
++	microtask: true,
+ 	leadingFrame: true
+ };
+ const createLayoutScheduler = (config) => {
+ 	const clock = config.clock;
+ 	let lastRunAt = null;
+ 	let pending = null;
++	let microtaskPending = false;
++	let microtaskGeneration = 0;
+ 	const flushPending = () => {
+ 		if (!pending || pending.rafId !== null) return;
+ 		pending.timerId = null;
+@@ -40,6 +43,18 @@ const createLayoutScheduler = (config) => {
+ 	};
+ 	return {
+ 		schedule() {
++			if (config.microtask) {
++				if (microtaskPending) return;
++				microtaskPending = true;
++				const generation = microtaskGeneration;
++				queueMicrotask(() => {
++					if (generation !== microtaskGeneration) return;
++					microtaskPending = false;
++					const state = config.readState();
++					if (state !== null) config.runLayout(state, { reason: "transaction", measure: LAYOUT_MEASURE.incremental });
++				});
++				return;
++			}
+ 			if (pending) {
+ 				armTimer(pending);
+ 				return;
+@@ -57,6 +72,8 @@ const createLayoutScheduler = (config) => {
+ 			armTimer(next);
+ 		},
+ 		dispose() {
++			microtaskGeneration++;
++			microtaskPending = false;
+ 			if (!pending) return;
+ 			if (pending.timerId !== null) clock.clearTimer(pending.timerId);
+ 			if (pending.rafId !== null) clock.cancelFrame(pending.rafId);
+diff --git a/dist/docx/canonicalSessionInput.js b/dist/docx/canonicalSessionInput.js
+index 297450b205ebd41a5cc42ce4958310646dfc9fee..0c2ff00c276402ee0ed7642d9641d6f642fac279 100644
+--- a/dist/docx/canonicalSessionInput.js
++++ b/dist/docx/canonicalSessionInput.js
+@@ -12,6 +12,7 @@ import { keepNormalizedSourceParts } from "./normalizedSourceParts.js";
+ import { MalformedPackageRelationshipsError } from "./packageRelationshipsRoot.js";
+ import { parseDocx, parseDocxWithPreviewBudget } from "./parser.js";
+ // src/docx/canonicalSessionInput.ts
++const yieldDuringOpen = async () => { if (typeof window !== "undefined") await new Promise((resolve) => setTimeout(resolve, 0)); };
+ const CanonicalDocxInputErrorBase = TaggedError("CanonicalDocxInputError");
+ var CanonicalDocxInputError = class extends CanonicalDocxInputErrorBase {};
+ /**
+@@ -116,7 +117,9 @@ const openCanonical = async (input, options, sourceBody) => {
+ 	if (bytes.isErr()) return Result.err(bytes.error);
+ 	const prepared = await prepareCanonicalDocxSource(bytes.value);
+ 	if (prepared.isErr()) return Result.err(prepared.error);
++	await yieldDuringOpen();
+ 	const document = await parseDocxWithPreviewBudget(prepared.value.docx, options, {}, sourceBody);
++	await yieldDuringOpen();
+ 	keepSourceRevisionIds(document, prepared.value.revisionIds);
+ 	const sameBuffer = (left, right) => {
+ 		if (left.byteLength !== right.byteLength) return false;
+@@ -129,6 +132,7 @@ const openCanonical = async (input, options, sourceBody) => {
+ 		document,
+ 		...originalParts === void 0 ? {} : { originalParts }
+ 	});
++	await yieldDuringOpen();
+ 	return Result.ok({
+ 		document,
+ 		mintedParaIds: prepared.value.mintedParaIds
+diff --git a/dist/fields/bookmarkPages.js b/dist/fields/bookmarkPages.js
+index 7908c8555262c2d6745f579685904fbb6005d522..7a59049208a12a72a3c6477c49f7a3db66d28a48 100644
+--- a/dist/fields/bookmarkPages.js
++++ b/dist/fields/bookmarkPages.js
+@@ -11,7 +11,13 @@ function buildBookmarkPageMap(pages, blocks) {
+ 	for (const block of blocks) collectBookmarkAnchors(block, block.id, anchors);
+ 	const pageByBookmark = /* @__PURE__ */ new Map();
+ 	if (anchors.length === 0) return pageByBookmark;
+-	for (const page of pages) for (const fragment of page.fragments) for (const anchor of anchors) {
++	const anchorsByBlock = new Map();
++	for (const anchor of anchors) {
++		let blockAnchors = anchorsByBlock.get(anchor.blockId);
++		if (!blockAnchors) anchorsByBlock.set(anchor.blockId, blockAnchors = []);
++		blockAnchors.push(anchor);
++	}
++	for (const page of pages) for (const fragment of page.fragments) for (const anchor of anchorsByBlock.get(fragment.blockId) ?? []) {
+ 		if (!fragmentContainsAnchor(fragment, anchor)) continue;
+ 		assignBookmarkPage(pageByBookmark, anchor.names, page.logicalNumber);
+ 	}
+diff --git a/dist/layout-engine/measure/measureBlocks.d.ts b/dist/layout-engine/measure/measureBlocks.d.ts
+index 1cb385f6dde8e4f2be3f6f957348d3eee5317617..ee7b1800fc9a9f5dd064c61d248cb2b11c1032e3 100644
+--- a/dist/layout-engine/measure/measureBlocks.d.ts
++++ b/dist/layout-engine/measure/measureBlocks.d.ts
+@@ -48,4 +48,5 @@ export declare function measureTextBoxBlock(tb: TextBoxBlock, fieldValues?: Read
+  */
+ export declare function measureBlocks(blocks: FlowBlock[], contentWidth: number | number[], marginTop?: number | number[], pageGeometry?: BandPageGeometry, fieldValues?: ReadonlyMap<number, string>, options?: MeasureBlocksOptions): Measure[];
+ export declare function measureSingleBlockWithoutFloatingZones(block: FlowBlock, blockWidth: number, blockIndex: number): Measure;
++export declare function measureBlocksSteps(...args: Parameters<typeof measureBlocks>): Generator<ReturnType<typeof measureBlocks>[number], void, unknown>;
+ export {};
+\ No newline at end of file
+diff --git a/dist/layout-engine/measure/measureBlocks.js b/dist/layout-engine/measure/measureBlocks.js
+index 5998b9feea9c0c09eb7f566a8c4263d386af7292..61f5aefcb8337132359b67d283d6bda028d00d74 100644
+--- a/dist/layout-engine/measure/measureBlocks.js
++++ b/dist/layout-engine/measure/measureBlocks.js
+@@ -653,6 +653,9 @@ function measureTextBoxBlock(tb, fieldValues) {
+ * per-line widths based on vertical overlap with floating images.
+ */
+ function measureBlocks(blocks, contentWidth, marginTop = 0, pageGeometry, fieldValues, options) {
++	return Array.from(measureBlocksSteps(blocks, contentWidth, marginTop, pageGeometry, fieldValues, options));
++}
++function* measureBlocksSteps(blocks, contentWidth, marginTop = 0, pageGeometry, fieldValues, options) {
+ 	blocks = resolveFloatingTableAnchorContextualSpacing(blocks);
+ 	const defaultWidth = Array.isArray(contentWidth) ? contentWidth[0] ?? 0 : contentWidth;
+ 	const extractedZones = extractFloatingZones(blocks, contentWidth, marginTop, pageGeometry);
+@@ -706,7 +709,7 @@ function measureBlocks(blocks, contentWidth, marginTop = 0, pageGeometry, fieldV
+ 	const columnIndexInput = pageGeometry?.columnIndex ?? 0;
+ 	const columnCountInput = pageGeometry?.columnCount ?? 1;
+ 	const sectionAdvances = pageGeometry?.sectionAdvances;
+-	return blocks.map((block, blockIndex) => {
++	for (const [blockIndex, block] of blocks.entries()) {
+ 		const blockWidth = Array.isArray(contentWidth) ? contentWidth[blockIndex] ?? defaultWidth : contentWidth;
+ 		const blockContentLeft = perBlockNumberValue(contentLeftInput, blockIndex, defaultContentLeft);
+ 		const blockContentTop = perBlockNumberValue(physicalMarginTopInput, blockIndex, defaultPhysicalMarginTop);
+@@ -789,15 +792,16 @@ function measureBlocks(blocks, contentWidth, marginTop = 0, pageGeometry, fieldV
+ 			};
+ 			cumulativeY += fallback.totalHeight;
+ 			pageRelativeY += fallback.totalHeight;
+-			return fallback;
++			yield fallback;
++			continue;
+ 		}
+ 		recordMeasureOutcome(blockIndex, block, outcome);
+-		return measure;
+-	});
++		yield measure;
++	}
+ }
+ function measureSingleBlockWithoutFloatingZones(block, blockWidth, blockIndex) {
+ 	const { measure, outcome } = measureBlockWithOutcome(block, blockWidth);
+ 	recordMeasureOutcome(blockIndex, block, outcome);
+ 	return measure;
+ }
+-export { isUndecoratedParagraphMark, measureBlock, measureBlocks, measureSingleBlockWithoutFloatingZones, measureTableBlock, measureTextBoxBlock };
++export { isUndecoratedParagraphMark, measureBlock, measureBlocks, measureBlocksSteps, measureSingleBlockWithoutFloatingZones, measureTableBlock, measureTextBoxBlock };
+diff --git a/dist/layout-painter/renderPage.js b/dist/layout-painter/renderPage.js
+index c368ffaa9c1ea680b8dcf665cd780c93796ff9ae..9c75b6d0b174219ddf28b7cd1cfa37434ea96b35 100644
+--- a/dist/layout-painter/renderPage.js
++++ b/dist/layout-painter/renderPage.js
+@@ -813,6 +813,29 @@ function getFootnoteMeasureHeight(measure) {
+ * @param options - Rendering options
+ * @returns The page DOM element
+ */
++// Retain a bounded number of text-only fragments, never whole offscreen pages.
++// Measures are immutable and include run formatting. Position-only moves keep
++// that measure; cloned fragments take their new PM coordinates before use.
++const paragraphPaintIds = new WeakMap();
++const paragraphPaintCache = new Map();
++let nextParagraphPaintId = 0;
++function reuseParagraphPaint(fragment, block, measure, doc, render) {
++	let measureId = paragraphPaintIds.get(measure);
++	if (measureId === void 0) { measureId = ++nextParagraphPaintId; paragraphPaintIds.set(measure, measureId); }
++	const key = [measureId, fragment.blockId, fragment.fromLine, fragment.toLine, fragment.x, fragment.y, fragment.width, fragment.height, fragment.continuesFromPrev, fragment.continuesOnNext].join(":");
++	const cached = paragraphPaintCache.get(key);
++	if (cached && cached.document === doc) {
++		paragraphPaintCache.delete(key); paragraphPaintCache.set(key, cached);
++		const element = cached.element.cloneNode(true);
++		const delta = block.pmStart - cached.pmStart;
++		if (delta) shiftPaintedPositions(element, delta);
++		return element;
++	}
++	const element = render();
++	paragraphPaintCache.set(key, { document: doc, element: element.cloneNode(true), pmStart: block.pmStart });
++	while (paragraphPaintCache.size > 128) paragraphPaintCache.delete(paragraphPaintCache.keys().next().value);
++	return element;
++}
+ function renderPage(page, context, options = {}) {
+ 	const doc = options.document ?? document;
+ 	const painted = options.paintPage?.({
+@@ -1010,13 +1033,15 @@ function renderPage(page, context, options = {}) {
+ 					floatingZones: fragmentFloatingZones,
+ 					paragraphYOffset: fragmentContentY
+ 				});
+-				fragmentEl = renderParagraphFragment(fragment, paragraphBlock, paragraphMeasure, fragmentContext, {
++				const renderParagraph = () => renderParagraphFragment(fragment, paragraphBlock, paragraphMeasure, fragmentContext, {
+ 					document: doc,
+ 					fragmentContentY,
+ 					...prevParagraphBorders !== void 0 ? { prevBorders: prevParagraphBorders } : {},
+ 					...nextBorders !== void 0 ? { nextBorders } : {},
+ 					renderedInlineImageKeys
+ 				});
++				const reusable = Number.isFinite(paragraphBlock.pmStart) && !paragraphBlock.reviewIndicator && !fragment.sdtGroups?.length && !paragraphBlock.attrs?.listMarker && !paragraphBlock.attrs?.borders && !prevParagraphBorders && !nextBorders && fragmentFloatingZones.length === 0 && paragraphBlock.runs.every((run) => (run.kind === "text" || run.kind === "lineBreak" || run.kind === "tab") && !run.hyperlink && !run.commentIds?.length && !run.isInsertion && !run.isDeletion);
++				fragmentEl = reusable ? reuseParagraphPaint(fragment, paragraphBlock, paragraphMeasure, doc, renderParagraph) : renderParagraph();
+ 				prevParagraphBorders = paragraphBlock.attrs?.borders;
+ 			} else if (fragment.kind === "table" && blockData?.block.kind === "table" && blockData.measure.kind === "table") {
+ 				fragmentEl = renderTableFragment(fragment, blockData.block, blockData.measure, fragmentContext, {
+@@ -1560,6 +1585,22 @@ function sortedMapFingerprint(prefix, map) {
+ 	entries.sort();
+ 	return [`${prefix}:${entries.join(",")}`];
+ }
++// Only field-bearing pages depend on page totals, bookmarks and sequences.
++// Keep conservative invalidation for block kinds the painter does not know.
++function blockUsesFieldContext(block) {
++	if (!block) return true;
++	if (block.kind === "paragraph") return block.runs.some((run) => run.kind === "field");
++	if (block.kind === "table") return block.rows.some((row) => row.cells.some((cell) => cell.blocks.some(blockUsesFieldContext)));
++	if (block.kind === "textBox") return block.content.some(blockUsesFieldContext);
++	return true;
++}
++function pageUsesFieldContext(page, options, footnotes) {
++	const headers = [options.headerContent, options.footerContent, options.firstPageHeaderContent, options.firstPageFooterContent,
++		...(options.headerContentByRId?.values() ?? []), ...(options.footerContentByRId?.values() ?? [])];
++	if (headers.some((content) => content?.blocks.some(blockUsesFieldContext))) return true;
++	if (footnotes?.some((note) => note.content?.blocks.some(blockUsesFieldContext))) return true;
++	return page.fragments.some((fragment) => blockUsesFieldContext(options.blockLookup?.get(String(fragment.blockId))?.block));
++}
+ function computeFieldContextHash(options) {
+ 	const parts = [];
+ 	parts.push(...sortedMapFingerprint("bm-page", options.bookmarkPages));
+@@ -1629,17 +1670,18 @@ function renderPages(pages, container, options = {}) {
+ 			if (!data.rendered) {
+ 				prev.fingerprint = null;
+ 				prev.renderFingerprint = null;
+-				applyPageStyles(prev.element, page.size.w, page.size.h, options);
+-				syncPageBorderOverlay(prev.element, page, options, options.document ?? document);
+-				syncPageMarginGuideOverlay(prev.element, page, options, options.document ?? document);
+-				prev.element.dataset["pageNumber"] = String(page.number);
++				if (oldPage.size.w !== page.size.w || oldPage.size.h !== page.size.h) applyPageStyles(prev.element, page.size.w, page.size.h, options);
++				if (options.pageBorders && (oldPage.size.w !== page.size.w || oldPage.size.h !== page.size.h || oldPage.number !== page.number || oldPage.margins.top !== page.margins.top || oldPage.margins.right !== page.margins.right || oldPage.margins.bottom !== page.margins.bottom || oldPage.margins.left !== page.margins.left)) syncPageBorderOverlay(prev.element, page, options, options.document ?? document);
++				if (options.showMarginGuides && (oldPage.margins.top !== page.margins.top || oldPage.margins.right !== page.margins.right || oldPage.margins.bottom !== page.margins.bottom || oldPage.margins.left !== page.margins.left)) syncPageMarginGuideOverlay(prev.element, page, options, options.document ?? document);
++				if (oldPage.number !== page.number) prev.element.dataset["pageNumber"] = String(page.number);
+ 				continue;
+ 			}
+ 			const pageFootnotes = options.footnotesByPage?.get(page.number);
+ 			const newFp = computePageFingerprint(page, options.blockLookup, pageFootnotes);
+-			if (prev.fingerprint === newFp && !totalPagesChanged && !fieldContextChanged) continue;
++			const fieldsChanged = (totalPagesChanged || fieldContextChanged) && pageUsesFieldContext(page, options, pageFootnotes);
++			if (prev.fingerprint === newFp && !fieldsChanged) continue;
+ 			const shell = prev.element;
+-			if (totalPagesChanged || fieldContextChanged) {
++			if (fieldsChanged) {
+ 				clearRenderedPage(shell);
+ 				data.rendered = false;
+ 				populatePageShell(shell, prevDataMap, totalPages, options);
+@@ -1755,7 +1797,9 @@ function renderPages(pages, container, options = {}) {
+ 		for (const entry of entries) {
+ 			if (!(entry.target instanceof HTMLElement) || !entry.isIntersecting) continue;
+ 			const data = renderState.pageDataMap.get(entry.target);
+-			if (data) populatePageRange(renderState, data.index);
++			// The observer margin already buffers scrolling. Populate one new page
++			// here; explicit navigation still paints its neighbours synchronously.
++			if (data) populatePageShell(entry.target, renderState.pageDataMap, renderState.totalPages, renderState.currentOptions);
+ 		}
+ 	}, {
+ 		root: observerRoot,
+diff --git a/dist/layout-painter/renderParagraph.js b/dist/layout-painter/renderParagraph.js
+index 776a70cf2a2150e1679a128623395371ec835395..f2bceb345772b8f07b38cd5c5face6afc5240f86 100644
+--- a/dist/layout-painter/renderParagraph.js
++++ b/dist/layout-painter/renderParagraph.js
+@@ -1869,6 +1869,14 @@ function renderParagraphFragment(fragment, block, measure, context, options = {}
+ 				if (markerPhysicalStart === "right") marker.style.marginRight = `${markerMarginLeft}px`;
+ 				else marker.style.marginLeft = `${markerMarginLeft}px`;
+ 			}
++			if (["☐", "☑"].includes(block.attrs.listMarker?.trim())) {
++				marker.dataset["checklistParagraph"] = block.paraId ?? "";
++				marker.setAttribute("role", "checkbox");
++				marker.setAttribute("aria-label", "Checklist item");
++				marker.setAttribute("aria-checked", String(block.attrs.listMarker.trim() === "☑"));
++				marker.tabIndex = 0;
++				marker.style.cursor = "pointer";
++			}
+ 			lineEl.prepend(marker);
+ 		}
+ 		fragmentEl.append(lineEl);
+diff --git a/dist/paged-layout/incrementalMeasure.d.ts b/dist/paged-layout/incrementalMeasure.d.ts
+index 21a3061c30b6d3c4b602b656d4a5aeb53a832e1f..05b218e55b75d034c894a56920657349d146017e 100644
+--- a/dist/paged-layout/incrementalMeasure.d.ts
++++ b/dist/paged-layout/incrementalMeasure.d.ts
+@@ -18,3 +18,4 @@ export type IncrementalMeasureResult = {
+ };
+ export declare function findDirtyBlockIndexes(blocks: FlowBlock[], dirtyRange: DirtyRange): number[];
+ export declare function tryBuildIncrementalMeasures({ previousBlocks, previousMeasures, previousBlockWidths, nextBlocks, nextBlockWidths, dirtyRange, measureBlock }: IncrementalMeasureInput): IncrementalMeasureResult | null;
++export declare function hasIndependentMeasures(block: FlowBlock): boolean;
+diff --git a/dist/paged-layout/incrementalMeasure.js b/dist/paged-layout/incrementalMeasure.js
+index 9a451064c51e5c3ebf28adb281ce10a05b272b21..8ed2ce86bbd4e29930c42a8701acf520e3316e89 100644
+--- a/dist/paged-layout/incrementalMeasure.js
++++ b/dist/paged-layout/incrementalMeasure.js
+@@ -1,3 +1,5 @@
++import { getParagraphFrame } from "../utils/paragraphFrame.js";
++import { isFloatingImageRun } from "../layout-engine/types.js";
+ // src/paged-layout/incrementalMeasure.ts
+ function findDirtyBlockIndexes(blocks, dirtyRange) {
+ 	const indexes = [];
+@@ -27,9 +29,9 @@ function insideGap(gapStart, gapEnd, dirtyFrom, dirtyTo) {
+ function tryBuildIncrementalMeasures({ previousBlocks, previousMeasures, previousBlockWidths, nextBlocks, nextBlockWidths, dirtyRange, measureBlock }) {
+ 	if (previousBlocks.length !== nextBlocks.length || previousMeasures.length !== nextBlocks.length || previousBlockWidths.length !== nextBlockWidths.length) return null;
+ 	for (let i = 0; i < nextBlockWidths.length; i += 1) if (previousBlockWidths[i] !== nextBlockWidths[i]) return null;
+-	if (!nextBlocks.every(isIncrementalMeasureEligibleBlock)) return null;
++	if (!nextBlocks.every(hasIndependentMeasures)) return null;
+ 	const dirtyBlockIndexes = findDirtyBlockIndexes(nextBlocks, dirtyRange);
+-	if (dirtyBlockIndexes.length === 0) return null;
++	if (dirtyBlockIndexes.length === 0 || !dirtyBlockIndexes.every((index) => isIncrementalMeasureEligibleBlock(nextBlocks[index]))) return null;
+ 	const measures = previousMeasures.slice();
+ 	for (const blockIndex of dirtyBlockIndexes) {
+ 		const block = nextBlocks[blockIndex];
+@@ -42,11 +44,21 @@ function tryBuildIncrementalMeasures({ previousBlocks, previousMeasures, previou
+ 		measuredBlockIndexes: dirtyBlockIndexes
+ 	};
+ }
++// Inline objects and tables do not invalidate unrelated paragraph measures.
++// Floating content, fields and notes can depend on preceding flow or page numbers.
++function hasIndependentMeasures(block) {
++	if (block.kind === "image") return !isFloatingImageRun(block);
++	if (block.kind === "pageBreak" || block.kind === "columnBreak" || block.kind === "sectionBreak") return true;
++	if (block.kind === "table") return !block.floating && block.rows.every((row) => row.cells.every((cell) => cell.blocks.every(hasIndependentMeasures)));
++	if (block.kind !== "paragraph" || getParagraphFrame(block) !== void 0) return false;
++	return block.runs.every((run) => run.kind !== "field" && !("footnoteRefId" in run || "endnoteRefId" in run) && (run.kind !== "image" || !isFloatingImageRun(run)));
++}
+ function rangesTouch(blockStart, blockEnd, dirtyFrom, dirtyTo) {
+ 	if (dirtyFrom === dirtyTo) return dirtyFrom >= blockStart && dirtyFrom <= blockEnd;
+ 	return dirtyFrom <= blockEnd && dirtyTo >= blockStart;
+ }
+ function isIncrementalMeasureEligibleBlock(block) {
++	if (block.kind === "table") return hasIndependentMeasures(block);
+ 	if (block.kind !== "paragraph") return false;
+ 	const paragraph = block;
+ 	if (paragraph.attrs?.listMarker || paragraph.attrs?.contextualSpacing || paragraph.attrs?.borders) return false;
+@@ -55,4 +67,4 @@ function isIncrementalMeasureEligibleBlock(block) {
+ 		return !("footnoteRefId" in run || "endnoteRefId" in run || "isInsertion" in run || "isDeletion" in run || "changeRevisionId" in run);
+ 	});
+ }
+-export { findDirtyBlockIndexes, tryBuildIncrementalMeasures };
++export { findDirtyBlockIndexes, hasIndependentMeasures, tryBuildIncrementalMeasures };
+diff --git a/dist/paged-layout/reusePagination.d.ts b/dist/paged-layout/reusePagination.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c1c7f105ddd9d907be54c326debe5e682df906f
+--- /dev/null
++++ b/dist/paged-layout/reusePagination.d.ts
+@@ -0,0 +1,12 @@
++import { Node } from "prosemirror-model";
++import { FlowBlock, Layout, Measure } from "../layout-engine/types.js";
++export declare function reusePagination(input: {
++  layout: Layout | null;
++  previousBlocks: FlowBlock[];
++  previousMeasures: Measure[];
++  blocks: FlowBlock[];
++  measures: Measure[];
++  measuredBlockIndexes: number[];
++  beforeDoc: Node | null;
++  doc: Node;
++}): Layout | null;
+diff --git a/dist/paged-layout/reusePagination.js b/dist/paged-layout/reusePagination.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..92dfc564cab48004c175adcc3c59f87f6a19842b
+--- /dev/null
++++ b/dist/paged-layout/reusePagination.js
+@@ -0,0 +1,89 @@
++import { getParagraphFragmentPmRange } from "../layout-engine/paragraphFragmentRange.js";
++
++// An independent text edit whose measured line advances did not change cannot
++// move a page boundary. Keep the geometry and translate untouched page anchors
++// only when a consumer reads those pages. Never retain a chain of translations.
++const translations = new WeakMap();
++const ranges = new WeakMap();
++function rangeOf(page) {
++  let range = ranges.get(page);
++  if (!range) {
++    let from = Infinity, to = -Infinity;
++    for (const fragment of page.fragments) {
++      if (fragment.pmStart === undefined || fragment.pmEnd === undefined) { from = -Infinity; to = Infinity; break; }
++      from = Math.min(from, fragment.pmStart); to = Math.max(to, fragment.pmEnd);
++    }
++    ranges.set(page, range = { from, to });
++  }
++  return range;
++}
++const shiftRange = (value, delta) => ({
++  ...value,
++  ...(value.pmStart === undefined ? {} : { pmStart: value.pmStart + delta }),
++  ...(value.pmEnd === undefined ? {} : { pmEnd: value.pmEnd + delta }),
++  ...(value.sdtGroups === undefined ? {} : { sdtGroups: value.sdtGroups.map(group => ({ ...group, pmPos: group.pmPos + delta })) })
++});
++function translatedPage(page, delta) {
++  if (!delta) return page;
++  const previous = translations.get(page);
++  const source = previous?.source ?? page;
++  const offset = (previous?.offset ?? 0) + delta;
++  if (!offset) return source;
++  let fragments;
++  const moved = { ...source, get fragments() {
++    return fragments ??= source.fragments.map(fragment => shiftRange(fragment, offset));
++  } };
++  translations.set(moved, { source, offset });
++  const range = rangeOf(source);
++  ranges.set(moved, { from: range.from + offset, to: range.to + offset });
++  return moved;
++}
++function textOnly(before, after) {
++  if (before === after) return true;
++  if (!before || !after || !before.sameMarkup(after) || before.childCount !== after.childCount) return false;
++  if (before.isText) return true;
++  for (let i = 0; i < before.childCount; i++) if (!textOnly(before.child(i), after.child(i))) return false;
++  return true;
++}
++function sameLineAdvances(before, after) {
++  if (before?.kind === "table" && after?.kind === "table") {
++    return before.totalHeight === after.totalHeight && before.totalWidth === after.totalWidth
++      && before.bandSkipBefore === after.bandSkipBefore && before.rows.length === after.rows.length
++      && before.columnWidths.length === after.columnWidths.length && before.columnWidths.every((width, index) => width === after.columnWidths[index])
++      && before.rows.every((row, index) => {
++        const next = after.rows[index];
++        return row.height === next.height && row.cells.length === next.cells.length && row.cells.every((cell, index) => {
++          const other = next.cells[index];
++          return cell.width === other.width && cell.height === other.height && cell.colSpan === other.colSpan && cell.rowSpan === other.rowSpan
++            && cell.blocks.length === other.blocks.length && cell.blocks.every((block, index) => sameLineAdvances(block, other.blocks[index]));
++        });
++      });
++  }
++  return before?.kind === "paragraph" && after?.kind === "paragraph"
++    && before.totalHeight === after.totalHeight && before.lines.length === after.lines.length
++    && before.lines.every((line, index) => {
++      const next = after.lines[index];
++      return line.ascent === next.ascent && line.descent === next.descent
++        && line.lineHeight === next.lineHeight && line.floatSkipBefore === next.floatSkipBefore
++        && line.renderedPageBreakBefore === next.renderedPageBreakBefore;
++    });
++}
++function reusePagination({ layout, previousBlocks, previousMeasures, blocks, measures, measuredBlockIndexes, beforeDoc, doc }) {
++  if (!layout || measuredBlockIndexes.length !== 1 || !beforeDoc || !doc || !beforeDoc.sameMarkup(doc)) return null;
++  const index = measuredBlockIndexes[0], before = previousBlocks[index], block = blocks[index];
++  if ((before?.kind !== "paragraph" && before?.kind !== "table") || block?.kind !== before.kind || before.id !== block.id
++    || !sameLineAdvances(previousMeasures[index], measures[index])) return null;
++  if (typeof before.pmStart !== "number" || typeof before.pmEnd !== "number" || typeof block.pmStart !== "number" || typeof block.pmEnd !== "number") return null;
++  if (!textOnly(beforeDoc.nodeAt(before.pmStart), doc.nodeAt(block.pmStart))) return null;
++  const delta = doc.content.size - beforeDoc.content.size;
++  return { ...layout, pages: layout.pages.map(page => {
++    const range = rangeOf(page);
++    if (range.to <= before.pmStart) return page;
++    if (range.from >= before.pmEnd) return translatedPage(page, delta);
++    return { ...page, fragments: page.fragments.map(fragment => {
++      if (fragment.blockId === before.id) return { ...fragment, ...(block.kind === "paragraph" ? getParagraphFragmentPmRange(block, measures[index], fragment.fromLine, fragment.toLine) : { pmStart: block.pmStart, pmEnd: block.pmEnd }) };
++      return fragment.pmStart >= before.pmEnd ? shiftRange(fragment, delta) : fragment;
++    }) };
++  }) };
++}
++export { reusePagination };
+diff --git a/dist/prosemirror/canonicalCommands.d.ts b/dist/prosemirror/canonicalCommands.d.ts
+index cd5070c57ecf0b31d41480ad1a277eb36184c103..dc57ae140baeb1ab6e0762e9fbb807d31f8bde1b 100644
+--- a/dist/prosemirror/canonicalCommands.d.ts
++++ b/dist/prosemirror/canonicalCommands.d.ts
+@@ -78,6 +78,12 @@ export type CanonicalCommandIntent =
+   type: "formatParagraph";
+   at: number;
+   patch: ParagraphPropsPatch;
++} | {
++  type: "toggleChecklistItem";
++  at: number;
++} | {
++  type: "setListPreset";
++  levels: readonly document_d_exports.ListLevel[];
+ } | {
+   type: "toggleList";
+   kind: "bullet" | "decimal";
+diff --git a/dist/prosemirror/extensions/core/ParagraphExtension.js b/dist/prosemirror/extensions/core/ParagraphExtension.js
+index 7f0f1eb3506973abf0add0c0ce8797d4aed9f708..47eda265fce86137515334c2b719a43ade3952ec 100644
+--- a/dist/prosemirror/extensions/core/ParagraphExtension.js
++++ b/dist/prosemirror/extensions/core/ParagraphExtension.js
+@@ -299,7 +299,9 @@ const paragraphNodeSpec = {
+ 			const alignment = parseParagraphAlignment(element.dataset["alignment"]);
+ 			const authoredAlignment = parseParagraphAlignment(element.dataset["directAlignment"]);
+ 			const alignmentFromStyle = parseParagraphAlignment(element.dataset["alignmentFromStyle"]);
+-			const styleId = element.dataset["styleId"];
++			const officeHeading = /(?:^|\s)MsoHeading([1-6])(?:$|\s)/i.exec(element.className);
++			const headingLevel = officeHeading ? Number(officeHeading[1]) : void 0;
++			const styleId = element.dataset["styleId"] ?? (headingLevel ? `Heading${headingLevel}` : void 0);
+ 			const tableOfContentsLevel = Number(element.dataset["tableOfContentsLevel"]);
+ 			const sectionBreakType = parseSectionBreakType(element.dataset["sectionBreak"]);
+ 			const pastedListGroup = Number(element.dataset["folioListGroup"]);
+@@ -317,6 +319,7 @@ const paragraphNodeSpec = {
+ 				...alignment ? { alignment } : {},
+ 				...alignmentFromStyle ? { alignmentFromStyle } : {},
+ 				...styleId ? { styleId } : {},
++				...headingLevel ? { outlineLevel: headingOutlineLevel(headingLevel - 1) } : {},
+ 				...pastedHtmlList ? { _pastedHtmlList: pastedHtmlList } : {},
+ 				...Number.isSafeInteger(tableOfContentsLevel) && tableOfContentsLevel > 0 ? { _tableOfContentsLevel: tableOfContentsLevel } : {},
+ 				...sectionBreakType ? { _sectionProperties: mintSectionProperties(sectionBreakType) } : {}
+@@ -326,6 +329,7 @@ const paragraphNodeSpec = {
+ 			const mergedDirectAlignment = authoredAlignment ?? (attrs.alignmentFromStyle === void 0 ? mergedAlignment : void 0);
+ 			const originalFormatting = {
+ 				...styleId ? { styleId } : {},
++				...headingLevel ? { outlineLevel: headingOutlineLevel(headingLevel - 1) } : {},
+ 				...mergedDirectAlignment ? { alignment: mergedDirectAlignment } : {}
+ 			};
+ 			return {
+@@ -350,7 +354,7 @@ const paragraphNodeSpec = {
+ 			const outlineLevel = headingOutlineLevel(level - 1);
+ 			return {
+ 				...styleAttrs,
+-				...styleAttrs.alignment ? { _originalFormatting: { alignment: styleAttrs.alignment } } : {},
++				...styleAttrs.alignment ? { _originalFormatting: { alignment: styleAttrs.alignment, styleId: `Heading${level}`, ...outlineLevel === void 0 ? {} : { outlineLevel } } } : {},
+ 				styleId: `Heading${level}`,
+ 				...outlineLevel === void 0 ? {} : { outlineLevel }
+ 			};
+diff --git a/dist/prosemirror/extensions/nodes/TableExtension.js b/dist/prosemirror/extensions/nodes/TableExtension.js
+index b9d01da909e397b55b36988583f5fb99cadbeda5..c6e06cbb35657d951461735a72e6f1e3bdec81b1 100644
+--- a/dist/prosemirror/extensions/nodes/TableExtension.js
++++ b/dist/prosemirror/extensions/nodes/TableExtension.js
+@@ -773,12 +773,7 @@ const TablePluginExtension = createExtension({
+ 		function insertTable(rows, cols) {
+ 			return (state, dispatch) => {
+ 				const { $from } = state.selection;
+-				let borderColor = "000000";
+-				const marks = state.storedMarks ?? $from.marks();
+-				for (const mark of marks) if (mark.type.name === "textColor" && typeof mark.attrs["rgb"] === "string") {
+-					borderColor = mark.attrs["rgb"];
+-					break;
+-				}
++				const borderColor = "000000";
+ 				let insertPos = $from.pos;
+ 				for (let d = $from.depth; d > 0; d--) {
+ 					const node = $from.node(d);
+diff --git a/dist/prosemirror/nativeSelection.js b/dist/prosemirror/nativeSelection.js
+index 3697abb9a817986f2b36801992f0c2da2cc3cb41..843b246dd5f006df2a6ff02b5de8cea201ca0c97 100644
+--- a/dist/prosemirror/nativeSelection.js
++++ b/dist/prosemirror/nativeSelection.js
+@@ -86,23 +86,10 @@ const textCaretOf = (view) => {
+ 	} : null;
+ };
+ /**
+-* Sets the browser's selection again after an update that changed the
+-* document, unless it was just set where it belongs.
+-*
+-* ProseMirror leaves a DOM selection it reads as the same position, such as
+-* the start of the next run instead of the end of the previous one, or a
+-* caret beside a redrawn paragraph. Chromium's input method then resolves the
+-* next composition's start from the start of the editable content, and it
+-* picks the text node to compose into before `compositionstart`, so the
+-* text in progress shows elsewhere. A caret goes into the text before it,
+-* where a composition continues the run it follows. A caret with no text
+-* beside it, such as one before a bookmark boundary at a paragraph's start,
+-* is set again where it is.
+-*
+-* A selection the browser or ProseMirror set during the update has a new
+-* range; one left alone keeps its range and is set again. The range held is
+-* the one the last update or the last `selectionchange` left, so a caret set
+-* between updates, by focus or a click, counts as left alone too.
++* Keep a text caret at its canonical node and offset after a document update.
++* Equivalent PM positions can straddle run boundaries, which changes the node
++* the browser composes into. An already matching text caret needs no refresh.
++* Non-text selections retain the stale-range refresh.
+ */
+ const createNativeSelectionRefreshPlugin = () => new Plugin({ view: (view) => {
+ 	let held = nativeRange(view);
+@@ -120,7 +107,7 @@ const createNativeSelectionRefreshPlugin = () => new Plugin({ view: (view) => {
+ 				const stale = range === held;
+ 				const caret = native.isCollapsed ? textCaretOf(current) : null;
+ 				const { anchorNode, anchorOffset, focusNode, focusOffset } = native;
+-				if (caret !== null && (stale || anchorNode !== caret.node || anchorOffset !== caret.offset)) {
++				if (caret !== null && (anchorNode !== caret.node || anchorOffset !== caret.offset)) {
+ 					native.removeAllRanges();
+ 					native.collapse(caret.node, caret.offset);
+ 				} else if (caret === null && stale && anchorNode && focusNode) {
+diff --git a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
+index 2b6fae3664f59d045860db1a42731ea19df1a1e6..5c2c9f3c73c2828189222a27bd9b04bdb74b9212 100644
+--- a/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
++++ b/dist/prosemirror/plugins/hiddenEditorLayoutWindow.js
+@@ -1,3 +1,5 @@
++import { DOMSerializer } from "prosemirror-model";
++import { isWebKitEngine } from "../../utils/isWebKitEngine.js";
+ import { Plugin } from "prosemirror-state";
+ import { Decoration, DecorationSet } from "prosemirror-view";
+ import { createPluginKeyOwner } from "../pluginKeyOwner.js";
+@@ -22,7 +24,8 @@ const windowOf = (state, previous, docChanged) => {
+ 		to = Math.max(to, range.$to.pos);
+ 	}
+ 	const $from = doc.resolve(from);
+-	const first = Math.max(0, $from.index(0) - 1);
++	const context = $from.parent.isTextblock && $from.parent.textContent.length === 0 ? 2 : 1;
++	const first = Math.max(0, $from.index(0) - context);
+ 	const last = Math.min(doc.childCount - 1, blockIndexAt(doc, to) + 1);
+ 	if (!docChanged && previous !== void 0 && previous.first === first && previous.last === last) return previous;
+ 	let index = $from.index(0);
+@@ -35,6 +38,22 @@ const windowOf = (state, previous, docChanged) => {
+ 	for (; index <= last; index += 1) {
+ 		const block = doc.child(index);
+ 		decorations.push(Decoration.node(position, position + block.nodeSize, LAID_OUT));
++		// WebKit asks for the native caret word after rendering. Give textless
++		// paragraphs a local boundary so it cannot scan the hidden document.
++		// Widgets occupy no model position and are excluded from serialization.
++		const addBoundary = (node, start) => {
++			if (node.isTextblock && node.textContent.length === 0) decorations.push(Decoration.widget(start + 1, () => {
++				const boundary = document.createElement("span");
++				boundary.textContent = "\u200b";
++				boundary.setAttribute("aria-hidden", "true");
++				return boundary;
++			}, { side: -1, key: "folio-empty-word-boundary" }));
++		};
++		addBoundary(block, position);
++		block.descendants((node, offset) => {
++			addBoundary(node, position + offset + 1);
++			return !node.isTextblock;
++		});
+ 		position += block.nodeSize;
+ 	}
+ 	return {
+@@ -43,6 +62,25 @@ const windowOf = (state, previous, docChanged) => {
+ 		decorations: DecorationSet.create(doc, decorations)
+ 	};
+ };
++// Opaque off-window views retain their whole model. Selection expands the
++// native DOM before ProseMirror publishes the corresponding native selection.
++const laidOut = decorations => decorations.some(decoration => decoration.type.attrs?.class?.split(" ").includes(HIDDEN_EDITOR_LAID_OUT_CLASS));
++const nativeBlockView = (node, view, getPos, decorations) => {
++    const pos = getPos();
++    if (pos === undefined || view.state.doc.resolve(pos).depth !== 0 || !node.type.spec.toDOM) return null;
++    const visible = laidOut(decorations);
++    const rendered = visible ? DOMSerializer.renderSpec(view.dom.ownerDocument, node.type.spec.toDOM(node)) : { dom: view.dom.ownerDocument.createElement("div") };
++    if (!visible) { rendered.dom.hidden = true; rendered.dom.contentEditable = "false"; }
++    let current = node;
++    return {
++        ...rendered,
++        update(next, outerDecorations) {
++            if (laidOut(outerDecorations) !== visible || next.type !== current.type || visible && !current.sameMarkup(next)) return false;
++            current = next; return true;
++        },
++        ...visible ? {} : { ignoreMutation: () => true }
++    };
++};
+ /** Mark the hidden body editor's blocks around the selection as laid out. */
+ const createHiddenEditorLayoutWindowPlugin = () => {
+ 	const key = layoutWindowOwner.createKey();
+@@ -52,7 +90,10 @@ const createHiddenEditorLayoutWindowPlugin = () => {
+ 			init: (_config, state) => windowOf(state, void 0, true),
+ 			apply: (transaction, previous, _before, state) => transaction.docChanged || transaction.selectionSet ? windowOf(state, previous, transaction.docChanged) : previous
+ 		},
+-		props: { decorations: (state) => key.getState(state)?.decorations }
++		props: {
++            decorations: (state) => key.getState(state)?.decorations,
++            ...isWebKitEngine() ? { nodeViews: Object.fromEntries(["paragraph", "table", "blockSdt", "blockCustomXml", "textBox", "preservedBlock"].map(name => [name, nativeBlockView])) } : {}
++        }
+ 	});
+ };
+ export { HIDDEN_EDITOR_LAID_OUT_CLASS, createHiddenEditorLayoutWindowPlugin };
+diff --git a/dist/utils/findMatchView.js b/dist/utils/findMatchView.js
+index 4771afdd97348c92a1de272eaf51e258a9c0794f..467c5774e55d261af1dcd8b74ace3955dffdf7a5 100644
+--- a/dist/utils/findMatchView.js
++++ b/dist/utils/findMatchView.js
+@@ -115,8 +115,10 @@ const spanStoryKey = (span) => {
+ 	const story = span.dataset["story"];
+ 	if (story === "header" || story === "footer") return `${story}:${span.dataset["hfRid"]}`;
+ 	if (story === "footnote" || story === "endnote") return `${story}:${span.dataset["noteId"]}`;
+-	const slot = span.closest("[data-hf-slot-kind][data-hf-rid], [data-note-kind][data-note-id]");
++	const slot = span.closest("[data-hf-slot-kind][data-hf-rid], [data-note-kind][data-note-id], .layout-page-header[data-rid], .layout-page-footer[data-rid]");
+ 	if (slot?.dataset["hfSlotKind"]) return `${slot.dataset["hfSlotKind"]}:${slot.dataset["hfRid"]}`;
++    if (slot?.classList.contains("layout-page-header")) return `header:${slot.dataset["rid"]}`;
++    if (slot?.classList.contains("layout-page-footer")) return `footer:${slot.dataset["rid"]}`;
+ 	if (slot?.dataset["noteKind"]) return `${slot.dataset["noteKind"]}:${slot.dataset["noteId"]}`;
+ 	return "body";
+ };
+diff --git a/dist/utils/isWebKitEngine.d.ts b/dist/utils/isWebKitEngine.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f3fdf68a1c7bf5d1f58efe7588f1358c3ec142b4
+--- /dev/null
++++ b/dist/utils/isWebKitEngine.d.ts
+@@ -0,0 +1 @@
++export declare const isWebKitEngine: () => boolean;
+diff --git a/dist/utils/isWebKitEngine.js b/dist/utils/isWebKitEngine.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b00fadb07311865e4630bf2c3c7f03897230358
+--- /dev/null
++++ b/dist/utils/isWebKitEngine.js
+@@ -0,0 +1,3 @@
++// iOS browsers share WebKit; desktop Chromium advertises Chrome/Chromium.
++const isWebKitEngine = () => typeof navigator !== "undefined" && /AppleWebKit\//.test(navigator.userAgent) && !/(?:Chrome|Chromium|Edg|OPR|SamsungBrowser)\//.test(navigator.userAgent);
++export { isWebKitEngine };
+diff --git a/dist/utils/yieldOpeningWork.js b/dist/utils/yieldOpeningWork.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..c13ef27878d404e208f8392c07823e45d808e903
+--- /dev/null
++++ b/dist/utils/yieldOpeningWork.js
+@@ -0,0 +1,14 @@
++// Keep cooperative opening slices outside the nested setTimeout clamp. A
++// posted task returns control to WebKit so input and paint can run between
++// slices; it does not transfer or clone the document and its source metadata.
++let channel;
++const waiting = [];
++const yieldOpeningWork = () => new Promise(resolve => {
++    if (!channel) {
++        channel = new MessageChannel();
++        channel.port1.onmessage = () => waiting.shift()?.();
++    }
++    waiting.push(resolve);
++    channel.port2.postMessage(null);
++});
++export { yieldOpeningWork };

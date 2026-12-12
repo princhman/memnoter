@@ -84,6 +84,10 @@ export const PDF_COMMANDS = {
   zoomOut: true,
   toggleSelect: true,
   toggleAnnotate: true,
+  setDrawingTool: true,
+  setDrawingColor: true,
+  undo: true,
+  redo: true,
   toggleQuestionCrop: true,
   toggleFind: true,
   goToPage: true,
@@ -119,6 +123,11 @@ export interface PdfReaderState {
   canCropQuestion: boolean;
   canSelect: boolean;
   canAnnotate: boolean;
+  drawingTool: string;
+  drawingColor: string;
+  canDraw: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   canZoomIn: boolean;
   canZoomOut: boolean;
 }

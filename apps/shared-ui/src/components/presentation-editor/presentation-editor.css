@@ -1,0 +1,100 @@
+.presentation-editor {
+  --doc-bg: var(--muted);
+  --doc-primary: var(--primary);
+  --doc-selection-mark: var(--primary);
+  --doc-selection-halo: white;
+  --doc-text: var(--foreground);
+  --doc-text-muted: var(--muted-foreground);
+  --doc-page-bg-rendered: white;
+  --doc-slide-edge: transparent;
+  --doc-card-shadow: 0 2px 12px #00000012;
+  --doc-slide-padding: 32px;
+  --doc-surface: var(--background);
+  --doc-border: var(--border);
+  --doc-bg-hover: var(--accent);
+  --doc-smart-guide: var(--primary);
+  --doc-caret: var(--primary);
+  color: var(--foreground);
+  container-type: inline-size;
+}
+.presentation-header { display:flex; align-items:center; gap:8px; min-height:40px; padding:4px 12px; }
+.presentation-toolbar { display:flex; flex-shrink:0; align-items:center; gap:16px; height:42px; padding:4px 12px; overflow:hidden; white-space:nowrap; }
+.presentation-tools-group { display:flex; flex-shrink:0; align-items:center; gap:2px; }
+.presentation-context-tools { min-width:0; flex-shrink:0; }
+.presentation-body { display:flex; min-height:0; min-width:0; flex:1; }
+.presentation-rail { position:relative; flex:none; min-width:120px; max-width:280px; }
+.presentation-slide-list { position:absolute; inset:0; overflow:auto; padding:12px 12px 40px 4px; outline:none; }
+.presentation-slide { position:relative; display:flex; align-items:flex-start; gap:8px; width:100%; margin-bottom:12px; padding:3px; border-radius:6px; text-align:left; }
+.presentation-slide-number { flex:none; width:18px; padding-top:4px; text-align:right; font-size:11px; color:var(--muted-foreground); }
+.presentation-thumbnail { contain:paint; flex:1; min-width:0; aspect-ratio:16/9; background:white; border-radius:2px; box-shadow:0 1px 4px #00000020; overflow:hidden; }
+.presentation-thumbnail > img, .presentation-thumbnail > svg, .presentation-layout-preview > svg { display:block; width:100%; height:100%; }
+.presentation-thumbnail > img { object-fit:contain; }
+.presentation-slide[data-selected=true] .presentation-thumbnail { outline:2px solid var(--primary); outline-offset:2px; }
+.presentation-slide[data-hidden=true] .presentation-thumbnail { opacity:.45; }
+.presentation-slide[data-drop=true]::before { position:absolute; content:""; height:2px; background:var(--primary); top:-6px; left:28px; right:0; }
+.presentation-rail-resize { position:absolute; top:0; right:-3px; bottom:0; width:6px; cursor:col-resize; z-index:2; }
+.presentation-main { position:relative; display:flex; min-width:0; min-height:0; flex:1; flex-direction:column; }
+.presentation-canvas-wrap { display:flex; flex:1; min-height:0; min-width:0; }
+/* Promote the canvas to reduce Chromium typing and drag-release paint latency. */
+.presentation-canvas { background:var(--muted); will-change:transform; }
+.presentation-editor ::-webkit-scrollbar { width:6px; height:6px; }
+.presentation-editor ::-webkit-scrollbar-thumb { border-radius:999px; background:color-mix(in srgb, var(--foreground) 20%, transparent); }
+.presentation-editor ::-webkit-scrollbar-track, .presentation-editor ::-webkit-scrollbar-corner { background:transparent; }
+.presentation-slide-list, .presentation-canvas { scrollbar-color:color-mix(in srgb, var(--foreground) 20%, transparent) transparent; }
+.presentation-notes { flex:none; padding-bottom:4px; }
+.presentation-notes textarea { display:block; resize:vertical; width:100%; max-height:35vh; min-height:60px; padding:0 16px 12px; font:inherit; font-size:13px; background:transparent; outline:none; }
+.presentation-layout { padding:6px; border-radius:6px; font-size:11px; text-align:left; }
+.presentation-layout:hover { background:var(--accent); }
+.presentation-layout-preview { aspect-ratio:16/9; background:white; margin-bottom:6px; box-shadow:0 1px 4px #00000020; overflow:hidden; }
+.presentation-show { position:fixed; inset:0; z-index:1000; background:black; color:white; display:grid; place-items:center; outline:none; }
+.presentation-show-slide { position:absolute; }
+.presentation-show-slide svg { width:100%; height:100%; display:block; }
+.presentation-show-controls { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); display:flex; gap:4px; background:#202020; padding:4px; border-radius:12px; }
+@container (max-width: 650px) { .presentation-rail { display:none; } .presentation-toolbar { gap:8px; padding-inline:8px; } .presentation-editor { --doc-slide-padding:16px; } }
+.presentation-editor { --doc-slide-caret:var(--primary); --doc-selection:color-mix(in srgb,var(--primary) 24%,transparent); }
+.presentation-editor .pptx-surface__handle--rot, .presentation-editor .pptx-surface__handle--adjust { fill:var(--primary); stroke:var(--primary); }
+.presentation-editor .pptx-surface__caret { stroke:var(--primary); }
+.presentation-editor { overflow:hidden; }
+
+.presentation-layout > span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.presentation-navigation { display:none; }
+.presentation-body { position:relative; }
+@container (max-width:650px) {
+  .presentation-navigation { display:flex; }
+  .presentation-editor[data-rail-open=true] .presentation-rail { display:block; position:absolute; z-index:20; left:8px; top:8px; bottom:44px; width:180px !important; background:var(--background); border-radius:12px; box-shadow:var(--floating-shadow,0 4px 24px #0003); }
+  .presentation-editor[data-rail-open=true] .presentation-rail-resize { display:none; }
+}
+
+.presentation-rail-marker { display:contents !important; }
+.presentation-editor.pptx-editor { font-family:inherit; font-size:inherit; line-height:inherit; }
+
+.presentation-editor.pptx-editor {
+  --background: inherit;
+  --foreground: inherit;
+  --card: inherit;
+  --card-foreground: inherit;
+  --popover: inherit;
+  --popover-foreground: inherit;
+  --primary: inherit;
+  --primary-foreground: inherit;
+  --secondary: inherit;
+  --secondary-foreground: inherit;
+  --muted: inherit;
+  --muted-foreground: inherit;
+  --accent: inherit;
+  --accent-foreground: inherit;
+  --destructive: inherit;
+  --destructive-foreground: inherit;
+  --border: inherit;
+  --input: inherit;
+  --ring: inherit;
+  --radius: inherit;
+}
+
+.presentation-canvas-wrap { position:relative; }
+.presentation-editor .pptx-surface__table-insert, .presentation-editor .pptx-surface__table-handle { display:none; }
+
+.presentation-laser { position:fixed; left:-5px; top:-5px; width:10px; height:10px; border-radius:50%; background:#ef4444; box-shadow:0 0 6px #ef4444; pointer-events:none; }
+.presentation-show-list { position:absolute; bottom:64px; left:50%; max-height:60vh; overflow:auto; min-width:180px; padding:8px; border-radius:12px; background:#202020; color:white; transform:translateX(-50%); }
+
+.presentation-text-colour > button { padding-inline:0; }

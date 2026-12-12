@@ -1325,6 +1325,11 @@ for (const sections of [true, false]) {
       await focused.click();
       // macOS Chromium scrolls on Home; Cmd+Left moves to the start of the line.
       await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
+      await page.waitForFunction(() => {
+        const node = document.querySelector(".tiptap > h1.section-focus-start");
+        const selection = node?.parentElement.editor.state.selection;
+        return selection?.empty && selection.$from.parentOffset === 0 && selection.$from.parent.textContent === "Middle";
+      });
       assert.equal(await focused.evaluate(node => {
         const { selection } = node.parentElement.editor.state;
         return selection.empty && selection.$from.parentOffset === 0;
@@ -1553,7 +1558,7 @@ test("Chromium: input-only insertText after focused Select All keeps hidden sect
       }
     });
     assert.deepEqual(inputEvents, [["input", "insertText"]]);
-    await page.getByText("Revised section", { exact: true }).waitFor();
+    await page.locator(".tiptap > h1.section-focus-start").filter({ hasText: "Revised section" }).waitFor();
     const saved = await leaveAndReadSaved(page, moduleId);
     assert.deepEqual(saved.slice(0, 2), before.slice(0, 2));
     assert.deepEqual(saved.slice(-2), before.slice(-2));
@@ -1579,7 +1584,7 @@ test("WebKit: Enter confirms a focused Select All composition without adding a p
       // The IME consumes the browser's default Enter action on confirmation.
       node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
     });
-    await page.getByText("日本", { exact: true }).waitFor();
+    await page.locator(".tiptap > h1.section-focus-start").filter({ hasText: "日本" }).waitFor();
     const saved = await leaveAndReadSaved(page, moduleId);
     assert.deepEqual(saved.slice(0, 2), before.slice(0, 2));
     assert.deepEqual(saved.slice(-2), before.slice(-2));

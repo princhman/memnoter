@@ -7,6 +7,8 @@ import { useNoteDocument } from "@/lib/note-document";
 import { PdfTextQuote } from "./pdf-text-quote";
 import { SavedImage as ImageWithView, InlineImage as InlineImageWithView } from "./saved-image";
 import { InlineMathView } from "./inline-math-view";
+import { registerCommand } from "@/lib/commands";
+import { noteInsertCommands } from "./note-shortcuts";
 import { SlashCommand } from "./slash-menu";
 import { LatexSuggest } from "./latex-menu";
 
@@ -34,7 +36,7 @@ import { FilesContext } from "@/components/saved-image";
 import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
 import { NEWER_VERSION_MESSAGE } from "@/lib/schema-compatibility";
 import { noteExtensions } from "@/lib/editor-schema";
-import { appStore } from "@/lib/store";
+import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
 import { useCardReveal } from "@/lib/card-reveal";
@@ -50,7 +52,7 @@ type TipTapProps = {
   sidebarSectionsEnabled?: () => boolean;
 };
 
-const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => appStore.state.sidebarSections }: TipTapProps) => {
+const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => moduleNavigationPreference(appStore.state, moduleId, "sidebarSections") }: TipTapProps) => {
   const host = useEditorHost();
   const element = useRef<HTMLDivElement>(null);
   const { data: modules } = useModules();
@@ -58,12 +60,18 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => appSt
   const { yDoc, editorRef, isSuccess, loadError, filesContext, withCardTransfers, insertImages, insertQuote, insertTextQuote } = useNoteDocument(moduleId);
   const tocStore = useMemo(() => createTocStore(), [yDoc]);
 
-  const { setActiveEditor } = useActiveEditor();
+  const { activeEditor, setActiveEditor } = useActiveEditor();
   const [drawingError, setDrawingError] = useState<string | null>(null);
   const launchDrawing = useCallback(async (current: Editor, target?: { imageId: string; sourceId: string | null }) => {
     try { await openMacDrawing(current, moduleId, target); }
     catch (error) { setDrawingError(error instanceof Error ? error.message : String(error)); }
   }, [moduleId]);
+
+  const insertOptions = useMemo(() => ({
+    insertImages,
+    insertDrawing: (current: Editor) => { void launchDrawing(current); },
+    notesShortcuts: true,
+  }), [insertImages, launchDrawing]);
 
   const editor = useEditor(
     {
@@ -82,7 +90,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => appSt
           inlineMath: InlineMathView,
           mathBlock: MathBlockView,
           mermaidView: MermaidView,
-          menus: [...(!host.isNative ? [MentionSuggest] : []), SlashCommand.configure({ insertImages, insertDrawing: current => { void launchDrawing(current); } }), LatexSuggest],
+          menus: [...(!host.isNative ? [MentionSuggest] : []), SlashCommand.configure(insertOptions), LatexSuggest],
         },
         insertImages: (currentEditor, files, position, transfer) => {
           void insertImages(currentEditor, files, position, transfer);
@@ -202,6 +210,14 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => appSt
     };
   }, [editor, moduleId, isSuccess, loadError, setActiveEditor, insertQuote, insertTextQuote]);
 
+  useEffect(() => {
+    if (!editor || activeEditor?.editor !== editor || !isSuccess || newerVersion || host.isNative) return;
+    const unregister = noteInsertCommands(editor, insertOptions)
+      .filter(command => command.id !== "block.drawing" || capabilities.drawing)
+      .map(command => registerCommand({ ...command, run: () => { command.run(); } }));
+    return () => unregister.forEach(remove => remove());
+  }, [activeEditor, editor, host.isNative, insertOptions, isSuccess, newerVersion]);
+
   const drawingFilesContext = useMemo(() => ({ ...filesContext, ...(capabilities.drawing && editor ? {
     editDrawing: (imageId: string, sourceId: string | null) => { void launchDrawing(editor, { imageId, sourceId }); },
   } : {}) }), [filesContext, editor, launchDrawing]);
@@ -222,9 +238,9 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => appSt
       <HeadingActionOverlay editor={editor} moduleId={moduleId}>
         <EditorContent editor={editor} />
       </HeadingActionOverlay>
-      <TextBubbleMenu editor={editor} />
+      <TextBubbleMenu editor={editor} notesShortcuts />
       <LinkMenu editor={editor} />
-      <TableOfContents editor={editor} store={tocStore} numbered={numbered} />
+      <TableOfContents moduleId={moduleId} editor={editor} store={tocStore} numbered={numbered} />
       </>}
       </div>
       </div>

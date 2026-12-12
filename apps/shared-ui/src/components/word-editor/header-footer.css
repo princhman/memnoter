@@ -1,0 +1,17 @@
+.word-editor .paged-editor--editing-header :is(.layout-page-header, [data-hf-slot-kind="header"]),
+.word-editor .paged-editor--editing-footer :is(.layout-page-footer, [data-hf-slot-kind="footer"]) {
+  cursor: text;
+}
+
+/* The app projects the caret from the focused story onto its active page. */
+.word-editor .paged-editor--hf-editing > [data-testid="hf-caret"]:not(.word-hf-caret) {
+  display: none;
+}
+
+.word-editor .word-hf-caret {
+  position: absolute;
+  width: 2px;
+  background: var(--doc-canvas-text);
+  pointer-events: none;
+  z-index: 11;
+}

@@ -1,0 +1,15 @@
+GenOffice, commit 347d901 (Apache-2.0).
+Source: https://github.com/genspark-ai/genoffice
+
+Vendored packages/doc2docx and packages/compound-file; docx-engine contains
+only the declaration dependency closure of buildBlankDocx,
+generateParagraphXml, mergeRPrModel, BLANK_STYLES_BY_NAME,
+BLANK_STYLE_ON_TOGGLES_BY_ID and their required types. Original filenames
+are preserved. index.ts in docx-engine is a reduced export surface.
+
+Local changes: package imports made relative; unused imports removed;
+Array.at(-1) rewritten for ES2020; repository lint exemptions on upstream
+comment typography; compressed WMF/EMF pictures omitted instead of using
+Node zlib; stricter size limits. No inbound ZIP is accepted, so zip-gate
+is unnecessary (JSZip only writes the generated DOCX).
+The writer uses a static reader import so Vite can emit its IIFE worker.

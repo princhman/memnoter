@@ -1,0 +1,16 @@
+Optional PhiTeX trial: official unmodified PhiTeX 1.0.5 executable.
+Copyright 2026 Ammar Seliaman (Flinner), ACCL, KAUST.
+License: GNU Affero General Public License version 3 only (AGPL-3.0-only).
+License: https://github.com/accl-kaust/PhiTeX/blob/v1.0.5/LICENSE
+Corresponding source for this exact release, including build instructions and notices:
+https://github.com/accl-kaust/PhiTeX/tree/v1.0.5
+https://github.com/accl-kaust/PhiTeX/archive/refs/tags/v1.0.5.tar.gz
+There is no warranty. PhiTeX is a separate optional process, not linked into Memnoter.
+The binary is downloaded directly from the upstream release, never shipped in our
+installer. Do not remove upstream copyright, licence or dependency notices. Any
+redistribution/mirror must provide AGPL section 6 compliant corresponding source
+(including build/install scripts and dependency notices) alongside binary access;
+a bare upstream link is not a substitute for fulfilling a distributor's obligations.
+A modified network service would additionally require the section 13 source offer.
+Process separation alone does not establish whether a combined work is subject to
+copyleft; distribution of this integration needs a licence review before release.

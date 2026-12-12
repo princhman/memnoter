@@ -18,6 +18,9 @@ export type ModuleView = {
   foldedSections?: string[];
 };
 
+type ModuleNavigationPreference = "sidebarSections" | "foldableBlocksInOutline";
+type ModuleNavigationOverrides = Record<string, Partial<Record<ModuleNavigationPreference, boolean>>>;
+
 type appState = {
   openedModuleId: string | null;
   modulePageByModule: Record<string, ModulePage>;
@@ -31,7 +34,9 @@ type appState = {
   // List foldable block titles under their heading in the outline popup.
   foldableBlocksInOutline: boolean;
   sidebarSections: boolean;
+  moduleNavigation: ModuleNavigationOverrides;
   autoCorrectPastedImages: boolean;
+  swipeToNavigate: boolean;
 };
 
 declare global {
@@ -41,8 +46,9 @@ declare global {
 const RECENT_LIMIT = 20;
 
 const STORAGE_KEY = "app-state";
+const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "foldableBlocksInOutline", "sidebarSections"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -56,7 +62,9 @@ const defaultState: appState = {
   skipCardsCreatedToday: false,
   foldableBlocksInOutline: false,
   sidebarSections: false,
+  moduleNavigation: {},
   autoCorrectPastedImages: false,
+  swipeToNavigate: true,
 };
 
 function normalizeState(value: Partial<appState> | null): appState {
@@ -88,6 +96,8 @@ function loadState(): appState {
       const stored = localStorage.getItem(preferenceKey(name));
       view[name] = stored === null ? mainState[name] : stored === "true";
     }
+    const navigation = localStorage.getItem(MODULE_NAVIGATION_KEY);
+    view.moduleNavigation = navigation ? JSON.parse(navigation) ?? {} : mainState.moduleNavigation;
     return view;
   } catch (error) {
     console.error("Failed to load saved app state:", error);
@@ -194,6 +204,11 @@ function setPreference(name: Preference, value: boolean) {
 
 if (isTauri()) {
   window.addEventListener("storage", event => {
+    if (event.key === MODULE_NAVIGATION_KEY && event.newValue !== null) {
+      const moduleNavigation = JSON.parse(event.newValue) as ModuleNavigationOverrides;
+      appStore.setState(state => ({ ...state, moduleNavigation }));
+      return;
+    }
     const name = preferenceNames.find(name => preferenceKey(name) === event.key);
     if (name && event.newValue !== null) {
       const value = event.newValue === "true";
@@ -202,12 +217,28 @@ if (isTauri()) {
   });
 }
 
-export function setFoldableBlocksInOutline(foldableBlocksInOutline: boolean) {
-  setPreference("foldableBlocksInOutline", foldableBlocksInOutline);
+export function moduleNavigationPreference(state: appState, moduleId: string, name: ModuleNavigationPreference) {
+  return state.moduleNavigation[moduleId]?.[name] ?? state[name];
 }
 
-export function setSidebarSections(sidebarSections: boolean) {
-  setPreference("sidebarSections", sidebarSections);
+export function setModuleNavigationPreference(moduleId: string, name: ModuleNavigationPreference, value: boolean) {
+  appStore.setState(state => ({
+    ...state,
+    moduleNavigation: {
+      ...state.moduleNavigation,
+      [moduleId]: { ...state.moduleNavigation[moduleId], [name]: value },
+    },
+  }));
+  if (isTauri()) {
+    try {
+      localStorage.setItem(MODULE_NAVIGATION_KEY, JSON.stringify(appStore.state.moduleNavigation));
+    } catch { /* Storage may be unavailable. */ }
+  }
+  saveState();
+}
+
+export function setSwipeToNavigate(enabled: boolean) {
+  setPreference("swipeToNavigate", enabled);
 }
 
 export function setAutoCorrectPastedImages(autoCorrectPastedImages: boolean) {

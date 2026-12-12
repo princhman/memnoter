@@ -11,13 +11,15 @@ const NEW_MODULE: (&str, &str, &str) = ("new-module", "New Module…", "CmdOrCtr
 const NEW_WINDOW: (&str, &str, &str) = ("new-window", "New Window", "CmdOrCtrl+Shift+N");
 const FIND: (&str, &str, &str) = ("find", "Find…", "CmdOrCtrl+F");
 const TOGGLE_SIDEBAR: (&str, &str, &str) = ("toggle-sidebar", "Toggle Sidebar", "CmdOrCtrl+D");
+const NAVIGATE_BACK: (&str, &str, &str) = ("navigate-back", "Back", "CmdOrCtrl+[");
+const NAVIGATE_FORWARD: (&str, &str, &str) = ("navigate-forward", "Forward", "CmdOrCtrl+]");
 
 const IMPORT_ANKI: &str = "import-anki";
 const IMPORT_FOLDER: &str = "import-folder";
 const EDITOR_UNDO: (&str, &str, &str) = ("editor-undo", "Undo", "CmdOrCtrl+Z");
 const EDITOR_REDO: (&str, &str, &str) = ("editor-redo", "Redo", "CmdOrCtrl+Shift+Z");
 
-const CUSTOM_ITEMS: [&str; 9] = [
+const CUSTOM_ITEMS: [&str; 11] = [
     SETTINGS.0,
     NEW_MODULE.0,
     NEW_WINDOW.0,
@@ -25,6 +27,8 @@ const CUSTOM_ITEMS: [&str; 9] = [
     IMPORT_ANKI,
     FIND.0,
     TOGGLE_SIDEBAR.0,
+    NAVIGATE_BACK.0,
+    NAVIGATE_FORWARD.0,
     EDITOR_UNDO.0,
     EDITOR_REDO.0,
 ];
@@ -78,6 +82,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
     let view_menu = SubmenuBuilder::new(app, "View")
         .item(&item(app, TOGGLE_SIDEBAR)?)
+        .separator()
+        .item(&item(app, NAVIGATE_BACK)?)
+        .item(&item(app, NAVIGATE_FORWARD)?)
         .separator()
         .fullscreen()
         .build()?;

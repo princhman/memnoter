@@ -13,6 +13,8 @@ pub enum FileFolderItem {
         id: String,
         name: String,
         parent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module_id: Option<String>,
         sort_order: i64,
         deleted: bool,
     },
@@ -72,10 +74,18 @@ pub fn file_folder_items(db: &Db) -> CommandResult<Vec<FileFolderItem>> {
 }
 
 pub fn save_file_folder_item(db: &Db, item: FileFolderItem) -> CommandResult<()> {
-    use FileFolderItem::{Folder, Placement};
-
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
+    save_item(&tx, &item)?;
+    tx.commit().map_err(db_err)
+}
+
+pub(crate) fn save_item(
+    tx: &rusqlite::Transaction<'_>,
+    item: &FileFolderItem,
+) -> CommandResult<()> {
+    use FileFolderItem::{Folder, Placement};
+
     let read_item = |id: &str| -> CommandResult<Option<FileFolderItem>> {
         let row: Option<String> = tx
             .query_row(
@@ -92,7 +102,7 @@ pub fn save_file_folder_item(db: &Db, item: FileFolderItem) -> CommandResult<()>
         return Err("File folder item must have an id and a nonempty folder name".into());
     }
     let previous = read_item(item.id())?;
-    match (&previous, &item) {
+    match (&previous, item) {
         (Some(Folder { deleted: true, .. }), Folder { deleted: false, .. })
         | (Some(Folder { .. }), Placement { .. })
         | (Some(Placement { .. }), Folder { .. }) => {
@@ -109,9 +119,8 @@ pub fn save_file_folder_item(db: &Db, item: FileFolderItem) -> CommandResult<()>
             return Err("Invalid destination folder".into());
         }
     }
-    store(&tx, &item)?;
-    crate::sync::record_file_folder_item(&tx, &item)?;
-    tx.commit().map_err(db_err)
+    store(tx, item)?;
+    crate::sync::record_file_folder_item(tx, item)
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -244,4 +253,193 @@ pub fn delete_file_folder_contents(
         }
     }
     Ok(None)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderPlacementTarget {
+    pub module_id: Option<String>,
+    pub parent_id: Option<String>,
+    pub anchor: Option<String>,
+    #[serde(default)]
+    pub after: bool,
+}
+
+pub fn place_folder(db: &Db, id: String, target: FolderPlacementTarget) -> CommandResult<()> {
+    use FileFolderItem::Folder;
+    let mut conn = db.lock()?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let items = read(&tx)?;
+    let contents = file_folder_contents(&tx, &items, &id)?;
+
+    let outbox_tail = sync::vault_outbox_tail(&tx)?;
+    if let Some(owner) = &target.module_id {
+        let exists: bool = tx
+            .query_row(
+                "select exists(select 1 from modules where id=?1)",
+                [owner],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if !exists {
+            return Err("Destination module no longer exists".into());
+        }
+    }
+    if let Some(parent_id) = &target.parent_id {
+        if parent_id == &id || contents.subfolder_ids.contains(parent_id) {
+            return Err("Cannot move a folder into itself".into());
+        }
+        let parent_live = items
+            .iter()
+            .any(|item| matches!(item, Folder { id: key, deleted: false, .. } if key == parent_id));
+        if !parent_live {
+            return Err("Destination folder no longer exists".into());
+        }
+    }
+
+    let mut docs_to_reown = Vec::new();
+    for doc_id in &contents.document_ids {
+        let current_owner: Option<String> = tx
+            .query_row(
+                "select module_id from documents where id=?1",
+                [doc_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .flatten();
+        if current_owner != target.module_id {
+            docs_to_reown.push(doc_id.as_str());
+        }
+    }
+    if !docs_to_reown.is_empty() {
+        if !documents::ownership_moves_enabled(db, &tx)? {
+            return Err(
+                "Moving folders with PDFs between modules is unavailable for this vault".into(),
+            );
+        }
+        for doc_id in docs_to_reown {
+            tx.execute(
+                "update documents set module_id=?2 where id=?1",
+                rusqlite::params![doc_id, target.module_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "update files set module_id=?2 where id=?1 and file_type='application/pdf'",
+                rusqlite::params![doc_id, target.module_id.as_deref().unwrap_or_default()],
+            )
+            .map_err(db_err)?;
+            sync::record_document_move(&tx, doc_id, target.module_id.as_deref())?;
+        }
+    }
+
+    let mut updated_folders: HashMap<String, FileFolderItem> = HashMap::new();
+    for item in &items {
+        let Folder {
+            id: key,
+            name,
+            parent_id,
+            module_id,
+            sort_order,
+            deleted: false,
+        } = item
+        else {
+            continue;
+        };
+        if key == &id {
+            let parent_changed = *parent_id != target.parent_id;
+            let owner_changed = *module_id != target.module_id;
+            if parent_changed || owner_changed || target.anchor.is_some() {
+                updated_folders.insert(
+                    key.clone(),
+                    Folder {
+                        id: key.clone(),
+                        name: name.clone(),
+                        parent_id: target.parent_id.clone(),
+                        module_id: target.module_id.clone(),
+                        sort_order: if parent_changed { 0 } else { *sort_order },
+                        deleted: false,
+                    },
+                );
+            }
+        } else if contents.subfolder_ids.contains(key) && *module_id != target.module_id {
+            updated_folders.insert(
+                key.clone(),
+                Folder {
+                    id: key.clone(),
+                    name: name.clone(),
+                    parent_id: parent_id.clone(),
+                    module_id: target.module_id.clone(),
+                    sort_order: *sort_order,
+                    deleted: false,
+                },
+            );
+        }
+    }
+
+    if let Some(anchor_id) = target.anchor.as_deref().filter(|a| *a != id) {
+        let mut siblings: Vec<(String, String, i64)> = items
+            .iter()
+            .filter_map(|item| match item {
+                Folder {
+                    id: key,
+                    name,
+                    parent_id,
+                    sort_order,
+                    deleted: false,
+                    ..
+                } if key != &id && *parent_id == target.parent_id => {
+                    Some((key.clone(), name.clone(), *sort_order))
+                }
+                _ => None,
+            })
+            .collect();
+        siblings.sort_by(|a, b| {
+            (a.2 == 0)
+                .cmp(&(b.2 == 0))
+                .then(a.2.cmp(&b.2))
+                .then(a.1.cmp(&b.1))
+                .then(a.0.cmp(&b.0))
+        });
+        if let Some(pos) = siblings.iter().position(|(key, _, _)| key == anchor_id) {
+            let insert_at = pos + usize::from(target.after);
+            siblings.insert(insert_at, (id.clone(), String::new(), 0));
+            for (index, (key, _, old_order)) in siblings.into_iter().enumerate() {
+                let new_order = (index + 1) as i64;
+                if let Some(Folder { sort_order, .. }) = updated_folders.get_mut(&key) {
+                    *sort_order = new_order;
+                } else if old_order != new_order {
+                    if let Some(Folder {
+                        id: fid,
+                        name,
+                        parent_id,
+                        module_id,
+                        deleted,
+                        ..
+                    }) = items.iter().find(|item| item.id() == key)
+                    {
+                        updated_folders.insert(
+                            fid.clone(),
+                            Folder {
+                                id: fid.clone(),
+                                name: name.clone(),
+                                parent_id: parent_id.clone(),
+                                module_id: module_id.clone(),
+                                sort_order: new_order,
+                                deleted: *deleted,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    for item in updated_folders.values() {
+        save_item(&tx, item)?;
+    }
+    sync::join_vault_outbox(&tx, outbox_tail)?;
+    tx.commit().map_err(db_err)
 }

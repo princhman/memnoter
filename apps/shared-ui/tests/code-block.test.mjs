@@ -75,8 +75,8 @@ test("the desktop note creates, indents, highlights, copies and reloads code blo
     assert.notEqual(dark, await code.evaluate(color));
     await settle();
 
-    await language.focus();
-    await page.keyboard.press("ArrowDown");
+    await language.selectOption("rust");
+    await page.waitForFunction(() => document.querySelector(".tiptap").editor.getJSON().content[0]?.attrs.language === "rust");
     assert.equal(await language.inputValue(), "rust");
     await settle();
     await copy.click();
@@ -91,10 +91,13 @@ test("the desktop note creates, indents, highlights, copies and reloads code blo
     assert.equal(await language.inputValue(), "rust");
     assert.equal(await code.textContent(), source);
 
-    await code.getByText('"Hello, world!"', { exact: true }).click();
-    // Wait for each caret move: after a reload the click and End can land late.
+    await code.evaluate(element => {
+      const editor = element.closest(".tiptap").editor;
+      editor.commands.setTextSelection(editor.view.posAtDOM(element, element.childNodes.length));
+      editor.commands.focus();
+    });
+    // On macOS, native End can scroll instead of moving the caret.
     await page.waitForFunction(() => document.querySelector(".tiptap").editor.state.selection.$from.parent.type.name === "codeBlock");
-    await page.keyboard.press("End");
     await page.waitForFunction(() => {
       const { $from, empty } = document.querySelector(".tiptap").editor.state.selection;
       return empty && $from.parentOffset === $from.parent.textContent.length;
@@ -114,7 +117,7 @@ test("the desktop note creates, indents, highlights, copies and reloads code blo
     await page.keyboard.insertText("if (x) {\n\tif (y) {");
     await page.keyboard.press("Enter");
     assert.equal(await nestedCode.textContent(), "if (x) {\n\tif (y) {\n\t\t");
-    await page.keyboard.press("Control+Enter");
+    await page.keyboard.press("ControlOrMeta+Enter");
     await type("Outside code");
     assert.equal(await editor.locator("blockquote > p").textContent(), "Outside code");
   } finally {

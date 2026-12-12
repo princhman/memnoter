@@ -579,7 +579,7 @@ pub(crate) fn admit(
             let mime: Option<String> = conn
                 .query_row(
                     "select file_type from files where id=?1 and module_id=?2
-                union select 'application/pdf' from documents where id=?1 and module_id=?2",
+                union select 'application/pdf' from documents where kind='pdf' and id=?1 and module_id=?2",
                     rusqlite::params![file, module],
                     |r| r.get(0),
                 )
