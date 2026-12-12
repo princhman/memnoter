@@ -69,17 +69,17 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     };
     const clickTool = async name => {
       if (['Undo', 'Redo'].includes(name)) return page.getByRole('button', { name, exact: true }).click();
-      if (['Increase font size', 'Decrease font size'].includes(name)) { await toolbar.getByRole('button', { name: 'Font size', exact: true }).click(); return page.getByRole('menuitem', { name, exact: true }).click(); }
+      if (['Increase font size', 'Decrease font size'].includes(name)) { await toolbar.getByRole('button', { name: 'Font size', exact: true }).click(); return menuItem(name).click(); }
       if (['Strikethrough', 'Subscript', 'Superscript'].includes(name)) {
         await toolbar.getByRole('button', { name: 'More formatting', exact: true }).click();
-        return page.getByRole('menuitem', { name, exact: true }).click();
+        return menuItem(name).click();
       }
       return toolbar.getByRole('button', { name, exact: true }).click();
     };
     const menu = async (name, item) => {
       await clickTool(name);
       if (name === 'Page' && ['Landscape', 'Portrait'].includes(item)) await page.getByRole('menuitem', { name: /^Orientation/ }).click();
-      await page.getByRole('menuitem', { name: item, exact: true }).click();
+      await menuItem(item).click();
     };
     await page.locator('.word-editor .layout-page').getByText('Separate words', { exact: true }).last().click();
     assert.equal(await toolbar.getByRole('button', { name: 'Paragraph style', exact: true }).innerText(), 'Normal text');
@@ -127,7 +127,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     await page.keyboard.press('Escape');
     await line.click(); await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End');
     await toolbar.getByRole('button', { name: 'Paragraph style', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Heading 2', exact: true }).click();
+    await menuItem('Heading 2').click();
     await toolbar.getByRole('button', { name: 'Font', exact: true }).click();
     await page.getByRole('textbox', { name: 'Search fonts', exact: true }).fill('Times');
     await page.getByRole('menuitem', { name: 'Times New Roman', exact: true }).click();
@@ -147,7 +147,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     await page.getByRole('button', { name: '#CC0000', exact: true }).click();
     await toolbar.getByRole('button', { name: 'Bold', exact: true }).click();
     await toolbar.getByRole('button', { name: 'Align', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Centre', exact: true }).click();
+    await menuItem('Centre').click();
     await page.waitForTimeout(2000);
     let zip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
     let xml = await zip.file('word/document.xml').async('string');
@@ -248,7 +248,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.match(xml, /w:w="11520"/);
     const persisted = await savedXml();
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
-    await page.locator('a[href="/files/word"]').click();
+    await page.getByText('Example', { exact: true }).click();
     await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
     assert.equal(await savedXml(), persisted, 'formatting and table survive close and reopen');
     await page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last().waitFor();

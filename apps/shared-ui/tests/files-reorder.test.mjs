@@ -539,8 +539,10 @@ test("Word imports convert and preserve their extension through rename and delet
     await server.listen();
     const browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+    page.setDefaultTimeout(4000);
     let docs = [], picked = 0;
     const added = [];
+    const contents = new Map();
     const record = name => ({ id: crypto.randomUUID(), name, kind: name.endsWith(".pptx") ? "pptx" : "docx", contentId: "content", moduleId: "notes", moduleName: "Notes", size: 100, available: true, pageCount: null, createdAt: 0 });
     await page.route("**/word-files-core", async route => {
       const { command, args } = route.request().postDataJSON();
@@ -562,21 +564,25 @@ test("Word imports convert and preserve their extension through rename and delet
     const url = `http://localhost:${server.httpServer.address().port}/files?module=notes`;
     await page.goto(url);
     const list = page.getByRole("list", { name: "Files", exact: true });
-    await page.getByRole("button", { name: "Add file", exact: true }).click();
-    await list.getByRole("link", { name: /Picked/ }).waitFor();
+    const createFile = async name => {
+      await page.getByRole("button", { name: "Create or add files", exact: true }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+    await createFile("Add files…");
+    await list.getByRole("button", { name: /Picked/ }).waitFor();
     assert.match(await list.textContent(), /PickedWord/);
-    await page.getByRole("button", { name: "Add file", exact: true }).click();
-    await list.getByRole("link", { name: /Legacy/ }).waitFor();
+    await createFile("Add files…");
+    await list.getByRole("button", { name: /Legacy/ }).waitFor();
     assert.equal(added[0].name, "Legacy.docx");
     assert.deepEqual(added[0].bytes.slice(0, 2), [80, 75]);
     const transfer = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(["docx"], "Dropped.docx")); return transfer; });
     await list.dispatchEvent("drop", { dataTransfer: transfer });
-    await list.getByRole("link", { name: /Dropped/ }).waitFor();
-    await list.getByRole("link", { name: /Picked/ }).click({ button: "right" });
+    await list.getByRole("button", { name: /Dropped/ }).waitFor();
+    await list.getByRole("button", { name: /Picked/ }).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Name", { exact: true }).fill("Renamed");
     await page.getByRole("button", { name: "Rename", exact: true }).click();
-    await list.getByRole("link", { name: /Renamed/ }).waitFor();
+    await list.getByRole("button", { name: /Renamed/ }).waitFor();
     assert.equal(docs[0].name, "Renamed.docx");
     await page.getByRole("dialog").waitFor({ state: "detached" });
     if (process.env.PROOF_DIR) {
@@ -586,35 +592,34 @@ test("Word imports convert and preserve their extension through rename and delet
       await page.locator("html.dark").waitFor();
       await page.screenshot({ path: `${process.env.PROOF_DIR}/word-files-dark.png` });
     }
-    await list.getByRole("link", { name: /Renamed/ }).click({ button: "right" });
+    await list.getByRole("button", { name: /Renamed/ }).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
     await page.getByRole("button", { name: "Delete document", exact: true }).click();
-    await list.getByRole("link", { name: /Renamed/ }).waitFor({ state: "detached" });
+    await list.getByRole("button", { name: /Renamed/ }).waitFor({ state: "detached" });
     await page.getByRole("dialog").waitFor({ state: "detached" });
-    await page.getByRole("button", { name: "New document", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Word document", exact: true }).click();
+    await createFile("New Word document");
     await page.locator("[data-word-editor]").waitFor();
     assert.equal(added.at(-1).name, "Untitled document.docx");
     assert.deepEqual(added.at(-1).bytes.slice(0, 2), [80, 75]);
     await page.goto(url);
-    await list.getByRole("link", { name: /Legacy/ }).click({ button: "right" });
+    await list.getByRole("button", { name: /Legacy/ }).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Open beside note", exact: true }).click();
     await page.locator("[data-pdf-note] [data-word-editor]").waitFor();
     await page.goto(url);
-    const presentation = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(["pptx"], "Slides.pptx")); return transfer; });
+    const presentation = await page.evaluateHandle(bytes => { const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array(bytes)], "Slides.pptx")); return transfer; }, slidesBytes);
     await list.dispatchEvent("drop", { dataTransfer: presentation });
-    const slides = list.getByRole("link", { name: /Slides/ });
+    const slides = list.getByRole("button", { name: /Slides/ });
     await slides.waitFor();
     assert.match(await slides.textContent(), /SlidesPowerPoint/);
     await slides.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Name", { exact: true }).fill("Presentation title");
     await page.getByRole("button", { name: "Rename", exact: true }).click();
-    const renamedSlides = list.getByRole("link", { name: /Presentation title/ });
+    const renamedSlides = list.getByRole("button", { name: /Presentation title/ });
     await renamedSlides.waitFor();
     assert.equal(docs.find(doc => doc.kind === "pptx").name, "Presentation title.pptx");
     await renamedSlides.click();
-    await page.getByText("Presentation", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Slide 1", exact: true }).waitFor();
     await browser.close();
   } finally { await server.close(); }
 });

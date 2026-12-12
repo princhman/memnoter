@@ -1,3 +1,4 @@
+import { newDocument } from './support/new-document.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
@@ -28,7 +29,7 @@ test('diagnostics show a settled command at the caret, group warnings separately
       };
     },{app:latexApp.toString(),first:packet({diagnostics:[{severity:'warning',file:'main.tex',line:8,message:'Citation `settles-next-pass` undefined'}]}),settled:packet({final_pass:true,diagnostics:[{severity:'warning',file:'main.tex',line:8,message:'Citation `unknown` undefined'},{severity:'info',file:'main.tex',line:8,message:'Overfull \\hbox'},{severity:'error',file:'main.tex',line:8,message:'Undefined command \\brokencommand'}]})});
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
-    await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+    await newDocument(page, 'New LaTeX document');
     await page.waitForFunction(()=>window.firstPassDelivered);await page.keyboard.type('\\brokencommand',{delay:20});
     assert.equal(await page.locator('.latex-compile-state button').count(),0,'a first pass must not advertise unresolved warnings');
     await page.evaluate(()=>settleDiagnostics());await page.getByRole('button',{name:'1 error',exact:true}).click();

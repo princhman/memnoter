@@ -142,7 +142,7 @@ test('Word objects save and undo through table and image controls', async () => 
     await page.screenshot({ path: join(proof, 'table.png') });
     const tablePersisted = await savedXml();
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
-    await page.locator('a[href="/files/word"]').click();
+    await page.getByText('Example', { exact: true }).click();
     await page.locator('.layout-table-cell').first().waitFor();
     assert.equal(await savedXml(), tablePersisted, 'table contents and properties survive close and reopen');
     await page.locator('.layout-table-cell').first().click({position:{x:15,y:10}});
@@ -199,7 +199,7 @@ test('Word objects save and undo through table and image controls', async () => 
     assert.match(await change(() => page.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click()), /descr="Example image"/);
     const persisted = await savedXml();
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
-    await page.locator('a[href="/files/word"]').click();
+    await page.getByText('Example', { exact: true }).click();
     await toolbar.waitFor();
     assert.equal(await savedXml(), persisted);
     await page.locator('.layout-page img').first().click();

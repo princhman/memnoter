@@ -27,7 +27,7 @@ test("highlight picker, syntax and old-schema compatibility", async () => {
     await page.getByRole("button", { name: "Highlight", exact: true }).click();
     assert.equal(await page.locator(".tiptap mark").getAttribute("data-color"), "yellow");
     await page.getByRole("button", { name: "Highlight colours" }).click();
-    await page.getByRole("menuitem", { name: "Blue", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Blue", exact: true }).click();
     await toolbar.waitFor({ state: "visible" });
     assert.equal(await page.locator(".tiptap mark").getAttribute("data-color"), "blue");
     assert.deepEqual(await page.evaluate(() => [editor.state.selection.from, editor.state.selection.to]), [1, 5]);
@@ -38,7 +38,7 @@ test("highlight picker, syntax and old-schema compatibility", async () => {
     // Keyboard opens the picker and chooses its first colour.
     await page.getByRole("button", { name: "Highlight colours" }).focus();
     await page.keyboard.press("ArrowDown");
-    await page.getByRole("menuitem", { name: "Yellow", exact: true }).waitFor();
+    await page.getByRole("menuitemradio", { name: "Yellow", exact: true }).waitFor();
     await page.keyboard.press("Home");
     await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Yellow");
     await page.keyboard.press("Enter");

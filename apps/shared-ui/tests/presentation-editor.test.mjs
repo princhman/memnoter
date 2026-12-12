@@ -36,8 +36,8 @@ test('presentation edits, slide operations and immediate close preserve the deck
     }, { base64: source.toString('base64') });
     const url = `http://localhost:${server.httpServer.address().port}/files/deck`;
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
-    await page.getByRole('button', { name: 'Add file', exact: true }).click();
-    await page.getByRole('link', { name: /Lecture/ }).click();
+    await page.getByRole('button', { name: 'choose files', exact: true }).click();
+    await page.getByRole('button', { name: /^Lecture/ }).click();
     await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
     await page.getByRole('button', { name: 'Text box', exact: true }).waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('button[aria-label="Text box"]')?.disabled);

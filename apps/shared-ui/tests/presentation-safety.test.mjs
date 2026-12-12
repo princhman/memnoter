@@ -66,7 +66,7 @@ async function open(bytes = sample, search = '', prepare) {
     URL.revokeObjectURL = url => { window.safetyUrls.delete(url); revoke(url); };
   });
   const origin = `http://localhost:${server.httpServer.address().port}`;
-  if (prepare) { await page.goto(`${origin}/files`); await prepare(page); await page.getByRole('link', { name: /Safety/ }).click(); }
+  if (prepare) { await page.goto(`${origin}/files`); await prepare(page); await page.getByRole('button', { name: /^Safety/ }).click(); }
   else await page.goto(`${origin}/files/safety${search}`);
   await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready'));
   await page.evaluate(async () => {
@@ -226,7 +226,7 @@ test('failed persistence keeps the latest presentation visible on reopen and ret
     assert.equal(flushed, false);
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
     await page.locator('.presentation-editor').waitFor({ state: 'detached' });
-    await page.getByRole('link', { name: /Safety/ }).click();
+    await page.getByRole('button', { name: /^Safety/ }).click();
     await page.locator('.presentation-canvas svg text').filter({ hasText: 'Retained draft' }).first().waitFor();
     await page.evaluate(async () => { window.safetyFixture.failSaves = false; await window.safetySession.flush(true); });
     const zip = await savedZip(page); assert.match(await zip.file('ppt/slides/slide1.xml').async('string'), /Retained draft/);
@@ -334,7 +334,7 @@ test('closing repeatedly releases picture URLs and reuses fonts after capturing 
       closedFaces.push(await page.evaluate(() => [...document.fonts].filter(face => face.family.startsWith('pptx-')).length));
       const zip = await savedZip(page);
       assert.match(await zip.file('ppt/notesSlides/notesSlide1.xml').async('string'), /Saved before destroy/);
-      if (index < 2) await page.getByRole('link', { name: /Safety/ }).click();
+      if (index < 2) await page.getByRole('button', { name: /^Safety/ }).click();
     }
     assert.ok(closedFaces[0] > 0, 'used font faces remain available to the app');
     assert.deepEqual(closedFaces, Array(3).fill(closedFaces[0]), 'closed decks retain a shared font set without accumulating faces');
@@ -415,7 +415,7 @@ test('ten quick and paced close/reopens always release the editing lease, clean 
         await page.getByRole('button', { name: 'Files', exact: true }).first().click();
         await page.locator('.presentation-editor').waitFor({ state: 'detached' });
         if (index % 2) await page.waitForTimeout(300); // Deliberately exercise both fast and paced navigation.
-        await page.getByRole('link', { name: /Safety/ }).click();
+        await page.getByRole('button', { name: /^Safety/ }).click();
         if (pendingSave) {
           await page.waitForFunction(() => !!window.safetyFixture.releaseSave);
           await page.evaluate(() => { window.safetyFixture.holdSave = false; window.safetyFixture.releaseSave(); window.safetyFixture.releaseSave = null; });
@@ -481,7 +481,7 @@ test('reopening our saving view never claims another pane owns it', async()=>{
     });
     await page.getByRole('button',{name:'Files',exact:true}).first().click();
     await page.locator('.presentation-editor').waitFor({state:'detached'});
-    await page.getByRole('link',{name:/Safety/}).click();
+    await page.getByRole('button', { name: /^Safety/ }).click();
     await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
     await page.waitForFunction(()=>!!window.safetyFixture.releaseSave);
     // The old view still owns the capture, but it is no longer an attached pane.

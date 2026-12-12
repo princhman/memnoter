@@ -324,27 +324,29 @@ test("descendants preserve relative indentation and render inline math", async (
 
 test("hover reveals the chosen Contents focus action and keyboard unfocus restores the note", async () => {
   await load();
+  // A focused heading with children shows their dashes instead of its own.
+  await page.evaluate(title => editor.commands.insertContentAt(editor.state.doc.content.size, `<h1>${title}</h1><p>Section text</p>`), root(3));
   await selectHeading(root(1));
-  await dash(root(2)).hover();
-  await popup(root(2)).getByRole("button", { name: root(2), exact: true }).hover();
-  await popup(root(2)).getByRole("button", { name: `Focus on ${root(2)}`, exact: true }).click();
+  await dash(root(3)).hover();
+  await popup(root(3)).getByRole("button", { name: root(3), exact: true }).hover();
+  await popup(root(3)).getByRole("button", { name: `Focus on ${root(3)}`, exact: true }).click();
   await page.waitForFunction(() => !!document.querySelector('.section-focus-start'));
-  assert.equal(await page.locator('.section-focus-start').textContent(), root(2));
+  assert.equal(await page.locator('.section-focus-start').textContent(), root(3));
   assert.equal(await page.locator('.tiptap h1').filter({ hasText: root(1) }).isVisible(), false);
-  await popup(root(2)).waitFor({ state: "detached" });
+  await popup(root(3)).waitFor({ state: "detached" });
   assert.equal(await dash(root(1)).count(), 0);
   const top = await page.locator('.section-focus-start').evaluate(node => node.getBoundingClientRect().top);
   await page.mouse.move(0, 0);
-  await dash(root(2)).hover();
-  const unfocus = popup(root(2)).getByRole("button", { name: `Unfocus ${root(2)}`, exact: true });
+  await dash(root(3)).hover();
+  const unfocus = popup(root(3)).getByRole("button", { name: `Unfocus ${root(3)}`, exact: true });
   await unfocus.focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => !document.querySelector('.section-focused'));
   assert.equal(await page.locator('.tiptap h1').filter({ hasText: root(1) }).isVisible(), true);
-  await popup(root(2)).waitFor({ state: "detached" });
+  await popup(root(3)).waitFor({ state: "detached" });
   await dash(root(1)).waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), root(2));
-  const restored = await page.locator('.tiptap h1').filter({ hasText: root(2) }).evaluate(node => node.getBoundingClientRect().top);
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), root(3));
+  const restored = await page.locator('.tiptap h1').filter({ hasText: root(3) }).evaluate(node => node.getBoundingClientRect().top);
   assert.ok(Math.abs(restored - top) <= 1, 'Unfocus retains the section on screen');
 });
 

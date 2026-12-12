@@ -1,3 +1,4 @@
+import { newDocument } from './support/new-document.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
@@ -16,7 +17,7 @@ test('package downloads preserve typing and an existing PDF, with progress only 
         return invoke(command,args,options);
       };`);
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
-    await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+    await newDocument(page, 'New LaTeX document');
     await page.waitForFunction(()=>pendingCompiles.length===1);
     const progress=async index=>page.evaluate(index=>window.dispatchEvent(new CustomEvent('latex-host-progress',{detail:{requestId:pendingCompiles[index].id,phase:'support',bytes:1048576,total:2097152}})),index);
     await progress(0);
@@ -521,7 +522,7 @@ test('an uncached project shows Compiling in the preview until its first PDF arr
       };
     });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
-    await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+    await newDocument(page, 'New LaTeX document');
     await page.waitForFunction(() => !!window.releaseCompile);
     assert.match(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').innerText(), /Compiling/);
     await page.evaluate(() => releaseCompile());
@@ -592,7 +593,7 @@ test('refresh work before the visible page paints stays bounded after visiting a
         CanvasRenderingContext2D.prototype.drawImage=function(...args){const result=draw.apply(this,args);if(this.canvas.closest('.pdf-page'))presented();return result;};
       },{app:latexApp.toString(),bytes:packet(textPdfBytes(count))});
       await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
-      await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+      await newDocument(page, 'New LaTeX document');
       await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.height>200);
       const viewport=page.locator('.latex-preview .pdf-viewport'),step=await page.locator('.pdf-page').first().evaluate(page=>page.offsetHeight+16);
       await viewport.hover();
@@ -638,7 +639,7 @@ test('scrolling during repeated 78-page refreshes presents the new visible pages
       };
     },{app:latexApp.toString(),pdf:[...textPdfBytes(78)]});
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
-    await page.getByRole('button',{name:'New LaTeX document',exact:true}).click();
+    await newDocument(page, 'New LaTeX document');
     await page.waitForFunction(()=>document.querySelector('.pdf-page .textLayer')?.textContent.includes('first line'));
     await page.evaluate(()=>{
       window.scrollRefreshProof={running:true,blankFrames:0,frames:0,painted:new Set()};

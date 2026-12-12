@@ -1,3 +1,5 @@
+import { newDocument } from './new-document.mjs';
+
 // A byte-backed desktop bridge: refreshes reopen the last persisted ZIP.
 export function latexApp() {
   const state = JSON.parse(localStorage.getItem('latex-app') ?? 'null') ?? { records: [], content: {}, saves: 0 };
@@ -66,7 +68,7 @@ export function latexApp() {
 export async function newLatex(page, url) {
   await page.addInitScript(latexApp);
   await page.goto(url + '/files?module=module');
-  await page.getByRole('button', { name: 'New LaTeX document', exact: true }).click();
+  await newDocument(page, 'New LaTeX document');
   await page.locator('.cm-content').waitFor();
 }
 

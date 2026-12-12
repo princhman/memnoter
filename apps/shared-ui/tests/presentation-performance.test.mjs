@@ -304,7 +304,7 @@ test('ten deck opens reuse native font faces and HarfBuzz memory', async () => {
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
     const cycles = [];
     for (let cycle = 0; cycle < 10; cycle++) {
-      await page.getByRole('link', { name: /Lecture/ }).click();
+      await page.getByRole('button', { name: /^Lecture/ }).click();
       await page.waitForFunction(() => !document.querySelector('button[aria-label="Text box"]')?.disabled && !!document.querySelector('.presentation-canvas svg text'));
       await page.waitForFunction(() => [...document.querySelectorAll('.presentation-thumbnail > img')].length === 2 && [...document.querySelectorAll('.presentation-thumbnail > img')].every(image => image.complete && image.naturalWidth > 0));
       await page.evaluate(() => document.fonts.ready);

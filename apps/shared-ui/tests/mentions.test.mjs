@@ -80,29 +80,29 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
     await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.type('@');
     // Browsing lists modules (the edited one first) and files; sections wait behind Tab.
     const names = async () => page.getByRole('option').evaluateAll(options => options.map(option => [...option.childNodes].filter(node => node.nodeName !== 'KBD').map(node => node.textContent).join('')));
-    const header = page.locator('[data-menu-header]');
+    const path = editor.locator("p .ProseMirror-widget").filter({ hasText: "›" });
     const paragraph = page.locator('.tiptap p').last();
     await page.getByRole('option', { name: 'Biology', exact: true }).waitFor();
     assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide', 'Field guide pages']);
-    assert.equal(await header.count(), 0);
+    assert.equal(await path.count(), 0);
     await page.keyboard.press('Tab');
     assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide', 'Field guide pages'], 'Tab on a module without sections does nothing');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Tab');
     await page.getByRole('option', { name: 'Cells', exact: true }).waitFor();
     assert.deepEqual(await names(), ['Cells']);
-    assert.equal(await header.innerText(), 'Biology');
+    assert.equal(await path.textContent(), 'Biology › ');
     await page.keyboard.press('Tab');
     await page.getByRole('option', { name: 'Organelles', exact: true }).waitFor();
     assert.deepEqual(await names(), ['Organelles']);
-    assert.equal(await header.innerText(), 'Biology / Cells');
+    assert.equal(await path.textContent(), 'Biology / Cells › ');
     await page.keyboard.press('Tab');
     assert.deepEqual(await names(), ['Organelles']);
     await page.keyboard.press('Shift+Tab');
     await page.getByRole('option', { name: 'Cells', exact: true }).waitFor();
-    assert.equal(await header.innerText(), 'Biology');
+    assert.equal(await path.textContent(), 'Biology › ');
     // Digging never edits the note, and Backspace on an empty query climbs out instead of deleting "@".
-    assert.equal(await paragraph.innerText(), 'See @');
+    assert.equal(await paragraph.textContent(), 'See @Biology › ');
     await page.keyboard.press('Backspace');
     await page.getByRole('option', { name: 'Biology', exact: true }).waitFor();
     assert.deepEqual(await names(), ['Research', 'Biology', 'Field guide', 'Field guide pages']);
@@ -114,7 +114,7 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
           window.mentionHandoff = null;
           const observer = new MutationObserver(() => {
             const options = [...document.querySelectorAll('[role="option"]')];
-            if (document.querySelector('[data-menu-header]')?.textContent !== 'Biology' || options[0]?.textContent?.replace(/Tab$/, '') !== 'Cells') return;
+            if (!document.querySelector(".tiptap p:last-child")?.textContent.includes("@Biology › ") || options[0]?.textContent?.replace(/Tab$/, '') !== 'Cells') return;
             observer.disconnect();
             const focused = document.activeElement;
             window.mentionHandoff = {

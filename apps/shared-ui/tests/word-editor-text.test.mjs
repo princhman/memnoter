@@ -56,11 +56,14 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     };
     await open();
     let toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+    const menuItem = label => page.getByRole('menuitem', {
+      name: new RegExp('^' + RegExp.escape(label) + '(?: (?:Ctrl[+]|⌘).+)?$'),
+    });
     const tool = async name => {
       if (['Undo', 'Redo'].includes(name)) return page.getByRole('button', { name, exact: true }).click();
       if (['Bullet styles', 'Number styles', 'Checklist'].includes(name)) {
         await toolbar.getByRole('button', { name: 'List options', exact: true }).click();
-        return page.getByRole('menuitem', { name, exact: true }).click();
+        return menuItem(name).click();
       }
       return toolbar.getByRole('button', { name, exact: true }).click();
     };
@@ -75,7 +78,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
         await page.getByRole('menuitem', { name: 'Section break', exact: true }).click();
         item = item.includes('continuous') ? 'Continuous' : 'Next page';
       }
-      await page.getByRole('menuitem', { name: item, exact: true }).click();
+      await menuItem(item).click();
     };
     const parts = async () => JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
     const xml = async () => (await parts()).file('word/document.xml').async('string');
@@ -358,7 +361,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       assert.match(await saved(() => page.keyboard.type('Suggested')), /<w:ins[ >]/); await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End'); assert.match(await saved(() => tool('Bold')), /w:rPrChange/);
     });
     await scenario('find replace colours zoom ruler viewing', async () => {
-      await page.keyboard.press('Control+h');
+      await page.keyboard.press('Control+Alt+f');
       await page.getByRole('textbox', { name: 'Find', exact: true }).fill('Original');
       await page.getByRole('textbox', { name: 'Replace with', exact: true }).fill('Changed');
       assert.match(await saved(() => page.getByRole('button', { name: 'Replace', exact: true }).click()), /Changed paragraph/);
@@ -374,10 +377,10 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     });
     await scenario('colour none and shortcut controls', async () => {
       await start(true);
-      for (const [shortcut, pattern] of [['Control+b', /<w:b[ />]/], ['Control+i', /<w:i[ />]/], ['Control+u', /<w:u /], ['Control+Shift+8', /<w:numPr>/], ['Control+Shift+7', /<w:numPr>/], ['Control+]', /w:left="720"/]]) {
+      for (const [shortcut, pattern] of [['Control+b', /<w:b[ />]/], ['Control+i', /<w:i[ />]/], ['Control+u', /<w:u /], ['Control+Shift+8', /<w:numPr>/], ['Control+Shift+7', /<w:numPr>/], ['Control+Shift+]', /w:left="720"/]]) {
         assert.match(await saved(() => page.keyboard.press(shortcut)), pattern); await saved(() => tool('Undo'));
       }
-      await saved(() => page.keyboard.press('Control+]')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+[')), /w:left="720"/);
+      await saved(() => page.keyboard.press('Control+Shift+]')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+Shift+[')), /w:left="720"/);
       await saved(() => page.keyboard.press('Control+b')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+Backslash')), /<w:b[ />]/);
       await page.keyboard.press('Control+l'); await page.getByRole('textbox', { name: 'Link URL', exact: true }).waitFor(); await page.keyboard.press('Escape');
       await start(true); await tool('Text colour'); await saved(() => page.getByRole('button', { name: '#CC0000', exact: true }).click()); await tool('Text colour'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'Automatic', exact: true }).click()), /CC0000/);

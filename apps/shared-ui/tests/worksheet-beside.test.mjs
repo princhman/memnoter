@@ -79,8 +79,8 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
           state, updates: window.noteUpdates, files: [],
         } : { state: [], updates: [], files: [] };
         if (command === "list_documents") return [
-          { id: "proof-pdf", moduleId: "algebra", moduleName: "Algebra", name: "Example.pdf", size: 600, pageCount: 1, createdAt: 0, available: true },
-          { id: "other-pdf", moduleId: "equations", moduleName: "Equation rules", name: "Other.pdf", size: 600, pageCount: 1, createdAt: 0, available: true },
+          { kind: "pdf", id: "proof-pdf", moduleId: "algebra", moduleName: "Algebra", name: "Example.pdf", size: 600, pageCount: 1, createdAt: 0, available: true },
+          { kind: "pdf", id: "other-pdf", moduleId: "equations", moduleName: "Equation rules", name: "Other.pdf", size: 600, pageCount: 1, createdAt: 0, available: true },
         ].filter(doc => !args?.moduleId || doc.moduleId === args.moduleId);
         if (command === "document_path") return "/example.pdf";
         if (command === "add_update") {

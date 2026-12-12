@@ -89,7 +89,7 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
     await help(page).click();
     await menu.waitFor();
     assert.deepEqual((await menu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
-      ['Keyboard shortcuts', "What's new", 'Send feedback', 'Download apps']);
+      ['Keyboard shortcuts ?', "What's new", 'Send feedback', 'Download apps']);
     const [buttonBox, menuBox] = await Promise.all([help(page).boundingBox(), menu.boundingBox()]);
     assert.ok(menuBox.y + menuBox.height < buttonBox.y, 'Help opens above its button');
     await screenshot('help-menu-light');

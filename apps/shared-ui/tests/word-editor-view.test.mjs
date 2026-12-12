@@ -1,3 +1,4 @@
+import { newDocument } from './support/new-document.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
@@ -87,11 +88,11 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.locator('.word-editor .layout-page').getByText('Authored navy title',{exact:true}).last().click();
     await page.keyboard.press('Control+a');
     await page.getByRole('button', {name:'Insert',exact:true}).click();
-    await page.getByRole('menuitem', {name:'Comment',exact:true}).click();
+    await page.getByRole('menuitem', {name:/^Comment (Ctrl[+]|⌘)/}).click();
     const composer = page.locator('[data-testid="folio-comments"] textarea').first();
     await composer.waitFor(); assert.equal(await composer.evaluate(node=>node === document.activeElement), true);
     await composer.fill('Keep the navy title');
-    await page.locator('[data-testid="folio-comments"]').getByRole('button',{name:'Comment',exact:true}).click();
+    await page.locator('[data-testid="folio-comments"]').getByRole('button',{name:/^Comment (Ctrl[+]|⌘)/}).click();
     await page.locator('.docx-comment-card').getByText('Keep the navy title',{exact:true}).waitFor();
     await page.waitForFunction(()=>localStorage.getItem('word-view-state'));
     await page.reload(); await page.locator('.layout-page').first().waitFor();
@@ -168,7 +169,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await reply.waitFor({state:'detached'});
     assert.equal(await page.getByText('Saving document…',{exact:true}).count(),0,'normal autosave stays quiet');
     await page.getByRole('button',{name:'More',exact:true}).click();
-    await page.getByRole('menuitem',{name:'Find and replace',exact:true}).click();
+    await page.getByRole('menuitem',{name:/^Find and replace (Ctrl[+]|⌘)/}).click();
     await page.getByRole('textbox', {name:'Find',exact:true}).fill('Authored');
     await page.keyboard.press('Escape');
     await page.getByRole('textbox', {name:'Find',exact:true}).waitFor({state:'detached'});
@@ -251,8 +252,7 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
     });
     await page.route('**/src/assets/blank.docx', route => route.abort('failed'));
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
-    await page.getByRole('button',{name:'New document',exact:true}).click();
-    await page.getByRole('menuitem',{name:'Word document',exact:true}).click();
+    await newDocument(page, 'New Word document');
     await page.waitForFunction(()=>!document.querySelector('.word-loading') && !!document.querySelector('.word-editor .layout-page'));
     await page.getByRole('button',{name:'Rename document',exact:true}).getByText('Untitled document',{exact:true}).waitFor();
     assert.match(await page.getByRole('button',{name:'Paragraph style',exact:true}).innerText(),/Normal text/);
