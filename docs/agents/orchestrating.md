@@ -28,7 +28,7 @@ being asked each time:
    `RISK: <1-4> <one-line reason>` for the whole diff". Post it on the PR as
    `<!-- linear:extension {"version":1,"plugins":[{"plugin":"riskScore","sha":"<full head SHA>","level":<n>,"explanations":["<reason>"]}]} -->`,
    and again after any new push. Don't read the diff yourself for this.
-4. Watch CI (`watch_pull_request`) and fix red checks yourself; delegates
+4. Watch CI with `gh pr checks --watch` and fix red checks yourself; delegates
    don't wait for it. A visual PR needs green CI only at merge time, so
    nothing waits on it before the user approves.
 5. Merge when green, if the user approved the feature. Every ready issue sits
@@ -95,31 +95,28 @@ The orchestrator decides how work splits; the user doesn't have to.
   logs) means it didn't work. Report when the goal looks unreachable instead of
   continuing.
 
-## Linear
+## Workbench and Linear
 
-- Linear goes through the `agentline` MCP tools only (the `agentline-linear`
-  skill), so everything agents post shows as Agentline, not as the user.
-- Waiting on the user (a question, or an issue in **In Review**): call
-  `issue_watch` with your thread and machine. Their reply arrives as a new
-  message in that thread. Don't schedule polling checks.
-- Ask the user on the related Linear issue, not in chat; they answer there.
-  Chat only summarises what's waiting.
-- An issue waiting on the user (a question or a visual approval) gets the
-  `Needs input` label; remove it as soon as they reply.
-- Only the orchestrator changes issue state and labels. Delegates post proof
-  and report; they don't move issues.
+- Run local coding sessions on the machine that can show the result. Keep
+  the user's original session as the one place to answer questions and
+  review proof. Collect any delegate questions there. Ask for the specific
+  decision you need, give your recommendation and continue independent work.
+- Use the native Linear tools for issue context, dated decisions and outcomes.
+  Only the orchestrator changes state and labels. Skip issue watchers,
+  waiting labels and duplicate comments, including during handoffs.
+- Report the platform, evidence level and what the checks showed. When visual
+  proof is required, follow "Demo recordings" in `AGENTS.md` and ask for
+  approval in the same session. Moving to **In Review** does not imply approval.
 - Before moving a batch forward, re-read its issues' states and new replies.
   An issue the user moved back to **In Progress** goes back to work, whatever
   was approved before.
-- Agentline comments lead with the result or the decision needed, then only
-  the evidence link or next step. No long write-ups.
 - Create Linear issues only when the user explicitly asks. During live pair
   sessions, track feedback by the user's item numbers in briefs and replies;
   do not create issues or upload their screenshots to Linear automatically.
   When requested, use team **I build (PRI)** and project **memnoter.com**.
 - Branch names follow "Branch names" in `AGENTS.md`: `pri-<n>-<slug>`, never
-  Linear's `novvladkyiv/` prefix. Give delegates the exact branch name, and
-  pass it as `workspaceStrategy.branch` when launching worktree threads.
+  Linear's `novvladkyiv/` prefix. Give delegates the exact branch name
+  to use before pushing.
 - Include `Fixes PRI-<n>` in the PR title or body so GitHub and Linear link the
   work and close the issue through the team's configured merge automation.
 - Delegates report the issue ID back with their result.
@@ -133,9 +130,10 @@ The orchestrator decides how work splits; the user doesn't have to.
 
 ## Delegating
 
-- Default workhorse: gpt-6.2-sol via `delegate_task`. Delegate by default, small
-  fixes in a live pair session included (split as in "Testing sessions"), in
-  the checkout the demo runs from. Keep briefs, merging, demo restarts and
+- Use local Workbench child sessions for delegated work. Prefer
+  `gpt-6.2-sol` where available. Give independent
+  branches separate worktrees. Share the live demo checkout for related
+  pair fixes in disjoint files. Keep briefs, merging, demo restarts and
   reporting for yourself.
   If a delegate fails a task once, do it yourself; this matters most for hangs,
   freezes and native-only bugs.
@@ -193,12 +191,8 @@ Don't restate the stack, commands or rules; the delegate already has them.
 
 The skills are general; the per-platform details below are what they look up.
 
-Handoff in this repo: Linear team I build (PRI). An agent waiting on the user
-comments on the issue, adds the `Needs input` label (see Linear above) and
-watches the issue (`issue_watch`). Each
-issue gets its own branch in the main checkout, but PRs are batched (Ship flow
-step 3), not one per issue; add a worktree only to work issues in parallel, and remove it once the
-branch is pushed.
+For handoffs, use the same Workbench session for questions and proof.
+Each PRI issue gets its own branch. Batch ready branches as in Ship flow step 3.
 
 ## Platforms: show, prove, profile
 
@@ -207,7 +201,7 @@ compare before recording; preserve local edits when updating the checkout.
 
 | Platform | Show the user | Proof (video or screenshot) | Cost |
 | --- | --- | --- | --- |
-| Mac desktop | `pnpm dev:copy`; save and it reloads | `screencapture -v -V <secs> out.mov` once T3 Code has Screen Recording permission | cheap |
+| Mac desktop | `pnpm dev:copy`; save and it reloads | `screencapture -v -V <secs> out.mov` with Screen Recording permission on the Mac | cheap |
 | Windows | no Windows machine; Chromium stands in | `PROOF_DIR=<dir>` on a shared-ui test (below) | cheap |
 | iPad / iPhone simulator | build for the simulator (below) | `agent-device record start --scope device <file>.mp4`, then `record stop` | expensive (iOS build) |
 | User's iPad / iPhone | `scripts/ios-install.sh [--iphone\|--all]` | only the user can record | expensive |
@@ -221,8 +215,8 @@ compare before recording; preserve local edits when updating the checkout.
 - **Look at visual proof yourself before asking for approval.** Open every
   screenshot or video and check it against the issue's Done means and
   `DESIGN.md` (truncation, overlap, spacing). Fix what's wrong first; never
-  forward a delegate's proof unchecked. Visual proof includes still
-  screenshots (light and dark) alongside any video, so it can be checked.
+  forward a delegate's proof unchecked. Check both light and dark screenshots
+  for visual changes. Show the matching still alongside the recording.
 - **Agree the design before building native UI.** For an iOS layout change,
   get the user's OK on a mock or annotated screenshot first; each wrong guess
   costs an iOS build and a simulator pass.
@@ -235,6 +229,7 @@ compare before recording; preserve local edits when updating the checkout.
   entry page, not a fixture or demo wrapper ("Demo recordings" in `AGENTS.md`).
   It uses test data, so it proves the shared-ui layout and behaviour, not the
   native shell.
+  Convert to H.264 MP4 before sharing.
   Proof screenshots and recordings must not show dev-only overlays such as the TanStack Router devtools; the test harness hides them.
 - **Simulator build:** `xcodebuild -project apps/ios/Memnoter.xcodeproj -scheme
   Memnoter -destination id=<udid> -derivedDataPath apps/ios/build build`, then
@@ -243,9 +238,8 @@ compare before recording; preserve local edits when updating the checkout.
   in `apps/ios/README.md`. The recorder only writes frames when the screen
   changes, so drive the scenario while recording.
 - **minipc** can make Chromium/WebKit proof only (no iOS, no macOS).
-- **Uploads:** proof goes on the Linear issue, one file at a time
-  (`file_upload`, then PUT within 60 s). Delete every local video and
-  screenshot after it's uploaded; none go in the repo or stay on the machine.
+- **Uploads:** share proof in the user's Workbench session as described in
+  `AGENTS.md`. Delete local recordings and screenshots after successful upload.
 
 **Profiling** (verified on the Mac 2026-11-11 unless marked):
 
@@ -282,9 +276,3 @@ compare before recording; preserve local edits when updating the checkout.
   the real database, update `/Applications/Memnoter.app` or tell the user.
 - Before releasing a new Yjs node, mark or attribute, warn the user and update
   all their devices first. Old builds delete unknown content and it syncs.
-
-## Tools
-
-MCP servers added during a session (`agentline`, for example) don't load into it.
-If an expected tool is missing, tell the user to reconnect it in `/mcp` or start
-a new thread.
