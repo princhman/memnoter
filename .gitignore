@@ -51,3 +51,4 @@ plan.md
 /.codex/*
 !/.codex/hooks.json
 __pycache__/
+*.tsbuildinfo
