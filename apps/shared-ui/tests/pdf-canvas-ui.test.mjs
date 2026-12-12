@@ -310,6 +310,9 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
       const bounds = document.querySelector('textarea[aria-label="PDF text box"]').getBoundingClientRect();
       return bounds.top >= 0 && bounds.bottom <= visualViewport.height;
     });
+    // Finish editing so keyboard-resize handling no longer reveals the text box
+    // while the reader scrolls away to the position we want to restore.
+    await text.blur();
     await page.setViewportSize({ width: 500, height: 750 });
     await page.setViewportSize({ width: 900, height: 600 });
     await page.locator('.pdf-viewport').evaluate(el => { el.scrollLeft = 730; el.scrollTop = 150; });
