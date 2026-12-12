@@ -187,8 +187,9 @@ merge to main runs the full CI. Put `Fixes PRI-<n>` in your commit message; for
 an issue you didn't fix (not reproduced, waiting on the user), write
 `Refs PRI-<n>` so merging doesn't close it.
 Delegates report the branch, checks and proof to the orchestrator and stop
-without waiting for GitHub CI. When presenting proof in Workbench after
-the push, the orchestrator records the outcome on the issue and moves it to **In Review**.
+without waiting for GitHub CI. After pushing and reporting in Workbench, the
+orchestrator records the outcome and moves every ready issue to **In Review**,
+including behaviour-only fixes supported by checks alone.
 End with: commit SHA (or "uncommitted"), the evidence level reached and on
 which platform, what you verified, what you didn't.
 Never end on any other pending wait; finish waiting first.

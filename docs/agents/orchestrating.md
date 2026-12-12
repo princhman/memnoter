@@ -104,9 +104,9 @@ The orchestrator decides how work splits; the user doesn't have to.
 - Use the native Linear tools for issue context, dated decisions and outcomes.
   Only the orchestrator changes state and labels. Skip issue watchers,
   waiting labels and duplicate comments, including during handoffs.
-- Present each result with its platform, evidence level and checked media
-  (see "Demo recordings" in `AGENTS.md`). Ask for visual approval in that
-  session. A move to **In Review** doesn't imply approval.
+- Report the platform, evidence level and what the checks showed. When visual
+  proof is required, follow "Demo recordings" in `AGENTS.md` and ask for
+  approval in the same session. Moving to **In Review** does not imply approval.
 - Before moving a batch forward, re-read its issues' states and new replies.
   An issue the user moved back to **In Progress** goes back to work, whatever
   was approved before.
