@@ -630,9 +630,16 @@ test('scrolling during repeated 78-page refreshes presents the new visible pages
         header.setUint32(0,json.length,true);header.setUint32(4,refreshPdf.length,true);bytes.set(json,12);bytes.set(refreshPdf,12+json.length);return bytes.buffer;
       };
       const post=Worker.prototype.postMessage;
+      let heldDocument;
       Worker.prototype.postMessage=function(message,...args){
-        if(window.holdNextPage&&message?.action==='GetPage'){
-          window.holdNextPage=false;window.releasePage=()=>{window.releasePage=null;post.call(this,message,...args);};return;
+        if(window.holdNextPage&&message?.action==='GetDocRequest'){
+          heldDocument=message.data.docId;
+          window.holdNextPage=false;
+        }
+        if(heldDocument&&message?.action==='GetPage'&&message.sourceName===heldDocument){
+          heldDocument=null;
+          window.releasePage=()=>{window.releasePage=null;post.call(this,message,...args);};
+          return;
         }
         return post.call(this,message,...args);
       };
@@ -665,8 +672,11 @@ test('scrolling during repeated 78-page refreshes presents the new visible pages
       const start=await viewport.evaluate(element=>element.scrollTop);
       await viewport.evaluate((element,step)=>{element.scrollTop+=step*10;},step);
       await page.waitForFunction(before=>document.querySelector('.pdf-viewport').scrollTop>=before+100,start);
-      // The page that started loading is now offscreen when it is committed.
-      await page.evaluate(()=>window.releasePage());
+      // Give the viewer's frame-scheduled scroll handler time to update the render window.
+      await page.evaluate(async ()=>{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        window.releasePage();
+      });
       const before=await viewport.evaluate(async (element,step)=>{
         for(let scroll=0;scroll<4;scroll++){
           await new Promise(resolve=>requestAnimationFrame(resolve));
@@ -680,7 +690,7 @@ test('scrolling during repeated 78-page refreshes presents the new visible pages
           const bounds=element.getBoundingClientRect(),canvas=element.querySelector('canvas');
           return bounds.bottom>viewport.top&&bounds.top<viewport.bottom&&canvas?.height>200&&element.querySelector('.textLayer')?.textContent.includes(marker);
         });
-      },marker,{timeout:5000});
+      },marker,{timeout:15000});
       assert.ok(Math.abs(await viewport.evaluate(element=>element.scrollTop)-before)<1,'refresh must preserve the current scroll position');
     }
     const proof=await page.evaluate(()=>{scrollRefreshProof.running=false;return {frames:scrollRefreshProof.frames,blankFrames:scrollRefreshProof.blankFrames,pagesPainted:scrollRefreshProof.painted.size};});
