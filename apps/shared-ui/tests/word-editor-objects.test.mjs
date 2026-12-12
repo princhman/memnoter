@@ -153,12 +153,20 @@ test('Word objects save and undo through table and image controls', async () => 
       return canvas.toDataURL('image/png').split(',')[1];
     }), 'base64');
     const chooseImage = async (file, button = 'Image') => {
-      const chooser = page.waitForEvent('filechooser');
+      let trigger;
       if (button === 'Replace image') {
         await imageTools.click();
-        await page.getByRole('menuitem', { name: button, exact: true }).click();
-      } else await page.getByRole('button', { name: button, exact: true }).click();
-      await (await chooser).setFiles(file);
+        trigger = page.getByRole('menuitem', { name: button, exact: true });
+      } else {
+        const toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+        trigger = toolbar.getByRole('button', { name: 'Image', exact: true });
+        if (!await trigger.isVisible()) {
+          await toolbar.getByRole('button', { name: 'Insert', exact: true }).click();
+          trigger = page.getByRole('menuitem', { name: /^Image(?: |$)/ });
+        }
+      }
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), trigger.click()]);
+      await chooser.setFiles(file);
     };
     await change(() => chooseImage({ name: 'test.png', mimeType: 'image/png', buffer: png }));
 

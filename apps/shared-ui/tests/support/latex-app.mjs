@@ -77,8 +77,7 @@ export async function leaveLatex(page) {
   await page.getByRole('menuitemradio',{name:'Files',exact:true}).click();
 }
 export async function projectAction(page, name) {
-  await page.getByRole('button',{name:'More options',exact:true}).click();
-  await page.getByRole('menuitem',{name,exact:true}).click();
+  await projectFilesAction(page, name);
 }
 
 export async function projectFilesAction(page, name) {

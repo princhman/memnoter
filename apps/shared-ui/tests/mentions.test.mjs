@@ -113,12 +113,18 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
         await page.evaluate(() => {
           window.mentionHandoff = null;
           const observer = new MutationObserver(() => {
-            const options = [...document.querySelectorAll('[role="option"]')];
-            if (!document.querySelector(".tiptap p:last-child")?.textContent.includes("@Biology › ") || options[0]?.textContent?.replace(/Tab$/, '') !== 'Cells') return;
+            const options = [...document.querySelectorAll('[role="option"]')].map(option => ({
+              id: option.id,
+              text: [...option.childNodes].filter(node => node.nodeName !== 'KBD').map(node => node.textContent).join(''),
+              selected: option.getAttribute('aria-selected'),
+            }));
+            if (options[0]?.text !== 'Cells') return;
             observer.disconnect();
             const focused = document.activeElement;
             window.mentionHandoff = {
-              options: options.map(option => ({ text: option.textContent?.replace(/Tab$/, ''), selected: option.getAttribute('aria-selected') })),
+              path: [...(focused?.querySelectorAll('p .ProseMirror-widget') ?? [])]
+                .find(widget => widget.textContent.includes('›'))?.textContent,
+              options: options.map(({ text, selected }) => ({ text, selected })),
               editorFocused: focused?.matches('.tiptap[contenteditable=true]'),
               activeDescendantSelected: focused?.getAttribute('aria-activedescendant') === options[0].id,
             };
@@ -127,13 +133,16 @@ test('WebKit: insert, round-trip, navigate, rename and jump back to an exact men
           observer.observe(document.body, { childList: true, subtree: true, attributes: true });
         });
       }
-      await page.keyboard.press('ArrowDown'); await page.keyboard.press('Tab');
+      const biology = page.getByRole('option', { name: 'Biology', exact: true });
+      if (await biology.getAttribute('aria-selected') !== 'true') await page.keyboard.press('ArrowDown');
+      await page.getByRole('option', { name: 'Biology', exact: true, selected: true }).waitFor();
+      await page.keyboard.press('Tab');
       await page.getByRole('region', { name: 'Mention preview' }).waitFor();
       await page.keyboard.press('Tab');
       if (immediate) {
         await page.waitForFunction(() => window.mentionHandoff !== null);
         assert.deepEqual(await page.evaluate(() => window.mentionHandoff), {
-          options: [{ text: 'Cells', selected: 'true' }], editorFocused: true, activeDescendantSelected: true,
+          path: 'Biology › ', options: [{ text: 'Cells', selected: 'true' }], editorFocused: true, activeDescendantSelected: true,
         }, 'the first nested option must be selected when it appears');
       } else {
         await page.getByRole('option', { name: 'Cells', exact: true }).waitFor();

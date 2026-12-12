@@ -141,7 +141,8 @@ test('production Word ownership and background saves', { timeout: 180_000 }, asy
       await page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent.includes('é'));
       await page.keyboard.press(`${mod}+z`);
       await page.waitForFunction(text => getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent === text, beforeAccent);
-      await page.keyboard.press(`${mod}+f`);
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('menuitem', { name: /^Find(?: (?:Ctrl|⌘).*)?$/ }).click();
       const find = page.getByRole('textbox', { name: 'Find', exact: true });
       await find.fill('Filler paragraph 9');
       const bar = find.locator('..');

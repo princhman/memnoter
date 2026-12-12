@@ -31,11 +31,12 @@ test('diagnostics show a settled command at the caret, group warnings separately
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
     await newDocument(page, 'New LaTeX document');
     await page.waitForFunction(()=>window.firstPassDelivered);await page.keyboard.type('\\brokencommand',{delay:20});
-    assert.equal(await page.locator('.latex-compile-state button').count(),0,'a first pass must not advertise unresolved warnings');
+    assert.equal(await page.getByRole('button',{name:/^\d+ (?:errors?|warnings?)$/}).count(),0,'a first pass must not advertise unresolved warnings');
     await page.evaluate(()=>settleDiagnostics());await page.getByRole('button',{name:'1 error',exact:true}).click();
     const menu=page.getByRole('menu');assert.match(await menu.innerText(),/^Errors\nUndefined command \\brokencommand/);
     assert.match(await menu.innerText(),/Warnings\nCitation `unknown` undefined/);assert.match(await menu.innerText(),/Overfull/);
-    assert.equal(await menu.getByRole('menuitem').count(),3,'warnings remain actionable without inflating the error count');
+    assert.equal(await menu.getByRole('group',{name:'Errors'}).getByRole('menuitem').count(),1);
+    assert.equal(await menu.getByRole('group',{name:'Warnings'}).getByRole('menuitem').count(),2,'warnings remain actionable');
   } finally {await browser?.close();await server.close();}
 });
 
@@ -96,7 +97,7 @@ test('real pdfTeX diagnostics in 15/78-page multi-file papers locate errors, nav
       assert.equal((await read()).line,161);assert.match((await read()).text,/\\brokencommand/);
       receipts.push({length,kind:'undefined',line:161,latencyMs:Math.round(latency)});
       let count=await page.evaluate(()=>realCompileCount);await replace(chapter);await waitSettled(count);
-      await page.waitForFunction(()=>!document.querySelector('.latex-compile-state').textContent.includes('error'));
+      await page.getByRole('button',{name:/^\d+ errors?$/}).waitFor({state:'hidden'});
       for(const [kind,broken,match]of [
         ['brace',chapter.replace('Diagnostic target.','\\section{Unclosed'),/File ended while scanning|Paragraph ended before/],
         ['math',chapter.replace('Diagnostic target.','Unclosed $x+y'),/Missing \$ inserted/],
@@ -110,7 +111,7 @@ test('real pdfTeX diagnostics in 15/78-page multi-file papers locate errors, nav
         assert.doesNotMatch(await page.getByRole('menu').innerText(),/LaTeX could not complete/);
         await item.click();assert.equal((await read()).line,161);receipts.push({length,kind,line:161});
         count=await page.evaluate(()=>realCompileCount);await replace(chapter);await waitSettled(count);
-        await page.waitForFunction(()=>!document.querySelector('.latex-compile-state').textContent.includes('error'));
+        await page.getByRole('button',{name:/^\d+ errors?$/}).waitFor({state:'hidden'});
       }
       count=await page.evaluate(()=>realCompileCount);
       await replace(chapter.replace('Diagnostic target.','\\brokencommand \\cite{unknown} \\ref{unknown} \\hbox to 1pt{A deliberately overfull box}'));
@@ -125,7 +126,7 @@ test('real pdfTeX diagnostics in 15/78-page multi-file papers locate errors, nav
       await page.getByRole('button',{name:'3 warnings',exact:true}).waitFor();
       assert.equal(await page.getByRole('button',{name:/^\d+ errors?$/}).count(),0,'fixing the command clears errors while warnings remain separate');
       count=await page.evaluate(()=>realCompileCount);await replace(chapter);await waitSettled(count);
-      await page.waitForFunction(()=>!document.querySelector('.latex-compile-state').textContent.includes('error'));await page.close();
+      await page.getByRole('button',{name:/^\d+ errors?$/}).waitFor({state:'hidden'});await page.close();
     }
     console.log('DIAGNOSTIC_RECEIPTS',JSON.stringify(receipts));
     if(proof)await writeFile(join(proof,`receipts-phitex-${process.env.MEMNOTER_LATEX_PHITEX??'1'}.json`),JSON.stringify(receipts,null,2));

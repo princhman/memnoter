@@ -534,7 +534,7 @@ test("Word imports convert and preserve their extension through rename and delet
   const { readFile, mkdir } = await import("node:fs/promises");
   const slidesBytes = [...await readFile(new URL("./fixtures/presentation/sample.pptx", import.meta.url))];
   const legacy = (await readFile(new URL("./fixtures/doc-import/word97-sample.doc", import.meta.url))).toString("base64");
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error", plugins: [{ name: "word-boundary", enforce: "pre", resolveId(source) { if (source === "@/components/word-editor" || source.endsWith("/src/components/word-editor")) return "\0word-boundary"; }, load(id) { if (id === "\0word-boundary") return 'import React from "react"; export function WordEditor({doc}) { return React.createElement("div", {"data-word-editor":doc.id}, doc.name); }'; } }] });
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error", plugins: [{ name: "word-boundary", enforce: "pre", resolveId(source) { if (source === "@/components/word-editor" || source.endsWith("/src/components/word-editor")) return "\0word-boundary"; }, load(id) { if (id === "\0word-boundary") return 'import React from "react"; export function WordEditor({doc, trailing}) { return React.createElement("div", {"data-word-editor":doc.id}, doc.name, trailing); }'; } }] });
   try {
     await server.listen();
     const browser = await webkit.launch();
@@ -602,8 +602,9 @@ test("Word imports convert and preserve their extension through rename and delet
     assert.equal(added.at(-1).name, "Untitled document.docx");
     assert.deepEqual(added.at(-1).bytes.slice(0, 2), [80, 75]);
     await page.goto(url);
-    await list.getByRole("button", { name: /Legacy/ }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Open beside note", exact: true }).click();
+    await list.getByRole("button", { name: /Legacy/ }).click();
+    await page.getByRole("button", { name: "Choose document destination" }).click();
+    await page.getByRole("menuitemradio", { name: /^Open beside note/ }).click();
     await page.locator("[data-pdf-note] [data-word-editor]").waitFor();
     await page.goto(url);
     const presentation = await page.evaluateHandle(bytes => { const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array(bytes)], "Slides.pptx")); return transfer; }, slidesBytes);
@@ -618,8 +619,9 @@ test("Word imports convert and preserve their extension through rename and delet
     const renamedSlides = list.getByRole("button", { name: /Presentation title/ });
     await renamedSlides.waitFor();
     assert.equal(docs.find(doc => doc.kind === "pptx").name, "Presentation title.pptx");
-    await renamedSlides.click();
-    await page.getByRole("button", { name: "Slide 1", exact: true }).waitFor();
+    await renamedSlides.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open full screen", exact: true }).click();
+    await page.getByRole("button", { name: "Slide 1", exact: true }).waitFor({ timeout: 15000 });
     await browser.close();
   } finally { await server.close(); }
 });

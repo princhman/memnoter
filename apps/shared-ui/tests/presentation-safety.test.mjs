@@ -316,6 +316,15 @@ test('print pictures use source pixels and release their private URLs after prin
   } finally { await page.close(); }
 });
 
+async function leavePresentation(page) {
+  if (new URL(page.url()).pathname === '/files') {
+    await page.getByRole('button', { name: 'Close preview', exact: true }).click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Select module section', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Files', exact: true }).click();
+}
+
 test('closing repeatedly releases picture URLs and reuses fonts after capturing an unsaved edit', async () => {
   const page = await open(await pictureDeck());
   try {
@@ -328,7 +337,7 @@ test('closing repeatedly releases picture URLs and reuses fonts after capturing 
         window.safetyEditor.exec({ type: 'setNotes', index: 0, text: 'Saved before destroy' });
       });
       await page.waitForFunction(() => document.querySelector('.presentation-canvas image'));
-      await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+      await leavePresentation(page);
       await page.locator('.presentation-editor').waitFor({ state: 'detached' });
       await page.waitForFunction(() => window.safetyUrls.size === 0);
       closedFaces.push(await page.evaluate(() => [...document.fonts].filter(face => face.family.startsWith('pptx-')).length));
@@ -412,7 +421,7 @@ test('ten quick and paced close/reopens always release the editing lease, clean 
           window.safetyEditor.exec({ type: 'setNotes', index: 0, text: `Cycle ${index}` });
         }, { pendingSave, index });
         if (!pendingSave) await page.evaluate(() => window.safetySession.flush(true));
-        await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+        await leavePresentation(page);
         await page.locator('.presentation-editor').waitFor({ state: 'detached' });
         if (index % 2) await page.waitForTimeout(300); // Deliberately exercise both fast and paced navigation.
         await page.getByRole('button', { name: /^Safety/ }).click();

@@ -45,7 +45,7 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
     await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.textContent.includes('First Bold Plain Original'));
     await page.getByRole('button', { name: 'Table', exact: true }).click(); await page.getByRole('button', { name: 'Insert 2 by 2 table', exact: true }).click();
     await page.locator('.word-editor table').first().waitFor(); await page.waitForTimeout(250); await page.locator('.word-editor [contenteditable=true]').first().focus(); await page.keyboard.press('Control+End'); await page.waitForTimeout(150);
-    await page.getByRole('button', { name: 'Insert', exact: true }).click(); await page.getByRole('menuitem', { name: /^Page break (Ctrl[+]|⌘)(Enter|↵)$/ }).click();
+    await page.getByRole('button', { name: 'Insert', exact: true }).click(); await page.getByRole('menuitem', { name: /^Page break(?: |$)/ }).click();
     await page.waitForTimeout(200); await page.keyboard.type('Next page', { delay: 20 }); await page.waitForFunction(() => window.wordFixture.saves >= 1); await page.waitForTimeout(1800);
     const zip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true }); const xml = await zip.file('word/document.xml').async('string');
     assert.match(xml, /First /); assert.match(xml, /<w:b/); assert.match(xml, /<w:tbl/); assert.match(xml, /w:type="page"/); assert.match(xml, /Next page/);
@@ -373,7 +373,7 @@ test('Word lifecycle preserves drafts and composition during saves and navigatio
         await page.waitForFunction(() => !!window.lifecycle.release);
         await page.keyboard.type('MUST NOT APPEAR');
         assert.doesNotMatch(await page.locator('.word-editor').textContent(), /MUST NOT APPEAR/);
-        await page.evaluate(async () => { window.lifecycle.release(); await window.lifecycle.quit; });
+        await page.evaluate(async () => { window.lifecycle.hold = false; window.lifecycle.release(); await window.lifecycle.quit; });
         assert.equal(await page.evaluate(() => window.lifecycle.exited), undefined);
         await page.locator('.layout-page').getByText('Before quit Original paragraph', { exact: true }).click();
         await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));

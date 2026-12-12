@@ -20,7 +20,15 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' }); let browser;
   try {
-    await server.listen(); browser = await harness.webkit.launch();
+    await server.listen();
+    // Playwright only exposes page.pdf() in headless Chromium.
+    const requested = process.env.BROWSER;
+    process.env.BROWSER = 'chromium';
+    try { browser = await harness.webkit.launch(); }
+    finally {
+      if (requested === undefined) delete process.env.BROWSER;
+      else process.env.BROWSER = requested;
+    }
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); page.setDefaultTimeout(20000); page.on('pageerror', error => console.error(error));
     await page.addInitScript(({ base64 }) => {
       let saves = 0;
@@ -85,14 +93,18 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await printed.destroy();
     await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
     await page.locator('#word-print').waitFor({state:'detached'});
+    await page.locator('.word-editor').evaluate(element => {
+      element.style.removeProperty('width');
+      element.style.removeProperty('flex');
+    });
     await page.locator('.word-editor .layout-page').getByText('Authored navy title',{exact:true}).last().click();
     await page.keyboard.press('Control+a');
     await page.getByRole('button', {name:'Insert',exact:true}).click();
-    await page.getByRole('menuitem', {name:/^Comment (Ctrl[+]|⌘)/}).click();
+    await page.getByRole('menuitem', {name:/^Comment(?: |$)/}).click();
     const composer = page.locator('[data-testid="folio-comments"] textarea').first();
     await composer.waitFor(); assert.equal(await composer.evaluate(node=>node === document.activeElement), true);
     await composer.fill('Keep the navy title');
-    await page.locator('[data-testid="folio-comments"]').getByRole('button',{name:/^Comment (Ctrl[+]|⌘)/}).click();
+    await page.locator('[data-testid="folio-comments"]').getByRole('button',{name:/^Comment(?: |$)/}).click();
     await page.locator('.docx-comment-card').getByText('Keep the navy title',{exact:true}).waitFor();
     await page.waitForFunction(()=>localStorage.getItem('word-view-state'));
     await page.reload(); await page.locator('.layout-page').first().waitFor();
@@ -115,7 +127,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     const beforeEdit = await page.evaluate(()=>localStorage.getItem('word-view-state'));
     if (!await card.getByRole('button', {name:'More options',exact:true}).isVisible()) await card.click();
     await card.getByRole('button', {name:'More options',exact:true}).click();
-    await card.getByRole('menuitem', {name:'Edit',exact:true}).click();
+    await page.getByRole('menuitem', {name:'Edit',exact:true}).click();
     await card.getByRole('textbox',{name:'Edit comment'}).fill('Use the original navy');
     await card.getByRole('button',{name:'Save',exact:true}).click();
     await card.getByRole('textbox',{name:'Edit comment'}).waitFor({state:'detached'});
@@ -169,7 +181,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await reply.waitFor({state:'detached'});
     assert.equal(await page.getByText('Saving document…',{exact:true}).count(),0,'normal autosave stays quiet');
     await page.getByRole('button',{name:'More',exact:true}).click();
-    await page.getByRole('menuitem',{name:/^Find and replace (Ctrl[+]|⌘)/}).click();
+    await page.getByRole('menuitem',{name:/^Find and replace(?: |$)/}).click();
     await page.getByRole('textbox', {name:'Find',exact:true}).fill('Authored');
     await page.keyboard.press('Escape');
     await page.getByRole('textbox', {name:'Find',exact:true}).waitFor({state:'detached'});
@@ -275,9 +287,10 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
     await page.waitForFunction(()=>window.savedNewDocument);
     const saved = await JSZip.loadAsync(await page.evaluate(()=>window.savedNewDocument),{base64:true});
     assert.match(await saved.file('word/document.xml').async('string'),/Remember this document/);
-    await page.getByRole('link',{name:/Study notes/}).click();
+    await page.getByRole('button',{name:/^Study notes(?: |$)/}).click();
     await page.locator('.layout-page').getByText('Remember this document.',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'Rename document',exact:true}).getByText('Study notes',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Open full screen',exact:true}).click();
+    await page.getByRole('button',{name:'Rename document',exact:true}).getByTitle('Study notes',{exact:true}).waitFor();
     await page.screenshot({path:join(proof,'renamed-document-reopened.png')});
   } finally { await browser?.close(); await server.close(); }
 });
@@ -351,15 +364,21 @@ test('typing survives a delayed stale list receipt after two Word saves', async 
     await page.waitForFunction(() => !document.querySelector('.word-loading'));
     const flush = () => page.evaluate(async () => {
       const { openWordDocument } = await import('/src/lib/word-document-session.ts');
-      await openWordDocument(window.wordRecord).flush(true);
+      return openWordDocument(window.wordRecord).flush(true);
     });
-    await page.locator('.word-editor [contenteditable=true]').first().focus();
+    await page.locator('.layout-page').getByText('Authored navy title', { exact: true }).last().click();
+    await page.waitForFunction(() => {
+      const selection = window.getSelection();
+      return selection?.anchorNode?.parentElement?.closest('[contenteditable=true]')?.textContent.includes('Authored navy title');
+    });
     await page.keyboard.press('End');
-    await page.keyboard.type(' first save'); await flush();
-    await page.keyboard.type(' second save'); await flush();
+    await page.keyboard.type(' first save', { delay: 15 });
+    assert.equal(await flush(), true);
+    await page.keyboard.type(' second save', { delay: 15 });
+    assert.equal(await flush(), true);
     // Wait until React has rendered the latest list receipt before sending the
     // older one; otherwise its batched updates can coalesce saved-2 away.
-    await page.getByRole('button', { name: 'Rename document', exact: true }).getByText('Typing revision 2', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Rename document', exact: true }).getByTitle('Typing revision 2', { exact: true }).waitFor();
     await page.evaluate(async () => {
       window.delayWordRead = true;
       const { queryClient } = await import('/src/lib/query-client.ts');

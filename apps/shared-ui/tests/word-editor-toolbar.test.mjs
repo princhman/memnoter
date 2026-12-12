@@ -67,6 +67,9 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
       await page.keyboard.press('Shift+End');
       await page.waitForFunction(() => window.getSelection()?.toString() === 'Original paragraph');
     };
+    const menuItem = label => page.getByRole('menuitem', {
+      name: new RegExp('^' + RegExp.escape(label) + '(?: |$)'),
+    });
     const clickTool = async name => {
       if (['Undo', 'Redo'].includes(name)) return page.getByRole('button', { name, exact: true }).click();
       if (['Increase font size', 'Decrease font size'].includes(name)) { await toolbar.getByRole('button', { name: 'Font size', exact: true }).click(); return menuItem(name).click(); }

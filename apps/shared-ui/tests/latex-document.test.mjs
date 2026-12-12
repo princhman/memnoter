@@ -29,7 +29,8 @@ test('package downloads preserve typing and an existing PDF, with progress only 
     await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.width>300&&pendingCompiles.length===2);
     await page.evaluate(()=>window.displayedCanvas=document.querySelector('.pdf-page canvas'));
     await progress(1);
-    await page.locator('.latex-compile-state').filter({hasText:'Downloading package'}).waitFor();
+    const packageStatus=page.getByText('Downloading package',{exact:true});
+    await packageStatus.waitFor();
     assert.doesNotMatch(await page.locator('.latex-preview').innerText(),/Downloading package/);
     await page.keyboard.type(' and during the next download');
     assert.match(await page.locator('.cm-content').innerText(),/and during the next download/);
@@ -37,7 +38,7 @@ test('package downloads preserve typing and an existing PDF, with progress only 
     await page.evaluate(()=>pendingCompiles[1].release());
     await page.waitForFunction(()=>pendingCompiles.length===3);
     await page.evaluate(()=>pendingCompiles[2].release());
-    await page.waitForFunction(()=>!document.querySelector('.latex-compile-state').textContent.includes('Downloading'));
+    await packageStatus.waitFor({state:'hidden'});
   } finally {await browser?.close();await server.close();}
 });
 test('PDF refreshes reuse bitmap surfaces while retaining ink, scroll and zoom', {timeout:120000}, async () => {
@@ -438,7 +439,7 @@ test('switching an untouched BOM/CRLF source and editing a Latin-1 source preser
     await leaveLatex(page);
     await page.waitForURL(url=>url.pathname==='/files');
     assert.equal(await page.evaluate(()=>window.latexApp.content['latex-2']),untouched,'opening and closing a Latin-1 main file leaves its archive unchanged');
-    await page.getByRole('link',{name:/Latin1 main/}).click();await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+End');
+    await page.getByRole('button',{name:/^Latin1 main/}).click();await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.insertText('% été');
     await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
     const latinSaved=await JSZip.loadAsync(await page.evaluate(()=>window.latexApp.content['latex-2']),{base64:true});
@@ -596,14 +597,12 @@ test('refresh work before the visible page paints stays bounded after visiting a
       await newDocument(page, 'New LaTeX document');
       await page.waitForFunction(()=>document.querySelector('.pdf-page canvas')?.height>200);
       const viewport=page.locator('.latex-preview .pdf-viewport'),step=await page.locator('.pdf-page').first().evaluate(page=>page.offsetHeight+16);
-      await viewport.hover();
       for(let number=2;number<=count;number++){
-        const target=await viewport.evaluate((element,step)=>Math.min(element.scrollTop+step,element.scrollHeight-element.clientHeight),step);
-        await page.mouse.wheel(0,step);
-        await page.waitForFunction(target=>Math.abs(document.querySelector('.pdf-viewport').scrollTop-target)<2,target);
+        await viewport.evaluate((element,step)=>{element.scrollTop+=step;},step);
         await page.waitForFunction(number=>document.querySelector(`[data-pdf-page="${number}"] canvas`)?.height>200,number);
       }
-      await page.mouse.wheel(0,-step*count);await page.waitForFunction(()=>document.querySelector('.pdf-viewport').scrollTop===0);await page.waitForFunction(()=>document.querySelector('[data-pdf-page="1"] canvas')?.height>200);
+      await viewport.evaluate(element=>{element.scrollTop=0;});
+      await page.waitForFunction(()=>document.querySelector('[data-pdf-page="1"] canvas')?.height>200);
       const before=await page.evaluate(()=>pdfPaintReceipts.length);
       await page.evaluate(bytes=>window.pdfTestPacket=bytes,packet(Buffer.from(textPdfBytes(count).toString().replaceAll('first line','other line'))));
       await page.locator('.cm-content').click();await page.keyboard.press('a');
@@ -664,12 +663,17 @@ test('scrolling during repeated 78-page refreshes presents the new visible pages
       await page.locator('.cm-content').click();await page.keyboard.press('a');
       await page.waitForFunction(()=>!!window.releasePage);
       const start=await viewport.evaluate(element=>element.scrollTop);
-      await viewport.hover();await page.mouse.wheel(0,step*10);
+      await viewport.evaluate((element,step)=>{element.scrollTop+=step*10;},step);
       await page.waitForFunction(before=>document.querySelector('.pdf-viewport').scrollTop>=before+100,start);
       // The page that started loading is now offscreen when it is committed.
       await page.evaluate(()=>window.releasePage());
-      for(let scroll=0;scroll<4;scroll++){await page.mouse.wheel(0,step/8);await page.waitForTimeout(20);}
-      const before=await viewport.evaluate(element=>element.scrollTop);
+      const before=await viewport.evaluate(async (element,step)=>{
+        for(let scroll=0;scroll<4;scroll++){
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          element.scrollTop+=step/8;
+        }
+        return element.scrollTop;
+      },step);
       await page.waitForFunction(marker=>{
         const viewport=document.querySelector('.pdf-viewport').getBoundingClientRect();
         return [...document.querySelectorAll('.pdf-page')].some(element=>{
