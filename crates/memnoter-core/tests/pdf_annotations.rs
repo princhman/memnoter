@@ -855,6 +855,61 @@ fn an_upgraded_legacy_replica_keeps_ambiguous_deletes_and_unsent_edits_through_r
 }
 
 #[test]
+fn fenced_backup_restore_waits_for_vault_ack_before_replaying_pdf_deletes() {
+    for signed_in in [false, true] {
+        let a = Device::new();
+        let fence = uuid::Uuid::new_v4().to_string();
+        if signed_in {
+            a.enable_fenced(&fence);
+            a.mark_ready(&fence, 0);
+        }
+        let (_, pending) = a.pdf();
+        let (_, completed) = a.pdf();
+        if signed_in {
+            a.ack_outbox();
+        }
+        let backup = a.call("backup_now", json!({}));
+        if !signed_in {
+            a.enable_fenced(&fence);
+            a.mark_ready(&fence, 0);
+            a.ack_outbox();
+        }
+        a.call("delete_document", json!({"id":completed}));
+        a.ack_outbox();
+        a.call(
+            "sync_delete_done",
+            json!({"fileId":completed,"generation":a.generation()}),
+        );
+        a.call("delete_document", json!({"id":pending}));
+
+        a.call("restore_backup", json!({"id":backup["id"]}));
+        assert_eq!(a.count("sync_file_deletes"), 1, "signed_in={signed_in}");
+        assert_eq!(a.deletes(), json!([]));
+        let outbox = a.outbox();
+        let vault = outbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["doc"] == "vault")
+            .unwrap();
+        let bytes: Vec<u8> = serde_json::from_value(vault["bytes"].clone()).unwrap();
+        let doc = decode(&bytes);
+        let documents = doc.get_or_insert_map("documents");
+        assert_eq!(
+            documents.get(&doc.transact(), pending.as_str().unwrap()),
+            Some(Out::Any(Any::String(r#"{"deleted":true}"#.into())))
+        );
+        a.ack_outbox();
+        assert_eq!(a.deletes(), json!([pending]));
+        a.call(
+            "sync_delete_done",
+            json!({"fileId":pending,"generation":a.generation()}),
+        );
+        assert_eq!(a.deletes(), json!([]));
+    }
+}
+
+#[test]
 fn restoring_a_backup_replays_under_the_live_fence_only_when_safe() {
     let fence = uuid::Uuid::new_v4().to_string();
     for (same_account, pending_legacy_delete) in [(true, false), (true, true), (false, false)] {

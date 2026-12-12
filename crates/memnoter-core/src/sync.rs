@@ -2061,11 +2061,27 @@ pub(crate) fn reconcile_restored_account(
         }
         set_value(&tx, OWNERSHIP_READY, false)?;
     }
+    let doc = load_vault(&tx)?;
+    // Both restore paths keep the snapshot's SQL rows. Mark pending PDFs
+    // deleted in the vault before checking whether their assets are live.
+    if let Some(replay) = replay.filter(|r| !r.pending_deletes.is_empty()) {
+        let documents = doc.get_or_insert_map(DOCUMENTS_MAP);
+        {
+            let mut txn = doc.transact_mut();
+            for id in &replay.pending_deletes {
+                if kind_matches(&tx, id, "pdf")? {
+                    documents.insert(&mut txn, id.as_str(), r#"{"deleted":true}"#);
+                }
+            }
+        }
+        if !same {
+            save_vault(&tx, &doc)?;
+        }
+    }
     if !same {
         set_value(&tx, "cursor", 0)?;
         seed(&tx, scoped_deletes)?;
     } else {
-        let doc = load_vault(&tx)?;
         crate::pdf_annotations::seed(&tx, &doc, scoped_deletes)?;
         save_vault(&tx, &doc)?;
         let has_history: bool = tx.query_row("select exists(select 1 from pdf_annotations) or exists(select 1 from pdf_annotation_tombstones)", [], |r| r.get(0)).map_err(db_err)?;
