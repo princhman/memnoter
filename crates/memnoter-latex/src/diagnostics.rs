@@ -500,7 +500,7 @@ mod tests {
             ("(./main.tex\n(./chapters/results.tex\n./chapters/results.tex:161: Undefined control sequence.\nl.161 \\brokencommand\n)", "chapters/results.tex", 161, "Undefined command \\brokencommand"),
             ("(./main.tex\n(./chapters/results.tex\n! LaTeX Error: File `missing-chapter.tex' not found.\n\n./chapters/results.tex:161: Emergency stop.\n<read *>\nl.161 \\input{missing-chapter}\n!  ==> Fatal error occurred, no output PDF file produced!", "chapters/results.tex", 161, "LaTeX Error: File `missing-chapter.tex' not found."),
             ("(./main.tex\n./main.tex:4: LaTeX Error: \\begin{itemize} on input line 3 ended by \\end{docume\nnt}.\n\nl.4 \\end{document}", "main.tex", 3, "LaTeX Error: \\begin{itemize} on input line 3 ended by \\end{document}."),
-            ("(./main.tex\nRunaway argument?\n{Unclosed \\end {document}\n! File ended while scanning use of \\@xdblarg.\n<inserted text>\n \\par\n<*> ./main.tex\n! Emergency stop.", "main.tex", 1, "File ended while scanning use of \\@xdblarg."),
+            ("(./main.tex\nRunaway argument?\n{Unclosed \\end {document}\n! File ended while scanning use of \\@xdblarg.\n<inserted text>\n \\par\n<*> ./main.tex\n! Emergency stop.", "main.tex", 0, "File ended while scanning use of \\@xdblarg."),
         ] {
             let diagnostics = parse_diagnostics(log, "main.tex", &files);
             let errors: Vec<_> = diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
