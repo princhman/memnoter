@@ -37,7 +37,8 @@ test('presentation edits, slide operations and immediate close preserve the deck
     const url = `http://localhost:${server.httpServer.address().port}/files/deck`;
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
     await page.getByRole('button', { name: 'choose files', exact: true }).click();
-    await page.getByRole('button', { name: /^Lecture/ }).click();
+    await page.getByRole('button', { name: /^Lecture/ }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Open full screen', exact: true }).click();
     await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
     await page.getByRole('button', { name: 'Text box', exact: true }).waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('button[aria-label="Text box"]')?.disabled);
@@ -56,7 +57,7 @@ test('presentation edits, slide operations and immediate close preserve the deck
       return preview?.complete && preview.src !== before;
     }, firstPreview);
 
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('Control+Shift+k');
     await page.getByRole('textbox', { name: 'Link URL', exact: true }).waitFor();
     await page.keyboard.press('Escape');
     await mkdir('/tmp/pptx-spike/proof', { recursive: true });
@@ -101,7 +102,7 @@ test('presentation edits, slide operations and immediate close preserve the deck
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 2);
     await page.getByRole('button', { name: 'Slide 1', exact: true }).click();
-    await page.keyboard.press('Control+d');
+    await page.keyboard.press('Control+Alt+Shift+Enter');
     await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 3);
     const third = page.getByRole('button', { name: 'Slide 3', exact: true });
     await third.dragTo(page.getByRole('button', { name: 'Slide 1', exact: true }));
