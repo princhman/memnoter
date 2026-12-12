@@ -55,7 +55,7 @@ const physicalPunctuation: Record<string, string> = {
 
 export function matchesWordShortcut(event: KeyboardEvent, keys: string) {
   if ((IS_APPLE ? event.ctrlKey : event.metaKey) || event.getModifierState("AltGraph")) return false;
-  const key = keys.split("-").at(-1)!;
+  const key = keys.split("-").pop()!;
   // Shift and Option can change the reported character on WebKit.
   const code = /^\d$/.test(key) ? `Digit${key}` : physicalPunctuation[key];
   return matchesShortcut(event, keys) ||

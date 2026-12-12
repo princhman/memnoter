@@ -156,7 +156,8 @@ function insertionNumber(blocks: BlockContent[], anchor: BlockContent, label: Ca
     return reached || record.type === "paragraph" ? BLOCK_TREE_DESCENT.prune : BLOCK_TREE_DESCENT.descend;
   });
   instructions.push(`SEQ ${label}`);
-  return wordCaptionFields.displayTexts(instructions).at(-1) ?? "1";
+  const texts = wordCaptionFields.displayTexts(instructions);
+  return texts[texts.length - 1] ?? "1";
 }
 
 export function captionAction(instance: DocxEditorRef | null, tablePos?: number) {
@@ -224,7 +225,7 @@ function insertCaption(instance: DocxEditorRef | null, target: Target, text: str
     const part = <Key extends "styles" | "numbering" | "relationships" | "media">(key: Key) => {
       const value = pkg[key];
       return value !== undefined ? { type: "present" as const, value } :
-        { type: Object.hasOwn(pkg, key) ? "undefined" as const : "omitted" as const };
+        { type: Object.prototype.hasOwnProperty.call(pkg, key) ? "undefined" as const : "omitted" as const };
     };
     const next: StyleDefinitions = { ...pkg.styles, styles: [...pkg.styles?.styles ?? [], {
       type: "paragraph", styleId, name: "Caption", basedOn: styles.styleIdForBuiltInName(BUILT_IN_STYLE_NAME.normal),
