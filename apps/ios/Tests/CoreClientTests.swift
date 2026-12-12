@@ -69,7 +69,7 @@ private final class AuthServer: URLProtocol, @unchecked Sendable {
         let responses = fixture["httpFixtures"] as! [String: Any]
         let verified = request.url?.path == paths["authVerify"]
         let authorized = request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token"
-        let missingCapabilities = request.url?.path == paths["capabilities"]
+        let missingCapabilities = request.url?.path == "/v1/capabilities"
         let status = missingCapabilities ? 404 : (verified || authorized ? 200 : 401)
         let body = try! JSONSerialization.data(withJSONObject: missingCapabilities ? ["error": "Not found"] : responses[verified ? "verify" : authorized ? "newKey" : "expired"]!)
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
@@ -259,8 +259,8 @@ final class NativeSyncEndToEndTests: XCTestCase {
             try await sync.unlock(server: server, email: email, token: token, user: user, passphrase: "native sync test passphrase")
         }
 
-        func upgrade() async throws {
-            let fixture = syncProtocolFixture()
+        @MainActor func upgrade() async throws {
+            let fixture = SyncConfiguration.contract
             let path = try XCTUnwrap((fixture["paths"] as? [String: String])?["capabilities"])
             let capability = try XCTUnwrap((fixture["capabilities"] as? [String: String])?["pdfOwnershipMoves"])
             let version = try XCTUnwrap(fixture["ownershipMovesVersion"] as? Int)

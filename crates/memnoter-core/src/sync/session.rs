@@ -8,10 +8,18 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub fn contract() -> Value {
-    serde_json::from_str(include_str!(
+    let mut contract: Value = serde_json::from_str(include_str!(
         "../../../../apps/sync/test/fixtures/protocol.json"
     ))
-    .unwrap()
+    .unwrap();
+    let ownership: Value = serde_json::from_str(include_str!(
+        "../../../../apps/shared-ui/src/lib/sync/ownership-protocol.json"
+    ))
+    .unwrap();
+    contract["ownershipMovesVersion"] = ownership["ownershipMovesVersion"].clone();
+    contract["capabilities"] = ownership["capabilities"].clone();
+    contract["paths"]["capabilities"] = ownership["paths"]["capabilities"].clone();
+    contract
 }
 #[derive(Serialize, Debug)]
 #[serde(tag = "action", rename_all = "camelCase")]

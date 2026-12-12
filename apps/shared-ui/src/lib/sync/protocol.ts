@@ -1,5 +1,7 @@
 import contract from "../../../../sync/test/fixtures/protocol.json" with { type: "json" };
-export { contract as SYNC_CONTRACT };
+import ownership from "./ownership-protocol.json" with { type: "json" };
+
+export const SYNC_CONTRACT = { ...contract, ...ownership, paths: { ...contract.paths, ...ownership.paths } };
 // Wire protocol between the app and the sync server, shared by both sides.
 //
 // The server stores an append-only log of opaque, end-to-end encrypted blobs,
@@ -16,15 +18,20 @@ export const PROTOCOL_VERSION = contract.version;
 // PROTOCOL_VERSION goes up, leave this alone; raise it only after a release
 // with the new version has shipped.
 export const OLDEST_PROTOCOL_VERSION = contract.oldestVersion;
-export const CAPABILITY_PDF_OWNERSHIP_MOVES = contract.capabilities.pdfOwnershipMoves;
-export const OWNERSHIP_MOVES_PROTOCOL = contract.ownershipMovesVersion;
+export const CAPABILITY_PDF_OWNERSHIP_MOVES = ownership.capabilities.pdfOwnershipMoves;
+export const OWNERSHIP_MOVES_PROTOCOL = ownership.ownershipMovesVersion;
 export function parseProtocolVersion(version: unknown): number | null {
   const v = typeof version === "string" && /^\d+$/.test(version) ? Number(version) : version;
   return typeof v === "number" && Number.isInteger(v) ? v : null;
 }
 export function isSupportedProtocol(version: unknown): boolean {
   const v = parseProtocolVersion(version);
-  return v !== null && v >= OLDEST_PROTOCOL_VERSION && v <= OWNERSHIP_MOVES_PROTOCOL;
+  // Worker support follows its deployed contract. Clients can probe the v3
+  // capability even when paired with a Worker whose contract stops at v2.
+  const max = "ownershipMovesVersion" in contract && typeof contract.ownershipMovesVersion === "number"
+    ? contract.ownershipMovesVersion
+    : PROTOCOL_VERSION;
+  return v !== null && v >= OLDEST_PROTOCOL_VERSION && v <= max;
 }
 export const PROTOCOL_HEADER = "X-Memnoter-Protocol-Version";
 export const CLOSE_OWNERSHIP_FENCE_CHANGED = 4004;
