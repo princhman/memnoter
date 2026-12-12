@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
 import contract from "./fixtures/protocol.json";
-import { makeBlobRef, readBlobRef, fromBase64, isSupportedProtocol } from "../../shared-ui/src/lib/sync/protocol";
+import { makeBlobRef, readBlobRef, fromBase64, isSupportedProtocol, SYNC_CONTRACT } from "../../shared-ui/src/lib/sync/protocol";
 import { deriveKey, exportKey, verifyKeyCheck, decryptBlob } from "../../shared-ui/src/lib/sync/crypto";
 it("preserves the shared encrypted protocol contract", async () => {
+  expect(SYNC_CONTRACT).toEqual(contract);
   expect(readBlobRef(makeBlobRef(contract.blobRef.id))).toBe(contract.blobRef.id);
   for (const id of contract.blobRef.invalid) expect(readBlobRef(new Uint8Array([2, ...new TextEncoder().encode(id)]))).toBeNull();
   const v = contract.keyCheck.vector;
@@ -15,12 +16,12 @@ it("preserves the shared encrypted protocol contract", async () => {
 // The server deploys on merge, ahead of the app release, so it must keep
 // accepting the released app's protocol (AGENTS.md, Data safety).
 it("accepts every protocol version from the oldest supported to the current", () => {
-  expect(contract.oldestVersion).toBeLessThanOrEqual(contract.version);
-  for (let v = contract.oldestVersion; v <= contract.version; v++) {
+  expect(contract.oldestVersion).toBeLessThanOrEqual(contract.ownershipMovesVersion);
+  for (let v = contract.oldestVersion; v <= contract.ownershipMovesVersion; v++) {
     expect(isSupportedProtocol(v)).toBe(true);
     expect(isSupportedProtocol(String(v))).toBe(true);
   }
-  for (const v of [contract.oldestVersion - 1, contract.version + 1, 2.5, "2x", "", null, undefined]) {
+  for (const v of [contract.oldestVersion - 1, contract.ownershipMovesVersion + 1, 2.5, "2x", "", null, undefined]) {
     expect(isSupportedProtocol(v)).toBe(false);
   }
 });

@@ -1,5 +1,7 @@
 import contract from "../../../../sync/test/fixtures/protocol.json" with { type: "json" };
-export { contract as SYNC_CONTRACT };
+import ownership from "./ownership-protocol.json" with { type: "json" };
+
+export const SYNC_CONTRACT = { ...contract, ...ownership, paths: { ...contract.paths, ...ownership.paths } };
 // Wire protocol between the app and the sync server, shared by both sides.
 //
 // The server stores an append-only log of opaque, end-to-end encrypted blobs,
@@ -16,11 +18,26 @@ export const PROTOCOL_VERSION = contract.version;
 // PROTOCOL_VERSION goes up, leave this alone; raise it only after a release
 // with the new version has shipped.
 export const OLDEST_PROTOCOL_VERSION = contract.oldestVersion;
-export function isSupportedProtocol(version: unknown): boolean {
+export const CAPABILITY_PDF_OWNERSHIP_MOVES = ownership.capabilities.pdfOwnershipMoves;
+export const OWNERSHIP_MOVES_PROTOCOL = ownership.ownershipMovesVersion;
+export function parseProtocolVersion(version: unknown): number | null {
   const v = typeof version === "string" && /^\d+$/.test(version) ? Number(version) : version;
-  return typeof v === "number" && Number.isInteger(v) && v >= OLDEST_PROTOCOL_VERSION && v <= PROTOCOL_VERSION;
+  return typeof v === "number" && Number.isInteger(v) ? v : null;
+}
+export function isSupportedProtocol(version: unknown): boolean {
+  const v = parseProtocolVersion(version);
+  // Worker support follows its deployed contract. Clients can probe the v3
+  // capability even when paired with a Worker whose contract stops at v2.
+  const max = "ownershipMovesVersion" in contract && typeof contract.ownershipMovesVersion === "number"
+    ? contract.ownershipMovesVersion
+    : PROTOCOL_VERSION;
+  return v !== null && v >= OLDEST_PROTOCOL_VERSION && v <= max;
 }
 export const PROTOCOL_HEADER = "X-Memnoter-Protocol-Version";
+export const CLOSE_OWNERSHIP_FENCE_CHANGED = 4004;
+export const OWNERSHIP_FENCE_HEADER = "X-Memnoter-Ownership-Fence";
+export type OwnershipFence = { id: string; head: number };
+export type VaultCapabilities = { canEnable: boolean; pending: boolean; fence: OwnershipFence | null };
 export const UPDATE_REQUIRED_MESSAGE = "Please update Memnoter to keep syncing";
 // WebSocket subprotocols: this one, plus "auth.<token>", because browsers
 // cannot set headers on a WebSocket request.
@@ -48,7 +65,7 @@ export type WireEntry = { seq: number; doc: string; data: string };
 export type PushEntry = { doc: string; data: string } | { doc: string; drop: true };
 
 export type ClientMessage =
-  | { t: "hello"; cursor: number; v: number }
+  | { t: "hello"; cursor: number; v: number; fence?: string; ownershipAware?: true }
   // `id` is chosen by the client and echoed in the ack.
   | { t: "push"; id: number; entries: PushEntry[] }
   // A snapshot that contains every entry of `doc` up to and including `upTo`.
