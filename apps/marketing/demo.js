@@ -60,13 +60,7 @@ const header = headerDownload.closest(".header");
 const ua = navigator.userAgent;
 const platform = navigator.userAgentData?.platform || navigator.platform;
 const appleMobile = /iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
-if (appleMobile) {
-  const appStore = document.querySelector('[data-platform="ios"]');
-  heroDownload.href = appStore.href;
-  heroDownload.querySelector("[data-download-label]").textContent = "Download on the App Store";
-  document.querySelector("[data-other-downloads]").hidden = false;
-  appStore.hidden = true;
-} else if (!/Android/.test(ua)) {
+if (!appleMobile && !/Android/.test(ua)) {
   const key = /Win/i.test(platform) ? "windows" : /Mac/i.test(platform) ? "mac" : /Linux/i.test(platform) ? "linux" : "";
   if (key) {
     // Safari and Firefox don't say whether a Mac is Intel or Apple silicon, so

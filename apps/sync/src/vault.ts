@@ -1,16 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-  CAPABILITY_PDF_OWNERSHIP_MOVES,
-  CLOSE_OWNERSHIP_FENCE_CHANGED, CLOSE_SIGNED_OUT, CLOSE_POLICY,
+  CLOSE_SIGNED_OUT, CLOSE_POLICY,
   COMPACT_HINT_AFTER,
   MAX_BLOB_BYTES,
   MAX_FRAME_BYTES,
-  OWNERSHIP_MOVES_PROTOCOL,
   PING,
   PONG,
-  UPDATE_REQUIRED_MESSAGE,
   isSupportedProtocol,
-  parseProtocolVersion,
   fromBase64,
   isValidDocId,
   readBlobRef,
@@ -18,7 +14,6 @@ import {
   type ClientMessage,
   type ServerMessage,
   type WireEntry,
-  type VaultCapabilities,
 } from "../../shared-ui/src/lib/sync/protocol";
 import type { Env } from "./env";
 import { blobKey, userPrefix } from "./storage";
@@ -26,7 +21,7 @@ import { blobKey, userPrefix } from "./storage";
 const FRAME_TARGET_BYTES = 512 * 1024;
 const HINT_CHECK_EVERY = 64;
 
-type Attachment = { ready: boolean; version?: number; fence?: string; ownershipAware?: boolean };
+type Attachment = { ready: boolean; version?: number };
 
 export type KeyInfo = { salt: string; check: string };
 
@@ -60,7 +55,6 @@ export class Vault extends DurableObject<Env> {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
-      create table if not exists legacy_object_writes (id TEXT PRIMARY KEY);
     `);
     this.accountDeleted = this.sql.exec("select 1 from meta where key = 'account_deleted'").toArray().length > 0;
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
@@ -80,28 +74,6 @@ export class Vault extends DurableObject<Env> {
 
   private userId(): string | null {
     return this.sql.exec<{ value: string }>("select value from meta where key = 'user'").toArray()[0]?.value ?? null;
-  }
-
-  private ownershipState(): VaultCapabilities {
-    const rows = this.sql.exec<{ key: string; value: string }>(
-      "select key, value from meta where key in ('ownership_fence', 'ownership_head')",
-    ).toArray();
-    const id = rows.find(row => row.key === "ownership_fence")?.value;
-    const head = rows.find(row => row.key === "ownership_head")?.value;
-    return {
-      // Enable enrollment only after the version that tracks legacy R2
-      // writes is serving all requests. Existing fences always stay enforced.
-      canEnable: this.env.PDF_OWNERSHIP_UPGRADES === "1",
-      pending: id !== undefined && head === undefined,
-      fence: id !== undefined && head !== undefined ? { id, head: Number(head) } : null,
-    };
-  }
-
-  private protocolAllowed(version: unknown, fence?: string | null): boolean {
-    const state = this.ownershipState();
-    if (state.pending) return false;
-    if (state.fence) return parseProtocolVersion(version) === OWNERSHIP_MOVES_PROTOCOL && fence === state.fence.id;
-    return !fence && isSupportedProtocol(version) && parseProtocolVersion(version) !== OWNERSHIP_MOVES_PROTOCOL;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -135,7 +107,7 @@ export class Vault extends DurableObject<Env> {
     try {
       switch (message.t) {
         case "hello":
-          return this.hello(ws, message.cursor, message.v, message.fence, message.ownershipAware);
+          return this.hello(ws, message.cursor, message.v);
         case "push":
           return this.push(ws, message.id, message.entries);
         case "compact":
@@ -164,9 +136,9 @@ export class Vault extends DurableObject<Env> {
   // Everything after the device's cursor, then "ready". It runs without
   // awaiting, so no push can land in the middle: once a socket is ready it has
   // every entry up to head, and later entries reach it as broadcasts, in order.
-  private hello(ws: WebSocket, cursor: unknown, version: unknown, fence?: string, ownershipAware?: boolean) {
-    if (!this.protocolAllowed(version, fence)) {
-      return this.closeForFence(ws, ownershipAware === true);
+  private hello(ws: WebSocket, cursor: unknown, version: unknown) {
+    if (!isSupportedProtocol(version)) {
+      return this.fail(ws, "Please update Memnoter to keep syncing", true);
     }
     const after = typeof cursor === "number" && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
     const rows = this.sql.exec<{ seq: number; doc: string; data: ArrayBuffer }>(
@@ -192,7 +164,7 @@ export class Vault extends DurableObject<Env> {
       }
     }
     if (frame.length > 0) this.send(ws, { t: "entries", entries: frame });
-    ws.serializeAttachment({ ready: true, version: parseProtocolVersion(version)!, fence, ownershipAware: ownershipAware === true } satisfies Attachment);
+    ws.serializeAttachment({ ready: true, version: version as number } satisfies Attachment);
     this.send(ws, { t: "ready", head: Math.max(head, this.head()) });
     this.hintCompaction(ws);
   }
@@ -324,24 +296,13 @@ export class Vault extends DurableObject<Env> {
 
   private isReady(ws: WebSocket) {
     const attachment = ws.deserializeAttachment() as Attachment | null;
-    // A released v2 attachment stays valid on unfenced vaults, including
-    // across hibernation. An older attachment without a version is refused.
-    if (attachment?.ready && !this.protocolAllowed(attachment.version, attachment.fence)) {
-      this.closeForFence(ws, attachment.ownershipAware);
+    // Hibernating sockets may have said hello before a worker deployment.
+    // Never let an old ready socket publish tombstones or receive new entries.
+    if (attachment?.ready && !isSupportedProtocol(attachment.version)) {
+      this.fail(ws, "Please update Memnoter to keep syncing", true);
       return false;
     }
     return attachment?.ready === true;
-  }
-
-  private closeForFence(ws: WebSocket, ownershipAware?: boolean) {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    if (this.ownershipState().pending) {
-      this.fail(ws, "PDF move upgrade is in progress. Retry shortly.");
-      ws.close(1013, "PDF move upgrade is in progress");
-      return;
-    }
-    if (ownershipAware) ws.close(CLOSE_OWNERSHIP_FENCE_CHANGED, "The vault's sync requirements changed");
-    else this.fail(ws, UPDATE_REQUIRED_MESSAGE, true);
   }
 
   private send(ws: WebSocket, message: ServerMessage) {
@@ -384,69 +345,8 @@ export class Vault extends DurableObject<Env> {
     return info;
   }
 
-  async getCapabilities(): Promise<VaultCapabilities> {
-    return this.ownershipState();
-  }
-
-  async enableCapability(capability: string, issuedAt: number, version: unknown): Promise<Response> {
-    if (!this.tokenAllowed(issuedAt)) return Response.json({ error: "Sign in again" }, { status: 401 });
-    if (capability !== CAPABILITY_PDF_OWNERSHIP_MOVES) {
-      return Response.json({ error: "Unknown capability" }, { status: 400 });
-    }
-    if (parseProtocolVersion(version) !== OWNERSHIP_MOVES_PROTOCOL) {
-      return Response.json({ error: UPDATE_REQUIRED_MESSAGE }, { status: 426 });
-    }
-    const state = this.ownershipState();
-    if (state.fence) return Response.json(state);
-    if (!state.pending && !state.canEnable) {
-      return Response.json({ error: "This server has not opened PDF move upgrades." }, { status: 409 });
-    }
-
-    // Set the write barrier before yielding. Replay, push, compaction and new
-    // object writes all check this durable state. No receipt exists yet.
-    const barrier = this.sql.exec<{ value: string }>(
-      `insert into meta (key, value) values ('ownership_fence', ?)
-       on conflict(key) do update set value = meta.value returning value`,
-      crypto.randomUUID(),
-    ).one().value;
-    if (this.objectWrites.size > 0) await Promise.allSettled(this.objectWrites);
-    if (!this.tokenAllowed(issuedAt)) return Response.json({ error: "Sign in again" }, { status: 401 });
-
-    const current = this.ownershipState();
-    if (current.fence) return Response.json(current);
-    // A failed or interrupted transfer leaves its intent in place. Withhold
-    // activation and lift only this attempt's barrier so legacy sync can resume.
-    if (this.sql.exec("select 1 from legacy_object_writes limit 1").toArray().length > 0) {
-      this.sql.exec("delete from meta where key = 'ownership_fence' and value = ?", barrier);
-      return Response.json({ error: "A pre-upgrade file transfer has no completion receipt. PDF moves are still disabled." }, { status: 409 });
-    }
-    this.sql.exec(
-      `insert into meta (key, value) select 'ownership_head', ?
-       from meta where key = 'ownership_fence' and value = ?`,
-      String(this.head()),
-      barrier,
-    );
-    const activated = this.ownershipState();
-    if (!activated.fence) {
-      return Response.json({ error: "The PDF move upgrade was interrupted. Try again." }, { status: 409 });
-    }
-    for (const ws of this.ctx.getWebSockets()) {
-      const attachment = ws.deserializeAttachment() as Attachment | null;
-      this.closeForFence(ws, attachment?.ownershipAware);
-    }
-    return Response.json(activated);
-  }
-
-  async putObject(
-    key: string,
-    marker: string | null,
-    request: Request,
-    maxBytes: number,
-    issuedAt: number,
-    version: unknown,
-    fence: string | null,
-  ): Promise<Response> {
-    return this.mutateObject(issuedAt, version, fence, true, async () => {
+  async putObject(key: string, marker: string | null, request: Request, maxBytes: number, issuedAt: number): Promise<Response> {
+    return this.mutateObject(issuedAt, async () => {
       if (marker && await this.env.FILES.head(marker)) return Response.json({ error: "File permanently deleted" }, { status: 410 });
       const length = Number(request.headers.get("Content-Length"));
       if (!Number.isFinite(length) || length <= 0) return Response.json({ error: "Content-Length is required" }, { status: 411 });
@@ -457,8 +357,8 @@ export class Vault extends DurableObject<Env> {
     });
   }
 
-  async deleteFile(key: string, marker: string, issuedAt: number, version: unknown, fence: string | null): Promise<Response> {
-    return this.mutateObject(issuedAt, version, fence, false, async () => {
+  async deleteFile(key: string, marker: string, issuedAt: number): Promise<Response> {
+    return this.mutateObject(issuedAt, async () => {
       // Publish permanence before removing bytes, including on a retry.
       await this.env.FILES.put(marker, new Uint8Array());
       await this.env.FILES.delete(key);
@@ -466,30 +366,11 @@ export class Vault extends DurableObject<Env> {
     });
   }
 
-  private async mutateObject(
-    issuedAt: number, version: unknown, fence: string | null, legacyUpload: boolean,
-    mutate: () => Promise<Response>,
-  ): Promise<Response> {
+  private async mutateObject(issuedAt: number, mutate: () => Promise<Response>): Promise<Response> {
     if (!this.tokenAllowed(issuedAt)) return Response.json({ error: "Sign in again" }, { status: 401 });
-    const state = this.ownershipState();
-    if (state.pending) return Response.json({ error: "PDF move upgrade is in progress. Retry shortly." }, {
-      status: 503, headers: { "Retry-After": "1" },
-    });
-    // Released headerless uploads still work on unaffected vaults.
-    if (!(legacyUpload && !fence && !state.pending && !state.fence) && !this.protocolAllowed(version, fence)) {
-      return Response.json({ error: UPDATE_REQUIRED_MESSAGE }, { status: 426 });
-    }
-    const id = state.fence ? null : crypto.randomUUID();
-    if (id) this.sql.exec("insert into legacy_object_writes (id) values (?)", id);
-    const write = (async () => {
-      // Make the intent durable before issuing an external R2 mutation.
-      // A rejected transfer does not prove which mutations reached R2.
-      if (id) await this.ctx.storage.sync();
-      const response = await mutate();
-      if (id) this.sql.exec("delete from legacy_object_writes where id = ?", id);
-      return response;
-    })();
+    const write = mutate();
     this.objectWrites.add(write);
+    // Account deletion can wait for this write even if its HTTP caller disconnects.
     this.ctx.waitUntil(write.catch(() => {}));
     try {
       return await write;

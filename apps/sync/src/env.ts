@@ -2,7 +2,6 @@ import type { Account } from "./account";
 import type { Vault } from "./vault";
 
 export interface Env {
-  PDF_OWNERSHIP_UPGRADES?: string;
   VAULT: DurableObjectNamespace<Vault>;
   ACCOUNT: DurableObjectNamespace<Account>;
   // Encrypted images and log blobs too large for a Durable Object row.

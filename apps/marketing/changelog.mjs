@@ -1,32 +1,5 @@
 import MarkdownIt from './vendor/markdown-it.mjs';
 
-export const releasesUrl = 'https://api.github.com/repos/princhman/memnoter/releases';
-
-export async function listPublishedReleases(fetchReleases, latest) {
-  const releases = new Map(latest ? [[latest.tag_name, latest]] : []);
-  let incomplete = false;
-  const url = new URL(releasesUrl);
-  url.searchParams.set('per_page', '100');
-  for (let page = 1; ; page += 1) {
-    url.searchParams.set('page', String(page));
-    try {
-      const response = await fetchReleases(url, `release history page ${page}`);
-      for (const release of await response.json()) {
-        if (!release.draft && release.published_at) releases.set(release.tag_name, release);
-      }
-      if (!response.headers.get('link')?.includes('rel="next"')) break;
-    } catch (error) {
-      console.warn(`Could not load release history page ${page}: ${error.message}`);
-      incomplete = true;
-      break;
-    }
-  }
-  return {
-    releases: [...releases.values()].sort((a, b) => b.published_at.localeCompare(a.published_at)),
-    incomplete,
-  };
-}
-
 const markdown = new MarkdownIt({ html: false, linkify: true });
 const { escapeHtml } = markdown.utils;
 const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });

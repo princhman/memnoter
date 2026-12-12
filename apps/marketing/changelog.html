@@ -11,7 +11,6 @@
   <link rel="apple-touch-icon" href="assets/social-icon.png">
   <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
-  <script src="changelog-navigation.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -24,12 +23,9 @@
 
   <main id="main" class="page changelog">
     <h1>Changelog</h1>
-    <nav class="release-outline" aria-label="Release versions" hidden></nav>
     <p id="missing-release" class="prose" hidden><a></a></p>
-    <div data-release-history>
-      {{releases}}
-      {{older-releases}}
-    </div>
+    {{releases}}
+    {{older-releases}}
   </main>
   <script>
     const notice = document.getElementById('missing-release');
@@ -55,7 +51,6 @@
         <p class="footer-heading">Product</p>
         <a href="/download">Download</a>
         <a href="/changelog" aria-current="page">Changelog</a>
-        <a href="/compare">Compare apps</a>
       </nav>
       <nav class="footer-col" aria-label="Help">
         <p class="footer-heading">Help</p>
