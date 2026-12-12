@@ -1,0 +1,1294 @@
+--- a/dist/types-dukMrMhu.d.ts
++++ b/dist/types-dukMrMhu.d.ts
+@@ -859,6 +859,7 @@
+     readonly kind: 'graphicFrame';
+     readonly uri: string;
+     readonly frameKind: 'chart' | 'diagram' | 'table' | 'ole' | 'unknown';
++    readonly fallbackPicture?: ResolvedPicture;
+     /** The table, for `frameKind: 'table'`. */
+     readonly table?: ResolvedTable;
+     /** @deprecated Never set. An OLE object's picture is {@link ResolvedGraphicFrame.poster}. */
+--- a/dist/drawing-renderers-C_uiyfI0.d.ts
++++ b/dist/drawing-renderers-C_uiyfI0.d.ts
+@@ -164,6 +164,8 @@
+  * @internal
+  */
+ interface DrawingRenderers {
++    /** Host raster decoder. Display-only; original media bytes remain in the package. */
++    readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
+     /** Glow, inner shadow, reflection, and soft edge. */
+     readonly effects?: DrawingEffectsRenderer;
+     /** Charts drawn from the values cached in their chart parts (ECMA-376 Part 1, 21.2). */
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1,3 +1,4 @@
++import { drawingRenderers as memnoterDrawingRenderers } from "./chunk-DTN6MGDQ.js";
+ import {
+   ACTOR_ID_STRIPE,
+   BEVEL_PRESETS,
+@@ -1783,7 +1784,11 @@
+   drawable(bytes, named) {
+     const mime = drawableImageMime(bytes, named);
+     if (mime) return { bytes, mime };
+-    if (!metafileFormat(bytes)) return void 0;
++    if (!metafileFormat(bytes)) {
++      // Hosts may decode additional raster formats for display without replacing stored parts.
++      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#changed); }
++      catch { return void 0; }
++    }
+     if (!this.#done.has(bytes)) void this.convert(bytes);
+     const png = this.#drawn(bytes);
+     return png ? { bytes: png, mime: "image/png" } : void 0;
+@@ -2652,7 +2657,7 @@
+   }
+   /** Changes when slide part `slide` paints differently: new faces, or its pictures. @internal */
+   paintKey(slide) {
+-    return `${this.#generation}.${this.pictures.stateOf(this.store.package, slide)}`;
++    return `${this.#generation}.${this.#pictureGeneration}.${this.pictures.stateOf(this.store.package, slide)}`;
+   }
+   get fontReport() {
+     return {
+--- a/dist/chunk-PXTDQLJZ.js
++++ b/dist/chunk-PXTDQLJZ.js
+@@ -3315,7 +3315,8 @@
+   };
+   const refEntry = fontRefEntry(fontRef);
+   const chainFor = (level) => [
+-    ...levelEntries(scope.defaultTextStyle, level),
++    // Presentation defaults are a fallback, not an ancestor of master text styles (19.2.1.8).
++    ...levelEntries(masterStyle ? void 0 : scope.defaultTextStyle, level),
+     ...levelEntries(masterStyle, level),
+     ...refEntry ? [refEntry] : [],
+     ...lstChain.flatMap((ls) => levelEntries(ls, level))
+@@ -3493,6 +3494,23 @@
+   if (bytes && metafileFormat(bytes)) return true;
+   const size = bytes ? imageSize(bytes) : null;
+   return !!size && size.width > 0 && size.height > 0 && size.width * size.height <= OLE_POSTER_MAX_PIXELS;
++}
++// Cached picture of a chart in mc:AlternateContent. Read-only display fallback.
++function chartFallbackPicture(frame, root, layer, partName, scope, depth = 0) {
++  if (!root || depth > 256) return void 0;
++  for (const node of elements(root)) {
++    if (node.ns === NS.mc && node.local === "AlternateContent") {
++      const choice = elements(node).find(branch => branch.local === "Choice" && elements(branch).includes(frame));
++      const fallback = child(node, "mc:Fallback");
++      const pic = elements(fallback).find(e => e.ns === NS.p && e.local === "pic");
++      if (choice && pic) {
++        const picture = resolveShapeLike(pic, "picture", layer, partName, scope);
++        if (picture.kind === "picture" && picture.fill.type === "picture" && drawableImage(scope.pkg, partName, picture.fill.rId)) return picture;
++      }
++    }
++    const found = chartFallbackPicture(frame, node, layer, partName, scope, depth + 1);
++    if (found) return found;
++  }
+ }
+ function resolveOlePoster(frame, graphicData, xfrm, layer, partName, scope) {
+   const ole = contentElements(graphicData).find((e) => e.ns === NS.p && e.local === "oleObj");
+@@ -3691,6 +3709,7 @@
+       const poster = kind === "ole" ? resolveOlePoster(el, graphicData, xfrm, layer, partName, scope) : void 0;
+       const diagram = kind === "diagram" ? resolveDiagram(el, graphicData, xfrm, layer, partName, scope) : void 0;
+       const chart = kind === "chart" ? resolveChartPart(scope.pkg, partName, graphicData, scope.ctx, scope.theme) : void 0;
++      const fallbackPicture = kind === "chart" ? chartFallbackPicture(el, xmlPartOf(scope.pkg, partName)?.root, layer, partName, scope) : void 0;
+       const frameId = attr(cNvPr, "id");
+       return {
+         kind: "graphicFrame",
+@@ -3706,7 +3725,8 @@
+         ...table ? { table } : {},
+         ...poster ? { poster } : {},
+         ...diagram,
+-        ...chart ? { chart } : {}
++        ...chart ? { chart } : {},
++        ...fallbackPicture ? { fallbackPicture } : {}
+       };
+     }
+   }
+@@ -3776,7 +3796,10 @@
+     template === "master" ? [slide, void 0, void 0] : [slide, layout, master],
+     base
+   );
+-  const backgroundPart = [ref.partName, ref.layoutPart, ref.masterPart][bg.index] ?? ref.partName;
++  // A background picture read from the theme resolves its relationship in that theme.
++  const backgroundSource = [slide, layout, master][bg.index];
++  const themedBackground = bg.fill.type === "picture" && path(backgroundSource, "p:cSld", "p:bg", "p:bgRef");
++  const backgroundPart = themedBackground && ref.themePart ? ref.themePart : [ref.partName, ref.layoutPart, ref.masterPart][bg.index] ?? ref.partName;
+   const scope = {
+     ...base,
+     background: { fill: bg.fill, part: backgroundPart, width: info.width, height: info.height }
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -30565,6 +30565,7 @@
+       }
+     },
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
++    prepareSave: () => session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null,
+     save: () => session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null,
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1400,6 +1400,8 @@
+ }
+ /** The editor instance: the Editor contract plus engine extras. @public */
+ interface PptxEditorInstance extends Editor {
++    /** Host save seam: repaired immutable package parts for serialization in a worker. Copy binary buffers before transfer. */
++    prepareSave(): ReadonlyMap<string, import("./store.js").PackagePart> | null;
+     /**
+      * Replace host font resources without replacing the document or its edit history, as DOCX
+      * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -6047,6 +6047,7 @@
+   return {
+     sync,
+     endComposition: interrupt,
++    hasComposition: composing,
+     destroy: () => {
+       unbindOutside();
+       for (const [target, type, listener] of listeners3) target.removeEventListener(type, listener);
+@@ -18384,6 +18385,8 @@
+    * ends with no edit, and says so when it moved. A crop or adjust handle drag keeps the steps it
+    * wrote, which the undo then reverts. A composition puts its text in at its place.
+    */
++  hasPendingComposition() { return this.#inputBinding.hasComposition(); }
++  commitComposition() { this.#inputBinding.endComposition(); }
+   interrupt() {
+     this.#inputBinding.endComposition();
+     this.#drag.cancel();
+@@ -30565,8 +30568,10 @@
+       }
+     },
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
+-    prepareSave: () => session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null,
+-    save: () => session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null,
++    commitComposition: () => surface?.commitComposition(),
++    hasPendingComposition: () => surface?.hasPendingComposition() ?? false,
++    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null),
++    save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+       else zoom = clampZoom(value);
+@@ -30642,6 +30647,7 @@
+       surface.render();
+     },
+     detach() {
++      surface?.commitComposition();
+       surface?.destroy();
+       surface = null;
+       setSurfaceRoot(instance, null);
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1400,6 +1400,8 @@
+ }
+ /** The editor instance: the Editor contract plus engine extras. @public */
+ interface PptxEditorInstance extends Editor {
++    commitComposition(): void;
++    hasPendingComposition(): boolean;
+     /** Host save seam: repaired immutable package parts for serialization in a worker. Copy binary buffers before transfer. */
+     prepareSave(): ReadonlyMap<string, import("./store.js").PackagePart> | null;
+     /**
+--- a/dist/chunk-BC6577EK.js
++++ b/dist/chunk-BC6577EK.js
+@@ -3137,7 +3137,13 @@
+   const folded = type === void 0 ? void 0 : asciiFold(type.trim());
+   return folded === SLIDE_TYPE ? "slide" : void 0;
+ }
+-function writePptx(pkg) {
++const savedXmlBytes = new WeakMap();
++function serializedSavePart(xml) {
++  let bytes = savedXmlBytes.get(xml.root);
++  if (!bytes) { bytes = new TextEncoder().encode(serializeXmlPart(xml)); savedXmlBytes.set(xml.root, bytes); }
++  return bytes;
++}
++function writePptx(pkg, entriesOnly = false) {
+   for (const part of pkg.parts.values()) {
+     if (isDeferredPending(part) && part.kind === "xml") void part.xml;
+     if (holdsStandIn(part)) throw new Error(`writePptx: ${part.partName} did not parse`);
+@@ -3151,12 +3157,11 @@
+   for (const part of ordered)
+     entries.set(
+       part.partName,
+-      part.kind === "xml" ? encoder2.encode(
+-        serializeXmlPart(
++      part.kind === "xml" ? serializedSavePart(
+           part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml
+-        )
+       ) : part.bytes
+     );
++  if (entriesOnly) return entries;
+   const zip = writeZip(entries);
+   return zip.buffer instanceof ArrayBuffer ? zip : new Uint8Array(zip);
+ }
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -30570,7 +30570,7 @@
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
+     commitComposition: () => surface?.commitComposition(),
+     hasPendingComposition: () => surface?.hasPendingComposition() ?? false,
+-    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? new Map(packageForSave(session.store.package).parts) : null),
++    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
+     save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1402,8 +1402,8 @@
+ interface PptxEditorInstance extends Editor {
+     commitComposition(): void;
+     hasPendingComposition(): boolean;
+-    /** Host save seam: repaired immutable package parts for serialization in a worker. Copy binary buffers before transfer. */
+-    prepareSave(): ReadonlyMap<string, import("./store.js").PackagePart> | null;
++    /** Host save seam: serialized OPC bytes using the engine's own repair rules. Copy buffers before transfer. */
++    prepareSave(): ReadonlyMap<string, Uint8Array> | null;
+     /**
+      * Replace host font resources without replacing the document or its edit history, as DOCX
+      * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).
+--- a/dist/chunk-W6ABTHTZ.js
++++ b/dist/chunk-W6ABTHTZ.js
+@@ -14429,6 +14429,40 @@
+     });
+   }
+ }
++// The first note creates its master and private theme in the same undoable batch.
++function createNotesMaster(batch, info) {
++  const masterName = freePartName(batch, "/ppt/notesMasters/notesMaster", ".xml");
++  const themeName = freePartName(batch, "/ppt/theme/notesTheme", ".xml");
++  const themeSource = info.slides.map(slide => slide.themePart && xmlPartOf(batch.pkg, slide.themePart)).find(Boolean);
++  const colour = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
++  const fallbackTheme = `${XML_DECL}<a:theme xmlns:a="${NS.a}" name="Notes"><a:themeElements><a:clrScheme name="Notes">` +
++    [['dk1','000000'],['lt1','FFFFFF'],['dk2','1F497D'],['lt2','EEECE1'],['accent1','4F81BD'],['accent2','C0504D'],['accent3','9BBB59'],['accent4','8064A2'],['accent5','4BACC6'],['accent6','F79646'],['hlink','0000FF'],['folHlink','800080']].map(([slot, value]) => `<a:${slot}><a:srgbClr val="${value}"/></a:${slot}>`).join('') +
++    '</a:clrScheme><a:fontScheme name="Notes"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Notes"><a:fillStyleLst>' + colour.repeat(3) + '</a:fillStyleLst><a:lnStyleLst>' + (`<a:ln w="9525">${colour}<a:prstDash val="solid"/></a:ln>`).repeat(3) + '</a:lnStyleLst><a:effectStyleLst>' + '<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3) + '</a:effectStyleLst><a:bgFillStyleLst>' + colour.repeat(3) + '</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>';
++  batch.push({ op: "addPart", part: themeName, xml: themeSource ? serializeXmlPart(themeSource) : fallbackTheme });
++  addOverride(batch, themeName, "application/vnd.openxmlformats-officedocument.theme+xml");
++  batch.push({ op: "addPart", part: masterName, xml: `${XML_DECL}<p:notesMaster ${NS_DECL}><p:cSld name="Notes Master"><p:spTree>${SP_TREE_HEAD}` +
++    '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide image"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="685800"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>' +
++    '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="4114800"/><a:ext cx="5486400" cy="4114800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>' +
++    '</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle><a:lvl1pPr><a:defRPr sz="1200"><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>' });
++  addOverride(batch, masterName, "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml");
++  addRelationship(batch, masterName, REL.theme, themeName);
++  const rId = addRelationship(batch, info.presentationPart, REL.notesMaster, masterName);
++  let root = xmlPartOf(batch.pkg, info.presentationPart).root;
++  const list = child(root, "p:notesMasterIdLst");
++  const entry = `<p:notesMasterId r:id="${xmlAttr(rId, 'relationship')}"/>`;
++  if (list) batch.insert({ op: "insertNode", part: info.presentationPart, parent: list.id, index: list.children.length, spec: specFromXml(entry) });
++  else {
++    const index = root.children.findIndex(node => node.type === 'element' && node.local === 'sldMasterIdLst') + 1;
++    batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index, spec: specFromXml(`<p:notesMasterIdLst>${entry}</p:notesMasterIdLst>`) });
++  }
++  root = xmlPartOf(batch.pkg, info.presentationPart).root;
++  if (!child(root, 'p:notesSz')) {
++    const late = new Set(['smartTags','embeddedFontLst','custShowLst','photoAlbum','custDataLst','kinsoku','defaultTextStyle','modifyVerifier','extLst']);
++    const index = root.children.findIndex(node => node.type === 'element' && late.has(node.local));
++    batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index: index < 0 ? root.children.length : index, spec: specFromXml('<p:notesSz cx="6858000" cy="9144000"/>') });
++  }
++}
++
+ function setNotes(batch, index, raw, shown2) {
+   const text3 = cleanText(raw).replace(/\u000B/g, "\n");
+   const ref = slideRef(batch.pkg, index);
+@@ -14441,7 +14475,7 @@
+   }
+   if (!text3) return;
+   const info = presentationInfo(batch.pkg);
+-  if (!info.notesMasterPart) throw new CommandRefusal("errors.unsupported", "no notes master");
++  if (!info.notesMasterPart) { createNotesMaster(batch, info); return setNotes(batch, index, raw, shown2); }
+   const notesName = freePartName(batch, "/ppt/notesSlides/notesSlide", ".xml");
+   batch.push({
+     op: "addPart",
+--- a/dist/chunk-W6ABTHTZ.js
++++ b/dist/chunk-W6ABTHTZ.js
+@@ -14450,7 +14450,10 @@
+   let root = xmlPartOf(batch.pkg, info.presentationPart).root;
+   const list = child(root, "p:notesMasterIdLst");
+   const entry = `<p:notesMasterId r:id="${xmlAttr(rId, 'relationship')}"/>`;
+-  if (list) batch.insert({ op: "insertNode", part: info.presentationPart, parent: list.id, index: list.children.length, spec: specFromXml(entry) });
++  if (list) {
++    for (const old of elements(list)) batch.push({ op: "removeNode", part: info.presentationPart, node: old.id });
++    batch.insert({ op: "insertNode", part: info.presentationPart, parent: list.id, index: 0, spec: specFromXml(entry) });
++  }
+   else {
+     const index = root.children.findIndex(node => node.type === 'element' && node.local === 'sldMasterIdLst') + 1;
+     batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index, spec: specFromXml(`<p:notesMasterIdLst>${entry}</p:notesMasterIdLst>`) });
+@@ -14461,6 +14464,7 @@
+     const index = root.children.findIndex(node => node.type === 'element' && late.has(node.local));
+     batch.insert({ op: "insertNode", part: info.presentationPart, parent: root.id, index: index < 0 ? root.children.length : index, spec: specFromXml('<p:notesSz cx="6858000" cy="9144000"/>') });
+   }
++  return masterName;
+ }
+ 
+ function setNotes(batch, index, raw, shown2) {
+@@ -14475,7 +14479,7 @@
+   }
+   if (!text3) return;
+   const info = presentationInfo(batch.pkg);
+-  if (!info.notesMasterPart) { createNotesMaster(batch, info); return setNotes(batch, index, raw, shown2); }
++  const notesMasterPart = info.notesMasterPart ?? createNotesMaster(batch, info);
+   const notesName = freePartName(batch, "/ppt/notesSlides/notesSlide", ".xml");
+   batch.push({
+     op: "addPart",
+@@ -14483,7 +14487,7 @@
+     xml: `${XML_DECL}<p:notes ${NS_DECL}><p:cSld><p:spTree>${SP_TREE_HEAD}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US" dirty="0"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`
+   });
+   editBody(batch, notesName, notesBody(batch.pkg, notesName).id, "", text3);
+-  addRelationship(batch, notesName, REL.notesMaster, info.notesMasterPart);
++  addRelationship(batch, notesName, REL.notesMaster, notesMasterPart);
+   addRelationship(batch, notesName, REL.slide, ref.partName);
+   addOverride(batch, notesName, CONTENT_TYPE.notesSlide);
+   addRelationship(batch, ref.partName, REL.notesSlide, notesName);
+--- a/dist/chunk-ZWEKMUYV.js
++++ b/dist/chunk-ZWEKMUYV.js
+@@ -3914,6 +3914,11 @@
+   if (!metafileFormat(bytes) || bytes.length > DEFAULT_IMAGE_RESOURCE_LIMITS.maxEncodedBytes)
+     return null;
+   try {
++    const renderer = drawingRenderers().metafile;
++    if (renderer) {
++      try { return await renderer(bytes, fonts, signal); }
++      catch { /* Preserve conversion where a host cannot create a worker. */ }
++    }
+     const { convertMetafileToDataUrl } = await import("emf-converter");
+     const url = await convertMetafileToDataUrl(bytes.slice(), {
+       maxWidth: MAX_METAFILE_RASTER_EDGE,
+--- a/dist/drawing-renderers-C_uiyfI0.d.ts
++++ b/dist/drawing-renderers-C_uiyfI0.d.ts
+@@ -164,6 +164,7 @@
+  * @internal
+  */
+ interface DrawingRenderers {
++    readonly metafile?: (bytes: Uint8Array, fonts: readonly Uint8Array[], signal?: AbortSignal) => Promise<Uint8Array | null | undefined>;
+     /** Host raster decoder. Display-only; original media bytes remain in the package. */
+     readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
+     /** Glow, inner shadow, reflection, and soft edge. */
+--- a/dist/chunk-BC6577EK.js
++++ b/dist/chunk-BC6577EK.js
+@@ -3143,6 +3143,16 @@
+   if (!bytes) { bytes = new TextEncoder().encode(serializeXmlPart(xml)); savedXmlBytes.set(xml.root, bytes); }
+   return bytes;
+ }
++function saveXmlOf(pkg, part, main) {
++  return part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml;
++}
++function* warmPptxSave(pkg) {
++  const main = mainPresentationPart(pkg);
++  for (const part of pkg.parts.values()) {
++    if (part.kind === "xml" && !isDeferredPending(part) && !holdsStandIn(part)) serializedSavePart(saveXmlOf(pkg, part, main));
++    yield;
++  }
++}
+ function writePptx(pkg, entriesOnly = false) {
+   for (const part of pkg.parts.values()) {
+     if (isDeferredPending(part) && part.kind === "xml") void part.xml;
+@@ -3158,7 +3168,7 @@
+     entries.set(
+       part.partName,
+       part.kind === "xml" ? serializedSavePart(
+-          part.partName === main ? { ...part.xml, root: repairedPresentationRoot(pkg) ?? part.xml.root } : isSlideRoot(part.xml.root) ? { ...part.xml, root: repairTransitionRoot(repairTimingRoot(part.xml.root)) } : part.xml
++          saveXmlOf(pkg, part, main)
+       ) : part.bytes
+     );
+   if (entriesOnly) return entries;
+@@ -7955,6 +7965,7 @@
+   PPTX_ZIP_LIMITS,
+   readPptx,
+   readPptxDeferred,
++  warmPptxSave,
+   writePptx,
+   repairedPresentationRoot,
+   contentTypeOf,
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -481,6 +481,7 @@
+   templateIndexOf,
+   templateRefs,
+   textOf,
++  warmPptxSave,
+   writePptx,
+   writeZip,
+   xmlPartOf
+@@ -30570,6 +30571,11 @@
+     // A deck still opening parses the rest first; a slide that does not parse refuses the deck.
+     commitComposition: () => surface?.commitComposition(),
+     hasPendingComposition: () => surface?.hasPendingComposition() ?? false,
++    warmSaveCache: function* () {
++      const owner = session;
++      if (!owner || owner.damage || (owner.opening && !owner.opening.settled)) return;
++      yield* warmPptxSave(packageForSave(owner.store.package));
++    },
+     prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
+     save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -1404,6 +1404,8 @@
+     hasPendingComposition(): boolean;
+     /** Host save seam: serialized OPC bytes using the engine's own repair rules. Copy buffers before transfer. */
+     prepareSave(): ReadonlyMap<string, Uint8Array> | null;
++    /** Prime immutable XML roots one part per step; never captures an edit or mutates the package. */
++    warmSaveCache(): IterableIterator<void>;
+     /**
+      * Replace host font resources without replacing the document or its edit history, as DOCX
+      * Editor's `setFonts`. The previous resolution is cancelled (its `AbortSignal` aborts).
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1742,6 +1742,8 @@
+   /** The URL name that each part that shows a picture part draws it with (`url`). */
+   #viewing = /* @__PURE__ */ new Map();
+   #disposed = false;
++  #rasterGeneration = 0;
++  #rasterChanged = () => { this.#rasterGeneration++; this.#changed(); };
+   #fonts;
+   #changed;
+   #convert;
+@@ -1787,7 +1789,7 @@
+     if (mime) return { bytes, mime };
+     if (!metafileFormat(bytes)) {
+       // Hosts may decode additional raster formats for display without replacing stored parts.
+-      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#changed); }
++      try { return memnoterDrawingRenderers().picture?.(bytes, named, this.#rasterChanged); }
+       catch { return void 0; }
+     }
+     if (!this.#done.has(bytes)) void this.convert(bytes);
+@@ -1916,7 +1918,7 @@
+       return png ? this.#serials.get(png) : "-";
+     });
+     const scaled = (shown2?.sources ?? []).map((s) => this.scaled.serialOf(s)).filter(Boolean);
+-    return scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",");
++    return `${this.#rasterGeneration}:${scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",")}`;
+   }
+   /** The fonts changed: each metafile converts again with them. The last PNGs draw until then. */
+   fontsChanged() {
+@@ -2658,7 +2660,7 @@
+   }
+   /** Changes when slide part `slide` paints differently: new faces, or its pictures. @internal */
+   paintKey(slide) {
+-    return `${this.#generation}.${this.#pictureGeneration}.${this.pictures.stateOf(this.store.package, slide)}`;
++    return `${this.#generation}.${this.pictures.stateOf(this.store.package, slide)}`;
+   }
+   get fontReport() {
+     return {
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -29193,6 +29193,8 @@
+    * and no observer watches it.
+    */
+   release(container) {
++    this.#painted.delete(container);
++    this.#painters.delete(container);
+     this.#shown.delete(container);
+     this.#pending.delete(container);
+     this.#queue.drop(container);
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1435,10 +1435,11 @@
+ var REPAINT_INTERVAL_MS = 250;
+ var STEADY = 1.25;
+ var scaleByPackage = /* @__PURE__ */ new WeakMap();
+-function partPictureScale(pkg, part) {
++function partPictureScale(pkg, part, budget = PART_PIXEL_BUDGET) {
++  const cacheKey = `${part}#${budget}`;
+   let byPart = scaleByPackage.get(pkg);
+   if (!byPart) scaleByPackage.set(pkg, byPart = /* @__PURE__ */ new Map());
+-  const hit = byPart.get(part);
++  const hit = byPart.get(cacheKey);
+   if (hit !== void 0) return hit;
+   const seen = /* @__PURE__ */ new Set();
+   let pixels = 0;
+@@ -1449,8 +1450,8 @@
+     const size = bytes && drawableImageMime(bytes, void 0) ? imageSize(bytes) : null;
+     if (size) pixels += size.width * size.height;
+   }
+-  const scale = pixels > PART_PIXEL_BUDGET ? Math.sqrt(PART_PIXEL_BUDGET / pixels) : 1;
+-  byPart.set(part, scale);
++  const scale = pixels > budget ? Math.sqrt(budget / pixels) : 1;
++  byPart.set(cacheKey, scale);
+   return scale;
+ }
+ function withStoredOrientation(bytes) {
+@@ -1498,7 +1499,12 @@
+ }
+ var canScale = () => typeof createImageBitmap === "function" && typeof OffscreenCanvas === "function";
+ async function scalePicture(bytes, mime, width, height) {
+-  const blob = new Blob([withStoredOrientation(bytes).slice().buffer], { type: mime });
++  const oriented = withStoredOrientation(bytes);
++  const scale = memnoterDrawingRenderers().scalePicture;
++  if (scale) {
++    try { const scaled = await scale(oriented, mime, width, height); if (scaled) return scaled; } catch { /* Native fallback. */ }
++  }
++  const blob = new Blob([oriented.slice().buffer], { type: mime });
+   const bitmap = await createImageBitmap(blob, {
+     resizeWidth: width,
+     resizeHeight: height,
+@@ -1583,7 +1589,11 @@
+       return { picture: { bytes: done, mime: picture.mime }, key };
+     }
+     if (done === null || this.#disposed) return void 0;
+-    const fallback = [use.drawn, this.#latest.get(picture.bytes)].find((k) => k && sizes2?.get(k));
++    const fallback = [use.drawn, this.#latest.get(picture.bytes)].find((k) => {
++      if (!k || !sizes2?.get(k)) return false;
++      const [w, h] = k.split("x").map(Number);
++      return w <= width && h <= height;
++    });
+     const before2 = fallback ? { picture: { bytes: sizes2.get(fallback), mime: picture.mime }, key: fallback } : void 0;
+     if (before2) use.drawn = before2.key;
+     let pending = this.#pending.get(picture.bytes);
+@@ -1917,7 +1927,7 @@
+       const png = this.#done.get(b) ?? this.#last.get(b);
+       return png ? this.#serials.get(png) : "-";
+     });
+-    const scaled = (shown2?.sources ?? []).map((s) => this.scaled.serialOf(s)).filter(Boolean);
++    const scaled = (shown2?.sources ?? []).map((s) => [this.scaled.serialOf(s), this.scaled.serialOf(`${s}#rail`), this.scaled.serialOf(`${s}#screen`)].join(":" )).filter(Boolean);
+     return `${this.#rasterGeneration}:${scaled.length ? `${pngs.join(",")};${scaled.join(",")}` : pngs.join(",")}`;
+   }
+   /** The fonts changed: each metafile converts again with them. The last PNGs draw until then. */
+@@ -2857,6 +2867,20 @@
+     const shown2 = bytes && this.pictures.shown(bytes, imageMime(target), pkg, sourcePart);
+     return shown2 ? this.pictures.url(target, shown2.picture, shown2.key, sourcePart) : void 0;
+   };
++  previewImageUrl = (sourcePart, rId, edge, seat) => {
++    const pkg = this.store.package;
++    const target = relTarget(pkg, sourcePart, rId);
++    const bytes = target ? binaryPartOf(pkg, target) : void 0;
++    const picture = bytes && this.pictures.drawable(bytes, imageMime(target));
++    if (!picture) return void 0;
++    const size = imageSize(picture.bytes);
++    const factor = size ? Math.min(1, edge / Math.max(size.width, size.height), partPictureScale(pkg, sourcePart, seat === "rail" ? 560 * 560 : PART_PIXEL_BUDGET)) : 1;
++    const viewer = `${sourcePart}#${seat}`;
++    const shown = this.pictures.scaled.shown(picture, factor, viewer);
++    return shown ? this.pictures.url(target, shown.picture, shown.key, viewer) : void 0;
++  };
++  thumbnailImageUrl = (part, id) => this.previewImageUrl(part, id, 560, "rail");
++  screenImageUrl = (part, id) => this.previewImageUrl(part, id, Math.max(2048, Math.ceil(Math.max(globalThis.innerWidth || 0, globalThis.innerHeight || 0) * (globalThis.devicePixelRatio || 1))), "screen");
+   /** The bytes of the picture part `target` as they draw (`MetafilePictures.drawable`). @internal */
+   picture(target) {
+     const bytes = binaryPartOf(this.store.package, target);
+@@ -27783,7 +27807,7 @@
+     paintLayout: (l) => edited(s.prompts.paint(s.session(), l, s.selection(), s.viewing()) ?? l, s.selection()),
+     selection: () => s.selection(),
+     readOnly: () => s.viewing(),
+-    imageUrl: (p, id) => s.session()?.imageUrl(p, id),
++    imageUrl: (p, id) => s.session()?.screenImageUrl(p, id),
+     paintKey: () => s.session()?.paintKey(s.part()),
+     fillableType: (id) => {
+       const pkg = s.session()?.store.package;
+@@ -29055,6 +29079,7 @@
+ var MAX_WAIT_MS = 1e3;
+ var ThumbnailPainter = class {
+   #host;
++  #managedPending = new Set();
+   #painted = /* @__PURE__ */ new WeakMap();
+   #layouts = /* @__PURE__ */ new WeakMap();
+   /** The layout of each gallery container, to repaint it when its pictures convert. */
+@@ -29098,10 +29123,18 @@
+    * the file comment). Returns a disposer that forgets the container (`release`), unless a later
+    * call asked for it again.
+    */
+-  render(index, container, defer = false) {
++  render(index, container, defer = false, managed = false) {
+     const ask = (this.#asks.get(container) ?? 0) + 1;
+     this.#asks.set(container, ask);
+-    this.#render(index, container, defer);
++    if (managed) {
++      if (defer) this.#managedPending.add(container);
++      else {
++        const session = this.#host.session();
++        if (session && !session.slidePending(index)) this.#paint(session, index, container);
++        this.#managedPending.delete(container);
++        this.#settle();
++      }
++    } else this.#render(index, container, defer);
+     return () => {
+       if (this.#asks.get(container) === ask) this.release(container);
+     };
+@@ -29193,6 +29226,7 @@
+    * and no observer watches it.
+    */
+   release(container) {
++    this.#managedPending.delete(container);
+     this.#painted.delete(container);
+     this.#painters.delete(container);
+     this.#shown.delete(container);
+@@ -29206,11 +29240,11 @@
+    * repaints late never draws with a fallback face.
+    */
+   repainted() {
+-    if (this.#pending.size === 0) return Promise.resolve();
++    if (this.#pending.size === 0 && this.#managedPending.size === 0) return Promise.resolve();
+     return new Promise((resolve) => this.#repaintWaits.push(resolve));
+   }
+   #settle() {
+-    if (this.#pending.size > 0 || this.#repaintWaits.length === 0) return;
++    if (this.#pending.size > 0 || this.#managedPending.size > 0 || this.#repaintWaits.length === 0) return;
+     const waits = this.#repaintWaits;
+     this.#repaintWaits = [];
+     for (const resolve of waits) resolve();
+@@ -29221,6 +29255,7 @@
+   }
+   /** Drop waiting repaints (the editor is destroyed or loads another document). */
+   clear() {
++    this.#managedPending.clear();
+     this.#cancel();
+     this.#pending.clear();
+     this.#layoutBoxes.clear();
+@@ -29275,7 +29310,7 @@
+     const lay = session.layout(index);
+     if (!key || !part || !lay) return true;
+     const opts = {
+-      images: session.imageUrl,
++      images: session.thumbnailImageUrl,
+       imageSize: session.imageSize,
+       hitTargets: false,
+       frameLabel: this.#frameLabel
+@@ -30664,7 +30699,7 @@
+     },
+     setFonts: (next) => hostFonts.setFonts(next),
+     setFontFamilies: (next) => void (familySource.set(next) && emit()),
+-    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true),
++    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true, opts?.managed === true),
+     renderLayoutThumbnail: (layoutId, container) => thumbnails.renderLayout(layoutId, container),
+     finishOpening: () => !session || !session.damage && opening.finish() && !session?.damage,
+     reject: refuse2,
+--- a/dist/contracts.d.ts
++++ b/dist/contracts.d.ts
+@@ -57,6 +57,8 @@
+      * until then. A container that is not on the page paints at once.
+      */
+     readonly defer?: boolean;
++    /** Host owns visibility and quiet-time scheduling. */
++    readonly managed?: boolean;
+ }
+ /** The editor contract adapters render. @public */
+ interface Editor {
+--- a/dist/drawing-renderers-C_uiyfI0.d.ts
++++ b/dist/drawing-renderers-C_uiyfI0.d.ts
+@@ -164,6 +164,7 @@
+  * @internal
+  */
+ interface DrawingRenderers {
++    readonly scalePicture?: (bytes: Uint8Array, mime: string, width: number, height: number) => Promise<Uint8Array | null>;
+     readonly metafile?: (bytes: Uint8Array, fonts: readonly Uint8Array[], signal?: AbortSignal) => Promise<Uint8Array | null | undefined>;
+     /** Host raster decoder. Display-only; original media bytes remain in the package. */
+     readonly picture?: (bytes: Uint8Array, named: string | undefined, changed: () => void) => { readonly bytes: Uint8Array; readonly mime: string } | undefined;
+--- a/dist/chunk-BC6577EK.js
++++ b/dist/chunk-BC6577EK.js
+@@ -3073,11 +3073,13 @@
+   ...DEFAULT_ZIP_LIMITS,
+   maxEntries: 4e4
+ });
+-function readPptx(bytes, limits = PPTX_ZIP_LIMITS) {
+-  return readPptxDeferred(bytes, limits);
++function readPptx(bytes, limits = PPTX_ZIP_LIMITS, inflated) {
++  return readPptxDeferred(bytes, limits, void 0, inflated);
+ }
+-function readPptxDeferred(bytes, limits, deferred) {
+-  const zip = readZip(bytes, limits);
++function readPptxDeferred(bytes, limits, deferred, inflated) {
++  performance.mark("pptx:inflate-start");
++  const zip = inflated ?? readZip(bytes, limits);
++  performance.mark("pptx:inflate-end");
+   if (!zip.ok) return { ok: false, error: { reason: "zip", detail: zip.reason } };
+   const ctBytes = zip.entries.get(CONTENT_TYPES_PART);
+   if (!ctBytes) return { ok: false, error: { reason: "no-content-types" } };
+--- a/dist/chunk-ZWEKMUYV.js
++++ b/dist/chunk-ZWEKMUYV.js
+@@ -3004,6 +3004,7 @@
+         svg(doc, "rect", {
+           width: num(w),
+           height: num(h),
++          "data-pptx-picture-pending": "",
+           fill: PICTURE_PLACEHOLDER,
+           stroke: "#b0b0b0",
+           "stroke-width": 9525
+@@ -3037,6 +3038,7 @@
+       out.push(
+         isolated(doc, [
+           fillElement(path, d, {
++            ...(lostPicture ? { "data-pptx-picture-pending": "" } : {}),
+             fill: fill.paint,
+             "fill-opacity": fill.opacity < 1 ? num(fill.opacity) : void 0,
+             "fill-rule": "evenodd"
+@@ -3061,6 +3063,7 @@
+       if (filled)
+         out.push(
+           fillElement(path, d, {
++            ...(lostPicture ? { "data-pptx-picture-pending": "" } : {}),
+             fill: own.paint,
+             "fill-opacity": own.opacity < 1 ? num(own.opacity) : void 0,
+             "fill-rule": "evenodd",
+@@ -3077,6 +3080,7 @@
+     out.push(
+       svg(doc, "path", {
+         d: strokeD,
++        ...(lostPicture ? { "data-pptx-picture-pending": "" } : {}),
+         fill: own.paint,
+         "fill-opacity": own.opacity < 1 ? num(own.opacity) : void 0,
+         "fill-rule": "evenodd",
+--- a/dist/contracts.d.ts
++++ b/dist/contracts.d.ts
+@@ -59,6 +59,8 @@
+     readonly defer?: boolean;
+     /** Host owns visibility and quiet-time scheduling. */
+     readonly managed?: boolean;
++    /** Raster preview edge in pixels, supplied from the host's observed thumbnail dimensions. */
++    readonly imageEdge?: number;
+ }
+ /** The editor contract adapters render. @public */
+ interface Editor {
+--- a/dist/editor.d.ts
++++ b/dist/editor.d.ts
+@@ -230,5 +230,7 @@
+ /** Options for opening a presentation. */
+ interface OpenOptions {
++    /** Host worker uses this engine version's readZip validation and limits; no package is adopted before it resolves. */
++    readonly readZip?: (bytes: Uint8Array, limits: import('./store.js').ZipLimits) => Promise<ReturnType<typeof import('./store.js').readZip>>;
+     /** Extra faces (for example, local system fonts in the fidelity harness). Tried first. */
+     readonly fonts?: readonly FontSource[];
+     /** Load the metric-compatible substitutes from `@docx-editor.dev/fonts`. Default true. */
+@@ -1400,6 +1402,8 @@
+ }
+ /** The editor instance: the Editor contract plus engine extras. @public */
+ interface PptxEditorInstance extends Editor {
++    /** Prepare bounded rail image copies without mounting slides or touching stored parts. */
++    warmThumbnailPictures(imageEdge: number): void;
+     commitComposition(): void;
+     hasPendingComposition(): boolean;
+     /** Host save seam: serialized OPC bytes using the engine's own repair rules. Copy buffers before transfer. */
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -1432,7 +1432,7 @@
+ // src/editor/scaled-pictures.ts
+ var PART_PIXEL_BUDGET = DEFAULT_IMAGE_RESOURCE_LIMITS.maxDecodedBytes / 4;
+ var PARALLEL = 2;
+-var REPAINT_INTERVAL_MS = 250;
++var REPAINT_INTERVAL_MS = 16;
+ var STEADY = 1.25;
+ var scaleByPackage = /* @__PURE__ */ new WeakMap();
+ function partPictureScale(pkg, part, budget = PART_PIXEL_BUDGET) {
+@@ -1592,18 +1592,26 @@
+     const fallback = [use.drawn, this.#latest.get(picture.bytes)].find((k) => {
+       if (!k || !sizes2?.get(k)) return false;
+       const [w, h] = k.split("x").map(Number);
+-      return w <= width && h <= height;
++      // A rail copy up to twice the requested edge is already cheap to decode.
++      const allowance = source.endsWith("#rail") ? 2 : 1;
++      return w <= width * allowance && h <= height * allowance;
+     });
+     const before2 = fallback ? { picture: { bytes: sizes2.get(fallback), mime: picture.mime }, key: fallback } : void 0;
+     if (before2) use.drawn = before2.key;
+     let pending = this.#pending.get(picture.bytes);
+     if (!pending) this.#pending.set(picture.bytes, pending = /* @__PURE__ */ new Map());
+     const job = pending.get(key);
+-    if (job) job.sources.add(source);
+-    else {
++    if (job) {
++      job.sources.add(source);
++      if (source !== "#rail-warm") {
++        const at = this.#queue.indexOf(job);
++        if (at >= 0) { this.#queue.splice(at, 1); this.#queue.unshift(job); }
++      }
++    } else {
+       const next = { picture, width, height, key, sources: /* @__PURE__ */ new Set([source]) };
+       pending.set(key, next);
+-      this.#queue.push(next);
++      const at = source === "#rail-warm" ? -1 : this.#queue.findIndex(job => job.sources.size === 1 && job.sources.has("#rail-warm"));
++      if (at < 0) this.#queue.push(next); else this.#queue.splice(at, 0, next);
+       this.#pump();
+     }
+     return before2;
+@@ -2874,7 +2882,7 @@
+     const picture = bytes && this.pictures.drawable(bytes, imageMime(target));
+     if (!picture) return void 0;
+     const size = imageSize(picture.bytes);
+-    const factor = size ? Math.min(1, edge / Math.max(size.width, size.height), partPictureScale(pkg, sourcePart, seat === "rail" ? 560 * 560 : PART_PIXEL_BUDGET)) : 1;
++    const factor = size ? Math.min(1, edge / Math.max(size.width, size.height), partPictureScale(pkg, sourcePart, seat === "rail" ? edge * edge : PART_PIXEL_BUDGET)) : 1;
+     const viewer = `${sourcePart}#${seat}`;
+     const shown = this.pictures.scaled.shown(picture, factor, viewer);
+     return shown ? this.pictures.url(target, shown.picture, shown.key, viewer) : void 0;
+@@ -2944,12 +2952,18 @@
+     if (made) made.markDamaged(rejection);
+     else early ??= rejection;
+   };
++  performance.mark("pptx:read-start");
+   const readAt = performance.now();
++  let inflated;
++  if (options.readZip) {
++    try { inflated = await options.readZip(bytes, PPTX_ZIP_LIMITS); } catch { /* Validated native fallback. */ }
++  }
+   const read2 = options.progressive ? readPptxDeferred(bytes, PPTX_ZIP_LIMITS, {
+     defer: () => true,
+     finish: partWithoutEditorMarks,
+     onReject
+-  }) : readPptx(bytes);
++  }, inflated) : readPptx(bytes, PPTX_ZIP_LIMITS, inflated);
++  performance.mark("pptx:package-ready");
+   if (!read2.ok) return { ok: false, error: read2.error };
+   if (options.progressive && performance.now() - readAt > OPEN_STEP_MS) await nextTask();
+   const opened = options.progressive ? firstSlideOnly(read2.pkg, options.progressive) : null;
+@@ -24083,5 +24097,8 @@
+ // src/editor/open-steps.ts
+ async function prepareDeck(bytes, options, hostFonts, stale, step) {
++  // Inflation is off-thread: overlap it with the loading view's first paint.
++  let inflation;
++  try { inflation = options.readZip?.(bytes, PPTX_ZIP_LIMITS).catch(() => void 0); } catch { /* Native fallback. */ }
+   await yieldToPaint();
+   if (stale()) return { kind: "stale" };
+   step("parse");
+@@ -24090,6 +24107,7 @@
+   const standIn = options.standIn ?? (() => createCanvasMeasurer());
+   const r = await openPresentation(bytes, {
+     ...options,
++    ...inflation ? { readZip: () => inflation } : {},
+     shapingWaitMs: 0,
+     firstSlideFonts,
+     standIn
+@@ -25617,6 +25635,7 @@
+       const steps2 = {
+         phase: "paint",
+         at: (step, slide) => {
++          performance.mark(`pptx:phase:${step}`);
+           steps2.phase = step;
+           if (!slide) return;
+           incoming = { width: slide.width, height: slide.height };
+@@ -29080,6 +29099,8 @@
+ var ThumbnailPainter = class {
+   #host;
+   #managedPending = new Set();
++  #imageEdges = new WeakMap();
++  #imageFunctions = new WeakMap();
+   #painted = /* @__PURE__ */ new WeakMap();
+   #layouts = /* @__PURE__ */ new WeakMap();
+   /** The layout of each gallery container, to repaint it when its pictures convert. */
+@@ -29123,7 +29144,8 @@
+    * the file comment). Returns a disposer that forgets the container (`release`), unless a later
+    * call asked for it again.
+    */
+-  render(index, container, defer = false, managed = false) {
++  render(index, container, defer = false, managed = false, imageEdge) {
++    this.#imageEdges.set(container, Number.isFinite(imageEdge) && imageEdge > 0 ? Math.max(64, Math.min(560, Math.ceil(imageEdge))) : 560);
+     const ask = (this.#asks.get(container) ?? 0) + 1;
+     this.#asks.set(container, ask);
+     if (managed) {
+@@ -29227,6 +29249,8 @@
+    */
+   release(container) {
+     this.#managedPending.delete(container);
++    this.#imageEdges.delete(container);
++    this.#imageFunctions.delete(container);
+     this.#painted.delete(container);
+     this.#painters.delete(container);
+     this.#shown.delete(container);
+@@ -29309,8 +29333,14 @@
+     const part = partOf2(session, index);
+     const lay = session.layout(index);
+     if (!key || !part || !lay) return true;
++    const edge = this.#imageEdges.get(container) ?? 560;
++    let imageFunction = this.#imageFunctions.get(container);
++    if (!imageFunction || imageFunction.session !== session || imageFunction.edge !== edge) {
++      imageFunction = { session, edge, images: (part, id) => session.previewImageUrl(part, id, edge, "rail") };
++      this.#imageFunctions.set(container, imageFunction);
++    }
+     const opts = {
+-      images: session.thumbnailImageUrl,
++      images: imageFunction.images,
+       imageSize: session.imageSize,
+       hitTargets: false,
+       frameLabel: this.#frameLabel
+@@ -30546,6 +30576,7 @@
+       hostFonts.awaitShaping(opened);
+       emit();
+       opening.start(opened);
++      performance.mark("pptx:adopt", { detail: { pendingSlides: opening.pending() } });
+       if (opened.fontGeneration !== r.generation) void refreshFaces(opened);
+       return { ok: true };
+     } catch (cause) {
+@@ -30615,8 +30646,8 @@
+       if (!owner || owner.damage || (owner.opening && !owner.opening.settled)) return;
+       yield* warmPptxSave(packageForSave(owner.store.package));
+     },
+-    prepareSave: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
+-    save: () => (surface?.commitComposition(), session && !session.damage && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
++    prepareSave: () => (surface?.commitComposition(), status === "ready" && session && !session.damage && (!session.opening || session.opening.settled) && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package), true) : null),
++    save: () => (surface?.commitComposition(), status === "ready" && session && !session.damage && (!session.opening || session.opening.settled) && opening.finish() && session && !session.damage ? writePptx(packageForSave(session.store.package)) : null),
+     setZoom(value) {
+       if (value === "fit") surface?.centerView();
+       else zoom = clampZoom(value);
+@@ -30699,7 +30730,33 @@
+     },
+     setFonts: (next) => hostFonts.setFonts(next),
+     setFontFamilies: (next) => void (familySource.set(next) && emit()),
+-    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true, opts?.managed === true),
++    warmThumbnailPictures(imageEdge) {
++      const owner = session;
++      if (!owner || owner.damage || status !== "ready") return;
++      const edge = Math.max(64, Math.min(560, Math.ceil(imageEdge)));
++      if (!Number.isFinite(edge)) return;
++      let remaining = 32 * 1024 * 1024;
++      const warm = picture => {
++        if (!picture || owner !== session || owner.disposed) return;
++        const size = imageSize(picture.bytes);
++        if (size) owner.pictures.scaled.shown(picture, Math.min(1, edge / Math.max(size.width, size.height)), "#rail-warm");
++      };
++      for (const part of owner.store.package.parts.values()) {
++        if (part.kind !== "binary" || part.bytes.length > remaining) continue;
++        const mime = drawableImageMime(part.bytes, imageMime(part.partName));
++        if (mime === "image/png" || mime === "image/jpeg") {
++          remaining -= part.bytes.length;
++          warm({ bytes: part.bytes, mime });
++        } else if (metafileFormat(part.bytes)) {
++          remaining -= part.bytes.length;
++          void owner.pictures.convert(part.bytes).then(() => {
++            if (owner === session && owner.store.package.parts.get(part.partName) === part)
++              warm(owner.pictures.drawable(part.bytes, imageMime(part.partName)));
++          });
++        }
++      }
++    },
++    renderThumbnail: (index, container, opts) => thumbnails.render(index, container, opts?.defer === true, opts?.managed === true, opts?.imageEdge),
+     renderLayoutThumbnail: (layoutId, container) => thumbnails.renderLayout(layoutId, container),
+     finishOpening: () => !session || !session.damage && opening.finish() && !session?.damage,
+     reject: refuse2,
+--- a/dist/package-3xkrVpb1.d.ts
++++ b/dist/package-3xkrVpb1.d.ts
+@@ -265,12 +265,12 @@
+     readonly onReject?: DeferredPartReject;
+ }
+ /** Read a `.pptx` at the trust boundary. Never throws. */
+-declare function readPptx(bytes: Uint8Array, limits?: ZipLimits): PackageResult;
++declare function readPptx(bytes: Uint8Array, limits?: ZipLimits, inflated?: ZipReadResult): PackageResult;
+ /**
+  * `readPptx`, where the slides and notes slides that `deferred` names stay unparsed until
+  * first read (`deferred-parts.ts`), for a progressive open. @internal
+  */
+-declare function readPptxDeferred(bytes: Uint8Array, limits: ZipLimits, deferred?: DeferredReadOptions): PackageResult;
++declare function readPptxDeferred(bytes: Uint8Array, limits: ZipLimits, deferred?: DeferredReadOptions, inflated?: ZipReadResult): PackageResult;
+ /**
+  * Write the package back to `.pptx` bytes. XML parts re-emit normalized; binaries verbatim. The
+  * bytes own an `ArrayBuffer`, so they are a valid `BlobPart` as they are. A deferred part that
+--- a/dist/chunk-DTN6MGDQ.js
++++ b/dist/chunk-DTN6MGDQ.js
+@@ -5726,12 +5726,19 @@
+   }
+   return [-0.1, 0.05];
+ }
+-var measurers = 0;
++// Native font caches outlive FontFaceSet.delete. Stable content identities keep
++// reopening the same deck from manufacturing another family in those caches.
++var paintFontHashes = new WeakMap();
++function paintFontId(source) {
++  let hash = paintFontHashes.get(source.bytes);
++  if (!hash) { hash = sha256FontBytes(source.bytes); paintFontHashes.set(source.bytes, hash); }
++  const face = sha256FontBytes(new TextEncoder().encode(JSON.stringify([source.family.toLowerCase(), source.bold, source.italic])));
++  return `pptx-f-${hash.slice(7)}-${face.slice(7)}`;
++}
+ function createHarfBuzzMeasurer(sources) {
+   if (!hb) throw new Error("Call initializeHarfBuzz() before creating a HarfBuzz measurer");
+   const module = hb;
+-  const prefix = `pptx-f${measurers += 1}-`;
+-  const faces = sources.map((s, i) => ({ ...s, id: `${prefix}${i}` }));
++  const faces = sources.map((s) => ({ ...s, id: paintFontId(s) }));
+   const loaded = /* @__PURE__ */ new Map();
+   const resolved = /* @__PURE__ */ new Map();
+   const cache = new AdvanceCache(CACHE_LIMIT, CACHE_CHARS);
+@@ -6257,6 +6264,7 @@
+   if (preparedHash === void 0) instrumentation?.onOwnedByteCopy?.();
+   if (preparedHash === void 0) instrumentation?.onHash?.();
+   const actualHash = preparedHash ?? sha256FontBytes(ownedBytes);
++  paintFontHashes.set(ownedBytes, actualHash);
+   if (definition.hash !== actualHash) {
+     return { kind: "hashMismatch", expectedHash: definition.hash, actualHash };
+   }
+--- a/dist/chunk-DTN6MGDQ.js
++++ b/dist/chunk-DTN6MGDQ.js
+@@ -5726,28 +5726,68 @@
+   }
+   return [-0.1, 0.05];
+ }
+-// Native font caches outlive FontFaceSet.delete. Stable content identities keep
+-// reopening the same deck from manufacturing another family in those caches.
++// WebKit retains native font data after FontFaceSet.delete. Keep one resource per
++// content for the app lifetime, and refuse new embedded bytes at the budget.
+ var paintFontHashes = new WeakMap();
++var appFontResources = new Map();
++var embeddedFontBytes = 0;
++var EMBEDDED_FONT_BUDGET = 64 * 1024 * 1024;
++var appShapeBuffer = null;
++var documentFontFaces = new WeakMap();
+ function paintFontId(source) {
+   let hash = paintFontHashes.get(source.bytes);
+   if (!hash) { hash = sha256FontBytes(source.bytes); paintFontHashes.set(source.bytes, hash); }
+-  const face = sha256FontBytes(new TextEncoder().encode(JSON.stringify([source.family.toLowerCase(), source.bold, source.italic])));
+-  return `pptx-f-${hash.slice(7)}-${face.slice(7)}`;
++  // Full SHA-256 in base64url fits the exporter's 64-character face-name limit.
++  const digest = hash.slice(7).replace(/../g, pair => String.fromCharCode(parseInt(pair, 16)));
++  return `pptx-f-${btoa(digest).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`;
++}
++function admitAppFont(source) {
++  const id = paintFontId(source);
++  let resource = appFontResources.get(id);
++  if (!resource) {
++    const bundled = source.origin === "substitute" || source.origin === "host-substitute";
++    if (!bundled && embeddedFontBytes + source.bytes.length > EMBEDDED_FONT_BUDGET) return null;
++    if (!bundled) embeddedFontBytes += source.bytes.length;
++    resource = { bytes: source.bytes, shaped: null };
++    appFontResources.set(id, resource);
++  }
++  return { ...source, bytes: resource.bytes, id, used: false };
++}
++function registerSharedFontFace(doc, source, family = source.id) {
++  const FontFaceCtor = (doc.defaultView ?? globalThis).FontFace;
++  if (typeof FontFaceCtor !== "function" || !doc.fonts) return Promise.resolve();
++  let cache = documentFontFaces.get(doc);
++  if (!cache) documentFontFaces.set(doc, cache = new Map());
++  const key = `${paintFontId(source)}|${family}`;
++  const existing = cache.get(key);
++  if (existing) return existing.ready;
++  const face = new FontFaceCtor(family, source.bytes.slice().buffer, { weight: "400", style: "normal" });
++  // Failed native loads must be shared too: retrying the same bytes can retain
++  // another native allocation on every open even though the font cannot paint.
++  const record = { face, ready: face.load().catch(() => void 0) };
++  cache.set(key, record);
++  doc.fonts.add(face);
++  return record.ready;
+ }
+ function createHarfBuzzMeasurer(sources) {
+   if (!hb) throw new Error("Call initializeHarfBuzz() before creating a HarfBuzz measurer");
+   const module = hb;
+-  const faces = sources.map((s) => ({ ...s, id: paintFontId(s) }));
++  const faces = sources.map(admitAppFont).filter(Boolean);
+   const loaded = /* @__PURE__ */ new Map();
+   const resolved = /* @__PURE__ */ new Map();
+   const cache = new AdvanceCache(CACHE_LIMIT, CACHE_CHARS);
+-  let buffer = null;
+   const load = (entry) => {
+     const hit = loaded.get(entry.id);
+-    if (hit) return hit;
++    if (hit) return { ...hit, entry };
+     try {
+-      const face = new module.Face(new module.Blob(entry.bytes), 0);
++      const resource = appFontResources.get(entry.id);
++      if (resource.shaped) {
++        const out = { ...resource.shaped, entry, kerns: entry.origin === HOST_SUBSTITUTE_ORIGIN || sfntTable(entry.bytes, "kern") !== void 0 };
++        loaded.set(entry.id, out);
++        return out;
++      }
++      const blob = new module.Blob(entry.bytes);
++      const face = new module.Face(blob, 0);
+       const font = new module.Font(face);
+       const upem = face.upem || 1e3;
+       const ext = font.hExtents();
+@@ -5770,6 +5810,8 @@
+           ...strike ? { strikeoutPosition: strike.offsetEm, strikeoutThickness: strike.thicknessEm } : {}
+         }
+       };
++      // Retain the wrappers too: HarfBuzz's JS API finalizes them through GC.
++      resource.shaped = { ...out, blob, face };
+       loaded.set(entry.id, out);
+       return out;
+     } catch {
+@@ -5802,6 +5844,10 @@
+     if (!chosen && faces[0]) {
+       chosen = load(faces[0]);
+       substituted = true;
++    }
++    if (chosen) {
++      chosen.entry.used = true;
++      if (typeof document !== "undefined") void registerSharedFontFace(document, chosen.entry);
+     }
+     const face = chosen ? {
+       id: chosen.entry.id,
+@@ -5875,7 +5921,7 @@
+       for (let i = 0; i < text.length; i += 1) out[i] = 0.5;
+       return out;
+     }
+-    buffer ??= new module.Buffer();
++    const buffer = appShapeBuffer ??= new module.Buffer();
+     buffer.reset();
+     buffer.addText(text);
+     if (ssty) buffer.setScript("Zmth");
+@@ -5907,7 +5953,7 @@
+   const shape = (face, text, options) => {
+     const lf = loaded.get(face.id);
+     if (!lf || !text.length || text.length > MAX_TEXT) return [];
+-    buffer ??= new module.Buffer();
++    const buffer = appShapeBuffer ??= new module.Buffer();
+     buffer.reset();
+     buffer.addText(text);
+     buffer.setDirection(options.rtl ? module.Direction.RTL : module.Direction.LTR);
+@@ -6003,7 +6049,7 @@
+     outlines.set(key, out);
+     return out ?? void 0;
+   };
+-  const measurer = { resolve, advances, shape, fallbackFace, glyphOutline, faces };
++  const measurer = { resolve, advances, shape, fallbackFace, glyphOutline, faces, dispose: () => { draw?.destroy(); draw = null; } };
+   if (faces.length === 0) markApproximateMeasurer(measurer);
+   return measurer;
+ }
+@@ -7260,6 +7306,7 @@
+   HOST_SUBSTITUTE_ORIGIN,
+   sfntTable,
+   createHarfBuzzMeasurer,
++  registerSharedFontFace,
+   HARD_MAX_FONT_BYTES,
+   HARD_MAX_FONT_SOURCES,
+   HARD_MAX_AGGREGATE_FONT_BYTES,
+--- a/dist/chunk-ZWEKMUYV.js
++++ b/dist/chunk-ZWEKMUYV.js
+@@ -3,6 +3,7 @@
+   apply,
+   dashArray,
+   drawingRenderers,
++  registerSharedFontFace,
+   hasCharacters,
+   insetStroke,
+   invert,
+@@ -3950,27 +3951,7 @@
+ // src/output/font-faces.ts
+ var FACE_LOAD_WAIT_MS = 2e3;
+ function registerFontFaces(doc, faces, options = {}) {
+-  const added = [];
+-  const loads = [];
+-  const FontFaceCtor = (doc.defaultView ?? globalThis).FontFace;
+-  if (typeof FontFaceCtor !== "function" || !doc.fonts)
+-    return { ready: Promise.resolve(), dispose: () => {
+-    } };
+-  try {
+-    for (const f of faces) {
+-      const family = options.family?.(f) ?? f.id;
+-      const face = new FontFaceCtor(family, f.bytes.slice().buffer, {
+-        weight: "400",
+-        style: "normal"
+-      });
+-      loads.push(face.load().catch(() => void 0));
+-      doc.fonts.add(face);
+-      added.push(face);
+-    }
+-  } catch (cause) {
+-    for (const face of added) doc.fonts.delete(face);
+-    throw cause;
+-  }
++  const loads = faces.filter(f => f.used !== false).map(f => registerSharedFontFace(doc, f, options.family?.(f) ?? f.id));
+   let finish;
+   const ready = new Promise((resolve) => {
+     finish = resolve;
+@@ -3982,8 +3963,7 @@
+     ready,
+     dispose: () => {
+       finish();
+-      const fonts = doc.fonts;
+-      if (fonts) for (const face of added) fonts.delete(face);
++      // The app owns shared faces; closing a view only releases its waiter.
+     }
+   };
+ }
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -2759,6 +2759,7 @@
+   #remeasure() {
+     const built = buildMeasurer(this.#fonts);
+     if (this.#fonts.fixed) carryFits(this.#measurer, built.measurer);
++    this.#measurer?.dispose?.();
+     this.#measurer = built.measurer;
+     this.#faces = built.faces;
+     this.#layouts = /* @__PURE__ */ new WeakMap();
+@@ -2941,6 +2942,7 @@
+   /** Release blob URLs. */
+   dispose() {
+     this.#disposed = true;
++    this.#measurer.dispose?.();
+     this.pictures.dispose();
+   }
+ };
+@@ -24126,15 +24128,13 @@
+     ]);
+     if (shaped === true) session.shaping = null;
+     if (stale()) return hostFonts.abandon(session), session.dispose(), { kind: "stale" };
+-    step("faces");
++    step("layout");
+     const generation = session.fontGeneration;
+     if (typeof document === "undefined") return { kind: "ready", session, faces: null, generation };
++    await layOutApart(session, options.progressive?.startSlide ?? 0, parseMs, stale);
++    step("faces");
+     faces = registerFontFaces(document, session.faces);
+     await faces.ready;
+-    if (!stale()) {
+-      step("layout");
+-      await layOutApart(session, options.progressive?.startSlide ?? 0, parseMs, stale);
+-    }
+     if (stale()) {
+       hostFonts.abandon(session);
+       return faces.dispose(), session.dispose(), { kind: "stale" };
+--- a/dist/dist-5D6CSQGU.js
++++ b/dist/dist-5D6CSQGU.js
+@@ -1199,11 +1199,19 @@
+     const ptr = this.ptr;
+     const funcPtrs = this.funcPtrs;
+     const userDataPtrs = this.userDataPtrs;
+-    registry.register(this, () => {
++    const cleanup = () => {
+       exports.hb_draw_funcs_destroy(ptr);
+       for (const ptr2 of funcPtrs) Module.removeFunction(ptr2);
+       for (const ptr2 of userDataPtrs) remove_callback_data_pointer(ptr2);
+-    });
++    };
++    registry.register(this, cleanup, this);
++    let live = true;
++    this.destroy = () => {
++      if (!live) return;
++      live = false;
++      registry.unregister(this);
++      cleanup();
++    };
+   }
+   /**
+   * Sets move-to callback to the draw functions object.
+--- a/dist/chunk-WQCIF3ZK.js
++++ b/dist/chunk-WQCIF3ZK.js
+@@ -16451,6 +16451,7 @@
+   #padding = null;
+   /** The room last written, in CSS pixels per side. */
+   #room = { x: 0, y: 0 };
++  #viewport = null;
+   /** The zoom last placed, for the zoom anchor. */
+   #zoom = null;
+   /** The slide part last placed: a new slide sets the room afresh. */
+@@ -16493,6 +16494,7 @@
+    */
+   refit(fitting) {
+     this.#padding = null;
++    this.#viewport = null;
+     const last = this.#last;
+     if (last) this.place(last.layout, last.scale, fitting ? "center" : null, fitting);
+     else this.#settle();
+@@ -16516,8 +16518,19 @@
+     this.#center = false;
+     const at = center ? "center" : placement2;
+     this.#room = fresh || at ? target : this.#held(target);
++    const key = `${view.x} ${view.y} ${h.offsetWidth} ${h.offsetHeight}`;
++    if (this.#viewport?.key !== key) {
++      const bars = scrollBars(h);
++      this.#viewport = { key, x: view.x + bars.x, y: view.y + bars.y };
++    }
++    const pad = this.#padding ??= surfacePadding(this.#root);
+     const changed3 = this.#write(
+-      { "--pptx-reach-x": this.#room.x, "--pptx-reach-y": this.#room.y },
++      {
++        "--pptx-reach-x": this.#room.x,
++        "--pptx-reach-y": this.#room.y,
++        "--pptx-center-x": (this.#viewport.x - layout.slide.width * scale - pad.x) / 2 - this.#room.x,
++        "--pptx-center-y": (this.#viewport.y - layout.slide.height * scale - pad.y) / 2 - this.#room.y
++      },
+       at
+     );
+     if (changed3) this.#settle();
+--- a/src/styles/editor.css
++++ b/src/styles/editor.css
+@@ -1805,7 +1805,10 @@
+   /* The slide inherits this until the pointer names a cursor (surface.ts `#updateCursor`). */
+   cursor: default;
+   flex: none;
+-  margin: auto;
++  /* Center in the viewport before scrollbars consume its space. A new bar must
++     not move the slide while a shape is being resized beyond its edge. */
++  margin: max(0px, calc(var(--pptx-center-y, 0px) + var(--pptx-gap-y, 0px))) 0 0
++    max(0px, calc(var(--pptx-center-x, 0px) + var(--pptx-gap-x, 0px)));
+   position: relative;
+   background: var(--doc-page-bg-rendered);
+   box-shadow:

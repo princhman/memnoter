@@ -19,15 +19,15 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, FilePlus, FileText, House, Files, CircleHelp, Layers, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, FileText, House, Files, CircleHelp, Layers, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
-import { appStore } from "@/lib/store";
+import { appStore, moduleNavigationPreference } from "@/lib/store";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { SidebarSectionRow } from "./sidebar-section-row";
-import { pickPdfs } from "./add-pdf";
+import { addFilesLabel, pickPdfs } from "./add-pdf";
 import { openDesktopWindow } from "@/lib/desktop-windows";
 import { isSecondaryWindow, isTauri } from "@/lib/backend";
 import {
@@ -59,7 +59,7 @@ import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
   const router = useRouter();
-  const sidebarSections = useSelector(appStore, state => state.sidebarSections);
+  const sidebarSections = useSelector(appStore, state => moduleNavigationPreference(state, moduleId, "sidebarSections"));
   const [menuOpen, setMenuOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const showMenu = () => { trigger.current?.focus(); setMenuOpen(true); };
@@ -69,17 +69,17 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
   // Shared by the pointer-positioned context menu and the "…" dropdown.
   const items = (Item: typeof DropdownMenuItem | typeof ContextMenuItem) => (
     <>
-      {isTauri() && <Item onClick={() => void openDesktopWindow(moduleId)}><ArrowUpRight className="size-3" />Open in new window</Item>}
+      {isTauri() && <Item onClick={() => void openDesktopWindow(moduleId)}><ArrowUpRight />Open in new window</Item>}
       {sidebarSections && <Item onClick={() => {
         openSidebarSection(moduleId, { kind: "add" }, router);
-      }}><Plus className="size-3" />Add section</Item>}
-      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><FilePlus className="size-3" />Add PDF…</Item>}
+      }}><Plus />Add section</Item>}
+      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
       <Item onClick={() => setRenameOpen(true)}>
-        <Pencil className="size-3" />
+        <Pencil />
         Rename
       </Item>
       <Item variant="destructive" onClick={() => setDeleteOpen(true)}>
-        <Trash2 className="size-3" />
+        <Trash2 />
         Delete
       </Item>
     </>
@@ -180,7 +180,8 @@ const AppSidebar = () => {
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
   const { activeEditor } = useActiveEditor();
-  const sidebarSections = useSelector(appStore, state => state.sidebarSections);
+  const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
+  const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
   const bankEnabled = useBankGate();
   const moduleId = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
@@ -203,7 +204,7 @@ const AppSidebar = () => {
   return (
     <>
     <Sidebar>
-      {sidebarSections && <SidebarSectionNavigation />}
+      <SidebarSectionNavigation />
       <div data-tauri-drag-region="deep" className="h-8 shrink-0" />
       <SidebarContent>
         <SidebarGroup>
@@ -233,9 +234,10 @@ const AppSidebar = () => {
 
           {data && (
             <SidebarGroupContent>
-              <SidebarModules modules={data} onReorderSection={sidebarSections ? move => reorderSidebarSection(move, activeEditor) : undefined} renderModule={(module, preview) => {
+              <SidebarModules modules={data} onReorderSection={move => reorderSidebarSection(move, activeEditor)} renderModule={(module, preview) => {
                   const isActive = moduleId === module.id;
-                  return sidebarSections && !preview
+                  const showSections = moduleNavigation[module.id]?.sidebarSections ?? sidebarSectionsDefault;
+                  return showSections && !preview
                     ? <ModuleEntry key={module.id} module={module} isActive={isActive} />
                     : <ModuleMenu key={module.id} moduleId={module.id} name={module.name}>
                       <SidebarMenuButton isActive={isActive} render={<Link to="/$moduleId" params={{ moduleId: module.id }} />}>

@@ -12,6 +12,8 @@ before(async () => {
   await server.listen();
   browser = await webkit.launch();
   page = await browser.newPage();
+  // Enable Chromium file chooser interception before the keyboard opens it.
+  page.on("filechooser", () => {});
   page.on("pageerror", console.error);
   await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/tables.html`);
   await page.waitForFunction(() => !!window.editor);
@@ -23,7 +25,7 @@ async function fresh() {
     editor.commands.setContent("<p></p>");
     editor.commands.focus();
   });
-  await page.waitForFunction(() => editor.view.hasFocus());
+  await page.waitForFunction(() => document.activeElement === editor.view.dom && editor.state.selection.empty);
 }
 async function insert() {
   await fresh();
@@ -384,7 +386,7 @@ test("block math conversion cannot lift selected cell content out of the table",
 test("/image keeps its file input attached until a pick, then hands over the images", async () => {
   await fresh();
   await page.keyboard.type("/image");
-  await page.getByRole("option", { name: /^Image/ }).waitFor();
+  await page.getByRole("option", { name: /^Image/, selected: true }).waitFor();
   const chooser = page.waitForEvent("filechooser");
   await page.keyboard.press("Enter");
   const picker = await chooser;

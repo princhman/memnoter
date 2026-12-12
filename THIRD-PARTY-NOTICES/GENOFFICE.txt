@@ -1,0 +1,11 @@
+GenOffice packages/ppt2pptx (Apache-2.0), commit 53229edaa999aae5662b0546eec4bf4cd8b595ea.
+https://github.com/genspark-ai/genoffice
+See GENOFFICE-LICENSE.txt. Source and local adaptations are recorded in
+apps/shared-ui/src/lib/ppt-import/vendor/UPSTREAM.
+Compound-file parsing is shared with the existing GenOffice .doc importer.
+
+fflate 0.8.4 (MIT), Copyright (c) 2020 Arjun Barrett.
+See FFLATE-LICENSE.txt.
+
+The blank presentation derives from python-pptx's default template (MIT),
+Copyright (c) 2013 Steve Canny. See BLANK-PPTX-LICENSE.txt.

@@ -100,7 +100,7 @@ export function PdfQuoteControls({ moduleId, onInserted }: { moduleId: string; o
   return <div data-pdf-quote-controls className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex max-h-[calc(100%-1.5rem)] justify-end">
     <div className="pdf-quote-bar pointer-events-auto min-w-0 max-w-md overflow-y-auto rounded-2xl floating-surface p-1 pl-3 text-xs shadow-md" role="status">
       <div role="group" aria-label={pending.kind === "image" ? "Image quote actions" : "Text quote actions"} className="flex min-w-0 items-center gap-2" onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}>
-        <span className="pdf-quote-source flex min-w-0 flex-col leading-tight" title={waiting ? "Waiting for this module’s editable note" : `${sourceName}, page ${source?.page ?? ""}`}>
+        <span className="pdf-quote-source flex min-w-0 flex-col leading-tight" title={waiting ? "Waiting for this module’s editable note" : `${sourceName.replace(/\.pdf$/i, "")}, page ${source?.page ?? ""}`}>
           {waiting ? <span className="truncate text-muted-foreground">Waiting for note…</span> : <>
             <span className="truncate font-medium text-foreground">{sourceName.replace(/\.pdf$/i, "")}</span>
             <span className="truncate text-muted-foreground">Page {source?.page ?? ""}</span>

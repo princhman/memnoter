@@ -1,0 +1,322 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=24mm]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,tikz,hyperref}
+\hypersetup{colorlinks=true}
+\title{Knowledge that stays with you\\
+\large Local-first research notes and adaptive retrieval}
+\author{Memnoter Research}
+\date{December 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+Research notes must remain useful across disconnected devices and long intervals between reading and recall. We present a local-first model that separates durable editing, convergent synchronisation, and adaptive review scheduling. An immutable snapshot boundary keeps compilation away from the interaction path. We describe the invariants, evaluation protocol, and practical consequences for an integrated writing environment.
+\end{abstract}
+\section{Introduction}
+\label{sec:0}
+Local-first systems let a person continue working when connectivity disappears. The difficult question is not whether edits can be stored offline, but how a reader can trust the result after independent histories meet. We study this question for research notebooks that combine prose, equations, and scheduled retrieval practice.
+
+A note is both a record of an observation and an interface to a future decision. A reliable notebook must preserve authorship and context while making the next review easy to find.
+
+\subsection{Durability before delivery}
+A local operation is acknowledged after its log record is durable. A disconnected replica can therefore continue accepting edits without pretending that a server has received them.
+
+\begin{equation}
+R(t,S) = \exp(-t/S), \quad t_{next}=-S\log r
+ \label{eq:retention0}
+\end{equation}
+Here $t$ is elapsed time and $S>0$ is estimated stability. The next interval is chosen to meet the target recall probability.
+
+\subsection{A notebook as a future interface}
+Research notes are revisited under different conditions from those in which they were written. A durable operation history preserves the observation; retrieval practice makes it easier to recover the idea later.
+
+\begin{figure}[ht]\centering
+\begin{tikzpicture}[every node/.style={draw,rounded corners,minimum width=24mm,minimum height=9mm}]
+\node (a) at (0,0) {Local edit}; \node (b) at (4,0) {Durable log};
+\node (c) at (4,-2) {Replica}; \draw[->] (a)--(b); \draw[<->] (b)--(c);
+\end{tikzpicture}
+\caption{Durability precedes replication. A network failure cannot revoke a local acknowledgement.}
+\end{figure}
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Model and assumptions}
+\label{sec:1}
+We model a workspace as a set of documents and an append-only sequence of operations. Each replica maintains a logical clock and a stable identifier. Network messages may be delayed, duplicated, or delivered out of order; replicas are assumed to be non-malicious.
+
+A write is acknowledged only after its operation has reached durable local storage. Acknowledgement does not depend on a server round trip. This separation is essential on trains, in lecture halls, and during field work.
+
+\subsection{Operation identities}
+The pair of replica identifier and monotonic counter names an operation independently of its arrival time. An immutable payload makes duplicate delivery detectable without comparing the visible document.
+
+\begin{equation}
+o_i = (\mathrm{replica}_i, \mathrm{clock}_i, \mathrm{payload}_i)
+ \label{eq:retention1}
+\end{equation}
+The clock is advanced before the operation is published. Restart must restore this counter before another operation can be allocated.
+
+\subsection{Acknowledgement and restart}
+A crash immediately after acknowledgement is a decisive durability test. Reopening the workspace must recover the same operation without asking the network for a replacement.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{lrrr}\toprule
+Trace & Replicas & Operations & Conflicts \\\midrule
+Connected & 3 & 1200 & 0 \\
+Intermittent & 3 & 1200 & 18 \\
+Concurrent & 5 & 2400 & 64 \\\bottomrule
+\end{tabular}
+\caption{Deterministic trace configurations. Counts describe the workload, not a measured product benchmark.}
+\end{table}
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=10mm,y=28mm]
+\draw[->] (0,0)--(6.4,0) node[right]{Days};
+\draw[->] (0,0)--(0,1.15) node[above]{Recall};
+\draw[thick] plot[domain=0:6,samples=60] (\x,{exp(-\x/4)});
+\draw[dashed] plot[domain=0:6,samples=60] (\x,{exp(-\x/2)});
+\foreach \x in {0,2,4,6} \node[below] at (\x,0) {\small \x};
+\node[left] at (0,1) {\small 1}; \node[left] at (0,0.5) {\small 0.5};
+\node[right] at (6,0.35) {\small $S=4$};
+\node[right] at (6,0.08) {\small $S=2$};
+\end{tikzpicture}
+\caption{Predicted recall for two memory stabilities. A successful review shifts the next curve by increasing stability.}
+\label{fig:recall}
+\end{figure}
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Convergence}
+\label{sec:2}
+Two replicas converge if they have applied the same set of operations, regardless of delivery order. Our merge function is associative, commutative, and idempotent. These algebraic requirements move duplicate suppression out of the user interface.
+
+The merge preserves concurrent insertions. Deletion records refer to stable positions rather than transient character offsets, so an offline insertion cannot silently shift a deletion onto unrelated text.
+
+\subsection{Join-semilattice invariants}
+A join operation combines operation sets by union. Idempotence handles duplicate messages; commutativity handles reordered delivery; associativity permits arbitrary batching without changing the result.
+
+\begin{equation}
+A\sqcup B = B\sqcup A, \quad (A\sqcup B)\sqcup C=A\sqcup(B\sqcup C)
+ \label{eq:retention2}
+\end{equation}
+These equalities apply to the merge operation itself. A last-writer rule based only on wall-clock time does not satisfy the same preservation guarantee.
+
+\subsection{Concurrent insertion and deletion}
+Concurrent insertions remain visible at stable positions. A deletion refers to the item observed by its author, so it cannot accidentally delete an offline insertion that arrived later.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Retention model}
+\label{sec:3}
+Retrieval practice makes a note useful after its initial creation. We use a decaying probability of recall, conditioned on the time since the last successful retrieval and the estimated stability of the memory.
+
+A review event records the prompt version, response, rating, and elapsed time. Keeping the prompt version matters because an edited question is not necessarily equivalent to the question that was answered.
+
+\subsection{Stability and elapsed time}
+After a successful retrieval, estimated stability increases. The size of the increase depends on the difficulty of the successful recall, rather than only on the passage of time.
+
+\begin{equation}
+S_{n+1} = S_n(1+\alpha(1-R_n))
+ \label{eq:retention3}
+\end{equation}
+The learning rate $\alpha$ controls how strongly a successful difficult recall changes the next estimate.
+
+\subsection{Versioned review events}
+A review event keeps the version of its question. Otherwise a later edit can make a historically correct answer look wrong, corrupting the stability estimate.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Scheduling policy}
+\label{sec:4}
+A scheduler chooses the next review interval to keep predicted recall above a target probability. The target expresses a tradeoff between study time and the cost of forgetting.
+
+We solve for the next interval directly rather than stepping through candidate days. The resulting schedule can be recomputed locally when a late review arrives from another device.
+
+\subsection{Choosing a recall target}
+A target recall of 0.9 schedules more frequent practice than a target of 0.8. The choice belongs to the learner because different material has different consequences when forgotten.
+
+\begin{equation}
+\Delta t = -S\ln(r_{target}), \quad 0 < r_{target} < 1
+ \label{eq:retention4}
+\end{equation}
+Intervals are positive because the logarithm of a probability below one is negative.
+
+\subsection{Late-arriving reviews}
+A late event is ordered by its recorded review time. Recomputing the schedule locally avoids treating network arrival time as the time when learning occurred.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Experimental design}
+\label{sec:5}
+The evaluation uses deterministic event traces with disconnection windows, duplicated deliveries, and concurrent edits. Each trace is replayed from an empty workspace and checked against a canonical operation set.
+
+We distinguish durability, convergence, and responsiveness. A system may converge correctly while still losing an acknowledged write on restart; it may also preserve data while making keystrokes visibly hesitate.
+
+\subsection{Replaying disconnected histories}
+A trace records the operation, its delivery time, and its acknowledgement. Replaying the same trace with different message ordering should preserve the final visible workspace.
+
+\begin{equation}
+\mathcal{T}=\{(o_i,d_i,a_i)\}_{i=1}^{N}
+ \label{eq:retention5}
+\end{equation}
+The delivery field is independent of acknowledgement, so the trace can represent an offline edit that was already durable.
+
+\subsection{Independent correctness checks}
+Tests restart the process between writing and reading. They also replay the same operation twice and compare the result with a single delivery.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Results}
+\label{sec:6}
+The simulations reveal that network delay changes the time to agreement but does not change the final document. Duplicate messages increase processing work without changing the number of visible operations.
+
+Interactive latency is dominated by the amount of work performed synchronously on the editing thread. Moving compilation and persistence behind a snapshot boundary removes them from the key-to-paint path.
+
+\subsection{Convergence under duplicated delivery}
+The strongest convergence check compares canonical operation sets and rendered documents separately. Equal operation counts alone cannot detect an incorrectly applied deletion.
+
+\begin{equation}
+\forall i,j:\quad O_i=O_j\Longrightarrow D_i=D_j
+ \label{eq:retention6}
+\end{equation}
+Agreement follows from equal operation sets, not from an equal number of requests.
+
+\subsection{The main-thread budget}
+We measure keydown to the next painted frame and the longest frame gap. A good percentile is insufficient when a rare long task still interrupts an ordinary sentence.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{lrrr}\toprule
+Trace & Replicas & Operations & Conflicts \\\midrule
+Connected & 3 & 1200 & 0 \\
+Intermittent & 3 & 1200 & 18 \\
+Concurrent & 5 & 2400 & 64 \\\bottomrule
+\end{tabular}
+\caption{Deterministic trace configurations. Counts describe the workload, not a measured product benchmark.}
+\end{table}
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Incremental compilation}
+\label{sec:7}
+A compiler receives an immutable project snapshot. When a newer edit arrives, the older request is cancelled. A monotonically increasing generation prevents a late response from becoming the visible preview.
+
+Cancellation is an optimisation; generation checking is the correctness mechanism. Even a compiler that ignores its cancellation signal cannot overwrite a newer successful result.
+
+\subsection{Immutable project snapshots}
+Compilation reads a copy of every source file. An editor may continue mutating its live buffers while the compiler works, because the compiler never observes a partially updated project.
+
+\begin{equation}
+P_g=\mathrm{compile}(F_g), \quad g=\max\{k:P_k\text{ succeeds}\}
+ \label{eq:retention7}
+\end{equation}
+The selected generation is the newest successful compile. Failed generations leave the existing visible preview in place.
+
+\subsection{Cancellation and generations}
+A generation check is necessary even when cancellation is supported. A subprocess may already be returning its output when its cancellation signal arrives.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\input{chapter}
+\clearpage
+\section{Error recovery}
+\label{sec:9}
+An invalid command should interrupt compilation without interrupting writing. Diagnostics identify the file and line, and selecting an error moves the caret to its source. The previous PDF remains available for reading.
+
+Preserving the previous preview does not imply that it represents the current source. Pending and error states belong beside the preview controls, where the reader can understand its freshness.
+
+\subsection{Keeping the last good result}
+A failed compile updates diagnostics but leaves the visible page intact. Selecting the diagnostic moves to the exact source line, where the author can repair the command in context.
+
+\begin{equation}
+V_{g+1}=\begin{cases}P_{g+1}&\text{on success}\\V_g&\text{on error}\end{cases}
+ \label{eq:retention9}
+\end{equation}
+The previous preview survives a compilation error. Its geometry remains available for reading while the source is repaired.
+
+\subsection{Actionable source diagnostics}
+Diagnostics point to files and lines. The interface exposes a compact error list instead of reserving a permanent panel for a build log.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Accessibility}
+\label{sec:10}
+Keyboard navigation covers file switching, outline navigation, formatting, search, and error selection. A source-only view preserves room for writing when the available pane is narrow.
+
+Colours supplement line numbers and text messages. Syntax highlighting uses the same semantic tokens as the rest of the application, with separate contrast values for light and dark themes.
+
+\subsection{Keyboard and screen-reader access}
+A keyboard user can navigate from source to outline and back without losing the insertion point. Error messages carry text and line numbers in addition to their coloured underline.
+
+\begin{equation}
+C=(L_{text}+0.05)/(L_{background}+0.05)
+ \label{eq:retention10}
+\end{equation}
+Contrast is evaluated against the actual surrounding surface in each theme, including selections and error underlines.
+
+\subsection{Colour and text alternatives}
+A narrow pane shows one working surface at a time. Its view switch retains a visible route between writing and reading without squeezing both into unusable columns.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Limitations}
+\label{sec:11}
+The model excludes malicious replicas and assumes that stable identifiers do not collide. It also assumes eventual delivery: no merge algorithm can recover an operation that never leaves a permanently lost device.
+
+The retention model is a compact approximation. Recall depends on question quality, interference, sleep, and prior knowledge. Scheduling should support judgement rather than presenting a probability as certainty.
+
+\subsection{Threats to validity}
+The protocol does not defend against a replica that deliberately forges an operation. Authentication and access revocation need a separate threat model with explicit key ownership.
+
+\begin{equation}
+\Pr(\mathrm{recall}\mid t,S,\mathrm{context})\ne R(t,S)
+ \label{eq:retention11}
+\end{equation}
+The omitted context term includes interference, sleep and the quality of the original encoding.
+
+\subsection{Human factors in recall}
+Recall estimates should not be interpreted as personal grades. They describe a scheduling model and should remain adjustable when the learner recognises that a question is ambiguous.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Discussion}
+\label{sec:12}
+Local-first design changes the unit of reliability from the network request to the acknowledged local operation. The interface should reflect this: ordinary local persistence needs no success announcement.
+
+A calm writing environment makes rare failures easier to notice. Compilation state and actionable errors are useful; an always-visible log competes with the document for attention.
+
+\subsection{The cost of interruption}
+Visible interface work competes for the same frame budget as input. A log panel that changes size during compilation distracts the writer even when the underlying computation is asynchronous.
+
+\begin{equation}
+T_{key}=T_{dispatch}+T_{layout}+T_{paint}
+ \label{eq:retention12}
+\end{equation}
+The input budget contains only work needed to display the edit. Persistence and compilation run after that boundary.
+
+\subsection{Making failures visible}
+Ordinary local persistence needs no success announcement. Pending and failed operations are actionable exceptions and deserve the limited attention available in a writing interface.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\section{Conclusion}
+\label{sec:13}
+A trustworthy research notebook combines immediate local interaction with explicit boundaries for slower work. Immutable compile snapshots, stable operation identities, and versioned review events make those boundaries testable.
+
+Future work should examine how source-level navigation and page-level reading can cooperate without surprising scroll jumps. Synchronisation metadata offers a path to precise forward and inverse navigation.
+
+\subsection{Future directions}
+Precise source navigation should be evaluated with documents containing repeated symbols and included files. A useful synchronisation map must preserve both the source path and the page geometry.
+
+\begin{equation}
+\mathrm{local} + \mathrm{durable} + \mathrm{convergent} \Longrightarrow \mathrm{resilient}
+ \label{eq:retention13}
+\end{equation}
+Reliability requires each of the three properties. Fast interaction alone cannot compensate for an acknowledged edit that disappears.
+
+\subsection{Precise source navigation}
+Forward and inverse synchronisation must be measured on real reading tasks. The goal is to locate the corresponding idea while preserving the reader's surrounding context.
+
+The design follows the local-first principles discussed by Kleppmann et al.\cite{kleppmann2019} and the retrieval-practice evidence reviewed by Roediger and Karpicke\cite{roediger2006}.
+\clearpage
+\begin{thebibliography}{9}
+\bibitem{kleppmann2019} M. Kleppmann, A. Wiggins, P. van Hardenberg, and M. McGranaghan. Local-first software: You own your data, in spite of the cloud. Onward!, 2019.
+\bibitem{roediger2006} H. L. Roediger and J. D. Karpicke. Test-enhanced learning: Taking memory tests improves long-term retention. Psychological Science, 17(3), 2006.
+\bibitem{ebbinghaus1885} H. Ebbinghaus. Memory: A Contribution to Experimental Psychology. 1885.
+\end{thebibliography}
+\end{document}

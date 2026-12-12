@@ -127,7 +127,8 @@ fn sync_dispatch_upgrades_existing_database_and_applies_to_fresh_device() {
         .lock()
         .unwrap()
         .execute_batch(
-            "drop table sync_outbox; drop table sync_state; drop table sync_docs;
+            "drop table document_assets; drop table word_document_conflicts;
+         drop table sync_outbox; drop table sync_state; drop table sync_docs;
          drop table sync_file_uploads; drop index review_log_sync_id;
          alter table review_log drop column sync_id; PRAGMA user_version = 0;",
         )
@@ -388,7 +389,10 @@ fn sidebar_table_is_added_to_existing_version_3_database() {
         .db
         .lock()
         .unwrap()
-        .execute_batch("drop table sidebar_items; PRAGMA user_version = 3;")
+        .execute_batch(
+            "drop table document_assets; drop table word_document_conflicts;
+             drop table sidebar_items; PRAGMA user_version = 3;",
+        )
         .unwrap();
     let upgraded = Core::open(&f.dir).unwrap();
     assert_eq!(dispatch(&upgraded, "sidebar_items", "{}").unwrap(), "[]");
@@ -409,7 +413,8 @@ fn synced_module_with_files_deletes_after_upgrading_a_version_6_database() {
         .lock()
         .unwrap()
         .execute_batch(
-            "drop table sync_files_gone; drop table sync_file_deletes; PRAGMA user_version = 6;",
+            "drop table document_assets; drop table word_document_conflicts;
+             drop table sync_files_gone; drop table sync_file_deletes; PRAGMA user_version = 6;",
         )
         .unwrap();
     let upgraded = Core::open(&f.dir).unwrap();

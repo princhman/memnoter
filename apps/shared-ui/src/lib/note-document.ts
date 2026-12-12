@@ -1,6 +1,6 @@
 import { sectionBlockAt } from "./section-order";
 import { appStore } from "./store";
-import { correctImageFile } from "./image-correction";
+import { isStaticRaster } from "./image-correction";
 import type { ImageTransfer } from "./editor-schema";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { CommandManager, type Editor } from "@tiptap/core";
@@ -183,7 +183,7 @@ export function useNoteDocument(moduleId: string) {
       : absolutePositionToRelativePosition(position, binding.type, binding.mapping);
 
     let insertedCount = 0;
-    const prepareInsertion = (file: File, fileId?: string) => {
+    const prepareInsertion = (file: File, fileId?: string, adaptive = false) => {
       const { state } = currentEditor;
       const range = getFocusedSectionRange(state);
       const position = relativePositionToAbsolutePosition(yDoc, binding.type, destination, binding.mapping);
@@ -195,7 +195,7 @@ export function useNoteDocument(moduleId: string) {
       }
       const tr = state.tr;
       const inserted = new CommandManager({ editor: currentEditor }).createChain(tr)
-        .insertContentAt(position, { type: "image", attrs: { fileId, alt: file.name } })
+        .insertContentAt(position, { type: "image", attrs: { fileId, alt: file.name, adaptive } })
         .run();
       if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded image.");
       const nextPosition = tr.mapping.map(position);
@@ -205,7 +205,7 @@ export function useNoteDocument(moduleId: string) {
       }
       return { tr, nextPosition };
     };
-    const correct = transfer !== undefined && appStore.state.autoCorrectPastedImages;
+    const adapt = transfer !== undefined && appStore.state.autoCorrectPastedImages;
     const checkTarget = (permit: WritePermit) => {
       assertWritable(permit);
       if (persistenceTarget.current !== yDoc || currentEditor.isDestroyed) {
@@ -215,15 +215,14 @@ export function useNoteDocument(moduleId: string) {
     return imageFilesOperation(files, {
       checkTarget,
       upload: async (file, permit) => {
-        if (correct) {
-          file = await correctImageFile(file);
-          checkTarget(permit);
-        }
+        const adaptive = adapt && await isStaticRaster(file).catch(() => false);
+        checkTarget(permit);
         prepareInsertion(file);
-        return uploadFileMutation.mutateAsync({ file, permit });
+        const saved = await uploadFileMutation.mutateAsync({ file, permit });
+        return { id: saved.id, adaptive };
       },
       insert: (saved, file) => {
-        const { tr, nextPosition } = prepareInsertion(file, saved.id);
+        const { tr, nextPosition } = prepareInsertion(file, saved.id, saved.adaptive);
         currentEditor.view.dispatch(tr);
         if (currentEditor.state.doc === tr.before) throw new Error("Could not insert the uploaded image.");
         insertedCount++;

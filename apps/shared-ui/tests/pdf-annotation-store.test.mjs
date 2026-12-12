@@ -74,7 +74,7 @@ test('ordinary errors retain dirty edits for retry; exclusive delete drains then
     db.beforeSave = async () => { if (fail) throw new Error('disk full'); };
     a.owner.create(input('unsaved')); await tick();
     assert.match(a.owner.getSnapshot().error, /disk full/);
-    await assert.rejects(exclusiveWrite(async () => { throw new Error('must not run'); }, { kind: 'delete' }), /PDF annotations/);
+    await assert.rejects(exclusiveWrite(async () => { throw new Error('must not run'); }, { kind: 'delete' }), /Document changes could not be saved/);
     assert.equal(isWriteAdmitted(), true); assert.equal(a.owner.getSnapshot().annotations.length, 1);
     fail = false; a.owner.retry(); await flushAll(); assert.equal(a.owner.getSnapshot().error, null);
     const held = deferred(); db.beforeSave = () => held.promise;

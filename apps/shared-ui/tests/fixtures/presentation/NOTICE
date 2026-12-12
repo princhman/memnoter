@@ -1,0 +1,7 @@
+SampleShow.pptx is from the Apache POI test-data/slideshow corpus.
+https://github.com/apache/poi/blob/trunk/test-data/slideshow/SampleShow.pptx
+Apache License 2.0. The fixture retains the original slide parts and masters.
+
+bitmap.emf uses the EMF header from Christian Tominski's Interactive Visual Data Analysis lecture (CC BY 4.0), with a generated 64 by 64 gradient bitmap.
+https://ivda-book.de/slides/01%20Introduction.pptx
+https://creativecommons.org/licenses/by/4.0/

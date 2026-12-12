@@ -31,7 +31,7 @@ fn live(conn: &Connection, id: &str) -> CommandResult<()> {
     Uuid::parse_str(id).map_err(db_err)?;
     let exists: bool = conn
         .query_row(
-            "select exists(select 1 from documents where id=?1)
+            "select exists(select 1 from documents where kind='pdf' and id=?1)
         and not exists(select 1 from pdf_annotation_tombstones where document_id=?1)
         and not exists(select 1 from sync_files_gone where file_id=?1)",
             [id],
@@ -124,7 +124,7 @@ fn deletion_only(old: Option<&[u8]>, state: &[u8]) -> CommandResult<bool> {
     } // CRDT delete sets add no structs.
     let roots = |txn: &yrs::Transaction<'_>| {
         txn.root_refs()
-            .filter(|(key, _)| *key != "pdfAnnotationDeletions")
+            .filter(|(key, _)| !["pdfAnnotationDeletions", "pdfCanvasDeletions"].contains(key))
             .map(|(key, value)| (key.to_owned(), value.to_json(txn)))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
@@ -133,23 +133,23 @@ fn deletion_only(old: Option<&[u8]>, state: &[u8]) -> CommandResult<bool> {
     }
     drop(a);
     drop(b);
-    let old_map = before.get_or_insert_map("pdfAnnotationDeletions");
-    let new_map = after.get_or_insert_map("pdfAnnotationDeletions");
-    let a = before.transact();
-    let b = after.transact();
     let mut fresh = 0;
-    for (id, value) in new_map.iter(&b) {
-        if Uuid::parse_str(id).is_err() || value != Out::Any(Any::Bool(true)) {
+    for root in ["pdfAnnotationDeletions", "pdfCanvasDeletions"] {
+        let old_map = before.get_or_insert_map(root);
+        let new_map = after.get_or_insert_map(root);
+        let a = before.transact();
+        let b = after.transact();
+        for (id, value) in new_map.iter(&b) {
+            if Uuid::parse_str(id).is_err() || value != Out::Any(Any::Bool(true)) {
+                return Ok(false);
+            }
+            if old_map.get(&a, id).is_none() { fresh += 1; }
+        }
+        if !old_map.iter(&a).all(|(id, value)| new_map.get(&b, id) == Some(value)) {
             return Ok(false);
         }
-        if old_map.get(&a, id).is_none() {
-            fresh += 1;
-        }
     }
-    Ok(added == fresh
-        && old_map
-            .iter(&a)
-            .all(|(id, value)| new_map.get(&b, id) == Some(value)))
+    Ok(added == fresh)
 }
 
 fn store(conn: &Connection, id: &str, state: &[u8]) -> CommandResult<bool> {
@@ -293,18 +293,26 @@ pub(crate) fn retire(conn: &Connection, id: &str) -> CommandResult<()> {
     Ok(())
 }
 
-fn seed_deleted(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+pub(crate) fn is_retired(conn: &Connection, id: &str) -> CommandResult<bool> {
+    conn.query_row(
+        "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(db_err)
+}
+
+fn seed_deleted(doc: &Doc, ids: &[String]) -> CommandResult<()> {
     let deleted = doc.get_or_insert_map(DELETED);
     let updates = doc.get_or_insert_map(UPDATES);
     let keys = checkpoints(doc)?;
-    let ids = tombstones(conn)?;
     let mut txn = doc.transact_mut();
     for id in ids {
-        if deleted.get(&txn, &id) != Some(Out::Any(Any::Bool(true))) {
+        if deleted.get(&txn, id) != Some(Out::Any(Any::Bool(true))) {
             deleted.insert(&mut txn, id.as_str(), true);
         }
         for (key, pdf, _) in &keys {
-            if pdf == &id {
+            if pdf == id {
                 updates.remove(&mut txn, key);
             }
         }
@@ -312,7 +320,11 @@ fn seed_deleted(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     Ok(())
 }
 
-pub(crate) fn seed(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+pub(crate) fn seed(
+    conn: &Connection,
+    doc: &Doc,
+    scoped_deletes: Option<&[String]>,
+) -> CommandResult<()> {
     reconcile(conn, doc)?;
     let before = Doc::new();
     before
@@ -331,7 +343,10 @@ pub(crate) fn seed(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     for (id, state) in &rows {
         publish_into(conn, doc, id, state)?;
     }
-    seed_deleted(conn, doc)?;
+    match scoped_deletes {
+        Some(ids) => seed_deleted(doc, ids)?,
+        None => seed_deleted(doc, &sync::legacy_pdf_tombstones(conn)?)?,
+    }
     if !rows.is_empty() {
         admit_incoming(&before, doc)?;
     }
@@ -342,7 +357,7 @@ pub(crate) fn publish_deleted(conn: &Connection, id: &str) -> CommandResult<()> 
     retire(conn, id)?;
     if sync::is_enabled(conn)? {
         let doc = sync::load_vault(conn)?;
-        seed_deleted(conn, &doc)?;
+        seed_deleted(&doc, &[id.to_owned()])?;
         sync::save_vault(conn, &doc)?;
         sync::push_outbox(conn, sync::VAULT_DOC, &encoded(&doc))?;
     }
@@ -375,33 +390,32 @@ pub(crate) fn admit_incoming(before: &Doc, after: &Doc) -> CommandResult<()> {
     Ok(())
 }
 
-/// Materialization never publishes: receiving/consolidating cannot echo forever.
-pub(crate) fn reconcile(conn: &Connection, doc: &Doc) -> CommandResult<Vec<String>> {
-    let entries = checkpoints(doc)?;
+pub(crate) fn wire_tombstones(doc: &Doc) -> CommandResult<Vec<String>> {
     let deleted = doc.get_or_insert_map(DELETED);
-    let mut ids = tombstones(conn)?;
-    {
-        let txn = doc.transact();
-        for (id, value) in deleted.iter(&txn) {
+    let txn = doc.transact();
+    deleted
+        .iter(&txn)
+        .map(|(id, value)| {
             Uuid::parse_str(id).map_err(db_err)?;
             if value != Out::Any(Any::Bool(true)) {
                 return Err("Invalid PDF annotation tombstone".into());
             }
-            ids.push(id.to_owned());
-        }
-    }
+            Ok(id.to_owned())
+        })
+        .collect()
+}
+
+/// Materialization never publishes: receiving/consolidating cannot echo forever.
+pub(crate) fn reconcile(conn: &Connection, doc: &Doc) -> CommandResult<Vec<String>> {
+    let entries = checkpoints(doc)?;
+    let mut ids = tombstones(conn)?;
+    ids.extend(wire_tombstones(doc)?);
     ids.extend(sync::deleted_annotation_documents(conn, doc)?);
     ids.sort();
     ids.dedup();
     let mut changed = Vec::new();
     for id in ids {
-        let known: bool = conn
-            .query_row(
-                "select exists(select 1 from pdf_annotation_tombstones where document_id=?1)",
-                [&id],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
+        let known = is_retired(conn, &id)?;
         if !known || row(conn, &id)?.0.is_some() {
             changed.push(id.clone());
         }
@@ -438,6 +452,12 @@ mod tests {
         let deleted = doc.get_or_insert_map("pdfAnnotationDeletions");
         deleted.insert(&mut doc.transact_mut(), Uuid::new_v4().to_string(), true);
         assert!(deletion_only(Some(&before), &encoded(&doc)).unwrap());
+        let canvas_deleted = doc.get_or_insert_map("pdfCanvasDeletions");
+        canvas_deleted.insert(&mut doc.transact_mut(), Uuid::new_v4().to_string(), true);
+        assert!(deletion_only(Some(&before), &encoded(&doc)).unwrap());
+        canvas_deleted.insert(&mut doc.transact_mut(), "invalid-id", true);
+        assert!(!deletion_only(Some(&before), &encoded(&doc)).unwrap());
+        canvas_deleted.remove(&mut doc.transact_mut(), "invalid-id");
         map.insert(&mut doc.transact_mut(), "new", "content");
         assert!(!deletion_only(Some(&before), &encoded(&doc)).unwrap());
 

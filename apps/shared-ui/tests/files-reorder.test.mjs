@@ -17,7 +17,7 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
     const modules = [{ id: "algebra", name: "Algebra" }, { id: "geometry", name: "Geometry" }];
     const file = (id, name, module, pageCount) => ({
       id, name: name + ".pdf", moduleId: module.id, moduleName: module.name,
-      size: 1000, pageCount, available: true,
+      size: 1000, pageCount, available: true, kind: "pdf", contentId: id, createdAt: 0,
     });
     const first = file("first", "Lecture notes", modules[0], 18);
     const second = file("second", "Problem set", modules[1], 6);
@@ -60,22 +60,22 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
       await page.mouse.move(to.x + 220, to.y + to.height / 4, { steps: 18 });
       await target.locator("xpath=ancestor::li[1]").locator("[data-file-drop-indicator]").waitFor();
     };
-    const lectureNotes = list.getByRole("link", { name: /Lecture notes/ });
-    const examReview = list.getByRole("link", { name: /Exam review/ });
+    const lectureNotes = list.getByRole("button", { name: /Lecture notes/ });
+    const examReview = list.getByRole("button", { name: /Exam review/ });
     await dragToEdge(lectureNotes, examReview);
     await page.mouse.up();
     await list.locator("[data-file-drop-indicator]").waitFor({ state: "detached" });
     await page.goto(url);
-    await list.getByRole("link", { name: /Practice exam/ }).waitFor();
-    assert.deepEqual(await list.getByRole("link").allTextContents(), [
-      "Lecture notesAlgebra18 pages", "Problem setGeometry6 pages",
-      "Exam reviewAlgebra12 pages", "Practice examGeometry9 pages",
+    const region = name => page.getByRole("region", { name, exact: true });
+    await region("Geometry").getByRole("button", { name: /Practice exam/ }).waitFor();
+    assert.deepEqual(await region("Algebra").getByRole("button").allTextContents(), [
+      "Lecture notes18 pages", "Exam review12 pages",
     ]);
     assert.deepEqual(moves, []);
 
     await page.goto(`${url}?module=algebra`);
-    const source = list.getByRole("link", { name: /Exam review/ });
-    const target = list.getByRole("link", { name: /Lecture notes/ });
+    const source = list.getByRole("button", { name: /Exam review/ });
+    const target = list.getByRole("button", { name: /Lecture notes/ });
     await source.waitFor();
     await pause();
     await dragToEdge(source, target);
@@ -89,20 +89,22 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
       await page.locator("html:not(.dark)").waitFor();
     }
     await page.mouse.up();
-    await list.getByRole("link").first().filter({ hasText: "Exam review" }).waitFor();
+    await list.getByRole("button").first().filter({ hasText: "Exam review" }).waitFor();
     await pause();
     assert.deepEqual(moves, [{ id: "third", targetId: "first", after: false }]);
     assert.equal(new URL(page.url()).pathname.replace(/\/$/, ""), "/files");
     await page.goto(url);
-    await list.getByRole("link").first().filter({ hasText: "Exam review" }).waitFor();
-    assert.deepEqual(await list.getByRole("link").allTextContents(), [
-      "Exam reviewAlgebra12 pages", "Lecture notesAlgebra18 pages",
-      "Problem setGeometry6 pages", "Practice examGeometry9 pages",
+    await region("Algebra").getByRole("button").first().filter({ hasText: "Exam review" }).waitFor();
+    assert.deepEqual(await region("Algebra").getByRole("button").allTextContents(), [
+      "Exam review12 pages", "Lecture notes18 pages",
+    ]);
+    assert.deepEqual(await region("Geometry").getByRole("button").allTextContents(), [
+      "Problem set6 pages", "Practice exam9 pages",
     ]);
     await pause();
     await page.goto(`${url}?module=algebra`);
-    await list.getByRole("link").first().filter({ hasText: "Exam review" }).waitFor();
-    assert.equal(await list.getByRole("link").count(), 2);
+    await list.getByRole("button").first().filter({ hasText: "Exam review" }).waitFor();
+    assert.equal(await list.getByRole("button").count(), 2);
     await pause();
     await page.close();
   } finally {
@@ -110,12 +112,12 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
   }
 });
 
-test("Files keeps nested folders and folds after reload, and confirms deletion of a folder's contents", async t => {
+function startFilesCore(args = []) {
   const workspace = fileURLToPath(new URL("../../../", import.meta.url));
   execFileSync("cargo", ["build", "-p", "memnoter-core", "--example", "command-harness"], {
     cwd: workspace, env: { ...process.env, CARGO_BUILD_JOBS: "4" }, stdio: "pipe",
   });
-  const core = spawn(`${workspace}/target/debug/examples/command-harness`, [], { stdio: ["pipe", "pipe", "inherit"] });
+  const core = spawn(`${workspace}/target/debug/examples/command-harness`, args, { stdio: ["pipe", "pipe", "inherit"] });
   const exited = once(core, "exit");
   const pending = [];
   createInterface({ input: core.stdout }).on("line", line => {
@@ -128,6 +130,127 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     pending.push({ resolve, reject });
     core.stdin.write(JSON.stringify({ command, args: args ?? {} }) + "\n");
   });
+  return { call, close: async () => { core.stdin.end(); await exited; } };
+}
+
+test("Files keeps empty module headings hidden and moves a selected PDF batch via the picker and pointer", async () => {
+  const core = startFilesCore(["--question-bank-dev"]);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    const source = await core.call("create_module", { name: "Algebra" });
+    const empty = await core.call("create_module", { name: "Geometry" });
+    const target = await core.call("create_module", { name: "Statistics" });
+    const add = async (moduleId, title) => (await core.call("add_document_bytes", {
+      moduleId, name: title + ".pdf", bytes: [...Buffer.from("%PDF-1.7")],
+    })).id;
+    const first = await add(source, "Introduction");
+    const second = await add(source, "Review");
+    const anchor = await add(target, "Practice");
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1040, height: 700 } });
+    page.setDefaultTimeout(8000);
+    await page.exposeFunction("coreCall", core.call);
+    await page.addInitScript(() => {
+      window.installTestBridge({ tauri: { invoke: (command, args) =>
+        command === "plugin:app|version" ? "0.0.0" : command.startsWith("plugin:") ? 0 : window.coreCall(command, args),
+      } });
+    });
+    const url = `http://localhost:${server.httpServer.address().port}/files`;
+    await page.goto(url);
+    const section = name => page.getByRole("region", { name, exact: true });
+    const row = (name, title) => section(name).getByRole("button").filter({ has: page.getByText(title, { exact: true }) });
+    const selectBatch = async name => {
+      await row(name, "Introduction").click({ modifiers: ["Shift"] });
+      await row(name, "Review").click({ modifiers: ["Shift"] });
+    };
+    const drag = async (from, to, fraction) => {
+      await from.waitFor();
+      await to.waitFor();
+      const start = await from.boundingBox();
+      const end = await to.boundingBox();
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(start.x + start.width / 2 + 12, start.y + start.height / 2, { steps: 4 });
+      await page.mouse.move(end.x + end.width / 2, end.y + end.height * fraction, { steps: 18 });
+      await page.locator('[data-file-drop-indicator="true"]').waitFor();
+      await page.mouse.up();
+    };
+    const expectOrder = async (moduleId, ids) => {
+      await page.waitForFunction(async ({ moduleId, ids }) =>
+        JSON.stringify((await window.coreCall("list_documents", { moduleId })).map(doc => doc.id)) === JSON.stringify(ids), { moduleId, ids });
+    };
+    await row("Algebra", "Review").waitFor();
+    assert.equal(await section("Geometry").count(), 0);
+    await selectBatch("Algebra");
+    await row("Algebra", "Review").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Geometry", exact: true }).click();
+    await expectOrder(empty, [first, second]);
+    // Reload to check that the next drag starts from persisted ownership.
+    await page.reload();
+    await selectBatch("Geometry");
+    await drag(row("Geometry", "Review"), row("Statistics", "Practice"), .25);
+    await expectOrder(target, [first, second, anchor]);
+    await row("Statistics", "Introduction").waitFor();
+    await row("Statistics", "Introduction").click();
+    await page.getByRole("button", { name: "Close preview" }).waitFor();
+    await row("Statistics", "Introduction").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Unassigned", exact: true }).click();
+    await row("Unassigned", "Introduction").waitFor();
+    await page.reload();
+    await page.getByRole("button", { name: "Close preview" }).waitFor();
+    await row("Unassigned", "Introduction").waitFor();
+    assert.equal(new URL(page.url()).pathname.replace(/\/$/, ""), "/files");
+    // The top of a focused module must accept an ownership-removing pointer drop.
+    await row("Unassigned", "Introduction").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Statistics", exact: true }).click();
+    await page.waitForFunction(async ({ id, moduleId }) => (await window.coreCall("list_documents", { moduleId })).some(doc => doc.id === id), { id: first, moduleId: target });
+    await page.goto(`${url}?module=${target}`);
+    const focusedRow = page.getByRole("list", { name: "Files", exact: true }).getByRole("button").filter({ has: page.getByText("Introduction", { exact: true }) });
+    await focusedRow.waitFor();
+    const from = await focusedRow.boundingBox();
+    const viewport = await page.locator("[data-files-view] .app-scroll-container").boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2 + 12, from.y + from.height / 2, { steps: 4 });
+    await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + 12, { steps: 18 });
+    await page.locator("[data-file-drop-indicator]").waitFor();
+    await page.mouse.up();
+    await expectOrder(null, [first]);
+    await row("Unassigned", "Introduction").waitFor();
+    assert.equal(new URL(page.url()).searchParams.has("module"), false);
+    // The same top target stays in the viewport when All Files is scrolled.
+    let last;
+    for (let i = 0; i < 18; i++) last = await add(target, `Extra ${i}`);
+    await page.reload();
+    const lastRow = row("Statistics", "Extra 17");
+    await lastRow.scrollIntoViewIfNeeded();
+    const scroller = page.locator("[data-files-view] .app-scroll-container");
+    assert.ok(await scroller.evaluate(element => element.scrollTop) > 0);
+    const lastBox = await lastRow.boundingBox();
+    const scrolledViewport = await scroller.boundingBox();
+    await page.mouse.move(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(lastBox.x + lastBox.width / 2 + 12, lastBox.y + lastBox.height / 2, { steps: 4 });
+    await page.mouse.move(scrolledViewport.x + scrolledViewport.width / 2, scrolledViewport.y + 12, { steps: 18 });
+    await page.locator("[data-file-drop-indicator]").waitFor();
+    await page.mouse.up();
+    await expectOrder(null, [last, first]);
+    await page.reload();
+    await row("Unassigned", "Extra 17").waitFor();
+  } finally {
+    await browser?.close();
+    await server.close();
+    await core.close();
+  }
+});
+
+test("Files keeps nested folders and folds after reload, and confirms deletion of a folder's contents", async t => {
+  const { call, close } = startFilesCore();
   let server;
   try {
     const moduleId = await call("create_module", { name: "Algebra" });
@@ -149,7 +272,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
         return window.coreCall(command, args);
       } } });
     });
-    const url = `http://localhost:${server.httpServer.address().port}/files`;
+    const url = `http://localhost:${server.httpServer.address().port}/files?module=${moduleId}`;
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(url);
@@ -195,7 +318,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
 
     const nested = files.getByRole("list", { name: "Linear Algebra", exact: true });
     const lectures = nested.getByRole("list", { name: "Lecture PDFs", exact: true });
-    const link = (within, name) => within.getByRole("link", { name: new RegExp(name) });
+    const link = (within, name) => within.getByRole("button", { name: new RegExp(name) });
     await link(files, "Problem set").click({ button: "right" });
     await contextNewFolder("Loose PDFs");
     await files.locator(":scope > li").getByRole("button", { name: "Loose PDFs", exact: true }).waitFor();
@@ -213,12 +336,23 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       await page.mouse.up();
     };
     const folderTarget = name => folderButton(name, true).locator("..");
-    const root = files.locator("..").getByText("Files", { exact: true });
     await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
     await link(lectures, "Lecture notes").waitFor();
-    await drag(link(lectures, "Lecture notes"), root);
+    const lastRoot = link(files, "Exam review");
+    const from = await link(lectures, "Lecture notes").boundingBox();
+    const rootEdge = await files.boundingBox();
+    await page.mouse.move(from.x + 80, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 110, from.y + from.height / 2, { steps: 6 });
+    await page.mouse.move(rootEdge.x + 100, rootEdge.y + rootEdge.height + 9, { steps: 18 });
+    const marker = files.locator("[data-file-drop-indicator]");
+    await marker.waitFor();
+    const edge = await lastRoot.boundingBox();
+    assert.ok(Math.abs((await marker.boundingBox()).y - (edge.y + edge.height)) <= 2);
+    await page.mouse.up();
+    await marker.waitFor({ state: "detached" });
     await link(lectures, "Lecture notes").waitFor({ state: "detached" });
-    await link(files, "Lecture notes").waitFor();
+    await files.locator(":scope > li").last().getByRole("button", { name: /Lecture notes/ }).waitFor();
     await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
     await link(lectures, "Lecture notes").waitFor();
 
@@ -270,7 +404,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await call("save_file_folder_item", { item: {
       kind: "placement", id: extraPdf, folder_id: exercisesId, sort_order: 0,
     } });
-    await page.goto(`${url}?module=${moduleId}`);
+    await page.goto(url);
     await link(exercises, "Problem set").waitFor();
     await folderButton("Week 1", true).click();
     await folderButton("Week 1", false).waitFor();
@@ -290,7 +424,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await deletion.waitFor();
     await capture("delete-folder-menu");
     await deletion.click();
-    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await confirmation.getByText(/3 files and 2 subfolders/).waitFor();
     await capture("delete-folder-confirmation");
     await confirmation.getByRole("button", { name: "Cancel" }).click();
     await confirmation.waitFor({ state: "hidden" });
@@ -299,13 +433,13 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await link(lectures, "Lecture notes").waitFor();
 
     await action("Lecture PDFs", deleteLabel);
-    await confirmation.getByText(/3 PDFs and 2 subfolders/).waitFor();
+    await confirmation.getByText(/3 files and 2 subfolders/).waitFor();
     await confirmation.getByRole("button", { name: "Delete folder and contents" }).click();
     await confirmation.waitFor({ state: "hidden" });
     await page.goto(url);
     await folderButton("Archive", false).click();
     await link(files, "Exam review").waitFor();
-    assert.deepEqual(await files.getByRole("link").allTextContents(), ["Exam reviewAlgebra12 pages"]);
+    assert.deepEqual(await files.getByRole("button", { name: /pages$/ }).allTextContents(), ["Exam review12 pages"]);
     const deletedNames = ["Exercises", "Lecture PDFs", "Week 1"];
     assert.deepEqual((await call("file_folder_items"))
       .filter(item => item.kind === "folder" && item.deleted && deletedNames.includes(item.name))
@@ -348,7 +482,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       });
       const before = await deletionState();
       const dialog = await confirmDeletion("Worksheet PDFs");
-      await dialog.getByText(/2 PDFs and 1 subfolder/).waitFor();
+      await dialog.getByText(/2 files and 1 subfolder/).waitFor();
       await submitDeletion(dialog);
       const alert = dialog.getByRole("alert");
       await alert.filter({ hasText: /retained by module content/ }).waitFor();
@@ -363,7 +497,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       const incoming = await addPdf("Incoming source");
       await placePdf(outgoing, "changing");
       const dialog = await confirmDeletion("Changing folder");
-      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+      await dialog.getByText(/1 file and 0 subfolders/).waitFor();
       await placePdf(outgoing, null);
       await placePdf(incoming, "changing");
       const before = await deletionState();
@@ -374,12 +508,12 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       });
       assert.deepEqual(await deletionState(), before, "the stale confirmation deletes nothing");
       await dialog.getByText(/Review the updated counts/).waitFor();
-      await dialog.getByText(/1 PDF and 0 subfolders/).waitFor();
+      await dialog.getByText(/1 file and 0 subfolders/).waitFor();
 
       await addFolder("incoming-subfolder", "Incoming subfolder", "changing");
       const beforeSubfolderChange = await deletionState();
       await submitDeletion(dialog);
-      await dialog.getByText(/1 PDF and 1 subfolder/).waitFor();
+      await dialog.getByText(/1 file and 1 subfolder/).waitFor();
       assert.deepEqual(await deletionState(), beforeSubfolderChange, "a subfolder change also deletes nothing");
 
       await submitDeletion(dialog);
@@ -392,7 +526,102 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     });
   } finally {
     await server?.close();
-    core.stdin.end();
-    await exited;
+    await close();
   }
+});
+
+test("Word imports convert and preserve their extension through rename and deletion", async () => {
+  const { readFile, mkdir } = await import("node:fs/promises");
+  const slidesBytes = [...await readFile(new URL("./fixtures/presentation/sample.pptx", import.meta.url))];
+  const legacy = (await readFile(new URL("./fixtures/doc-import/word97-sample.doc", import.meta.url))).toString("base64");
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error", plugins: [{ name: "word-boundary", enforce: "pre", resolveId(source) { if (source === "@/components/word-editor" || source.endsWith("/src/components/word-editor")) return "\0word-boundary"; }, load(id) { if (id === "\0word-boundary") return 'import React from "react"; export function WordEditor({doc, trailing}) { return React.createElement("div", {"data-word-editor":doc.id}, doc.name, trailing); }'; } }] });
+  try {
+    await server.listen();
+    const browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+    page.setDefaultTimeout(4000);
+    let docs = [], picked = 0;
+    const added = [];
+    const contents = new Map();
+    const record = name => ({ id: crypto.randomUUID(), name, kind: name.endsWith(".pptx") ? "pptx" : "docx", contentId: "content", moduleId: "notes", moduleName: "Notes", size: 100, available: true, pageCount: null, createdAt: 0 });
+    await page.route("**/word-files-core", async route => {
+      const { command, args } = route.request().postDataJSON();
+      let result = null;
+      if (command === "modules") result = [{ id: "notes", name: "Notes" }];
+      else if (command === "list_documents") result = docs;
+      else if (command === "pick_documents") {
+        if (picked++ === 0) { const doc = record("Picked.docx"); docs.push(doc); result = [{ Ok: { kind: "document", document: doc } }]; }
+        else result = [{ Ok: { kind: "legacy_doc", name: "Legacy.doc", base64: legacy } }];
+      } else if (command === "add_document_bytes") { added.push(args); result = record(args.name); docs.push(result); contents.set(result.id, Buffer.from(args.bytes).toString("base64")); }
+      else if (command === "read_document_content") result = { contentId: "content", base64: contents.get(args.id) };
+      else if (command === "rename_document") docs.find(doc => doc.id === args.id).name = args.name;
+      else if (command === "delete_document") docs = docs.filter(doc => doc.id !== args.id);
+      else if (["file_folder_items", "sidebar_items", "due_counts", "unindexed_card_modules", "unindexed_modules"].includes(command)) result = [];
+      else if (command.startsWith("plugin:")) result = 0;
+      await route.fulfill({ json: result });
+    });
+    await page.addInitScript(() => window.installTestBridge({ tauri: { invoke: async (command, args) => (await fetch("/word-files-core", { method: "POST", body: JSON.stringify({ command, args }) })).json() } }));
+    const url = `http://localhost:${server.httpServer.address().port}/files?module=notes`;
+    await page.goto(url);
+    const list = page.getByRole("list", { name: "Files", exact: true });
+    const createFile = async name => {
+      await page.getByRole("button", { name: "Create or add files", exact: true }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+    await createFile("Add files…");
+    await list.getByRole("button", { name: /Picked/ }).waitFor();
+    assert.match(await list.textContent(), /PickedWord/);
+    await createFile("Add files…");
+    await list.getByRole("button", { name: /Legacy/ }).waitFor();
+    assert.equal(added[0].name, "Legacy.docx");
+    assert.deepEqual(added[0].bytes.slice(0, 2), [80, 75]);
+    const transfer = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(["docx"], "Dropped.docx")); return transfer; });
+    await list.dispatchEvent("drop", { dataTransfer: transfer });
+    await list.getByRole("button", { name: /Dropped/ }).waitFor();
+    await list.getByRole("button", { name: /Picked/ }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+    await page.getByLabel("Name", { exact: true }).fill("Renamed");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await list.getByRole("button", { name: /Renamed/ }).waitFor();
+    assert.equal(docs[0].name, "Renamed.docx");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    if (process.env.PROOF_DIR) {
+      await mkdir(process.env.PROOF_DIR, { recursive: true });
+      await page.screenshot({ path: `${process.env.PROOF_DIR}/word-files-light.png` });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("html.dark").waitFor();
+      await page.screenshot({ path: `${process.env.PROOF_DIR}/word-files-dark.png` });
+    }
+    await list.getByRole("button", { name: /Renamed/ }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    await page.getByRole("button", { name: "Delete document", exact: true }).click();
+    await list.getByRole("button", { name: /Renamed/ }).waitFor({ state: "detached" });
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    await createFile("New Word document");
+    await page.locator("[data-word-editor]").waitFor();
+    assert.equal(added.at(-1).name, "Untitled document.docx");
+    assert.deepEqual(added.at(-1).bytes.slice(0, 2), [80, 75]);
+    await page.goto(url);
+    await list.getByRole("button", { name: /Legacy/ }).click();
+    await page.getByRole("button", { name: "Choose document destination" }).click();
+    await page.getByRole("menuitemradio", { name: /^Open beside note/ }).click();
+    await page.locator("[data-pdf-note] [data-word-editor]").waitFor();
+    await page.goto(url);
+    const presentation = await page.evaluateHandle(bytes => { const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array(bytes)], "Slides.pptx")); return transfer; }, slidesBytes);
+    await list.dispatchEvent("drop", { dataTransfer: presentation });
+    const slides = list.getByRole("button", { name: /Slides/ });
+    await slides.waitFor();
+    assert.match(await slides.textContent(), /SlidesPowerPoint/);
+    await slides.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+    await page.getByLabel("Name", { exact: true }).fill("Presentation title");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    const renamedSlides = list.getByRole("button", { name: /Presentation title/ });
+    await renamedSlides.waitFor();
+    assert.equal(docs.find(doc => doc.kind === "pptx").name, "Presentation title.pptx");
+    await renamedSlides.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open full screen", exact: true }).click();
+    await page.getByRole("button", { name: "Slide 1", exact: true }).waitFor({ timeout: 15000 });
+    await browser.close();
+  } finally { await server.close(); }
 });

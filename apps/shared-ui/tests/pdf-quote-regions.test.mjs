@@ -21,6 +21,7 @@ async function openRegionFixture(t) {
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       window.regionCommands.push(command);
       const updates = JSON.parse(localStorage.getItem('region-updates') || '[]');
+      if (command === 'document_ownership_moves_enabled') return false;
       if (command === 'get_content') return { state: [], updates, files: [] };
       if (command === 'add_update') {
         const saved = { id: updates.length + 1, bytes: args.bytes };
@@ -115,7 +116,7 @@ test('quote markers follow editor undo, persisted reload, pending saves and norm
     await waitRegions([]);
     await page.evaluate(async () => { window.regionsTest.saveQueue.resume(); await window.regionsTest.saveQueue.flush(); });
     await waitRegions([]);
-    assert.ok((await page.evaluate(() => window.regionCommands)).every(c => ['get_content', 'add_update'].includes(c)), 'fallback performs no cleanup or extra writes');
+    assert.ok((await page.evaluate(() => window.regionCommands)).every(c => ['document_ownership_moves_enabled', 'get_content', 'add_update'].includes(c)), 'fallback performs no cleanup or extra writes');
     assert.deepEqual(errors, []);
 });
 

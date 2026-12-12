@@ -19,7 +19,7 @@ test('PDF quote markers navigate by identity, preserve text drag, and offer dupl
     await server.listen(); browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 900, height: 900 } });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async command => { if (command === 'get_content') return { state: [], updates: [], files: [] }; if (command === 'document_path') return '/links.pdf'; throw new Error(command); } } });`);
+    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async command => { if (command === 'document_ownership_moves_enabled') return new URLSearchParams(location.search).has('moved'); if (command === 'modules') return [{id:'links-module',name:'Links'},{id:'destination',name:'Destination'}]; if (command === 'get_content') return { state: [], updates: [], files: [] }; if (command === 'document_path') return '/links.pdf'; throw new Error(command); } } });`);
     await page.route('**/links.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdf() }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-quote-links.html`);
     const viewer = page.locator('#viewer');
@@ -58,6 +58,9 @@ test('PDF quote markers navigate by identity, preserve text drag, and offer dupl
     await page.mouse.click(bounds.x + bounds.width * .4, bounds.y + bounds.height * .7);
     assert.equal(await selected.textContent(), '');
     assert.equal(await viewer.getByRole('button', { name: /Show quote in note/ }).count(), 1);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-quote-links.html?moved`);
+    await marker.click();
+    await expectTarget('quote-first');
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); }
 });

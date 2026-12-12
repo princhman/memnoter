@@ -1,0 +1,9 @@
+{
+  "ownershipMovesVersion": 3,
+  "capabilities": {
+    "pdfOwnershipMoves": "pdf-ownership-moves"
+  },
+  "paths": {
+    "capabilities": "/v1/capabilities"
+  }
+}

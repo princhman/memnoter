@@ -18,7 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Plus } from "lucide-react";
+import { FolderPlus, FolderUp, Layers, Plus } from "lucide-react";
 import { Field, FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -31,10 +31,10 @@ export function CreateModuleButton({ onNewFolder }: { onNewFolder?: () => void }
   return <DropdownMenu>
     <IconTooltip label="New module" hint={formatKeys(action("module.new").keys)} side="right"><DropdownMenuTrigger render={<SidebarGroupAction aria-label="Add module" className="invisible group-hover:visible pointer-coarse:visible" />}><Plus className="size-3" /></DropdownMenuTrigger></IconTooltip>
     <DropdownMenuContent side="right">
-      <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(NEW_MODULE_EVENT))}>New module</DropdownMenuItem>
-      {onNewFolder && <DropdownMenuItem onClick={onNewFolder}>New folder</DropdownMenuItem>}
-      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_ANKI_EVENT))}>Import Anki deck…</DropdownMenuItem>}
-      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_FOLDER_EVENT))}>Import folder…</DropdownMenuItem>}
+      <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(NEW_MODULE_EVENT))}><Plus />New module</DropdownMenuItem>
+      {onNewFolder && <DropdownMenuItem onClick={onNewFolder}><FolderPlus />New folder</DropdownMenuItem>}
+      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_ANKI_EVENT))}><Layers />Import Anki deck…</DropdownMenuItem>}
+      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_FOLDER_EVENT))}><FolderUp />Import folder…</DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
 }

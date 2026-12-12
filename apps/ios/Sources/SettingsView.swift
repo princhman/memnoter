@@ -51,7 +51,7 @@ struct SettingsView: View {
                     ForEach(backups) { backup in
                         Button { selected = backup } label: {
                             HStack { Text(Date(timeIntervalSince1970: Double(backup.created_at) / 1000), style: .date); Spacer(); Text("Restore").foregroundStyle(.secondary) }
-                        }
+                        }.disabled(sync?.ownershipQuarantined == true)
                     }
                 }
                 Section("About") {
@@ -67,6 +67,7 @@ struct SettingsView: View {
                     Button("Restore backup", role: .destructive) { if let selected { run {
                         sync?.pause()
                         defer { sync?.resume() }
+                        try await sync?.requireRecoveryClear()
                         try await beforeRestore()
                         try await client.write("restore_backup", BackupArgs(id: selected.id))
                         await restored(); dismiss()

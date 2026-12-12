@@ -121,7 +121,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
             </button>
           : <span className="size-5 shrink-0" aria-hidden />}
         <span className="min-w-0 flex-1 truncate">{node.name} <span className="text-muted-foreground">{node.total.toLocaleString()} {node.total === 1 ? "card" : "cards"}</span></span>
-        <select aria-label={`Role for ${node.key}`} value={role} disabled={busy} onChange={e => changeRole(node, e.target.value as DeckRole)} className="w-44 shrink-0 rounded bg-muted px-2 py-1 text-foreground">
+        <select aria-label={`Role for ${node.key}`} value={role} disabled={busy} onChange={e => changeRole(node, e.target.value as DeckRole)} className="form-menu-select w-44 shrink-0 rounded bg-muted px-2 py-1 text-foreground">
           <option value="module">Module</option>
           {ancestor && <><option value="heading">Heading</option><option value="merge">Merge into parent</option></>}
           <option value="skip">Skip</option>

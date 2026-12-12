@@ -1,5 +1,6 @@
 import { useOpenModuleId } from "@/lib/open-module";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
+import { useModulePage } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { useDueCounts } from "@/lib/card-sync";
 import { CardCounts } from "@/components/card-counts";
@@ -8,7 +9,10 @@ import { CardCounts } from "@/components/card-counts";
 export function ModuleReviewButton() {
   const moduleId = useOpenModuleId();
   const { forModule } = useDueCounts();
-  if (!moduleId) return null;
+  const modulePage = useModulePage(moduleId);
+  const pathname = useLocation({ select: location => location.pathname });
+  // Flashcard review has nothing to do with questions or worksheets.
+  if (!moduleId || pathname === "/questions" || (modulePage === "questions" && pathname === `/${moduleId}`)) return null;
 
   return (
     <Button

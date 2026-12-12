@@ -1,3 +1,4 @@
+import { wordDocumentSaveStatusStore, retryWordDocumentSaves } from "@/lib/word-document-session";
 import { toast } from "sonner";
 import { pdfAnnotationSaveStatusStore, retryPdfAnnotationSaves } from "@/lib/pdf-annotation-store";
 import { capabilities } from "@/lib/backend";
@@ -60,6 +61,9 @@ async function confirmExitAfterRestore(discard = false, retryImages = false) {
 // Shown once saving has failed repeatedly. Editing carries on meanwhile and
 // the queue keeps retrying in the background.
 const SaveStatus = () => {
+  const wordFailing = useSelector(wordDocumentSaveStatusStore, state => state.failing);
+  const wordLastError = useSelector(wordDocumentSaveStatusStore, state => state.lastError);
+  const wordAttemptStartedAt = useSelector(wordDocumentSaveStatusStore, state => state.attemptStartedAt);
   const annotations = useSelector(pdfAnnotationSaveStatusStore, state => state);
   const imageErrors = useSelector(imageStatusStore, state => state.errors);
   const showingImageError = useRef(false);
@@ -78,11 +82,24 @@ const SaveStatus = () => {
 
   useEffect(() => {
     const id = "pdf-annotation-saves";
-    if (!annotations.pending) { toast.dismiss(id); return; }
-    const message = annotations.failing ? "PDF annotations not saved" : "Saving PDF annotations…";
-    toast(message, { id, duration: Infinity, description: annotations.lastError ?? undefined,
-      action: annotations.failing ? { label: "Retry annotations", onClick: event => { event.preventDefault(); if (!blocked) retryPdfAnnotationSaves(); } } : undefined });
+    if (!annotations.failing) { toast.dismiss(id); return; }
+    toast("PDF annotations not saved", { id, duration: Infinity, description: annotations.lastError ?? undefined,
+      action: { label: "Retry annotations", onClick: event => { event.preventDefault(); if (!blocked) retryPdfAnnotationSaves(); } } });
   }, [annotations, blocked]);
+
+  useEffect(() => {
+    const id = "word-document-saves";
+    if (wordFailing) {
+      toast("Document not saved", {
+        id, duration: Infinity, description: wordLastError ?? undefined,
+        action: { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } },
+      });
+      return;
+    }
+    if (wordAttemptStartedAt == null) { toast.dismiss(id); return; }
+    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity }), Math.max(0, 15_000 - (Date.now() - wordAttemptStartedAt)));
+    return () => clearTimeout(timer);
+  }, [wordFailing, wordLastError, wordAttemptStartedAt, blocked]);
 
   // Both messages stay for as long as the problem does. Their actions keep
   // the toast open (preventDefault): it goes away only when the cause does.

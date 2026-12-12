@@ -25,6 +25,122 @@
   white-space: nowrap;
 }
 
+.question-bank-page {
+  /* Like the note editor, let the last question scroll near the top. */
+  padding-bottom: 80dvh;
+  --question-sheet-gutter: 4rem;
+  --question-paper: #fff;
+  --question-paper-brightness: 1;
+  --question-paper-seam: rgb(0 0 0 / 9%);
+}
+.dark .question-bank-page {
+  --question-paper: #e8e8e8;
+  --question-paper-brightness: 0.91;
+}
+.bank-question-list:not(.native-phone *) > .bank-file-heading:has(+ .bank-file-heading) {
+  margin-block-end: 0;
+}
+.bank-question-list:not(.native-phone *) > article:has(+ .bank-file-heading) {
+  padding-block-end: 4px;
+}
+.bank-file-heading:not(.native-questions *) .bank-file-chevron { translate: -4px; }
+.bank-file-heading:not(.native-questions *) > button { margin-inline-end: -6px; }
+.question-sheet-row {
+  display: grid;
+  grid-template-columns: var(--question-sheet-gutter) minmax(0, 1fr);
+  align-items: start;
+}
+.question-part-folded:not(.bank-reorder-outline *) > :is(.bank-drag-row, .worksheet-question-heading)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline: var(--question-sheet-gutter) 0;
+  border-radius: 6px;
+  background: color-mix(in oklch, var(--foreground) 3%, transparent);
+  pointer-events: none;
+}
+.question-part-folded:not(.bank-reorder-outline *) > :is(.bank-drag-row, .worksheet-question-heading):is(:hover, :focus-within)::before {
+  background: var(--muted);
+}
+.question-part-folded:not(.native-questions *) :is([data-bank-drag-label], .worksheet-question-label) {
+  box-sizing: content-box;
+  flex-basis: calc(var(--question-sheet-gutter) - 1.5rem);
+}
+.question-part-folded:not(.bank-reorder-outline *) .bank-part-count { position: relative; }
+.question-sheet-row[hidden] { display: none; }
+.question-sheet-row > :is(.bank-drag-row, .worksheet-question-heading) { padding-inline-end: 6px; }
+.question-sheet-body {
+  grid-column: 2;
+  align-self: stretch;
+  padding: 8px clamp(6px, 1.2vw, 16px);
+  border-radius: 6px;
+  background: var(--question-paper);
+}
+.question-sheet-row:not(:has(> .question-sheet-answer)):has(+ .question-sheet-row:not([hidden])) > .question-sheet-body {
+  padding-block-end: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+/* A folded part starts where its sheet would, so its toggle stays put. */
+.question-sheet-row:not(:has(> .question-sheet-answer)):has(+ .question-part-folded:not(.bank-reorder-outline *)) > .question-sheet-body {
+  padding-block-end: 0;
+}
+.question-sheet-row:not([hidden], :has(> .question-sheet-answer)) + .question-sheet-row > .question-sheet-body {
+  padding-block-start: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+  border-block-start: 1px solid var(--question-paper-seam);
+}
+.question-sheet-body > figure + figure { border-block-start: 1px solid var(--question-paper-seam); }
+.question-sheet-crop {
+  display: flow-root;
+  overflow: clip;
+}
+.question-sheet-image { filter: brightness(var(--question-paper-brightness)); }
+.question-sheet-note {
+  padding-block: 5px;
+  color: #555;
+  font-size: 0.875rem;
+}
+.question-sheet-answer {
+  grid-column: 2;
+  min-width: 0;
+  margin-block: 8px 12px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* The crop menu sits just outside the sheet's right edge, so it never covers the question text. */
+  .question-bank-page:not(.native-questions *) .question-sheet-body .bank-crop-actions { right: -3rem; top: 0; }
+  /* A narrow pane keeps room for that menu. */
+  .note-with-pdfs .question-bank-page:not(.native-questions *) { max-width: min(48rem, 100% - 4rem); }
+  @media (width < 70rem) {
+    .questions-all .question-bank-page:not(.native-questions *) { max-width: calc(100% - 4rem); }
+  }
+  .question-bank-page:not(.bank-reorder-outline, .native-questions *) .bank-disclosure { opacity: 0; }
+  .question-bank-page:not(.bank-reorder-outline, .native-questions *) :is(.bank-drag-row, .worksheet-question-heading):is(:hover, :focus-within) .bank-disclosure { opacity: 1; }
+}
+
+/* Native touch actions stay in the gutter with their existing hit targets. */
+.native-questions .question-bank-page { --question-sheet-gutter: 5rem; }
+.native-questions .question-sheet-row > .bank-drag-row {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr);
+}
+.native-questions .question-sheet-row > .bank-drag-row > .bank-row-menu {
+  grid-column: 2;
+  margin: 0;
+}
+.native-questions .question-sheet-row > .bank-drag-row > input[type="checkbox"] {
+  grid-column: 2;
+  grid-row: 3;
+}
+.native-phone .native-questions .question-bank-page { --question-sheet-gutter: 3.5rem; }
+.native-phone .native-questions .question-sheet-row > :is(.bank-drag-row, .worksheet-question-heading) {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
 /* Feedback is out of flow so choosing an intent never moves the hit target. */
 .bank-drop-cue {
   position: absolute;
@@ -48,8 +164,6 @@
 /* :has() cannot nest, so key off the rendered bank rather than the empty marker. */
 .questions-all:has(> .questions-module > .question-bank-page) > .questions-all-empty { display: none; }
 
-/* Like the note editor: the last question can scroll up near the top. On All
-   modules only the page end gets the room, not every module's bank. */
-.question-bank-page { padding-bottom: 80dvh; }
+/* On All modules, reserve the extra room once at the page end. */
 .questions-all .question-bank-page { padding-bottom: 4rem; }
 .questions-all { padding-bottom: 80dvh !important; }

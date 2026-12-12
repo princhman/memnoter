@@ -1,29 +1,38 @@
-import { IS_IPAD } from "@/lib/platform";
+import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { useQuery } from "@tanstack/react-query";
+import { useSelector } from "@tanstack/react-store";
 import { ChevronLeft, FileImage, FileText, PanelRight, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { ActiveEditorProvider } from "@/lib/active-editor-context";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ActiveEditorProvider, useActiveEditor } from "@/lib/active-editor-context";
 import { call, isNativeHost } from "@/lib/backend";
 import { registerCommand } from "@/lib/commands";
 import type { GetContentResponse } from "@/lib/content";
 import type { DocumentRecord } from "@/lib/documents";
 import { useModules } from "@/lib/modules";
-import { documentName } from "@/lib/pdf-state";
+import { worksheetPdfRequest } from "@/lib/pdf-pane";
+import { documentName, parsePdfPane } from "@/lib/pdf-state";
+import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { useSyncedImageUrl } from "@/lib/synced-image";
 import { useDocuments } from "@/lib/use-documents";
+import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
 import { ImagePreview } from "./image-preview";
-import { PdfViewer } from "./pdf-viewer";
+import { MiddleTruncate } from "./middle-truncate";
+import { PdfFileList } from "./pdf-file-list";
+import { DocumentViewer } from "./document-viewer";
+import { ResizablePdfPane } from "./resizable-pdf-pane";
 import Tiptap from "./Tiptap";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbPage, BreadcrumbSeparator } from "./ui/breadcrumb";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { ToolButton } from "./ui/tool-button";
 
+type ImageSource = { id: string; name: string };
 type Target =
   | { kind: "note"; id: string; title: string }
   | { kind: "pdf"; doc: DocumentRecord }
-  | { kind: "image"; id: string; title: string };
+  | { kind: "image"; id: string; title: string; source: ImageSource };
 
 function ImageTile({ id, title, onClick }: { id: string; title: string; onClick: () => void }) {
   const image = useSyncedImageUrl("worksheet-reference-image", id);
@@ -33,36 +42,40 @@ function ImageTile({ id, title, onClick }: { id: string; title: string; onClick:
   </Button>;
 }
 
-function BesidePicker({ onChoose, onClose }: { onChoose: (target: Target) => void; onClose: () => void }) {
-  const [search, setSearch] = useState("");
-  const [source, setSource] = useState<{ id: string; name: string } | null>(null);
-  const { data: modules = [], error: notesError } = useModules();
-  const { data: documents = [], error: filesError } = useDocuments();
+function ReferenceImages({ source, onChoose }: { source: ImageSource; onChoose: (target: Target) => void }) {
   const images = useQuery({
-    queryKey: ["worksheet-reference-images", source?.id],
-    enabled: source !== null,
+    queryKey: ["worksheet-reference-images", source.id],
     queryFn: async () => {
-      if (!source) return [];
       const content = await call<GetContentResponse>("get_content", { moduleId: source.id });
       return content.files.filter(file => file.file_type.startsWith("image/"));
     },
   });
+  if (images.error) return <p role="alert" className="p-2 text-sm text-destructive">{images.error.message}</p>;
+  if (images.isPending) return <p role="status" className="p-2 text-sm text-muted-foreground">Loading images…</p>;
+  if (!images.data.length) return <p className="p-2 text-sm text-muted-foreground">No images in this note</p>;
+  return <div className="grid grid-cols-3 gap-1">
+    {images.data.map((image, index) => {
+      const title = `Image ${index + 1}`;
+      return <ImageTile key={image.id} id={image.id} title={title} onClick={() => onChoose({ kind: "image", id: image.id, title, source })} />;
+    })}
+  </div>;
+}
+
+function NativeBesidePicker({ onChoose, onClose }: { onChoose: (target: Target) => void; onClose: () => void }) {
+  const [search, setSearch] = useState("");
+  const [source, setSource] = useState<ImageSource | null>(null);
+  const { data: modules = [], error: notesError } = useModules();
+  const { data: documents = [], error: filesError } = useDocuments();
   const query = search.trim().toLowerCase();
   const notes = modules.filter(module => (module.name || "Untitled note").toLowerCase().includes(query));
-  const pdfs = documents.filter(doc => `${documentName(doc.name)} ${doc.moduleName}`.toLowerCase().includes(query));
+  const pdfs = documents.filter(doc => doc.kind === "pdf" && `${documentName(doc.name)} ${doc.moduleName}`.toLowerCase().includes(query));
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="gap-2 sm:max-w-md">
-      <DialogTitle className="pr-8">{source ? `Images in ${source.name}` : "Open beside"}</DialogTitle>
+      <DialogTitle className="pr-8">{source ? `Images in ${documentName(source.name)}` : "Open beside"}</DialogTitle>
       {source ? <>
         <Button variant="ghost" className="w-fit" onClick={() => setSource(null)}><ChevronLeft /> Back</Button>
-        {images.error ? <p role="alert">{images.error.message}</p> : images.data?.length === 0 ? <p className="p-2 text-muted-foreground">No images in this note</p> :
-          <div className="grid max-h-[50dvh] grid-cols-3 gap-1 overflow-auto">
-            {images.data?.map((image, index) => {
-              const title = `Image ${index + 1}`;
-              return <ImageTile key={image.id} id={image.id} title={title} onClick={() => onChoose({ kind: "image", id: image.id, title })} />;
-            })}
-          </div>}
+        <div className="max-h-[50dvh] overflow-auto"><ReferenceImages source={source} onChoose={onChoose} /></div>
       </> : <>
         <Input aria-label="Search notes and files" placeholder="Search notes and files" value={search} onChange={event => setSearch(event.target.value)} />
         <div className="max-h-[50dvh] overflow-auto overscroll-contain">
@@ -90,9 +103,132 @@ function BesideImage({ id, title }: { id: string; title: string }) {
   return <ImagePreview src={image.data} alt={title} />;
 }
 
+type BesideProps = { moduleId: string; attemptId: string; toolbar: HTMLElement | null; children: ReactNode };
+type ReferenceView = { kind: "files" } | { kind: "note" } | { kind: "pdf"; documentId: string };
+
+function ReferenceBack({ label, title, onBack }: { label: string; title: string; onBack: () => void }) {
+  return <>
+    <ToolButton label={label} onClick={onBack}><ChevronLeft /></ToolButton>
+    <span className="min-w-0 truncate text-sm" title={title}>{title}</span>
+  </>;
+}
+
+function WorksheetReferenceNote({ moduleId, title, onBack }: { moduleId: string; title: string; onBack: () => void }) {
+  const { activeEditor } = useActiveEditor();
+  const editor = activeEditor?.moduleId === moduleId ? activeEditor.editor : null;
+  const { sectionPath, onWholeNote } = useNoteBreadcrumb(editor);
+
+  return <>
+    <div className="flex h-9 shrink-0 items-center gap-1 bg-background px-1.5">
+      <ToolButton label="All files" className="shrink-0" onClick={onBack}><ChevronLeft /></ToolButton>
+      <Breadcrumb aria-label="Reference note breadcrumb" className="min-w-0">
+        <FileBreadcrumbList>
+          <BreadcrumbItem><MiddleTruncate text={title} /></BreadcrumbItem>
+          <BreadcrumbSeparator>/</BreadcrumbSeparator>
+          <BreadcrumbItem className="shrink-0">
+            {sectionPath.length > 0 ? (
+              <BreadcrumbLink render={<button type="button" onClick={onWholeNote}>Notes</button>} />
+            ) : (
+              <BreadcrumbPage>Notes</BreadcrumbPage>
+            )}
+          </BreadcrumbItem>
+          <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} />
+        </FileBreadcrumbList>
+      </Breadcrumb>
+    </div>
+    <div className="app-scroll-container min-h-0 flex-1 overflow-auto overscroll-contain" aria-label={title}>
+      <Tiptap key={moduleId} moduleId={moduleId} beside />
+    </div>
+  </>;
+}
+
+function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string; view: ReferenceView; onChoose: (view: ReferenceView) => void }) {
+  const { data: docs = [] } = useDocuments();
+  const { data: modules = [] } = useModules();
+  const showFiles = () => onChoose({ kind: "files" });
+  const active = view.kind === "pdf" ? docs.find(doc => doc.id === view.documentId && doc.moduleId === moduleId) : undefined;
+  if (active) return <div className="min-h-0 flex-1">
+    <ActiveEditorProvider><DocumentViewer key={active.id} doc={active} worksheetReference
+      leading={<ReferenceBack label="All files" title={documentName(active.name)} onBack={showFiles} />} /></ActiveEditorProvider>
+  </div>;
+  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false}
+    onOpen={doc => onChoose({ kind: "pdf", documentId: doc.id })}
+    headerActions={<Button variant="ghost" size="sm" onClick={() => onChoose({ kind: "note" })}>Notes</Button>} />;
+  const title = modules.find(module => module.id === moduleId)?.name || "Untitled note";
+  return <ActiveEditorProvider>
+    <WorksheetReferenceNote moduleId={moduleId} title={title} onBack={showFiles} />
+  </ActiveEditorProvider>;
+}
+
+function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: BesideProps) {
+  const [open, setOpen] = useState(false);
+  const [width, setWidth] = useState(() => parsePdfPane(null).width);
+  const [view, setView] = useState<ReferenceView>({ kind: "files" });
+  const root = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLDivElement>(null);
+  const aside = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const scroll = useRef<number | null>(null);
+  const outerScroll = useCallback(() => root.current?.parentElement?.closest<HTMLElement>(".app-scroll-container"), []);
+  const pdfRequest = useSelector(worksheetPdfRequest, request =>
+    request?.moduleId === moduleId && request.attemptId === attemptId ? request : null);
+  const toggle = useCallback(() => {
+    scroll.current = (open ? main.current : outerScroll())?.scrollTop ?? 0;
+    if (open && aside.current?.contains(document.activeElement)) {
+      trigger.current?.focus({ preventScroll: true });
+    }
+    setOpen(!open);
+  }, [open, outerScroll]);
+  useLayoutEffect(() => {
+    const scroller = open ? main.current : outerScroll();
+    if (scroll.current !== null && scroller) scroller.scrollTop = scroll.current;
+    scroll.current = null;
+  }, [open, outerScroll]);
+  useLayoutEffect(() => {
+    if (!pdfRequest || worksheetPdfRequest.state !== pdfRequest) return;
+    if (!open) scroll.current = outerScroll()?.scrollTop ?? 0;
+    setView({ kind: "pdf", documentId: pdfRequest.documentId });
+    setOpen(true);
+    worksheetPdfRequest.setState(() => null);
+  }, [pdfRequest, open, outerScroll]);
+
+  const shortcut = action("pdf.toggle-pane");
+  useEffect(() => registerCommand({
+    id: "worksheet.open-beside", title: "Toggle files panel", shortcut: formatKeys(shortcut.keys),
+    keywords: ["open", "beside", "worksheet", "note", "file", "pdf", "image"], run: toggle,
+  }), [shortcut.keys, toggle]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!matchesShortcut(event, shortcut.keys) || !acceptsPdfShortcut(event, [root.current, toolbar], true)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggle();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [shortcut.keys, toggle, toolbar]);
+
+  const button = <ToolButton ref={trigger} label={open ? "Hide files" : "Show files"}
+    hint={formatKeys(shortcut.keys)} pressed={open} onClick={toggle} className="worksheet-beside-open shrink-0"><PanelRight /></ToolButton>;
+  return <div ref={root} className="worksheet-beside" data-desktop-pane data-split={open || undefined}>
+    {toolbar && createPortal(button, toolbar)}
+    <div ref={main} className={open ? "worksheet-beside-main app-scroll-container flex-1" : undefined}>
+      {!toolbar && <div className="worksheet-beside-fallback mx-auto flex max-w-3xl justify-end">{button}</div>}
+      {children}
+    </div>
+    {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside}>
+      <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} />
+    </ResizablePdfPane>}
+  </div>;
+}
+
+export function WorksheetBeside(props: BesideProps) {
+  return IS_IOS || isNativeHost() ? <NativeWorksheetBeside {...props} /> : <DesktopWorksheetBeside {...props} />;
+}
+
 const clampShare = (share: number) => Math.min(65, Math.max(35, share));
 
-export function WorksheetBeside({ toolbar, children }: { toolbar: HTMLElement | null; children: ReactNode }) {
+function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
   const [target, setTarget] = useState<Target | null>(null);
   const [picker, setPicker] = useState(false);
   const [share, setShare] = useState(45);
@@ -183,13 +319,13 @@ export function WorksheetBeside({ toolbar, children }: { toolbar: HTMLElement | 
           {paneTitle}{closeButton}
         </div>}
         {target.kind === "pdf" ? <div className="min-h-0 flex-1">
-          <ActiveEditorProvider><PdfViewer key={target.doc.id} doc={target.doc} worksheetReference
+          <ActiveEditorProvider><DocumentViewer key={target.doc.id} doc={target.doc} worksheetReference
             leading={compactPdfHeader ? paneTitle : undefined} trailing={compactPdfHeader ? closeButton : undefined} /></ActiveEditorProvider>
         </div> : target.kind === "note" ? <div className="app-scroll-container min-h-0 flex-1 overflow-auto overscroll-contain" aria-label={title}>
           <ActiveEditorProvider><Tiptap key={target.id} moduleId={target.id} beside /></ActiveEditorProvider>
         </div> : <div className="min-h-0 flex-1"><BesideImage key={target.id} id={target.id} title={target.title} /></div>}
       </aside>
     </>}
-    {picker && <BesidePicker onChoose={openTarget} onClose={() => setPicker(false)} />}
+    {picker && <NativeBesidePicker onChoose={openTarget} onClose={() => setPicker(false)} />}
   </div>;
 }

@@ -22,7 +22,7 @@ function Fixture() {
     <button onClick={() => pendingPdfQuote.setState(() => null)}>Clear quote</button>
     <button onClick={() => pendingPdfQuote.setState(() => ({ id: crypto.randomUUID(), kind: "image", moduleId: "other", status: "draft", file: new File(["image"], "quote.png"), source: { documentId: "other", name: "Other.pdf", page: 1, region: { x: 0, y: 0, width: 1, height: 1 } } }))}>Stage image</button>
     <output id="text-draft" hidden>{JSON.stringify(pending)}</output>
-    <div id="viewer" style={{ height: 900 }}><PdfViewer doc={{ id: documentId, moduleId: "module", moduleName: "Module", name: "Selection.pdf", size: 1000, pageCount: 3, createdAt: 0, available: true }} /></div>
+    <div id="viewer" style={{ height: 900 }}><PdfViewer nativeTools={new URLSearchParams(location.search).has("nativeTools")} doc={{ id: documentId, moduleId: "module", moduleName: "Module", name: "Selection.pdf", size: 1000, pageCount: 3, createdAt: 0, available: true }} /></div>
   </>;
 }
 const route = createRootRoute({ component: Fixture });

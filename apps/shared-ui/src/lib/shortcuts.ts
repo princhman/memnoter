@@ -10,6 +10,8 @@ export type ShortcutAction = {
 
 // TipTap key notation is also the source for hints and native accelerators.
 export const SHORTCUTS: readonly ShortcutAction[] = [
+  { id: "navigation.back", title: "Back", keys: "Mod-[", menuId: "navigate-back" },
+  { id: "navigation.forward", title: "Forward", keys: "Mod-]", menuId: "navigate-forward" },
   { id: "navigation.notes", title: "Go to Notes", keys: "Alt-n" },
   { id: "navigation.files", title: "Go to Files", keys: "Alt-f" },
   { id: "navigation.questions", title: "Go to Questions", keys: "Alt-q" },
@@ -28,8 +30,9 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
-  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Shift-o" },
+  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open PDF full screen", keys: "Mod-Shift-o" },
+  { id: "pdf.open-files", title: "Open PDF in Files", keys: "Mod-Alt-Shift-o" },
   { id: "pdf.zoom-in", title: "Zoom in PDF", keys: "Mod-Alt-ArrowUp" },
   { id: "pdf.zoom-out", title: "Zoom out PDF", keys: "Mod-Alt-ArrowDown" },
   { id: "pdf.go-to-page", title: "Go to PDF page", keys: "Mod-Alt-p" },
@@ -37,6 +40,15 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "pdf.annotate-area", title: "Annotate PDF area", keys: "Mod-Alt-h" },
   { id: "pdf.select-region", title: "Quote region", keys: "Mod-Shift-x" },
   { id: "pdf.quote.insert", title: "Insert PDF quote", keys: "Mod-Enter" },
+  { id: "pdf.tool.select", title: "Select PDF text", keys: "v" },
+  { id: "pdf.tool.pen", title: "Pen", keys: "p" },
+  { id: "pdf.tool.text", title: "Text box", keys: "t" },
+  { id: "pdf.tool.pan", title: "Pan PDF", keys: "h" },
+  { id: "pdf.tool.eraser", title: "Eraser", keys: "e" },
+  { id: "pdf.page.previous", title: "Previous PDF page", keys: "PageUp" },
+  { id: "pdf.page.next", title: "Next PDF page", keys: "PageDown" },
+  { id: "pdf.quote.text", title: "Quote PDF text", keys: "q" },
+  { id: "pdf.comment.text", title: "Comment on PDF text", keys: "c" },
   { id: "palette.open", title: "Search modules and commands", keys: "Mod-k" },
   { id: "section.sibling", title: "New section", keys: "Mod-Alt-s" },
   { id: "section.child", title: "Subsection", keys: "Mod-Alt-d" },
@@ -62,12 +74,49 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "find.next", title: "Next match", keys: "Mod-g" },
   { id: "find.previous", title: "Previous match", keys: "Mod-Shift-g" },
   { id: "block.insert", title: "Insert a block", keys: "/" },
+  { id: "latex.compile", title: "Recompile LaTeX", keys: "Mod-Shift-Enter" },
+  { id: "latex.preview", title: "Toggle PDF preview", keys: "Mod-Alt-v" },
+  { id: "latex.files", title: "Switch project file", keys: "Mod-Alt-j" },
+  { id: "latex.new-file", title: "New file", keys: "Mod-Alt-n" },
+  { id: "latex.add-files", title: "Add images or files", keys: "Mod-Alt-u" },
+  { id: "latex.comment", title: "Toggle line comment", keys: "Mod-/" },
+  { id: "latex.error", title: "Jump to next LaTeX error", keys: "F8" },
+  { id: "latex.download", title: "Download PDF", keys: "Mod-Alt-Shift-d" },
+  { id: "latex.show-pdf", title: "Show in PDF", keys: "Mod-Shift-j" },
   { id: "heading.1", title: "Heading 1", keys: "Mod-Alt-1" },
   { id: "heading.2", title: "Heading 2", keys: "Mod-Alt-2" },
   { id: "heading.3", title: "Heading 3", keys: "Mod-Alt-3" },
   { id: "heading.4", title: "Heading 4", keys: "Mod-Alt-4" },
   { id: "heading.5", title: "Heading 5", keys: "Mod-Alt-5" },
   { id: "heading.6", title: "Heading 6", keys: "Mod-Alt-6" },
+  { id: "block.text", title: "Text", keys: "Mod-Alt-0" },
+  { id: "section.parent", title: "Parent section", keys: "Mod-Alt-Shift-s" },
+  { id: "section.headingAbove", title: "Insert heading above", keys: "Mod-Alt-Shift-a" },
+  { id: "block.table", title: "Table", keys: "Mod-Alt-Shift-t" },
+  { id: "block.mermaid", title: "Mermaid diagram", keys: "Mod-Alt-Shift-m" },
+  { id: "block.drawing", title: "Drawing", keys: "Mod-Alt-Shift-y" },
+  { id: "block.image", title: "Image", keys: "Mod-Alt-Shift-i" },
+  { id: "card.insert.list", title: "List card", keys: "Mod-Alt-Shift-1" },
+  { id: "card.insert.block", title: "Block card", keys: "Mod-Alt-Shift-2" },
+  { id: "card.make.list", title: "Make list card", keys: "Mod-Alt-Shift-3" },
+  { id: "card.make.block", title: "Make block card", keys: "Mod-Alt-Shift-4" },
+  { id: "card.remove.list", title: "Remove list card", keys: "Mod-Alt-Shift-5" },
+  { id: "card.remove.block", title: "Remove block card", keys: "Mod-Alt-Shift-6" },
+  { id: "card.joinClozes", title: "Join clozes", keys: "Mod-Alt-Shift-c" },
+  { id: "card.makeNote", title: "Make one note", keys: "Mod-Alt-Shift-n" },
+  { id: "table.addRowBefore", title: "Add row above", keys: "Mod-Alt-Shift-ArrowUp" },
+  { id: "table.addRowAfter", title: "Add row below", keys: "Mod-Alt-Shift-ArrowDown" },
+  { id: "table.addColumnBefore", title: "Add column left", keys: "Mod-Alt-Shift-ArrowLeft" },
+  { id: "table.addColumnAfter", title: "Add column right", keys: "Mod-Alt-Shift-ArrowRight" },
+  { id: "table.deleteRow", title: "Delete row", keys: "Mod-Alt-Shift-r" },
+  { id: "table.deleteColumn", title: "Delete column", keys: "Mod-Alt-Shift-k" },
+  { id: "table.toggleHeaderRow", title: "Toggle header row", keys: "Mod-Alt-Shift-h" },
+  { id: "table.deleteTable", title: "Delete table", keys: "Mod-Alt-Shift-x" },
+  { id: "table.mergeCells", title: "Merge cells", keys: "Mod-Alt-Shift-j" },
+  { id: "table.splitCell", title: "Split cell", keys: "Mod-Alt-Shift-p" },
+  { id: "table.align.left", title: "Align left", keys: "Mod-Alt-Shift-7" },
+  { id: "table.align.center", title: "Align center", keys: "Mod-Alt-Shift-8" },
+  { id: "table.align.right", title: "Align right", keys: "Mod-Alt-Shift-9" },
 ];
 
 export function action(id: string): ShortcutAction {
@@ -100,14 +149,14 @@ export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", 
 
 // PDF commands may run from the adjacent note cursor, but never from find,
 // page-number fields, unrelated editors, or portalled menus and dialogs.
-export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[]): boolean {
+export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[], allowScopedEditor = false): boolean {
   if (event.defaultPrevented || event.repeat || event.isComposing) return false;
   const target = event.target;
   if (!(target instanceof Element)) return false;
   if (target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], input, textarea, select, [role="textbox"]:not(.ProseMirror)')) return false;
   if (target !== document.body && !scopes.some(scope => scope?.contains(target))) return false;
   const editable = target.closest('[contenteditable="true"]');
-  return !editable || editable.matches('.ProseMirror') && !!editable.closest('[data-pdf-note]');
+  return !editable || editable.matches('.ProseMirror') && (allowScopedEditor || !!editable.closest('[data-pdf-note]'));
 }
 
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';

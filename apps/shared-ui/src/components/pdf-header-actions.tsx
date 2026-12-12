@@ -1,15 +1,12 @@
 import { MentionedIn } from "./mentions";
 import { useMatchRoute, useRouterState } from "@tanstack/react-router";
-import { FilePlus, PanelRight } from "lucide-react";
+import { PanelRight } from "lucide-react";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
-import { isTauri } from "@/lib/backend";
-import { pickPdfs } from "./add-pdf";
+import { FileCreateMenu } from "./file-create-menu";
 import { ToolButton } from "./ui/tool-button";
 
-// The reader portals its page and zoom controls here, at the right end of the
-// header, so they never run into the breadcrumbs.
 export const FILES_ACTIONS_ID = "files-actions";
 export const PDF_TOOLBAR_ID = "pdf-toolbar";
 
@@ -21,10 +18,11 @@ export function PdfHeaderActions() {
   return <>
     {reader && <MentionedIn target={{ kind: "file", id: reader.documentId, nodeId: null, locator: null }} />}
     <div id={PDF_TOOLBAR_ID} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} className={reader ? "flex items-center gap-1" : "hidden"} />
-    {files && !reader && <div className="flex items-center gap-1">
+    {/* Keep the portal target mounted when the Files route enters. */}
+    <div className={files && !reader ? "flex items-center gap-1" : "hidden"}>
       <div id={FILES_ACTIONS_ID} className="contents" />
-      {isTauri() && <ToolButton label="Add PDF" onClick={() => pickPdfs(typeof scope === "string" ? scope : undefined)}><FilePlus /></ToolButton>}
-    </div>}
+      {files && !reader && <FileCreateMenu moduleId={typeof scope === "string" ? scope : undefined} />}
+    </div>
   </>;
 }
 

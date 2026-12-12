@@ -20,6 +20,11 @@ async function until(predicate) {
 
 async function desktopSync(t) {
   globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
+  // The released server has no ownership capability endpoint.
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.equal(new URL(url).pathname, SYNC_CONTRACT.paths.capabilities);
+    return new Response(null, { status: 404 });
+  });
   const sockets = [];
   const session = { stall: null, outbox: [], uploads: [], readOutbox: () => session.outbox, pings: 0, acks: 0 };
   globalThis.WebSocket = class {

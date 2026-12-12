@@ -10,7 +10,7 @@ import { IconTooltip } from "@/components/icon-tooltip";
 type Placement = { table: HTMLTableElement; left: number; top: number; right: number; bottom: number; caret: boolean };
 
 // Lives outside contenteditable: these controls never enter copied HTML or Yjs.
-export function TableControls({ editor }: { editor: Editor }) {
+export function TableControls({ editor, notesShortcuts }: { editor: Editor; notesShortcuts: boolean }) {
   const [placement, setPlacement] = useState<Placement | null>(null);
   const overlay = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -97,7 +97,7 @@ export function TableControls({ editor }: { editor: Editor }) {
       <button type="button" className="table-edge table-edge-row bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground" aria-label="Add row" style={{ left, top: bottom, width: right - left }} onClick={() => append(false)}><Plus size={14} /></button>
     </IconTooltip>
     {caret && <div role="toolbar" aria-label="Table actions" className="table-caret-toolbar floating-surface bg-popover text-popover-foreground shadow-md" style={{ left: Math.max(8, Math.min(left, window.innerWidth - 464)), top: top >= 80 ? top - 6 : bottom + 20, transform: top >= 80 ? "translateY(-100%)" : undefined }}>
-      <TableBubbleActions editor={editor} />
+      <TableBubbleActions editor={editor} notesShortcuts={notesShortcuts} />
     </div>}
   </div>, editor.view.dom.parentElement ?? document.body);
 }

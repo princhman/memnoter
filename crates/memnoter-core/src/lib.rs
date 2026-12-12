@@ -152,3 +152,5 @@ mod tests;
 
 mod dispatch;
 pub use dispatch::{dispatch, DATA_COMMANDS};
+
+mod latex_archive;

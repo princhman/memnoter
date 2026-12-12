@@ -3,11 +3,12 @@ import { ReactRenderer } from "@tiptap/react";
 import { Plugin, Selection, type EditorState, type PluginKey } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { exitSuggestion } from "@tiptap/suggestion";
-import { useLayoutEffect, useRef, useState } from "react";
-import { BookPlus, Copy, Scissors } from "lucide-react";
+import { useRef, useState } from "react";
+import { BookPlus } from "lucide-react";
 import { toast } from "sonner";
 import { call, capabilities } from "../lib/backend.ts";
-import { surfaceClass } from "./ui/surface";
+import { menuRowClass } from "./ui/surface";
+import { EditorContextSurface, pasteClipboard } from "./editor-context-surface";
 import { InsertMenu, filterItems, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
 
 type Misspelling = { word: string; from: number; to: number; suggestions: string[] };
@@ -43,12 +44,12 @@ function wordAt(state: EditorState, pos: number) {
   return { word, from, to };
 }
 
-async function findMisspelling(state: EditorState, pos: number): Promise<Misspelling | null> {
+export async function findMisspelling(state: EditorState, pos: number): Promise<Misspelling | null> {
   const word = wordAt(state, pos);
   if (!word) return null;
   try {
     const result = await call<{ suggestions: string[] } | null>("check_spelling", { word: word.word });
-    return result && { ...word, suggestions: result.suggestions };
+    return result && Array.isArray(result.suggestions) ? { ...word, suggestions: result.suggestions } : null;
   } catch (error) {
     console.error("Unable to check spelling:", error);
     return null;
@@ -67,7 +68,6 @@ function recheckSpelling(dom: HTMLElement) {
 }
 
 function SpellingSection({ editor, misspelling, dismiss }: { editor: Editor; misspelling: Misspelling; dismiss: () => void }) {
-  const itemClass = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent hover:text-accent-foreground";
   const replace = (suggestion: string) => {
     dismiss();
     const { state } = editor.view;
@@ -82,60 +82,39 @@ function SpellingSection({ editor, misspelling, dismiss }: { editor: Editor; mis
       .catch(error => toast.error(`Couldn't add “${misspelling.word}” to the dictionary: ${error instanceof Error ? error.message : String(error)}`));
   };
   return (
-    <div className="mx-1 mb-1 flex shrink-0 flex-col border-b pb-1">
+    <div className="mb-1 flex shrink-0 flex-col">
       {misspelling.suggestions.map(suggestion =>
-        <button key={suggestion} type="button" className={`${itemClass} font-medium`}
+        <button key={suggestion} type="button" className={`${menuRowClass} font-medium`}
           onMouseDown={event => event.preventDefault()} onClick={() => replace(suggestion)}>
           <span className="truncate">{suggestion}</span>
         </button>)}
       {!misspelling.suggestions.length && <p className="px-2 py-1 text-sm text-muted-foreground">No spelling suggestions</p>}
-      <button type="button" className={itemClass} onMouseDown={event => event.preventDefault()} onClick={add}>
-        <BookPlus className="size-3.5 shrink-0 text-muted-foreground" />
+      <button type="button" className={menuRowClass} onMouseDown={event => event.preventDefault()} onClick={add}>
+        <BookPlus className="text-muted-foreground" />
         <span className="truncate">Add to dictionary</span>
       </button>
+      <div role="separator" className="-mx-1 my-1 h-px bg-border" />
     </div>
   );
 }
 
 function EditorContextMenu({ editor, options, misspelling, x, y, close }: ContextMenuProps) {
   const [query, setQuery] = useState("");
-  const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<InsertMenuHandle>(null);
   const items = [...(options.flashcards === false ? [] : groupCardActions).filter(item => item.when?.(editor) && item.title.toLowerCase().includes(query.toLowerCase())), ...filterItems(query, editor, options)];
-  useLayoutEffect(() => {
-    const element = root.current;
-    if (!element) return;
-    const position = () => {
-      const bounds = element.getBoundingClientRect();
-      const viewport = element.ownerDocument.documentElement;
-      element.style.left = `${Math.max(0, Math.min(x, viewport.clientWidth - bounds.width))}px`;
-      element.style.top = `${Math.max(0, Math.min(y, viewport.clientHeight - bounds.height))}px`;
-    };
-    const observer = new ResizeObserver(position);
-    observer.observe(element);
-    const frame = requestAnimationFrame(() => {
-      position();
-      input.current?.focus({ preventScroll: true });
-    });
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
-  }, [x, y]);
-
   const dismiss = () => {
     close();
     editor.view.focus();
   };
-  const clipboard = (command: "cut" | "copy") => {
+  const clipboard = (command: "cut" | "copy" | "paste") => {
     dismiss();
     // Use the native clipboard event so ProseMirror keeps rich text and images.
-    editor.view.dom.ownerDocument.execCommand(command);
+    if (command === "paste") void pasteClipboard(editor.view).catch(() => toast.error("Couldn't paste. Use the keyboard paste shortcut."));
+    else editor.view.dom.ownerDocument.execCommand(command);
   };
   return (
-    <div ref={root} data-editor-context-menu="" className={`${surfaceClass} fixed z-50 flex w-max min-w-[min(14rem,100vw)] max-w-[100vw] flex-col py-1 whitespace-nowrap`}
-      style={{ left: x, top: y, maxHeight: "100vh", overflowY: "auto" }}
+    <EditorContextSurface x={x} y={y} query={query} setQuery={setQuery} input={input} hasSelection={!editor.state.selection.empty} clipboard={clipboard} before={misspelling && <SpellingSection editor={editor} misspelling={misspelling} dismiss={dismiss} />}
       onKeyDown={event => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -146,19 +125,7 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close }: Contex
         }
         event.stopPropagation();
       }}>
-      {misspelling && <SpellingSection editor={editor} misspelling={misspelling} dismiss={dismiss} />}
-      <div className="mx-2 mb-1 flex shrink-0 items-center gap-0.5">
-        <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded={items.length > 0} aria-label="Filter insert commands" placeholder="Search actions…"
-          className="min-w-0 flex-1 px-1 py-1 text-sm outline-none"
-          value={query} onChange={event => setQuery(event.target.value)} />
-        {([["cut", "Cut", Scissors], ["copy", "Copy", Copy]] as const).map(([command, label, Icon]) =>
-          <button key={command} type="button" aria-label={label} title={label}
-            className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-            disabled={editor.state.selection.empty}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => clipboard(command)}><Icon className="size-3.5" /></button>)}
-      </div>
-      <InsertMenu embedded focusTarget={input} ref={menu} editor={editor} items={items} command={item => {
+      <InsertMenu embedded notesShortcuts={options.notesShortcuts} focusTarget={input} ref={menu} editor={editor} items={items} command={item => {
         if (!editor.isEditable) { dismiss(); return; }
         // The selection may be a retained text range. Insert at its caret without
         // deleting selected content; slash commands delete only their trigger.
@@ -168,7 +135,7 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close }: Contex
         item.run(editor, { from: position, to: position }, options);
       }} />
       {!items.length && <p className="px-3 py-2 text-sm text-muted-foreground">No matching commands</p>}
-    </div>
+    </EditorContextSurface>
   );
 }
 

@@ -1065,6 +1065,9 @@ fn upgrading_reads_the_moves_an_older_app_stored() {
         conn.execute_batch("drop trigger card_stale_on_update; drop table card_moves; drop table card_move_ends; drop table card_stale_modules;").unwrap();
         conn.execute("insert into cards (id, module_id, kind, front, back, due_at, created_at, updated_at) values ('new', 'm2', 'cloze', '1', '1', 0, 0, 0)", []).unwrap();
         conn.execute("update cards set deleted_at = 1 where id = 'old'", []).unwrap();
+        // These later foreign keys would follow the documents rename in migration 13.
+        conn.execute_batch("drop table document_assets; drop table word_document_conflicts;")
+            .unwrap();
         conn.pragma_update(None, "user_version", 8).unwrap();
         crate::db::migrate(&conn).unwrap();
     }
@@ -1162,6 +1165,9 @@ fn upgrading_does_not_renew_a_card_before_its_notes_are_indexed() {
     b.notes["m1"].get_or_insert_map("removed").insert(&mut b.notes["m1"].transact_mut(), "old", "");
     {
         let conn = b.db.lock().unwrap();
+        // These later foreign keys would follow the documents rename in migration 13.
+        conn.execute_batch("drop table document_assets; drop table word_document_conflicts;")
+            .unwrap();
         conn.pragma_update(None, "user_version", 8).unwrap();
         crate::db::migrate(&conn).unwrap();
     }

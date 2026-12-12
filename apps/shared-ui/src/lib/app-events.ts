@@ -14,6 +14,8 @@ export const IMPORT_ANKI_EVENT = "memnoter-import-anki";
 export const IMPORT_FOLDER_EVENT = "memnoter-import-folder";
 export const FIND_EVENT = "memnoter:find";
 export const TOGGLE_SIDEBAR_EVENT = "memnoter:toggle-sidebar";
+export const NAVIGATE_BACK_EVENT = "memnoter:navigate-back";
+export const NAVIGATE_FORWARD_EVENT = "memnoter:navigate-forward";
 
 export function requestApp(event: string) {
   window.dispatchEvent(new CustomEvent(event));
@@ -28,6 +30,8 @@ const APP_ACTIONS: Record<string, () => void> = {
   "module.new": () => requestApp(NEW_MODULE_EVENT),
   "find.open": () => requestApp(FIND_EVENT),
   "sidebar.toggle": () => requestApp(TOGGLE_SIDEBAR_EVENT),
+  "navigation.back": () => requestApp(NAVIGATE_BACK_EVENT),
+  "navigation.forward": () => requestApp(NAVIGATE_FORWARD_EVENT),
 };
 
 export function listenToMenu() {

@@ -17,6 +17,7 @@ export function resolve(specifier, context, next) {
       '@/lib/card-sync': 'export const dueCountsKey = []; export const isModuleOpen = () => false;',
       '@/lib/card-backfill': 'export const reindexStoredCards = async () => {};',
       '@/lib/query-client': 'export const queryClient = {};',
+      '@/lib/use-documents': 'export const documentOwnershipMovesKey = ["document-ownership-moves"];',
       '@/lib/search-index': 'export const indexStoredNote = async () => {};',
       '@/lib/store': 'export const forgetModule = () => {};',
       './file-requests': 'export const setSyncedFileHandler = fn => globalThis.requestFile = fn; export const syncedFileArrived = () => {};',
@@ -26,7 +27,9 @@ export function resolve(specifier, context, next) {
     if (specifier === './protocol') return next(root + 'lib/sync/protocol.ts', context);
   }
   if (specifier === '@/lib/backend') return { url: 'data:text/javascript,' + encodeURIComponent('export const call = (...a) => globalThis.syncFixture.call(...a);'), shortCircuit: true };
-  if (context.parentURL?.includes('/lib/sync/') && specifier.startsWith('./')) return next(new URL(specifier.endsWith('.ts') ? specifier : specifier + '.ts', context.parentURL).href, context);
+  if (context.parentURL?.includes('/lib/sync/') && specifier.startsWith('./') && !/\.(ts|json)$/.test(specifier)) {
+    return next(new URL(specifier + '.ts', context.parentURL).href, context);
+  }
   return next(specifier, context);
 }
 export async function load(url, context, next) {

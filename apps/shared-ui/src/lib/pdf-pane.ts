@@ -16,19 +16,55 @@ export function updatePdfPane(moduleId: string, patch: Partial<PdfPaneState>) {
   store.setState(state => ({ ...state, ...patch }));
   try { windowViewStorage().setItem(`pdf-pane:${moduleId}`, JSON.stringify(store.state)); } catch { /* Storage may be unavailable. */ }
 }
-export const pdfPageRequest = createStore<{ id: string; page: number; serial: number } | null>(null);
-export function requestPdfPage(id: string, page: number) { pdfPageRequest.setState(old => ({ id, page, serial: (old?.serial ?? 0) + 1 })); }
-export function openPdfPane(moduleId: string, active: string) { updatePdfPane(moduleId, { open: true, active }); }
-// Track open attempts independently of whether their surface is visible.
-const worksheetModules = createStore<readonly string[]>([]);
-export function setWorksheetOpen(moduleId: string, open: boolean) {
-  worksheetModules.setState(list => open ? (list.includes(moduleId) ? list : [...list, moduleId]) : list.filter(id => id !== moduleId));
+export const pdfPageRequest = createStore<{ id: string; page: number; serial: number; paneModuleId?: string } | null>(null);
+export function requestPdfPage(id: string, page: number, paneModuleId?: string) {
+  pdfPageRequest.setState(old => ({ id, page, paneModuleId, serial: (old?.serial ?? 0) + 1 }));
 }
-export function useAnyWorksheetOpen() { return useSelector(worksheetModules, list => list[0] ?? null); }
+export function openPdfPane(moduleId: string, active: string) { updatePdfPane(moduleId, { open: true, active }); }
+export function readOpenWorksheet(moduleId: string) {
+  try { return windowViewStorage().getItem(`worksheet-open:${moduleId}`); }
+  catch { return null; }
+}
+// Where the reader was in a module's open worksheet, until it closes.
+type WorksheetView = { attemptId: string; index: number; folded: Set<string>; scroll: Map<number, number> };
+const worksheetViews = new Map<string, WorksheetView>();
+export function worksheetView(moduleId: string, attemptId: string) {
+  let view = worksheetViews.get(moduleId);
+  if (view?.attemptId !== attemptId) {
+    view = { attemptId, index: 0, folded: new Set(), scroll: new Map() };
+    worksheetViews.set(moduleId, view);
+  }
+  return view;
+}
+export function rememberWorksheet(moduleId: string, id: string | null) {
+  if (!id) worksheetViews.delete(moduleId);
+  try {
+    const storage = windowViewStorage();
+    const key = `worksheet-open:${moduleId}`;
+    if (id) storage.setItem(key, id);
+    else storage.removeItem(key);
+  } catch { /* Storage may be unavailable; the worksheet just won't reopen. */ }
+}
+export const worksheetPdfRequest = createStore<{ moduleId: string; attemptId: string; documentId: string } | null>(null);
+
+// Track open attempts independently of whether their surface is visible.
+const worksheetModules = createStore<readonly { moduleId: string; close: () => void }[]>([]);
+export function setWorksheetOpen(moduleId: string, close: (() => void) | null) {
+  worksheetModules.setState(list => {
+    if (!close) return list.filter(entry => entry.moduleId !== moduleId);
+    if (list.some(entry => entry.moduleId === moduleId)) return list;
+    return [...list, { moduleId, close }];
+  });
+}
+export function closeOpenWorksheet(moduleId?: string) {
+  const entry = moduleId ? worksheetModules.state.find(entry => entry.moduleId === moduleId) : worksheetModules.state[0];
+  entry?.close();
+}
+export function useAnyWorksheetOpen() { return useSelector(worksheetModules, list => list[0]?.moduleId ?? null); }
 // Root header slots a desktop worksheet portals its back/title and controls into.
 export const WORKSHEET_CRUMB_SLOT = "worksheet-crumb-slot";
 export const WORKSHEET_ACTIONS_SLOT = "worksheet-actions-slot";
-export function useWorksheetOpen(moduleId: string) { return useSelector(worksheetModules, list => list.includes(moduleId)); }
+export function useWorksheetOpen(moduleId: string) { return useSelector(worksheetModules, list => list.some(entry => entry.moduleId === moduleId)); }
 export function usePdfPane(moduleId: string, { worksheetSurfaceVisible = true } = {}) {
   const pane = useSelector(paneStore(moduleId), state => state);
   const worksheet = useWorksheetOpen(moduleId);
