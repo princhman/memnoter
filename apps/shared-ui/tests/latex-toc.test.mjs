@@ -1,5 +1,4 @@
 import { test } from 'node:test';
-import assert from 'node:assert/strict';
 import { browserHarness } from './support/browser.mjs';
 import { newLatex } from './support/latex-app.mjs';
 
@@ -28,7 +27,7 @@ test('source contents jumps to section lines, tracks caret and scroll, and refre
     await page.locator('.toc-popup').getByRole('button', { name: 'Analysis', exact: true }).click();
     await page.waitForFunction(() => tocView.state.doc.lineAt(tocView.state.selection.main.head).text === '\\subsection{Analysis}');
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Analysis');
-    assert.ok(await page.locator('.cm-scroller').evaluate(el => el.scrollTop > 500));
+    await page.waitForFunction(() => tocView.scrollDOM.scrollTop > 500);
     await page.keyboard.press('ArrowDown');
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Analysis');
     await page.locator('.cm-scroller').hover();

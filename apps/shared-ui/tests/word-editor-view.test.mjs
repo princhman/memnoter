@@ -147,10 +147,10 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.getByRole('button',{name:/Resolved \(1\)/}).click();
     await page.getByRole('button',{name:'Reopen',exact:true}).click();
     await card.getByText('Use the original navy',{exact:true}).waitFor();
-    if (!await card.getByPlaceholder('Reply',{exact:true}).isVisible()) await card.click();
-    await card.getByPlaceholder('Reply',{exact:true}).click();
+    if (!await card.getByRole('textbox',{name:'Reply',exact:true}).isVisible()) await card.click();
+    await card.getByRole('textbox',{name:'Reply',exact:true}).click();
     const beforeReply = await page.evaluate(()=>localStorage.getItem('word-view-state'));
-    await card.getByPlaceholder('Reply',{exact:true}).fill('A reply to edit');
+    await card.getByRole('textbox',{name:'Reply',exact:true}).fill('A reply to edit');
     await card.getByRole('button',{name:'Reply',exact:true}).click();
     const reply = card.locator('.word-comment-reply');
     await reply.getByText('A reply to edit',{exact:true}).waitFor();
@@ -183,7 +183,7 @@ test('Word pages preserve colours, fit and print all pages; review changes persi
     await page.getByRole('button',{name:'More',exact:true}).click();
     await page.getByRole('menuitem',{name:/^Find and replace(?: |$)/}).click();
     await page.getByRole('textbox', {name:'Find',exact:true}).fill('Authored');
-    await page.keyboard.press('Escape');
+    await page.getByRole('textbox', { name: 'Find', exact: true }).press('Escape');
     await page.getByRole('textbox', {name:'Find',exact:true}).waitFor({state:'detached'});
     await page.screenshot({path:join(proof, "comments.png")});
     await page.locator('.word-editor .layout-page').getByText('Authored red text',{exact:true}).last().click({button:'right'});

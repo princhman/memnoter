@@ -194,16 +194,18 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
       assert.equal((xml.match(/<w:tc>/g) ?? []).length, cells, label);
       await change(() => clickTool('Undo'));
     }
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Word count', exact: true }).click();
+    await page.getByRole('dialog').getByRole('heading', { name: 'Word count' }).waitFor();
+    await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Editing', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Viewing', exact: true }).click();
     assert.equal(await toolbar.getByRole('button', { name: 'Bold', exact: true }).isDisabled(), true);
     assert.equal(await toolbar.getByRole('button', { name: 'Image', exact: true }).isDisabled(), true);
     await page.getByRole('button', { name: 'Viewing', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Editing', exact: true }).click();
-    await page.getByRole('button', { name: 'More', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Word count', exact: true }).click();
-    await page.getByRole('dialog').getByRole('heading', { name: 'Word count' }).waitFor();
-    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.activeElement?.classList.contains('ProseMirror'));
+    assert.equal(await toolbar.getByRole('button', { name: 'Bold', exact: true }).isEnabled(), true);
     for (const width of [1440, 1184, 420]) {
       await page.setViewportSize({ width, height: 1000 });
       for (const theme of ['light', 'dark']) {
@@ -230,13 +232,14 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     await clickTool('Superscript');
     await page.getByRole('menu').waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.activeElement?.classList.contains('ProseMirror'));
-    await page.keyboard.press('Control+Shift+8');
+    const mod = await page.evaluate(() => /Mac/.test(navigator.platform + navigator.userAgent) ? 'Meta' : 'Control');
+    await page.keyboard.press(mod + '+Shift+8');
     await page.waitForTimeout(1800);
     zip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
     xml = await zip.file('word/document.xml').async('string');
     assert.match(xml, /w:val="superscript"/); assert.match(xml, /<w:numPr>/);
-    await page.keyboard.press('Control+Alt+0');
-    await page.keyboard.press('Control+r');
+    await page.keyboard.press(mod + '+Alt+0');
+    await page.keyboard.press(mod + '+r');
     await page.waitForTimeout(1800);
     zip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
     xml = await zip.file('word/document.xml').async('string');
@@ -251,7 +254,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.match(xml, /w:w="11520"/);
     const persisted = await savedXml();
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
-    await page.getByText('Example', { exact: true }).click();
+    await page.getByRole('button', { name: 'Example Word', exact: true }).click();
     await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
     assert.equal(await savedXml(), persisted, 'formatting and table survive close and reopen');
     await page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last().waitFor();
