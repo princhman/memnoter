@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatCount } from "@/lib/utils";
 import { IMPORT_ANKI_EVENT } from "@/lib/app-events";
 import { call } from "@/lib/backend";
 import { ANKI_CARDS_PER_MODULE, deckTree, defaultSelection, prepareAnkiImport, type AnkiImportPlan, type AnkiSelection, type DeckNode, type DeckRole } from "@/lib/anki-import";
@@ -139,7 +139,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
       const result = await importAnki(session, { ...plan, modules }, setProgress);
       await refresh();
       close();
-      importToast("success", `Imported ${result.modules.length} ${result.modules.length === 1 ? "module" : "modules"} and ${result.cards} ${result.cards === 1 ? "card" : "cards"}.`, result.warnings, result.warnings.length === 1 ? "warning" : "warnings");
+      importToast("success", `Imported ${formatCount(result.modules.length, "module")} and ${formatCount(result.cards, "card")}.`, result.warnings, result.warnings.length === 1 ? "warning" : "warnings");
       if (result.modules[0]) await onImported(result.modules[0].id);
     } catch (e) { setError(String(e)); void refresh(); }
     finally { setBusy(false); busyRef.current = false; }
@@ -158,12 +158,12 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
           {session && !plan && !prepareError && <p role="status">Preparing decks…</p>}
           {prepareError && <p role="alert" className="text-destructive">{prepareError}</p>}
           {step === 1 && modules.map(module => <section key={module.key} className="space-y-2">
-            <h3>{module.name} ({module.cards} cards)</h3>
+            <h3>{module.name} ({formatCount(module.cards, "card")})</h3>
             <label className="block">Module name<Input value={namesByKey.get(module.key) ?? module.name} onChange={e => setNames(new Map(namesByKey).set(module.key, e.target.value))} /></label>
             <label className="block">Folder<Input value={foldersByKey.get(module.key) ?? module.folder ?? ""} placeholder="No folder" onChange={e => setFolders(new Map(foldersByKey).set(module.key, e.target.value))} /></label>
           </section>)}
-          {step > 0 && <p>{plan?.modules.length} modules, {plan?.cards} cards, {plan?.images.length} images and {plan?.warnings.length} warnings.</p>}
-          {step === 2 && <ul>{modules.map(m => <li key={m.key}>{m.name}{m.folder ? ` in ${m.folder}` : ""}: {m.cards} cards</li>)}</ul>}
+          {step > 0 && plan && <p>{formatCount(plan.modules.length, "module")}, {formatCount(plan.cards, "card")}, {formatCount(plan.images.length, "image")} and {formatCount(plan.warnings.length, "warning")}.</p>}
+          {step === 2 && <ul>{modules.map(m => <li key={m.key}>{m.name}{m.folder ? ` in ${m.folder}` : ""}: {formatCount(m.cards, "card")}</li>)}</ul>}
           {!!plan?.warnings.length && <details><summary>Import warnings</summary><ul>{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></details>}
           {plan && invalid && step === 1 && <p role="alert">Choose at least one module and give each module a unique, non-empty name.</p>}
           {error && <p role="alert" className="text-destructive">{error}</p>}

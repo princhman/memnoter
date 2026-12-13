@@ -110,7 +110,10 @@ test("the success toast uses singular wording for one module and one card", asyn
   try {
     await page.getByRole("combobox", { name: "Role for Course::B", exact: true }).selectOption("skip");
     await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("heading", { name: "A (1 card)", exact: true }).waitFor();
+    await page.getByText("1 module, 1 card, 0 images and 0 warnings.", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByText("A in Course: 1 card", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await page.getByText("Imported 1 module and 1 card.", { exact: true }).waitFor();
   } finally { await page.close(); }

@@ -56,7 +56,7 @@ import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
-import { syncStatusStore } from "@/lib/sync/manager";
+import { syncDownloadLabel, syncStatusStore } from "@/lib/sync/manager";
 import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
@@ -182,6 +182,7 @@ const AppSidebar = () => {
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
   const preparingCards = useSelector(syncStatusStore, state => state.preparingCards);
+  const downloading = useSelector(syncStatusStore, state => state.initialDownload ? syncDownloadLabel(state) : null);
   const { activeEditor } = useActiveEditor();
   const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
   const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
@@ -238,6 +239,7 @@ const AppSidebar = () => {
 
           {data && (
             <SidebarGroupContent>
+              {data.length === 0 && downloading && <p role="status" className="px-2 py-1 text-xs text-muted-foreground">{downloading}</p>}
               <SidebarModules modules={data} onReorderSection={move => reorderSidebarSection(move, activeEditor)} renderModule={(module, preview) => {
                   const isActive = moduleId === module.id;
                   const showSections = moduleNavigation[module.id]?.sidebarSections ?? sidebarSectionsDefault;

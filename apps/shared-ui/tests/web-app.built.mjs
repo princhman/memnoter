@@ -250,6 +250,7 @@ test("a fresh browser waits for synced documents and drawings within a 256 MiB J
     release.resolve();
     const canvas = second.locator(".pdf-viewport canvas").first();
     await canvas.waitFor({ timeout: 30_000 });
+    await button(second, "Large 1 page").waitFor();
     await second.reload();
     await canvas.waitFor();
 
@@ -438,12 +439,17 @@ test("first web sync shows downloads before publishing the vault", { timeout: 30
     await page.getByLabel("Sync passphrase", { exact: true }).fill(passphrase);
     await button(page, "Turn on sync").click();
     try {
-      await page.getByRole("status").filter({ hasText: "Downloading your notes" }).waitFor();
+      const sidebarStatus = page.locator('[data-sidebar="content"]').getByRole("status")
+        .filter({ hasText: "Downloading your notes" });
+      await sidebarStatus.waitFor();
       await blobRequested.promise;
       const reviewCounts = page.locator('[data-sidebar="menu-button"] [aria-label$=" new"]');
       assert.equal(await reviewCounts.count(), 0);
+      await button(page, "Files").click();
+      await page.waitForURL(/#\/files$/);
+      await sidebarStatus.waitFor();
       await page.getByRole("link", { name: "Home", exact: true }).click();
-      await page.getByRole("status").filter({ hasText: "Downloading your notes" }).waitFor();
+      await sidebarStatus.waitFor();
       assert.equal(await page.getByRole("link", { name: title, exact: true }).count(), 0);
       assert.equal(await page.getByText("Create your first module to start taking notes.").count(), 0);
       await page.getByRole("link", { name: "Settings", exact: true }).click();
@@ -451,6 +457,7 @@ test("first web sync shows downloads before publishing the vault", { timeout: 30
       releaseBlob.resolve();
       await page.getByRole("status").filter({ hasText: "Downloading your files" }).waitFor();
       await page.getByRole("link", { name: title, exact: true }).waitFor();
+      await sidebarStatus.waitFor({ state: "hidden" });
       releaseFile.resolve();
       await page.getByRole("status").filter({ hasText: "Up to date" }).waitFor();
       await page.getByRole("link", { name: title, exact: true }).click();
