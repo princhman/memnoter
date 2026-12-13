@@ -3,6 +3,7 @@ import { STORAGE_IN_USE, type WebCore, type Reply, type Request } from "./protoc
 // The generated module may be absent on a frontend-only checkout. A literal
 // glob lets Vite bundle the bindings and their .wasm asset when present.
 const wasm = import.meta.glob<WebCore>("./pkg/memnoter_wasm.js")["./pkg/memnoter_wasm.js"];
+const loadFake = import.meta.env.DEV && import.meta.env.VITE_WEB_FAKE_CORE === "1" ? () => import("./fake") : undefined;
 
 function post(reply: Reply, transfer: Transferable[] = []) {
   self.postMessage(reply, { transfer });
@@ -31,10 +32,11 @@ async function lockStorage(preview: boolean) {
 }
 
 async function initialize() {
-  const preview = !wasm || import.meta.env.VITE_WEB_FAKE_CORE === "1";
+  const preview = loadFake !== undefined;
+  if (!preview && !wasm) throw new Error("The WASM core package is missing. Run scripts/build-web-core.sh to generate it.");
   const release = await lockStorage(preview);
   try {
-    const fake = preview ? (await import("./fake")).createFakeCore() : undefined;
+    const fake = (await loadFake?.())?.createFakeCore();
     const core = fake?.core ?? await wasm!();
     await core.init();
     core.set_event_listener((event, payloadJson) => {

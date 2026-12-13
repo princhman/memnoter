@@ -21,13 +21,14 @@ function folioNotices(): Plugin {
   } };
 }
 
-function webManifest(): Plugin {
+function webManifest(build: boolean): Plugin {
   const sizes = [256, 1024];
   return {
     name: "web-manifest",
     buildStart() {
-      if (!existsSync(new URL("./src/lib/web-core/pkg/memnoter_wasm.js", import.meta.url))) {
-        this.warn("The WASM core package is missing. This web build uses the offline development core.");
+      const pkg = new URL("./src/lib/web-core/pkg/", import.meta.url);
+      if (build && ["memnoter_wasm.js", "memnoter_wasm_bg.wasm"].some(file => !existsSync(new URL(file, pkg)))) {
+        this.error("The WASM core package is missing. Run scripts/build-web-core.sh with WASI_SDK_PATH set before building the web app.");
       }
     },
     transformIndexHtml: {
@@ -97,14 +98,14 @@ const deviceDev = process.env.MEMNOTER_DEVICE_DEV === "1";
 let deviceRevision = `${Date.now()}:0`;
 let revision = 0;
 // https://vite.dev/config/
-export default defineConfig(async ({ mode }) => ({
+export default defineConfig(async ({ command, mode }) => ({
   // WKWebView loads editor.html from the bundled dist directory.
   base: "./",
   define: {
     "import.meta.env.VITE_BUILD_STAMP": JSON.stringify(buildStamp()),
   },
   plugins: [
-    ...(mode === "web" ? [webManifest()] : []),
+    ...(mode === "web" ? [webManifest(command === "build")] : []),
     folioNotices(),
     tanstackRouter({
       target: "react",
