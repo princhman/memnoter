@@ -301,7 +301,7 @@ test("a fresh browser waits for synced documents and drawings within a 256 MiB J
     await signInToLocalWorker(first, endpoint.origin, email, true);
     await filesUploaded;
 
-    const second = await browser.newPage();
+    const second = await browser.newPage({ colorScheme: "light", viewport: { width: 1200, height: 800 } });
     await openBuiltApp(second, url);
     let holdSource = true;
     await second.route(requestUrl => requestUrl.origin === endpoint.origin && requestUrl.pathname.startsWith("/v1/files/"), async route => {
@@ -325,6 +325,31 @@ test("a fresh browser waits for synced documents and drawings within a 256 MiB J
       await button(second, `${name} Downloading`).click();
       await second.getByText("Downloading from your other devices", { exact: true }).waitFor();
     }
+    const filesUrl = second.url();
+    await second.getByRole("link", { name: "Settings", exact: true }).click();
+    const exportBackup = button(second, "Export backup");
+    const confirmation = second.getByRole("dialog", { name: "Export partial backup?" });
+    const downloads = [];
+    second.on("download", download => downloads.push(download));
+    await exportBackup.click();
+    await confirmation.getByText(`${fixtures.length + 2} files have yet to download. Exporting now will leave them out of the backup.`).waitFor();
+    for (const scheme of ["light", "dark"]) {
+      await second.emulateMedia({ colorScheme: scheme });
+      await second.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, scheme === "dark");
+      await capture(second, `partial-backup-${scheme}`);
+    }
+    await button(confirmation, "Cancel").click();
+    await confirmation.waitFor({ state: "hidden" });
+    assert.equal(downloads.length, 0);
+    await exportBackup.click();
+    const [backup] = await Promise.all([
+      second.waitForEvent("download"),
+      button(confirmation, "Export anyway").click(),
+    ]);
+    assert.match(backup.suggestedFilename(), /^Memnoter Backup .*\.zip$/);
+    await second.goto(filesUrl);
+    await button(second, "Large Downloading").click();
+
     release.resolve();
     const canvas = second.locator(".pdf-viewport canvas").first();
     await canvas.waitFor({ timeout: 30_000 });

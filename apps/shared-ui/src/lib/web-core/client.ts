@@ -73,8 +73,8 @@ export function writeWebFile(path: string, bytes: Uint8Array) {
   return request<void>({ kind: "write", path, bytes });
 }
 
-export function exportWebBackup() {
-  return request<Uint8Array<ArrayBuffer>>({ kind: "export-backup" });
+export function exportWebBackup(allowMissing: boolean) {
+  return request<Uint8Array<ArrayBuffer> | { missingFiles: number }>({ kind: "export-backup", allowMissing });
 }
 
 export function restoreWebBackup(file: File) {

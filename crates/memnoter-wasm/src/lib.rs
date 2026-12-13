@@ -81,6 +81,9 @@ pub extern "C" fn run_command(command_len: usize) -> bool {
         CORE.with_borrow(|slot| {
             let core = slot.as_ref().ok_or("Memnoter is not initialized")?;
             let response = match command {
+                "backup_missing_file_count" => {
+                    json(memnoter_core::backups::portable::missing_file_count(&core.db)?)
+                }
                 "open_anki_package" => {
                     let args: PathArgs = serde_json::from_str(args).map_err(message)?;
                     let path = staged_path(&args.path)?;

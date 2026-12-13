@@ -12,7 +12,7 @@ export function useBackupNow() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: [MUTATIONS.backupNow],
-    mutationFn: async () => {
+    mutationFn: async (allowMissing: boolean) => {
       const blocked = () => !isWriteAdmitted() || isRestoring();
       if (blocked() || queryClient.isMutating({ mutationKey: [MUTATIONS.backupNow] }) > 1) {
         throw new Error("A backup or restore is already in progress.");
@@ -20,7 +20,8 @@ export function useBackupNow() {
       await flushAll();
       if (blocked()) throw new Error("Restore is in progress.");
       if (isWebHost()) {
-        const bytes = await exportWebBackup();
+        const bytes = await exportWebBackup(allowMissing);
+        if ("missingFiles" in bytes) return bytes;
         const day = new Date().toISOString().slice(0, 10);
         downloadWebFile(`Memnoter Backup ${day}.zip`, new Blob([bytes], { type: "application/zip" }));
         return;

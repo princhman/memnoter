@@ -12,6 +12,10 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 const DATABASE: &str = "main.db";
 
+pub fn missing_file_count(db: &Db) -> CommandResult<usize> {
+    Ok(crate::sync::missing_files(&*db.lock()?)?.len())
+}
+
 pub fn export(data_dir: &Path, db: &Db) -> CommandResult<Vec<u8>> {
     let conn = db.lock()?;
     with_scratch(data_dir, |scratch| {

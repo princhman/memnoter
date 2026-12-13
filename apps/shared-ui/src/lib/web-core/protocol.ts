@@ -22,7 +22,7 @@ export type Operation =
   | { kind: "binary-call"; args: BinaryCommand; bytes: Uint8Array[] }
   | { kind: "read"; path: string }
   | { kind: "write"; path: string; bytes: Uint8Array }
-  | { kind: "export-backup" }
+  | { kind: "export-backup"; allowMissing: boolean }
   | { kind: "restore-backup"; file: File };
 
 export type Request = Operation & { id: number };

@@ -80,6 +80,14 @@ async function respond(request: Request) {
         break;
       case "export-backup":
         if (!core.export_backup) throw new Error("Backup files require the built browser core.");
+        // Keep the check and export together so sync cannot change the vault between them.
+        if (!request.allowMissing) {
+          const missingFiles = JSON.parse(core.call("backup_missing_file_count", "{}")) as number;
+          if (missingFiles > 0) {
+            post({ kind: "result", id, value: { missingFiles } });
+            break;
+          }
+        }
         postBytes(id, core.export_backup());
         break;
       case "restore-backup":

@@ -2377,7 +2377,7 @@ pub struct MissingFile {
 
 // Images other devices added that this one has not downloaded, for modules
 // that exist here.
-fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
+pub(crate) fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
     let doc = load_vault(conn)?;
     let mut missing = Vec::new();
     let deleted_documents = permanent_document_deletes(conn, &doc)?;

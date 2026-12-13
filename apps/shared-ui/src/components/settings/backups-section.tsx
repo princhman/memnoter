@@ -94,6 +94,7 @@ const RestoreBackup = ({
 
 const BackupsSection = () => {
   const [restoring, setRestoring] = useState<RestoreSource | null>(null);
+  const [exportWarning, setExportWarning] = useState({ open: false, missingFiles: 0 });
   const fileInput = useRef<HTMLInputElement>(null);
   const { data: backups, isPending, error } = useQuery({
     queryKey: ["backups"],
@@ -104,9 +105,14 @@ const BackupsSection = () => {
   const latest = backups?.[0];
   const heading = web ? settingsCopy.webBackups : settingsCopy.backups;
   const action = web ? settingsCopy.exportBackup : settingsCopy.backupNow;
+  const closeExportWarning = () => setExportWarning(warning => ({ ...warning, open: false }));
   const backupButton = (
     <Button variant="outline" size="sm" id={action.id} disabled={backupNow.isPending}
-      onClick={() => backupNow.mutate()}>
+      onClick={() => backupNow.mutate(false, {
+        onSuccess: result => {
+          if (result && "missingFiles" in result) setExportWarning({ open: true, missingFiles: result.missingFiles });
+        },
+      })}>
       {backupNow.isPending ? (web ? "Exporting…" : "Backing up...") : action.label}
     </Button>
   );
@@ -169,6 +175,27 @@ const BackupsSection = () => {
         </ul>
       )}
 
+      <Dialog open={exportWarning.open} onOpenChange={open => !open && closeExportWarning()}>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>Export partial backup?</DialogTitle>
+            <DialogDescription>
+              {exportWarning.missingFiles === 1
+                ? "1 file has yet to download. Exporting now will leave it out of the backup."
+                : `${exportWarning.missingFiles} files have yet to download. Exporting now will leave them out of the backup.`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline">Cancel</Button>} />
+            <Button onClick={() => {
+              closeExportWarning();
+              backupNow.mutate(true);
+            }}>
+              Export anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <RestoreBackup
         source={restoring}
         onOpenChange={(open) => !open && setRestoring(null)}
