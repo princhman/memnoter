@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
@@ -14,6 +15,12 @@ import { Rediscover } from "./home-notes";
 
 export function Home() {
   const router = useRouter();
+  const [picker, setPicker] = useState<HTMLElement | null>(null);
+  const [actions, setActions] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setPicker(document.getElementById("home-scope-slot"));
+    setActions(document.getElementById("home-actions-slot"));
+  }, []);
   const { data: modules = [] } = useModules();
   const [scope, setScope] = useState<string>();
   const [day, setDay] = useState(() => dateKey(new Date()));
@@ -38,17 +45,16 @@ export function Home() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8 px-3 pb-10">
-      <div className="flex items-center justify-between gap-3">
-        <ModuleScopeMenu page="home" selected={selected} onSelect={setScope} />
-        <div className="flex items-center gap-2">
-          <Button variant={modules.length ? "ghost" : "default"} onClick={() => requestApp(NEW_MODULE_EVENT)}>
+      {picker && createPortal(<ModuleScopeMenu page="home" selected={selected} onSelect={setScope} />, picker)}
+      {actions && createPortal(
+        <div className="flex items-center gap-1">
+          <Button size="sm" variant={modules.length ? "ghost" : "default"} onClick={() => requestApp(NEW_MODULE_EVENT)}>
             <Plus />New module
           </Button>
-          {count > 0 && <Button onClick={() => void router.navigate({ to: "/review", search: { module: selected } })}>
+          {count > 0 && <Button size="sm" onClick={() => void router.navigate({ to: "/review", search: { module: selected } })}>
             Review {count} {count === 1 ? "card" : "cards"}
           </Button>}
-        </div>
-      </div>
+        </div>, actions)}
       {history.isError ? <div role="alert">Couldn’t load activity. <Button variant="link" onClick={() => void history.refetch()}>Retry</Button></div>
         : history.isSuccess && <>
           <ActivityCalendar days={activity.days} today={today} names={names} onSelect={setScope} />

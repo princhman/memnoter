@@ -260,6 +260,7 @@ const NormalRootLayout = () => {
                 <FileBreadcrumb />
               </div>
               <div className={`ml-auto flex items-center gap-2 pr-3 ${compactPdfHeader ? "min-w-0" : "shrink-0"}`}>
+                <div id="home-actions-slot" className="contents" />
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />

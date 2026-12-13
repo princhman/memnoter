@@ -122,9 +122,17 @@ export function FileBreadcrumb() {
                 </>}
               </>
             ) : (
-              <BreadcrumbItem className="shrink-0">
-                <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "Home"}</BreadcrumbPage>
-              </BreadcrumbItem>
+              <>
+                {!isSettings && <>
+                  <BreadcrumbItem className="min-w-0 overflow-visible!">
+                    <div id="home-scope-slot" className="flex min-w-0" />
+                  </BreadcrumbItem>
+                  <BreadcrumbSeparator>/</BreadcrumbSeparator>
+                </>}
+                <BreadcrumbItem className="shrink-0">
+                  <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "Home"}</BreadcrumbPage>
+                </BreadcrumbItem>
+              </>
             )}
             <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} windowDragRegion />
             {desktop && <>

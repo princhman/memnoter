@@ -393,6 +393,10 @@ test('Home scopes the whole page to a subject and opens its review queue', async
     });
     await page.goto(appOrigin());
     await page.getByText('3 reviews, 0 words in the last year').waitFor();
+    const header = page.locator('header.app-header');
+    for (const name of ['Select home module', 'New module', 'Review 3 cards']) {
+      assert.equal(await header.getByRole('button', { name, exact: true }).count(), 1);
+    }
     await page.getByRole('button', { name: 'Logic 1 min' }).click();
     await page.getByText('1 review, 0 words in the last year').waitFor();
     await page.getByRole('button', { name: /1 studied, 0 at 30 days/ }).waitFor();
