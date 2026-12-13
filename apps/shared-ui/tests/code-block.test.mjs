@@ -91,19 +91,26 @@ test("the desktop note creates, indents, highlights, copies and reloads code blo
     assert.equal(await language.inputValue(), "rust");
     assert.equal(await code.textContent(), source);
 
+    const waitForCaret = (type, text) => page.waitForFunction(({ type, text }) => {
+      const { view, state } = document.querySelector(".tiptap").editor;
+      const { $head, empty } = state.selection;
+      const selection = view.dom.ownerDocument.getSelection();
+      return empty && $head.parent.type.name === type && $head.parent.textContent === text &&
+        $head.parentOffset === $head.parent.content.size && view.hasFocus() &&
+        selection?.isCollapsed && selection.focusNode && view.dom.contains(selection.focusNode) &&
+        view.posAtDOM(selection.focusNode, selection.focusOffset) === $head.pos;
+    }, { type, text });
     await code.evaluate(element => {
       const editor = element.closest(".tiptap").editor;
-      editor.commands.setTextSelection(editor.view.posAtDOM(element, element.childNodes.length));
+      // Use the document position. Syntax highlighting can split the DOM text.
+      editor.commands.setTextSelection(editor.state.doc.firstChild.nodeSize - 1);
       editor.commands.focus();
     });
-    // On macOS, native End can scroll instead of moving the caret.
-    await page.waitForFunction(() => document.querySelector(".tiptap").editor.state.selection.$from.parent.type.name === "codeBlock");
-    await page.waitForFunction(() => {
-      const { $from, empty } = document.querySelector(".tiptap").editor.state.selection;
-      return empty && $from.parentOffset === $from.parent.textContent.length;
-    });
+    await waitForCaret("codeBlock", source);
     await page.keyboard.press("Enter");
+    await waitForCaret("codeBlock", source + "\n    ");
     await page.keyboard.press("Enter");
+    await waitForCaret("paragraph", "");
     assert.equal(await code.textContent(), source);
     await type("``` ");
     assert.equal(await language.nth(1).inputValue(), "");
