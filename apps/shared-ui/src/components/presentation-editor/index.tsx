@@ -7,6 +7,8 @@ import { backgroundPresentationSave } from "@/lib/presentation/background-save";
 import { openWordDocument } from "@/lib/word-document-session";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
+import { isWebHost } from "@/lib/backend";
+import { DocumentDownloadStatus } from "../document-download-status";
 import type { DocumentRecord } from "@/lib/documents";
 import { PresentationToolbar, PresentationControls, PresentationHistory } from "./toolbar";
 import { needsPresentationSlidePaste, presentationClipboard } from "./clipboard";
@@ -203,6 +205,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     {(error || state.error) && <p role="alert" className="px-3 py-1 text-sm text-destructive">{error ?? state.error}</p>}
     {opened && !owned && state.bytes && session.serializer && session.serializer !== serializer && <p className="px-3 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="presentation-body"><div className="pptx-rail presentation-rail-marker"><PresentationRailMenu editor={editor}><SlideRail editor={editor} close={() => setRailOpen(false)} /></PresentationRailMenu></div><div className="presentation-main">
+      {isWebHost() && !doc.available && !state.bytes && <div className="absolute inset-0 z-10 grid bg-background"><DocumentDownloadStatus size={doc.size} /></div>}
       <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
         const image = [...event.dataTransfer.files].find(file => file.type.startsWith("image/"));
         if (!image || editor.snapshot().mode === "view") return;

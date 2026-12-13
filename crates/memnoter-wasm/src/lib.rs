@@ -119,6 +119,62 @@ pub extern "C" fn run_command(command_len: usize) -> bool {
 }
 
 #[derive(Deserialize)]
+#[serde(
+    tag = "command",
+    content = "args",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum BinaryCommand {
+    AddDocumentBytes {
+        module_id: Option<String>,
+        name: String,
+    },
+    SyncStoreFile {
+        file_id: String,
+        module_id: String,
+        file_type: String,
+        generation: String,
+    },
+}
+
+#[no_mangle]
+pub extern "C" fn run_binary_command(metadata_len: usize) -> bool {
+    finish(with_input(metadata_len, |metadata, bytes| {
+        let command = serde_json::from_str(metadata).map_err(message)?;
+        CORE.with_borrow(|slot| {
+            let core = slot.as_ref().ok_or("Memnoter is not initialized")?;
+            let response = match command {
+                BinaryCommand::AddDocumentBytes { module_id, name } => {
+                    json(memnoter_core::add_document_bytes(
+                        core.data_dir(),
+                        &core.db,
+                        module_id,
+                        name,
+                        bytes.to_vec(),
+                    )?)
+                }
+                BinaryCommand::SyncStoreFile {
+                    file_id,
+                    module_id,
+                    file_type,
+                    generation,
+                } => json(memnoter_core::sync::sync_store_file(
+                    core.data_dir(),
+                    &core.db,
+                    file_id,
+                    module_id,
+                    file_type,
+                    bytes.to_vec(),
+                    generation,
+                )?),
+            }?;
+            Ok(response.into_bytes())
+        })
+    }))
+}
+
+#[derive(Deserialize)]
 struct PathArgs {
     path: String,
 }

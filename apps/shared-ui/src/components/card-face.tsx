@@ -2,13 +2,13 @@ import { highlightColor } from "@/lib/highlight";
 import { renderLatex } from "@/lib/latex-render";
 import { validatedOcclusionPair } from "@/lib/occlusion-face-validation";
 import { useEffect, useState, type ReactNode } from "react";
-import { call as invoke, fileUrl as convertFileSrc } from "../lib/backend.ts";
+import { call as invoke, fileUrl as convertFileSrc, isWebHost } from "../lib/backend.ts";
 import { MaskShape } from "@/components/occlusion-editor";
 import { targetsOf, validMasks, type OcclusionFace } from "@/lib/occlusion";
 import type { CardKind, Segment, CardPayload } from "@/lib/cards";
 import { cn } from "@/lib/utils";
 import { useSelector } from "@tanstack/react-store";
-import { requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
+import { FILE_DOWNLOAD_MESSAGE, isFileNotDownloaded, requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
 
 const MARK_TAGS: Record<string, keyof HTMLElementTagNameMap> = {
   bold: "strong",
@@ -157,21 +157,23 @@ export function CardFace({
 }
 
 function OcclusionReview({ face }: { face: OcclusionFace }) {
-  const [asset, setAsset] = useState<{ fileId: string; src?: string; failed?: boolean }>();
+  const [asset, setAsset] = useState<{ fileId: string; src?: string; failed?: boolean; waiting?: boolean }>();
   // An image from another device may still be downloading; look again when one arrives.
   const syncedFiles = useSelector(syncedFilesStore, (state) => state.version);
   useEffect(() => {
     let active = true;
     void invoke<string>("resolve_card_image", { fileId: face.fileId }).then(path => {
       if (active) setAsset({ fileId: face.fileId, src: convertFileSrc(path) });
-    }).catch(() => {
+    }).catch(error => {
       if (!active) return;
-      setAsset({ fileId: face.fileId, failed: true });
+      const waiting = isWebHost() && isFileNotDownloaded(error);
+      setAsset({ fileId: face.fileId, failed: !waiting, waiting });
       requestSyncedFile(face.fileId);
     });
     return () => { active = false; };
   }, [face.fileId, syncedFiles]);
   if (asset?.fileId !== face.fileId) return <p role="status">Loading image…</p>;
+  if (asset.waiting) return <p role="status">{FILE_DOWNLOAD_MESSAGE}</p>;
   if (asset.failed || face.version !== 1) return <p role="alert">Image unavailable. Open the source note to check or remove the image.</p>;
   return <OcclusionImage face={face} src={asset.src!} onError={() => setAsset({ fileId: face.fileId, failed: true })} />;
 }

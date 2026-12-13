@@ -221,13 +221,7 @@ pub fn read_file(
     // Copied images may refer to another note's managed asset.
     let expected_path = assets::path(data_dir, &file_id)?;
     let conn = db.lock()?;
-    let file_type: String = conn
-        .query_row(
-            "select file_type from files where id = ?1",
-            [&file_id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
+    let file_type = stored_file_type(&conn, &file_id)?;
 
     let bytes = std::fs::read(expected_path).map_err(db_err)?;
     Ok(FileContents { bytes, file_type })
@@ -236,14 +230,22 @@ pub fn read_file(
 pub fn resolve_card_image(data_dir: &Path, db: &Db, file_id: String) -> CommandResult<String> {
     let expected = assets::path(data_dir, &file_id)?;
     let conn = db.lock()?;
-    conn.query_row("select id from files where id = ?1", [&file_id], |r| {
-        r.get::<_, String>(0)
-    })
-    .map_err(db_err)?;
+    stored_file_type(&conn, &file_id)?;
     if !expected.is_file() {
         return Err("Image is unavailable".into());
     }
     Ok(expected.to_string_lossy().into_owned())
+}
+
+fn stored_file_type(conn: &rusqlite::Connection, file_id: &str) -> CommandResult<String> {
+    conn.query_row(
+        "select file_type from files where id = ?1",
+        [file_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(db_err)?
+    .ok_or_else(|| "File has not been downloaded to this device".into())
 }
 
 pub fn cleanup_files(

@@ -5,6 +5,7 @@ import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight } from "lucide-re
 import { isNativeHost, postNativeEvent } from "@/lib/backend";
 import { editorHost } from "@/lib/editor-host";
 import { useSyncedImageUrl } from "@/lib/synced-image";
+import { FILE_DOWNLOAD_MESSAGE } from "@/lib/sync/file-requests";
 import { partOutline, questionLabel, type Bank } from "@/lib/question-bank";
 import type { WorksheetRevision } from "@/lib/worksheets";
 import { answerKey, useWorksheetAnswers } from "@/lib/worksheet-session";
@@ -57,6 +58,7 @@ export function worksheetProgress(bank: Bank, attemptId: string, drafts: AnswerD
 function WorksheetCropImage({ assetId, label, seam }: { assetId: string; label: string; seam?: string }) {
   const [failed, setFailed] = useState(false);
   const image = useSyncedImageUrl("bank-image", assetId);
+  if (image.waitingForDownload) return <p role="status" className="question-sheet-note">{FILE_DOWNLOAD_MESSAGE}</p>;
   if (failed || image.isError) return <p role="alert" className="question-sheet-note">Question crop unavailable on this device.</p>;
   return image.data
     ? <figure className="question-sheet-crop w-fit max-w-full"><img src={image.data} alt={label} className={questionCropClass} style={{ marginTop: seam }} onError={() => setFailed(true)} /></figure>

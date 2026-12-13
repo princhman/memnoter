@@ -3,6 +3,7 @@ import { pdfInkColor, INK_COLORS, type PdfCanvasMark, type PdfCanvasMarkInput } 
 import { toast } from "sonner";
 import { useBankGate, type CropDraft } from "@/lib/question-bank";
 import { QuestionCropDialog } from "./question-crop-dialog";
+import { DocumentDownloadStatus } from "./document-download-status";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { usePdfFind, PdfFindHighlights } from "./pdf-find";
 import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
@@ -281,7 +282,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
 
   useEffect(() => {
     restored.current = false; pageJump.current = null; setPdf(null); setPages([]); setError(""); setSelecting(false);
-    if (!doc.available) { requestSyncedFile(doc.id); return; }
+    if (!doc.available) { requestSyncedFile(doc.contentId); return; }
     let disposed = false;
     const abort = new AbortController();
     let loading: Awaited<ReturnType<typeof loadPdf>> | undefined;
@@ -303,7 +304,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     })().catch(error => { if (!disposed) setError(error instanceof Error ? error.message : String(error)); });
     return () => { disposed = true; abort.abort(); void loading?.destroy(); };
     // Not keyed on pageCount: saving it must not reload the document.
-  }, [doc.id, doc.available, client]);
+  }, [doc.id, doc.contentId, doc.available, client]);
 
   // Fetch the pages about to be drawn.
   useEffect(() => {
@@ -1099,7 +1100,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         {quoteInNote && pending?.moduleId === moduleId && <>{pending.status === "draft" ? "Quote ready" : pending.status === "saving" ? "Saving quote" : "Quote needs attention"}<IconTooltip label="Insert at cursor" hint={formatKeys(action("pdf.quote.insert").keys)}><Button size="xs" aria-keyshortcuts="Meta+Enter Control+Enter" disabled={pending.status !== "draft"} onClick={showCursorAction}>Insert at cursor</Button></IconTooltip>{pending.status === "draft" && <Button size="xs" variant="ghost" onClick={() => pendingPdfQuote.setState(current => current?.id === pending.id && current.status === "draft" ? null : current)}>Discard</Button>}</>}
       </div>
     </div>}
-    {!doc.available ? <div className="m-auto grid gap-2 p-6 text-center text-sm text-muted-foreground"><p>Downloading from your other devices</p><p>{(doc.size / 1024 / 1024).toFixed(1)} MB</p></div> : error ? <p role="alert" className="m-auto p-4 text-sm text-destructive">{error}</p> : <div ref={container} tabIndex={0} onPointerDownCapture={event => {
+    {!doc.available ? <DocumentDownloadStatus size={doc.size} /> : error ? <p role="alert" className="m-auto p-4 text-sm text-destructive">{error}</p> : <div ref={container} tabIndex={0} onPointerDownCapture={event => {
       if (event.pointerType !== "mouse" || event.button !== 0 || !(event.target instanceof Element)) return;
       const control = event.target.closest(`button, a, [tabindex], ${pdfShortcutFields}`);
       if (control && control !== event.currentTarget) return;

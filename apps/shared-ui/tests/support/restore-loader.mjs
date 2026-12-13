@@ -26,7 +26,7 @@ export function resolve(specifier, context, next) {
     if (module) return { url: 'data:text/javascript,' + encodeURIComponent(module), shortCircuit: true };
     if (specifier === './protocol') return next(root + 'lib/sync/protocol.ts', context);
   }
-  if (specifier === '@/lib/backend') return { url: 'data:text/javascript,' + encodeURIComponent('export const call = (...a) => globalThis.syncFixture.call(...a);'), shortCircuit: true };
+  if (specifier === '@/lib/backend') return { url: 'data:text/javascript,' + encodeURIComponent('export const call = (...a) => globalThis.syncFixture.call(...a); export const isWebHost = () => false;'), shortCircuit: true };
   if (context.parentURL?.includes('/lib/sync/') && specifier.startsWith('./') && !/\.(ts|json)$/.test(specifier)) {
     return next(new URL(specifier + '.ts', context.parentURL).href, context);
   }

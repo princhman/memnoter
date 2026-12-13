@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { call } from "@/lib/backend";
+import { useSelector } from "@tanstack/react-store";
+import { call, isWebHost } from "@/lib/backend";
 import type { FileType } from "@/lib/content";
+import { FILE_DOWNLOAD_MESSAGE, isFileNotDownloaded, requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
 import { parseInk, paintInk, hitInk, inkCanvasSize, eraseInkPixels, insideLasso, lassoInk, translateInk, type InkPosition, type InkDocument, type InkStroke, type PaperStyle } from "@/lib/portable-ink";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Menu } from "@base-ui/react/menu";
@@ -9,7 +11,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Check, Ellipsis, Eraser, Highlighter, Lasso, Pencil, PenLine, Redo2, Undo2 } from "lucide-react";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
-import { DialogOverlay, DialogHeader, DialogFooter } from "./ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogHeader, DialogFooter, DialogTitle } from "./ui/dialog";
 import { menuRowClass, surfaceClass } from "./ui/surface";
 
 const PENS = { pen: { label: "Pen", Icon: PenLine }, pencil: { label: "Pencil", Icon: Pencil }, marker: { label: "Marker", Icon: Highlighter } } as const;
@@ -60,6 +62,48 @@ function previewCanvas(doc: InkDocument) {
   return out;
 }
 let active = false;
+
+async function readDrawing(moduleId: string, sourceId: string) {
+  const file = await call<{ bytes: number[] }>("read_file", { moduleId, fileId: sourceId });
+  return parseInk(JSON.parse(new TextDecoder().decode(new Uint8Array(file.bytes))));
+}
+
+function DrawingDownload({ moduleId, sourceId, finish, fail }: {
+  moduleId: string; sourceId: string; finish(ink: InkDocument | null): void; fail(error: unknown): void;
+}) {
+  const arrival = useSelector(syncedFilesStore, state => state.version);
+  useEffect(() => {
+    let current = true;
+    requestSyncedFile(sourceId);
+    void readDrawing(moduleId, sourceId).then(ink => {
+      if (current) finish(ink);
+    }, error => {
+      if (current && !isFileNotDownloaded(error)) fail(error);
+    });
+    return () => { current = false; };
+  }, [arrival, moduleId, sourceId, finish, fail]);
+  return <Dialog open onOpenChange={open => { if (!open) finish(null); }}>
+    <DialogContent showCloseButton={false}>
+      <DialogHeader>
+        <DialogTitle>Opening drawing</DialogTitle>
+        <DialogDescription role="status">{FILE_DOWNLOAD_MESSAGE}</DialogDescription>
+      </DialogHeader>
+      <DialogFooter><DialogClose render={<Button variant="outline" />}>Cancel</DialogClose></DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
+function waitForDrawing(moduleId: string, sourceId: string) {
+  return new Promise<InkDocument | null>((resolve, reject) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const close = () => { root.unmount(); host.remove(); };
+    root.render(<DrawingDownload moduleId={moduleId} sourceId={sourceId}
+      finish={ink => { close(); resolve(ink); }} fail={error => { close(); reject(error); }} />);
+  });
+}
+
 export async function openPortableDrawing(request: Request): Promise<DrawingResult> {
   if (active) throw new Error("Close the current drawing first.");
   active = true;
@@ -72,8 +116,14 @@ export async function openPortableDrawing(request: Request): Promise<DrawingResu
       if (!draft || typeof draft !== "object" || !("document" in draft) || !("base" in draft) || (draft.base !== null && typeof draft.base !== "string")) throw new Error("The local drawing draft cannot be read. Its data has been retained.");
       initial = parseInk(draft.document); base = draft.base;
     } else if (request.sourceId) {
-      const file = await call<{ bytes: number[] }>("read_file", { moduleId: request.moduleId, fileId: request.sourceId });
-      initial = parseInk(JSON.parse(new TextDecoder().decode(new Uint8Array(file.bytes))));
+      try {
+        initial = await readDrawing(request.moduleId, request.sourceId);
+      } catch (error) {
+        if (!isWebHost() || !isFileNotDownloaded(error)) throw error;
+        const downloaded = await waitForDrawing(request.moduleId, request.sourceId);
+        if (!downloaded) return { status: "cancel", expectedSourceId: base, asCopy: false, hasChanges: false };
+        initial = downloaded;
+      }
     }
     return await new Promise<DrawingResult>(resolve => {
       const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);

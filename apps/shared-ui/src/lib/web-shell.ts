@@ -1,12 +1,14 @@
 import type { DocumentRecord } from "./documents";
 import type { AnkiSession } from "./import-anki";
+import type { BinaryCommand } from "./web-core/protocol";
 
 type CoreCall = <T>(command: string, args?: object) => Promise<T>;
 type WriteFile = (path: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>;
-let bridge: { call: CoreCall; writeFile?: WriteFile } | undefined;
+type BinaryCall = <T>(command: BinaryCommand, args: object, bytes: Uint8Array) => Promise<T>;
+let bridge: { call: CoreCall; writeFile?: WriteFile; callBinary?: BinaryCall } | undefined;
 
-export function setWebShellCoreCall(call: CoreCall, writeFile?: WriteFile) {
-  bridge = { call, writeFile };
+export function setWebShellCoreCall(call: CoreCall, writeFile?: WriteFile, callBinary?: BinaryCall) {
+  bridge = { call, writeFile, callBinary };
 }
 
 export function hasWebShell() {
@@ -104,8 +106,10 @@ async function pickDocuments(moduleId: string | null, pdfsOnly: boolean) {
         continue;
       }
       if (file.size > maxDocumentBytes) throw new Error(`This document is ${Math.round(file.size / MiB)} MB. The limit is 50 MB.`);
-      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
-      const document = await coreBridge().call("add_document_bytes", { moduleId, name: file.name, bytes });
+      const { callBinary } = coreBridge();
+      if (!callBinary) throw new Error("Document imports need the browser's file bridge.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const document = await callBinary("add_document_bytes", { moduleId, name: file.name }, bytes);
       results.push({ Ok: pdfsOnly ? document : { kind: "document", document } });
     } catch (error) {
       results.push({ Err: errorMessage(error) });

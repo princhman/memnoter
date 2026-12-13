@@ -4,8 +4,10 @@
 // devices announced in the vault that this one lacks. Server deletions wait
 // for the core to confirm that their tombstones were acknowledged.
 
-import { call as invoke } from "@/lib/backend";
+import { call as invoke, isWebHost } from "@/lib/backend";
 import type { FileType } from "@/lib/content";
+import { readWebFile, webCoreBinaryCall } from "@/lib/web-core/client";
+import { appFilePath } from "@/lib/web-core/protocol";
 import { deleteObject, getObject, putObject, SyncApiError } from "./account";
 import { SYNC_CONTRACT } from "./protocol";
 import { decryptBlob, encryptBlob } from "./crypto";
@@ -52,8 +54,9 @@ export function createFileSync({ generation, signal, server, token, key, onStore
   const notYetAttempts = new Map<string, number>();
 
   async function upload(fileId: string) {
-    const contents = await invoke<{ bytes: number[] }>("read_file", { moduleId: "", fileId });
-    const blob = await encryptBlob(key, fileDoc(fileId), new Uint8Array(contents.bytes));
+    const bytes = isWebHost() ? await readWebFile(appFilePath(await invoke<string>("resolve_card_image", { fileId })))
+      : new Uint8Array((await invoke<{ bytes: number[] }>("read_file", { moduleId: "", fileId })).bytes);
+    const blob = await encryptBlob(key, fileDoc(fileId), bytes);
     await putObject(server, token, "files", fileId, blob, controller.signal, ownershipFence);
     if (!running) return;
     await invoke("sync_upload_done", { fileId, generation });
@@ -69,13 +72,9 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     }
     const bytes = await decryptBlob(key, fileDoc(file.fileId), blob);
     if (!running) return;
-    const stored = await invoke<FileType>("sync_store_file", {
-      generation,
-      fileId: file.fileId,
-      moduleId: file.moduleId,
-      fileType: file.fileType,
-      bytes: Array.from(bytes),
-    });
+    const args = { ...file, generation };
+    const stored = isWebHost() ? await webCoreBinaryCall<FileType>("sync_store_file", args, bytes)
+      : await invoke<FileType>("sync_store_file", { ...args, bytes: Array.from(bytes) });
     notYetAttempts.delete(file.fileId);
     wanted.delete(file.fileId);
     onStored(file.fileType === "application/pdf" ? "" : file.moduleId, stored);

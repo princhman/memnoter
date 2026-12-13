@@ -19,7 +19,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { NodeViewWrapper, useEditorState, type NodeViewProps } from "@tiptap/react";
 import { ResizableNodeView } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
-import { call as invoke, fileUrl as convertFileSrc, isTauri, postNativeEvent } from "../lib/backend.ts";
+import { call as invoke, fileUrl as convertFileSrc, isTauri, isWebHost, postNativeEvent } from "../lib/backend.ts";
 import { AlignLeft, AlignCenter, AlignRight, BetweenHorizontalStart, Captions, Subtitles, Scan, Scaling, Contrast, Crop, Maximize2, LoaderCircle, Pencil, TextCursorInput, Trash2, WrapText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
@@ -28,7 +28,7 @@ import { startImagePointerMove } from "@/lib/image-pointer-move";
 import { adaptedUrl, cachedAdaptedUrl, scheduleTrim } from "@/lib/image-adapt";
 import { useDarkTheme } from "@/hooks/use-dark-theme";
 import { useSelector } from "@tanstack/react-store";
-import { requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
+import { FILE_DOWNLOAD_MESSAGE, isFileNotDownloaded, requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
 import { isLocallyPublishedPreview } from "@/editor-host/drawings";
 import { drawingReference } from "@/lib/drawing";
 import { IS_MAC } from "@/lib/platform";
@@ -101,20 +101,23 @@ export function SavedImageView(props: NodeViewProps) {
   const canEditDrawing = !!drawing && (environment.isNative || !!editDrawing);
   const previewId = drawing?.previewId ?? node.attrs.fileId;
   const file = files.get(previewId);
-  const [resolved, setResolved] = useState<{ id: string; path: string }>();
+  const [resolved, setResolved] = useState<{ id: string; path: string | null }>();
   // An image from another device may still be downloading; look again when one arrives.
   const syncedFiles = useSelector(syncedFilesStore, (state) => state.version);
   useEffect(() => {
     let active = true;
     if (!file && previewId) void invoke<string>("resolve_card_image", { fileId: previewId }).then(path => {
       if (active) setResolved({ id: previewId, path });
-    }).catch(() => {
+    }).catch(error => {
       if (!active) return;
+      if (isWebHost()) setResolved(isFileNotDownloaded(error) ? { id: previewId, path: null } : undefined);
       requestSyncedFile(previewId);
     });
     return () => { active = false; };
   }, [file, previewId, syncedFiles]);
-  const currentSrc = file ? convertFileSrc(file.path) : resolved && resolved.id === previewId ? convertFileSrc(resolved.path) : (drawing?.previewId ? null : node.attrs.src);
+  const resolvedPreview = resolved?.id === previewId ? resolved : undefined;
+  const waitingForDownload = !file && resolvedPreview?.path === null;
+  const currentSrc = file ? convertFileSrc(file.path) : resolvedPreview?.path ? convertFileSrc(resolvedPreview.path) : (waitingForDownload || drawing?.previewId ? null : node.attrs.src);
   const imageId = typeof node.attrs.imageId === "string" ? node.attrs.imageId : null;
   const drawingPreviewId = drawing?.previewId;
   const pictureKey = imageId && JSON.stringify([moduleId, imageId]);
@@ -128,7 +131,7 @@ export function SavedImageView(props: NodeViewProps) {
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const failed = !!currentSrc && failedSource === currentSrc;
   const waitingForPicture = !!drawingPreviewId && !picture && !failed;
-  const loading = waitingForPicture || (showingPrevious && !failed && !worksheet && !isLocallyPublishedPreview(drawingPreviewId));
+  const loading = waitingForDownload || waitingForPicture || (showingPrevious && !failed && !worksheet && !isLocallyPublishedPreview(drawingPreviewId));
   const rememberPicture = (source: string, naturalWidth: number, naturalHeight: number) => {
     if (!drawingPreviewId) return;
     if (worksheet && naturalWidth && naturalHeight) {
@@ -557,7 +560,7 @@ export function SavedImageView(props: NodeViewProps) {
         ? <span ref={host as RefObject<HTMLSpanElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />
         : <div ref={host as RefObject<HTMLDivElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />}
       {drawing && unsavedDrawingId && unsavedDrawingId === node.attrs.imageId && !loading && <span className="note-image-unsaved" title="Open the drawing to continue; its newest strokes are not saved yet.">Unsaved changes</span>}
-      {loading && <span className="note-image-loading" role="status"><LoaderCircle className="animate-spin motion-reduce:animate-none" size={20} /><span>{drawing ? "Updating drawing…" : "Loading image…"}</span></span>}
+      {loading && <span className="note-image-loading" role="status"><LoaderCircle className="animate-spin motion-reduce:animate-none" size={20} /><span>{waitingForDownload ? FILE_DOWNLOAD_MESSAGE : drawing ? "Updating drawing…" : "Loading image…"}</span></span>}
       {(!src || failed) && !loading && (drawing
         ? <Button variant="outline" onClick={openDrawing}>{canEditDrawing ? "Open drawing" : "Drawing (edit on iPad)"}</Button>
         : <span className="text-sm text-muted-foreground">Image unavailable</span>)}

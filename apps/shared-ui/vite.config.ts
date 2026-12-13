@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 function folioNotices(): Plugin {
   return { name: "folio-notices", generateBundle() {
@@ -31,7 +32,7 @@ function webManifest(): Plugin {
     transformIndexHtml() {
       return [{ tag: "link", attrs: { rel: "manifest", href: "./manifest.webmanifest" }, injectTo: "head" }];
     },
-    generateBundle() {
+    generateBundle(_options, bundle) {
       const icons = sizes.map(size => {
         const src = `icon-${size}.png`;
         this.emitFile({ type: "asset", fileName: src, source: readFileSync(new URL(`../../brand/icon-purple-${size}.png`, import.meta.url)) });
@@ -39,6 +40,25 @@ function webManifest(): Plugin {
       });
       const manifest = { name: "Memnoter", short_name: "Memnoter", id: "./", start_url: "./", scope: "./", display: "standalone", icons };
       this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: JSON.stringify(manifest, null, 2) });
+
+      // The first navigation is uncontrolled. Cache its entry graph and the
+      // core Worker explicitly; viewer code and fonts are cached as they load.
+      const assets = new Set<string>();
+      const include = (name: string) => {
+        if (assets.has(name)) return;
+        assets.add(name);
+        const item = bundle[name];
+        if (item?.type !== "chunk") return;
+        item.imports.forEach(include);
+        item.viteMetadata?.importedCss.forEach(include);
+      };
+      for (const item of Object.values(bundle)) {
+        if ((item.type === "chunk" && item.isEntry) || /^assets\/(worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
+          include(item.fileName);
+        }
+      }
+      const version = createHash("sha256").update(Object.keys(bundle).sort().join("\n")).digest("hex").slice(0, 16);
+      this.emitFile({ type: "asset", fileName: "memnoter-app-shell.js", source: `self.memnoterAppShell = ${JSON.stringify({ version, assets: [...assets] })};` });
     },
   };
 }

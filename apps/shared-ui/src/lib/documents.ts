@@ -1,7 +1,8 @@
 import { documentKinds, documentDownloadName, type DocumentKind } from "./document-kinds";
 import { invoke } from "@tauri-apps/api/core";
-import { call, isTauri } from "./backend";
+import { call, isTauri, isWebHost } from "./backend";
 import { hasWebShell } from "./web-shell";
+import { webCoreBinaryCall } from "./web-core/client";
 
 export interface DocumentRecord {
   id: string;
@@ -24,8 +25,9 @@ function documentRecord(record: CoreDocumentRecord): DocumentRecord {
 
 export const addDocument = (args: { moduleId: string | null; path: string }) =>
   call<CoreDocumentRecord>("add_document", args).then(documentRecord);
-export const addDocumentBytes = (args: { moduleId: string | null; name: string; bytes: number[] }) =>
-  call<CoreDocumentRecord>("add_document_bytes", args).then(documentRecord);
+export const addDocumentBytes = ({ bytes, ...args }: { moduleId: string | null; name: string; bytes: Uint8Array }) =>
+  (isWebHost() ? webCoreBinaryCall<CoreDocumentRecord>("add_document_bytes", args, bytes)
+    : call<CoreDocumentRecord>("add_document_bytes", { ...args, bytes: Array.from(bytes) })).then(documentRecord);
 export const listDocuments = (args: { moduleId?: string } = {}) =>
   call<CoreDocumentRecord[]>("list_documents", args).then(records => records.map(documentRecord));
 export const renameDocument = (args: { id: string; name: string }) =>

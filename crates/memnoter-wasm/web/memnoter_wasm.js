@@ -104,6 +104,10 @@ export function call(command, argsJson) {
     return execute("run_command", command, encoder.encode(argsJson), bytes => decoder.decode(bytes));
 }
 
+export function call_binary(commandJson, bytes) {
+    return execute("run_binary_command", commandJson, bytes, result => decoder.decode(result));
+}
+
 export function set_event_listener(callback) {
     eventListener = callback;
 }

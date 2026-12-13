@@ -85,7 +85,7 @@ export function AddPdf() {
             if (converted.warnings.length) toast.warning("Some presentation content could not be converted", { description: converted.warnings.join(" "), duration: 15000 });
           } finally { toast.dismiss(conversion); }
         }
-        return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
+        return addDocumentBytes({ moduleId: target, name, bytes });
       }
       if (create) {
         const bytes = create === "latex" ? await packProject(blankProject())

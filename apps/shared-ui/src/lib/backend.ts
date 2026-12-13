@@ -4,7 +4,7 @@ import { FILE_SCHEME, type NativeEvent, type NativeEvents } from "../editor-host
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import { listenToWebCore, webCoreCall, writeWebFile } from "./web-core/client";
+import { listenToWebCore, webCoreBinaryCall, webCoreCall, writeWebFile } from "./web-core/client";
 import { isWebCredentialCommand, webCredentialCall } from "./web-core/credentials";
 import { webFileUrl } from "./web-core/files";
 import { appFilePath } from "./web-core/protocol";
@@ -38,7 +38,7 @@ export const isSecondaryWindow = () => desktopWindowLabel()?.startsWith("note-")
 export const windowViewStorage = () => isSecondaryWindow() ? sessionStorage : localStorage;
 export const isNativeHost = () => typeof window !== "undefined" && !isTauri() && !!window.webkit?.messageHandlers?.memnoter;
 export const isWebHost = () => typeof window !== "undefined" && !isTauri() && !isNativeHost();
-if (isWebHost()) setWebShellCoreCall(webCoreCall, writeWebFile);
+if (isWebHost()) setWebShellCoreCall(webCoreCall, writeWebFile, webCoreBinaryCall);
 let sequence = 0;
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
 const listeners = new Map<string, Set<Handler>>();

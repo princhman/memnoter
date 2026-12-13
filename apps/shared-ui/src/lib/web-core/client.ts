@@ -1,4 +1,4 @@
-import { STORAGE_IN_USE, type Operation, type Reply, type Request } from "./protocol";
+import { STORAGE_IN_USE, type BinaryCommand, type Operation, type Reply, type Request } from "./protocol";
 
 const events = new EventTarget();
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: unknown): void }>();
@@ -33,13 +33,13 @@ function getWorker() {
   return worker = next;
 }
 
-async function request<T>(operation: Operation): Promise<T> {
+async function request<T>(operation: Operation, transfer: Transferable[] = []): Promise<T> {
   const transport = getWorker();
   const id = ++sequence;
   return new Promise<T>((resolve, reject) => {
     pending.set(id, { resolve: value => resolve(value as T), reject });
     try {
-      transport.postMessage({ ...operation, id } satisfies Request);
+      transport.postMessage({ ...operation, id } satisfies Request, transfer);
     } catch (error) {
       pending.delete(id);
       reject(error);
@@ -53,6 +53,12 @@ export function startWebCore() {
 
 export function webCoreCall<T>(command: string, args: object = {}) {
   return request<T>({ kind: "call", command, args });
+}
+
+// A full buffer is transferred to the Worker. Copy views that share other data.
+export function webCoreBinaryCall<T>(command: BinaryCommand, args: object, input: Uint8Array) {
+  const bytes = input.buffer instanceof ArrayBuffer && input.byteLength === input.buffer.byteLength ? input : input.slice();
+  return request<T>({ kind: "binary-call", command, args, bytes }, [bytes.buffer]);
 }
 
 export function readWebFile(path: string) {
