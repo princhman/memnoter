@@ -77,6 +77,8 @@ commands! { core;
     transfer_card(op: String, from: String, to: String, to_module: String) => crate::card_moves::transfer_card(&core.db, op, from, to, to_module);
     due_cards(module_id: Option<String>, now: i64, created_at_cutoff: Option<i64>) => crate::cards::due_cards(&core.db, module_id, now, created_at_cutoff);
     card_schedules(module_id: String) => crate::cards::card_schedules(&core.db, module_id);
+    home_activity() => crate::activity::history(&core.db);
+    record_writing(module_id: String, section_id: String, at: i64, words: i64, active_ms: i64) => crate::activity::record(&core.db, module_id, section_id, at, words, active_ms);
     due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::due_counts(&core.db, now, day_end, created_at_cutoff);
     import_card_history(histories: Vec<crate::cards::CardHistory>) => crate::cards::import_card_history(&core.db, histories);
     review_card(card_id: String, expected_reps: i64, card: ReviewedCard, log: ReviewLog) => crate::cards::review_card(&core.db, card_id, expected_reps, card, log);

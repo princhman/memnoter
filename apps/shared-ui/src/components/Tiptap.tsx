@@ -32,6 +32,7 @@ import { LinkMenu } from "@/components/link-menu";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { usePersistedView } from "@/lib/view-persistence";
 import { useSearchIndexing } from "@/lib/search-index";
+import { useWritingActivity } from "@/lib/writing-activity";
 import { FilesContext } from "@/components/saved-image";
 import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
 import { NEWER_VERSION_MESSAGE } from "@/lib/schema-compatibility";
@@ -192,6 +193,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
 
   usePersistedView(editor, moduleId, isSuccess, beside);
   useSearchIndexing(editor, moduleId, isSuccess && !newerVersion);
+  useWritingActivity(editor, moduleId, isSuccess && !newerVersion);
 
   useCardSync(editor, moduleId, isSuccess && !newerVersion);
   useCardSchedules(editor, moduleId, isSuccess);

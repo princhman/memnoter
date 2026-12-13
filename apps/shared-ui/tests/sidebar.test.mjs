@@ -82,8 +82,7 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
   try {
     await page.goto(appOrigin());
     await updateDot(page).waitFor();
-    const expectedShortcuts = await page.getByRole('region', { name: 'Shortcuts' }).locator('dl').innerText();
-    assert.match(expectedShortcuts, /Search modules and commands/);
+    assert.equal(await page.getByRole('region', { name: 'Shortcuts' }).count(), 0);
     await help(page).hover();
     await page.getByRole('tooltip', { name: 'Help', exact: true }).waitFor();
     await help(page).click();
@@ -103,7 +102,7 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
 
     await item('Keyboard shortcuts').click();
     await shortcuts(page).waitFor();
-    assert.equal(await shortcuts(page).locator('dl').innerText(), expectedShortcuts);
+    assert.match(await shortcuts(page).locator('dl').innerText(), /Search modules and commands/);
     await screenshot('keyboard-shortcuts');
     await page.keyboard.press('Escape');
     await shortcuts(page).waitFor({ state: 'hidden' });
@@ -370,4 +369,38 @@ test('letting go of a row inside its own folder, away from other rows, does not 
     assert.deepEqual(await order(), ['0', '1', '2']);
     assert.ok(JSON.parse(await page.evaluate(() => localStorage.getItem('sidebar'))).every(item => item.id !== '0' || item.sort_order === 1), 'nothing was reordered in storage');
   } finally { await page.close(); }
+});
+
+test('Home scopes the whole page to a subject and opens its review queue', async () => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 920 } });
+  try {
+    await page.addInitScript(() => {
+      const today = new Date();
+      const day = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'), String(today.getDate()).padStart(2, '0')].join('-');
+      const modules = [{ id: 'logic', name: 'Logic' }, { id: 'algebra', name: 'Algebra' }];
+      window.installTestBridge({ tauri: { invoke: async command => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return modules;
+        if (command === 'home_activity') return modules.map(({ id }, i) => ({
+          moduleId: id, day, reviews: i + 1, words: 0, activeMs: 60000, studiedDelta: i + 1, longDelta: 0, sectionId: null,
+        }));
+        if (command === 'due_counts') return modules.map(({ id }, i) => ({
+          moduleId: id, new: 0, learning: 0, review: i + 1, laterNew: 0, laterLearning: 0, laterReview: 0,
+        }));
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        return [];
+      } } });
+    });
+    await page.goto(appOrigin());
+    await page.getByText('3 reviews, 0 words in the last year').waitFor();
+    await page.getByRole('button', { name: 'Logic 1 min' }).click();
+    await page.getByText('1 review, 0 words in the last year').waitFor();
+    await page.getByRole('button', { name: /1 studied, 0 at 30 days/ }).waitFor();
+    await page.getByRole('button', { name: 'Writing', exact: true }).click();
+    await page.getByText('0 active days').waitFor();
+    await page.getByRole('button', { name: 'Review 1 card' }).click();
+    await page.waitForURL('**/review?module=logic');
+  } finally {
+    await page.close();
+  }
 });

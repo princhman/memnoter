@@ -1029,3 +1029,38 @@ fn file_folder_entries_seed_and_converge_through_the_vault_outbox() {
         .is_err());
     }
 }
+
+#[test]
+fn home_counts_local_writing_and_reconstructs_intervals_after_a_lapse() {
+    let f = Fixture::new();
+    let id = f.call("create_module", json!({"name":"Logic"}));
+    for words in [2, 5] {
+        f.call(
+            "record_writing",
+            json!({"moduleId":id,"sectionId":"proof","at":100000000,"words":words,"activeMs":500}),
+        );
+    }
+    f.call(
+        "sync_cards",
+        json!({"moduleId":id,"cards":[{"id":"c","kind":"basic","front":[],"back":[]}]}),
+    );
+    f.core.db.lock().unwrap().execute_batch(
+        "insert into review_log(card_id, rating, review_time, duration_ms, fsrs_model, state,
+            schedule_status, due_at, stability, stability_fast, difficulty, scheduled_days, learning_step)
+         values ('c', 3, 100000000, 1500, 'fsrs', 0, 'new', 0, 0, 0, 0, 0, 0),
+                ('c', 1, 300000000, 90000, 'fsrs', 2, 'review', 0, 0, 0, 0, 35, 0);"
+    ).unwrap();
+    let rows = f.call("home_activity", json!({}));
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let writing = rows.iter().find(|r| r["sectionId"] == "proof").unwrap();
+    assert_eq!(writing["words"], 7);
+    assert_eq!(writing["activeMs"], 1000);
+    let first = rows.iter().find(|r| r["studiedDelta"] == 1).unwrap();
+    assert_eq!(first["longDelta"], 1);
+    assert_eq!(first["reviews"], 1);
+    let lapse = rows.iter().find(|r| r["longDelta"] == -1).unwrap();
+    assert_eq!(lapse["activeMs"], 60000);
+    f.call("delete_module", json!({"moduleId":id}));
+    assert_eq!(f.call("home_activity", json!({})), json!([]));
+}

@@ -14,11 +14,19 @@ import {
 
 // Notes need one module; the shared sections also allow All modules.
 export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSection; current?: string }) {
-  const { data: modules = [] } = useModules();
   const search = useSearch({ strict: false });
   const navigateSection = useModuleSectionNavigation();
   const selected = current ?? search.module;
 
+  return <ModuleScopeMenu page={page} selected={selected} onSelect={value => void navigateSection(page, value)} />;
+}
+
+export function ModuleScopeMenu({ page, selected, onSelect }: {
+  page: ModuleSection | "home";
+  selected?: string;
+  onSelect: (id?: string) => void;
+}) {
+  const { data: modules = [] } = useModules();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -34,7 +42,7 @@ export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSec
           value={selected ?? ""}
           onValueChange={(value) => {
             if (page !== "files" && value === (selected ?? "")) return;
-            void navigateSection(page, value || undefined);
+            onSelect(value || undefined);
           }}
         >
           {(page !== "notes") && <DropdownMenuRadioItem value="" showIndicator={false} closeOnClick>All modules</DropdownMenuRadioItem>}
