@@ -128,6 +128,43 @@ test("the built web app can open an imported PDF from browser storage", { timeou
     await page.locator(".pdf-viewport canvas").first().waitFor();
   }));
 
+for (const [kind, file, label, ready] of [
+  ["PDF", pdf, "main PDF", ".pdf-viewport canvas"],
+  ["Word", fileURLToPath(new URL("../src/assets/blank.docx", import.meta.url)), "blank Word", ".word-editor .layout-page"],
+  ["PowerPoint", fileURLToPath(new URL("./fixtures/presentation/sample.pptx", import.meta.url)), "sample PowerPoint", ".presentation-canvas .pptx-surface__slide"],
+  ["LaTeX", fileURLToPath(new URL("./fixtures/latex/main.tex", import.meta.url)), "main LaTeX", ".cm-content"],
+]) {
+  test(`the built web app can open a stored ${kind} file for the first time offline`, { timeout: 60_000 }, () =>
+    withBuiltApp(async (browser, url) => {
+      const page = await browser.newPage();
+      await openBuiltApp(page, url);
+      await createModule(page, `Offline ${kind}`);
+      await selectSection(page, "Files");
+      await addFiles(page, file);
+      const document = button(page, label);
+      await document.waitFor();
+      await page.waitForFunction(() => navigator.serviceWorker.controller);
+      await page.context().setOffline(true);
+      await page.reload();
+      await document.click();
+      await page.locator(ready).first().waitFor();
+    }));
+}
+
+test("the built web app can open the drawing editor for the first time offline", { timeout: 60_000 }, () =>
+  withBuiltApp(async (browser, url) => {
+    const page = await browser.newPage();
+    await openBuiltApp(page, url);
+    await createModule(page, "Offline drawing");
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await page.context().setOffline(true);
+    await page.locator(".tiptap[contenteditable='true']").click();
+    await page.keyboard.type("/drawing");
+    const option = page.getByRole("option", { name: /^Drawing/ });
+    await option.click();
+    await page.getByLabel("Drawing paper").waitFor();
+  }));
+
 test("a web PDF opens before the file service worker controls the page", { timeout: 60_000 }, () =>
   withBuiltApp(async (browser, url) => {
     const page = await browser.newPage();

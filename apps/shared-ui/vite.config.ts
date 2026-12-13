@@ -49,27 +49,40 @@ function webManifest(build: boolean): Plugin {
       const manifest = { name: "Memnoter", short_name: "Memnoter", id: "./", start_url: "./", scope: "./", display: "standalone", icons };
       this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: JSON.stringify(manifest, null, 2) });
 
-      // Cache the entry graph, lazy routes, review scheduler, and storage
-      // worker before first offline use. Other assets are cached as they load.
-      const routes = normalizePath(fileURLToPath(new URL("./src/routes/", import.meta.url)));
+      // Cache the app shell and lazy viewers before first offline use.
+      const source = normalizePath(fileURLToPath(new URL("./src/", import.meta.url)));
+      const viewers = new Set([
+        "components/pdf-viewer.tsx",
+        "components/word-editor/index.tsx",
+        "components/presentation-editor/index.tsx",
+        "components/latex-editor/document.tsx",
+        "components/portable-drawing.tsx",
+      ].map(path => source + path));
       const assets = new Set<string>();
-      const include = (name: string) => {
+      const include = (name: string, followDynamic = false) => {
         if (assets.has(name)) return;
         assets.add(name);
         const item = bundle[name];
         if (item?.type !== "chunk") return;
-        item.imports.forEach(include);
-        item.viteMetadata?.importedCss.forEach(include);
+        item.imports.forEach(dependency => include(dependency, followDynamic));
+        if (followDynamic) item.dynamicImports.forEach(dependency => include(dependency, true));
+        item.viteMetadata?.importedCss.forEach(file => include(file));
+        if (followDynamic) item.viteMetadata?.importedAssets.forEach(file => include(file));
       };
       for (const item of Object.values(bundle)) {
         if (item.type === "chunk" && item.isEntry) {
           include(item.fileName);
           // The startup entry imports the main app while the workers open.
-          item.dynamicImports.forEach(include);
-        } else if (item.type === "chunk" && item.moduleIds.some(id => id.startsWith(routes) || id.includes("/node_modules/ts-fsrs/"))) {
+          item.dynamicImports.forEach(name => include(name));
+        } else if (item.type === "chunk" && item.moduleIds.some(id => id.startsWith(source + "routes/") || id.includes("/node_modules/ts-fsrs/"))) {
           include(item.fileName);
-        } else if (/^assets\/(worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
+        } else if (item.fileName.startsWith("pdfjs/") || /^assets\/(worker|open\.worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
           include(item.fileName);
+        }
+      }
+      for (const item of Object.values(bundle)) {
+        if (item.type === "chunk" && item.moduleIds.some(id => viewers.has(id))) {
+          include(item.fileName, true);
         }
       }
       const version = createHash("sha256").update(Object.keys(bundle).sort().join("\n")).digest("hex").slice(0, 16);
@@ -105,6 +118,7 @@ export default defineConfig(async ({ command, mode }) => ({
     "import.meta.env.VITE_BUILD_STAMP": JSON.stringify(buildStamp()),
   },
   plugins: [
+    pdfAssets(),
     ...(mode === "web" ? [webManifest(command === "build")] : []),
     folioNotices(),
     tanstackRouter({
@@ -134,7 +148,6 @@ export default defineConfig(async ({ command, mode }) => ({
         },
       },
     }] : [react()]),
-    pdfAssets(),
     tailwindcss(),
   ],
   build: {
