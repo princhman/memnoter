@@ -381,9 +381,7 @@ test('Home scopes the whole page to a subject and opens its review queue', async
       window.installTestBridge({ tauri: { invoke: async command => {
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return modules;
-        if (command === 'home_activity') return modules.map(({ id }, i) => ({
-          moduleId: id, day, reviews: i + 1, words: 0, activeMs: 60000, studiedDelta: i + 1, longDelta: 0, sectionId: null,
-        }));
+        if (command === 'home_activity') return modules.map(({ id }, i) => ({ moduleId: id, day, reviews: i + 1 }));
         if (command === 'due_counts') return modules.map(({ id }, i) => ({
           moduleId: id, new: 0, learning: 0, review: i + 1, laterNew: 0, laterLearning: 0, laterReview: 0,
         }));
@@ -392,16 +390,20 @@ test('Home scopes the whole page to a subject and opens its review queue', async
       } } });
     });
     await page.goto(appOrigin());
-    await page.getByText('3 reviews, 0 words in the last year').waitFor();
+    const year = new Date().getFullYear();
+    await page.getByText('3 reviews in ' + year).waitFor();
+    await page.getByLabel('Activity period').selectOption('0');
+    await page.getByText('3 reviews in the last year').waitFor();
+    await page.getByLabel('Activity period').selectOption(String(year));
     const header = page.locator('header.app-header');
     for (const name of ['Select home module', 'New module', 'Review 3 cards']) {
       assert.equal(await header.getByRole('button', { name, exact: true }).count(), 1);
     }
-    await page.getByRole('button', { name: 'Logic 1 min' }).click();
-    await page.getByText('1 review, 0 words in the last year').waitFor();
-    await page.getByRole('button', { name: /1 studied, 0 at 30 days/ }).waitFor();
-    await page.getByRole('button', { name: 'Writing', exact: true }).click();
-    await page.getByText('0 active days').waitFor();
+    await page.getByRole('button', { name: 'Today, 3 reviews' }).click();
+    await page.getByRole('button', { name: 'Logic 1 review' }).click();
+    await page.getByText('1 review in ' + year).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Writing', exact: true }).count(), 0);
+    await page.getByText('1 active day', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Review 1 card' }).click();
     await page.waitForURL('**/review?module=logic');
   } finally {

@@ -8,6 +8,8 @@ import type { Module } from "@/lib/types";
 let hasRestoredModule = false;
 
 export const Route = createFileRoute("/")({
+  validateSearch: (search: Record<string, unknown>): { module?: string } =>
+    typeof search.module === "string" ? { module: search.module } : {},
   beforeLoad: async () => {
     if (hasRestoredModule) return;
     hasRestoredModule = true;

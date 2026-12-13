@@ -13,7 +13,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { cn } from "@/lib/utils";
-import { useMatchRoute, useSearch } from "@tanstack/react-router";
+import { useMatchRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { useState } from "react";
@@ -24,7 +24,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogC
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Button } from "./ui/button";
-import { ReviewScopeMenu } from "./review-scope-menu";
+import { ModuleScopeMenu, ReviewScopeMenu } from "./review-scope-menu";
 import { ModuleSectionMenu, useModuleSectionNavigation, type ModuleSection } from "./module-section-menu";
 
 function DocumentTitle({ doc }: { doc: DocumentRecord }) {
@@ -51,6 +51,7 @@ function DocumentTitle({ doc }: { doc: DocumentRecord }) {
 
 export function FileBreadcrumb() {
   const matchRoute = useMatchRoute();
+  const navigate = useNavigate();
   const search = useSearch({ strict: false });
   // These pages also match the module id pattern.
   const isSettings = !!matchRoute({ to: "/settings" });
@@ -125,7 +126,8 @@ export function FileBreadcrumb() {
               <>
                 {!isSettings && <>
                   <BreadcrumbItem className="min-w-0 overflow-visible!">
-                    <div id="home-scope-slot" className="flex min-w-0" />
+                    <ModuleScopeMenu page="home" selected={search.module}
+                      onSelect={module => void navigate({ to: "/", search: { module }, replace: true, resetScroll: false })} />
                   </BreadcrumbItem>
                   <BreadcrumbSeparator>/</BreadcrumbSeparator>
                 </>}

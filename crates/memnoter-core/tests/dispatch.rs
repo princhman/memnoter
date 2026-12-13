@@ -1031,15 +1031,9 @@ fn file_folder_entries_seed_and_converge_through_the_vault_outbox() {
 }
 
 #[test]
-fn home_counts_local_writing_and_reconstructs_intervals_after_a_lapse() {
+fn home_counts_reviews_by_local_day() {
     let f = Fixture::new();
     let id = f.call("create_module", json!({"name":"Logic"}));
-    for words in [2, 5] {
-        f.call(
-            "record_writing",
-            json!({"moduleId":id,"sectionId":"proof","at":100000000,"words":words,"activeMs":500}),
-        );
-    }
     f.call(
         "sync_cards",
         json!({"moduleId":id,"cards":[{"id":"c","kind":"basic","front":[],"back":[]}]}),
@@ -1052,15 +1046,9 @@ fn home_counts_local_writing_and_reconstructs_intervals_after_a_lapse() {
     ).unwrap();
     let rows = f.call("home_activity", json!({}));
     let rows = rows.as_array().unwrap();
-    assert_eq!(rows.len(), 3);
-    let writing = rows.iter().find(|r| r["sectionId"] == "proof").unwrap();
-    assert_eq!(writing["words"], 7);
-    assert_eq!(writing["activeMs"], 1000);
-    let first = rows.iter().find(|r| r["studiedDelta"] == 1).unwrap();
-    assert_eq!(first["longDelta"], 1);
-    assert_eq!(first["reviews"], 1);
-    let lapse = rows.iter().find(|r| r["longDelta"] == -1).unwrap();
-    assert_eq!(lapse["activeMs"], 60000);
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0]["day"], rows[1]["day"]);
+    assert!(rows.iter().all(|row| row["moduleId"] == id && row["reviews"] == 1));
     f.call("delete_module", json!({"moduleId":id}));
     assert_eq!(f.call("home_activity", json!({})), json!([]));
 }
