@@ -2501,6 +2501,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memnoter-wasm"
+version = "0.1.0"
+dependencies = [
+ "memnoter-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

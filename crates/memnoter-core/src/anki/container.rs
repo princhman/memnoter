@@ -143,7 +143,7 @@ impl AnkiArchive {
             }
         }
         let bytes = bytes.ok_or("This Anki package has no collection")?;
-        let path = std::env::temp_dir().join(format!("memnoter-anki-{}.db", Uuid::new_v4()));
+        let path = super::temp_dir().join(format!("memnoter-anki-{}.db", Uuid::new_v4()));
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
         Ok(CollectionFile(path))
     }

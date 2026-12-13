@@ -52,3 +52,6 @@ plan.md
 !/.codex/hooks.json
 __pycache__/
 *.tsbuildinfo
+
+# Generated browser Worker and Wasm package
+/apps/shared-ui/src/lib/web-core/pkg/

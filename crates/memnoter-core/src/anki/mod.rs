@@ -174,5 +174,18 @@ pub fn read_package(archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
     Ok(package)
 }
 
+fn temp_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "wasi")]
+    {
+        // The web Worker preopens an ephemeral /tmp. WASI std::env::temp_dir
+        // panics even when TMPDIR is set.
+        std::path::PathBuf::from("/tmp")
+    }
+    #[cfg(not(target_os = "wasi"))]
+    {
+        std::env::temp_dir()
+    }
+}
+
 #[cfg(test)]
 mod tests;
