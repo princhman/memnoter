@@ -14,7 +14,7 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
-import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
+import { capabilities, isSecondaryWindow, isTauri, isWebHost, call } from "@/lib/backend";
 import { IS_MAC } from "@/lib/platform";
 import { toast } from "sonner";
 import SyncSection from "@/components/settings/sync-section";
@@ -35,14 +35,18 @@ type SettingsSection = (typeof settingsSections)[number]["id"];
 
 const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCopy.foldable];
 const hasSwipeSetting = IS_MAC && isTauri();
+const syncSetting = isWebHost() ? settingsCopy.webSync : settingsCopy.sync;
+const backupSettings = isWebHost()
+  ? [settingsCopy.webBackups, settingsCopy.exportBackup, settingsCopy.restoreBackupFile]
+  : [settingsCopy.backups, settingsCopy.backupNow];
 
 function settingsIndex(secondary: boolean, adaptImages: boolean): Record<SettingsSection, SettingCopy[]> {
   const copy = settingsCopy;
   return {
     "sync-backups": [
-      secondary ? copy.mainSync : copy.sync,
+      secondary ? copy.mainSync : syncSetting,
       ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
-      ...(secondary ? [] : [copy.backups, copy.backupNow]),
+      ...(secondary ? [] : backupSettings),
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
@@ -162,15 +166,15 @@ function Settings() {
           <section id="settings-section-sync-backups" aria-labelledby="settings-nav-sync-backups" tabIndex={-1} hidden={!showSection("sync-backups")}>
             {searchHeading("sync-backups")}
             <div className="flex flex-col gap-8">
-              <div hidden={!showSetting(settingsCopy.sync, settingsCopy.mainSync)}>{secondary ? (
+              <div hidden={!showSetting(syncSetting, settingsCopy.mainSync)}>{secondary ? (
                 <Button id={settingsCopy.mainSync.id} variant="outline" className="h-auto min-h-8 self-start whitespace-normal" onClick={() => {
                   void call("show_main_settings").catch(error => toast.error(error.message));
                 }}>
                   {settingsCopy.mainSync.label}
                 </Button>
-              ) : <SyncSection />}</div>
+              ) : <SyncSection setting={syncSetting} />}</div>
               {capabilities.localBackup && <div hidden={!showSetting(settingsCopy.localBackup, settingsCopy.automaticBackup, settingsCopy.splitBackup, settingsCopy.checkBackup)}><LocalBackupSection /></div>}
-              {!secondary && <div hidden={!showSetting(settingsCopy.backups, settingsCopy.backupNow)}><BackupsSection /></div>}
+              {!secondary && <div hidden={!showSetting(...backupSettings)}><BackupsSection /></div>}
             </div>
           </section>
           <section id="settings-section-navigation" aria-labelledby="settings-nav-navigation" tabIndex={-1} hidden={!showSection("navigation")}>

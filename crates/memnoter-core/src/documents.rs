@@ -664,9 +664,12 @@ pub fn document_path(data_dir: &Path, db: &Db, id: String) -> CommandResult<Stri
     if !record.available {
         return Err("Document is unavailable".into());
     }
-    std::fs::canonicalize(files::assets::path(data_dir, &record.content_id)?)
-        .map_err(db_err)?
-        .to_str()
+    let path = files::assets::path(data_dir, &record.content_id)?;
+    // The browser's preopened asset directory and validated UUID need no
+    // symlink resolution. WASI does not implement canonicalize.
+    #[cfg(not(target_os = "wasi"))]
+    let path = std::fs::canonicalize(path).map_err(db_err)?;
+    path.to_str()
         .map(str::to_owned)
         .ok_or_else(|| "File path is not valid UTF-8".into())
 }

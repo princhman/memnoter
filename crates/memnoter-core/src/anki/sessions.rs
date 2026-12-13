@@ -26,7 +26,7 @@ pub struct OpenedPackage {
 impl Sessions {
     pub fn open(&mut self, path: &Path) -> CommandResult<OpenedPackage> {
         let source_id = uuid::Uuid::new_v4().to_string();
-        let snapshot = std::env::temp_dir().join(format!("memnoter-anki-{source_id}.apkg"));
+        let snapshot = super::temp_dir().join(format!("memnoter-anki-{source_id}.apkg"));
         std::fs::copy(path, &snapshot).map_err(|e| e.to_string())?;
         let opened = AnkiArchive::open(&snapshot);
         let archive = match opened {

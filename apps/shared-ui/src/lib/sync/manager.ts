@@ -1,17 +1,19 @@
 import { settled } from "@/lib/async-work";
-import { onRemote as applyRemote, onFileStored, cancelRemoteReindex, drainRemoteReindex, type ApplyResult } from "./apply-remote.ts";
-// Runs cloud sync for the app: owns the engine, adapts it to the Tauri
-// core commands and folds remote changes into the caches
+import { onRemote as applyRemote, applyRemoteChanges, invalidateRemoteCollections, onFileStored, scheduleReindex, waitForRemoteReindex, cancelRemoteReindex, drainRemoteReindex, type ApplyResult } from "./apply-remote.ts";
+// Runs cloud sync for the desktop and browser: owns the engine, adapts it to
+// the core commands and folds remote changes into the caches
 // the editor reads, exactly like a local save would.
 
 import { call as invoke } from "@/lib/backend";
-import { listen } from "@/lib/backend";
+import { isWebHost, listen } from "@/lib/backend";
 import { createStore } from "@tanstack/react-store";
 import * as Y from "yjs";
+import { webCoreBinaryCall } from "@/lib/web-core/client";
 import { exclusiveWrite, assertWritable } from "@/lib/write-lifecycle";
 import { saveQueue } from "@/lib/saves";
 import { getObject, getVaultCapabilities, isTokenValid, putObject, requestOwnershipFence, wipeCloudData, type SyncAccount } from "./account";
 import { queryClient } from "@/lib/query-client";
+import { dueCountsKey } from "@/lib/card-sync";
 import { documentOwnershipMovesKey } from "@/lib/use-documents";
 import { importKey } from "./crypto";
 import { createFileSync, type FileSync } from "./files";
@@ -33,6 +35,10 @@ export type SyncUiStatus = {
   state: SyncState;
   error: string | null;
   lastSyncedAt: number | null;
+  initialDownload: boolean;
+  downloadingNotes: boolean;
+  downloadingFiles: boolean;
+  preparingCards: boolean;
   ownershipUpgrade: "available" | "pending" | null;
   ownershipQuarantined: boolean;
 };
@@ -44,9 +50,20 @@ export const syncStatusStore = createStore<SyncUiStatus>({
   state: "idle",
   error: null,
   lastSyncedAt: null,
+  initialDownload: false,
+  downloadingNotes: false,
+  downloadingFiles: false,
+  preparingCards: false,
   ownershipUpgrade: null,
   ownershipQuarantined: false,
 });
+
+export function syncDownloadLabel(status: SyncUiStatus) {
+  if (status.state === "offline" || status.state === "error") return null;
+  if (status.downloadingNotes) return "Downloading your notes…";
+  if (status.downloadingFiles) return "Downloading your files…";
+  return null;
+}
 
 type SyncStatusResponse = {
   generation: string;
@@ -78,13 +95,13 @@ function writesAllowed() {
   assertWritable();
 }
 
-// Keep transport wakeups in the desktop manager; native only applies caches.
+// The native iOS transport calls this to apply changes to the shared caches.
 export function onRemote(result: ApplyResult) {
   applyRemote(result);
   if (result.filesChanged) fileSync?.kick();
 }
 
-function tauriStore(generation: string): SyncStore {
+function coreStore(generation: string, publish: (result: ApplyResult) => void): SyncStore {
   return {
     async cursor() {
       return (await invoke<SyncStatusResponse>("sync_status")).cursor;
@@ -99,11 +116,16 @@ function tauriStore(generation: string): SyncStore {
     },
     async applyRemote(entries, cursor) {
       writesAllowed();
-      const result = await invoke<ApplyResult>("sync_apply", {
-        entries: entries.map((entry) => ({ seq: entry.seq, doc: entry.doc, bytes: Array.from(entry.bytes) })),
-        cursor, generation,
-      });
-      onRemote(result);
+      const result = isWebHost()
+        ? await webCoreBinaryCall<ApplyResult>({
+          command: "sync_apply", cursor, generation,
+          entries: entries.map(({ seq, doc, bytes }) => ({ seq, doc, length: bytes.length })),
+        }, entries.map(entry => entry.bytes))
+        : await invoke<ApplyResult>("sync_apply", {
+          entries: entries.map(({ seq, doc, bytes }) => ({ seq, doc, bytes: Array.from(bytes) })),
+          cursor, generation,
+        });
+      publish(result);
     },
     async setCursor(cursor) {
       await invoke("sync_set_cursor", { cursor, generation });
@@ -184,12 +206,15 @@ async function run(account: SyncAccount) {
   const local = await invoke<SyncStatusResponse>("sync_status");
   if (local.offlinePreview) throw new Error("This development preview is permanently offline.");
   const { generation } = local;
+  const web = isWebHost();
+  const firstDownload = web && local.cursor === 0;
   const controller = new AbortController();
   requestController = controller;
   activeAccount = account;
   syncStatusStore.setState((state) => ({
     ...state, account: publicAccount(account), loaded: true, ownershipUpgrade: null,
     ownershipQuarantined: local.ownershipQuarantined === true,
+    ...(web ? { state: "connecting", error: null, initialDownload: firstDownload } : {}),
   }));
   const capabilities = await getVaultCapabilities(account, controller.signal).catch(error => {
     if (local.ownershipFence || local.ownershipQuarantined) throw error;
@@ -215,31 +240,85 @@ async function run(account: SyncAccount) {
     }
   }
   const key = await importKey(account.key);
-  let filesAllowed = !fence;
+  let filesAllowed = !fence && !firstDownload;
+  let replay: { modulesChanged: boolean; reviewsChanged: boolean; filesChanged: boolean; reindex: Set<string> } | null = null;
+  function flushReplay() {
+    const changes = replay;
+    replay = null;
+    if (changes) {
+      for (const moduleId of changes.reindex) scheduleReindex(moduleId);
+      if (syncStatusStore.state.preparingCards) {
+        void waitForRemoteReindex().then(async () => {
+          if (engine !== current || replay) return;
+          await queryClient.invalidateQueries({ queryKey: dueCountsKey });
+          if (engine === current && !replay) syncStatusStore.setState(state => ({ ...state, preparingCards: false }));
+        });
+      }
+      return invalidateRemoteCollections(changes.modulesChanged, changes.reviewsChanged);
+    }
+  }
   const unauthorized = () => {
     if (engine !== current) return;
     stopEngine();
     syncStatusStore.setState((state) => ({ ...state, state: "error", error: "Sign in again to keep syncing." }));
   };
   const current = createSyncEngine({
-    store: tauriStore(generation),
+    store: coreStore(generation, result => {
+      if (!replay) {
+        onRemote(result);
+        return;
+      }
+      // Keep open editors current while publishing the collection lists only
+      // once, after the last frame in this replay has landed.
+      applyRemoteChanges(result, false, false);
+      for (const { moduleId } of result.updates) replay.reindex.add(moduleId);
+      for (const moduleId of result.deleted) replay.reindex.delete(moduleId);
+      replay.modulesChanged ||= result.modulesChanged || result.deleted.length > 0;
+      replay.reviewsChanged ||= result.reviewsChanged;
+      replay.filesChanged ||= result.filesChanged;
+    }),
     key,
     connect: browserSocket(account, unauthorized, controller.signal),
     blobs: blobStore(account, controller.signal, fence?.id),
     ownershipFence: fence?.id,
     onFenceChanged: () => { if (engine === current) void retrySync(); },
-    onReady: fence ? async () => {
-      await invoke("sync_ownership_ready", { fence: fence.id, head: fence.head, generation });
-      void queryClient.invalidateQueries({ queryKey: documentOwnershipMovesKey });
+    onReplayEntries: web ? () => {
+      if (replay) return;
+      replay = { modulesChanged: false, reviewsChanged: false, filesChanged: false, reindex: new Set() };
+      syncStatusStore.setState(state => ({
+        ...state, downloadingNotes: true, preparingCards: state.initialDownload || state.preparingCards,
+      }));
+    } : undefined,
+    onReady: fence || web ? async () => {
+      if (fence) {
+        await invoke("sync_ownership_ready", { fence: fence.id, head: fence.head, generation });
+        void queryClient.invalidateQueries({ queryKey: documentOwnershipMovesKey });
+      }
+      if (web) {
+        const filesChanged = replay?.filesChanged === true;
+        await flushReplay();
+        if (engine !== current) return;
+        syncStatusStore.setState(state => ({
+          ...state, initialDownload: false, downloadingNotes: false,
+          downloadingFiles: filesChanged || state.downloadingFiles,
+        }));
+      }
       filesAllowed = true;
-      fileSync?.kick();
+      if (web) fileSync?.runNow();
+      else fileSync?.kick();
     } : undefined,
     onSignedOut: () => {
       if (engine === current) void signedOut("Signed out because the cloud data was deleted.");
     },
     merge: (updates) => Y.mergeUpdates(updates),
     onStatus: (status) => {
-      if (engine === current) syncStatusStore.setState((state) => ({ ...state, ...status }));
+      if (engine !== current) return;
+      const interrupted = status.state === "offline" || status.state === "error";
+      if (interrupted) void flushReplay();
+      syncStatusStore.setState(state => ({
+        ...state, ...status,
+        downloadingNotes: interrupted ? false : state.downloadingNotes,
+      }));
     },
   });
   engine = current;
@@ -252,6 +331,11 @@ async function run(account: SyncAccount) {
     key,
     onStored: onFileStored,
     onUnauthorized: unauthorized,
+    onDownloading: web ? downloadingFiles => {
+      if (engine === current && syncStatusStore.state.downloadingFiles !== downloadingFiles) {
+        syncStatusStore.setState(state => ({ ...state, downloadingFiles }));
+      }
+    } : undefined,
     ownershipFence: fence?.id,
     canTransfer: () => filesAllowed,
   });
@@ -266,18 +350,23 @@ async function run(account: SyncAccount) {
     files.kick();
   });
   const reconnect = () => {
+    if (web && !navigator.onLine) return;
     current.reconnectNow();
     files.kick();
   };
+  const offline = () => current.goOffline();
   const onVisible = () => document.visibilityState === "visible" && reconnect();
   window.addEventListener("online", reconnect);
+  if (web) window.addEventListener("offline", offline);
   document.addEventListener("visibilitychange", onVisible);
   unlisten = () => {
+    void flushReplay();
     stopOutbox();
     window.removeEventListener("online", reconnect);
+    if (web) window.removeEventListener("offline", offline);
     document.removeEventListener("visibilitychange", onVisible);
   };
-  current.start();
+  current.start(web && !navigator.onLine);
   files.kick();
 }
 
@@ -295,6 +384,9 @@ function stopEngine() {
   fileSync = null;
   setSyncedFileHandler(null);
   activeAccount = null;
+  if (isWebHost()) syncStatusStore.setState(state => ({
+    ...state, initialDownload: false, downloadingNotes: false, downloadingFiles: false, preparingCards: false,
+  }));
   cancelRemoteReindex();
   draining = Promise.allSettled(workers).then(() => drainRemoteReindex());
   return draining;
@@ -314,6 +406,10 @@ async function signedOut(message: string | null) {
     state: message ? "error" : "idle",
     error: message,
     lastSyncedAt: null,
+    initialDownload: false,
+    downloadingNotes: false,
+    downloadingFiles: false,
+    preparingCards: false,
     ownershipUpgrade: null,
     ownershipQuarantined: false,
   }));
@@ -367,7 +463,14 @@ export function enableSync(account: SyncAccount) {
     } else {
       await invoke("sync_enable", { account: identity });
     }
-    await run(account);
+    try {
+      await run(account);
+    } catch (error) {
+      if (!isWebHost() || !syncStatusStore.state.account) throw error;
+      syncStatusStore.setState(state => ({
+        ...state, state: "error", error: error instanceof Error ? error.message : String(error),
+      }));
+    }
   });
 }
 
@@ -425,12 +528,13 @@ export function syncNow() {
 
 // Serialize the entire restore with account transitions. Stop producers before
 // exclusiveWrite suspends saves, then drain already-started work before swapping.
-export function restoreBackup(id: string) {
+export function restoreBackup(source: string | (() => Promise<void>)) {
   return serially(async () => {
     try {
       await stopEngine();
       await exclusiveWrite(async () => {
-        await invoke("restore_backup", { id });
+        if (typeof source === "string") await invoke("restore_backup", { id: source });
+        else await source();
         saveQueue.clear();
       }, { kind: "restore" });
     } finally {

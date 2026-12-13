@@ -31,6 +31,8 @@ export const settingsCopy = {
     "Unreviewed cards first indexed on this device today become available after local midnight, including cards from older synced notes."),
   sync: setting("sync", "Sync",
     "Keep your notes up to date on your Mac, iPad and iPhone. Notes are end-to-end encrypted."),
+  webSync: setting("sync", "Sync",
+    "Keep your notes up to date on the web and on your Mac, iPad and iPhone. Notes are end-to-end encrypted."),
   mainSync: setting("main-sync", "Open sync and backups in main window"),
   localBackup: setting("local-backup", "Local backup",
     "Export Markdown, images and PDFs to a Memnoter Backup folder every 10 minutes while the app is open."),
@@ -40,5 +42,8 @@ export const settingsCopy = {
   backups: setting("backups", "Backups",
     "A backup is made once a day when the app opens, and the newest 7 are kept."),
   backupNow: setting("backup-now", "Back up now"),
+  webBackups: setting("backups", "Backups", "Download a copy of your notes, flashcards and files as a ZIP archive."),
+  exportBackup: setting("export-backup", "Export backup"),
+  restoreBackupFile: setting("restore-backup-file", "Restore from file…"),
   about: setting("about", "About", "Memnoter version and build"),
 };

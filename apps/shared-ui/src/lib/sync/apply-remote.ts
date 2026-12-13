@@ -28,7 +28,20 @@ export type ApplyResult = {
 
 const reindexTimers = new Map<string, number>();
 const reindexing = new Set<Promise<void>>();
-function scheduleReindex(moduleId: string) {
+const reindexWaiters = new Set<() => void>();
+
+function resolveReindexWaiters() {
+  if (reindexTimers.size || reindexing.size) return;
+  for (const resolve of reindexWaiters) resolve();
+  reindexWaiters.clear();
+}
+
+export function waitForRemoteReindex() {
+  if (!reindexTimers.size && !reindexing.size) return Promise.resolve();
+  return new Promise<void>(resolve => reindexWaiters.add(resolve));
+}
+
+export function scheduleReindex(moduleId: string) {
   window.clearTimeout(reindexTimers.get(moduleId));
   reindexTimers.set(
     moduleId,
@@ -45,7 +58,10 @@ function scheduleReindex(moduleId: string) {
         }
       })();
       reindexing.add(task);
-      void task.finally(() => reindexing.delete(task));
+      void task.finally(() => {
+        reindexing.delete(task);
+        resolveReindexWaiters();
+      });
     }, REINDEX_DELAY_MS),
   );
 }
@@ -54,7 +70,7 @@ export function onRemote(result: ApplyResult) {
   applyRemoteChanges(result, true);
 }
 
-export function applyRemoteChanges(result: ApplyResult, reindex: boolean) {
+export function applyRemoteChanges(result: ApplyResult, reindex: boolean, publishCollections = true) {
   refreshPdfAnnotations(result.annotationsChanged ?? []);
   for (const { moduleId, update } of result.updates) {
     // The same path as a local save: an open editor applies the update from
@@ -74,17 +90,22 @@ export function applyRemoteChanges(result: ApplyResult, reindex: boolean) {
     window.dispatchEvent(new CustomEvent(MODULE_DELETED_REMOTELY_EVENT, { detail: moduleId }));
     queryClient.removeQueries({ queryKey: contentKey(moduleId) });
   }
-  if (result.modulesChanged || result.deleted.length > 0) {
-    void modulesCache.invalidate();
-    void queryClient.invalidateQueries({ queryKey: ["sidebar-items"] });
+  if (publishCollections) {
+    void invalidateRemoteCollections(result.modulesChanged || result.deleted.length > 0, result.reviewsChanged);
   }
-  if (result.modulesChanged || result.deleted.length > 0 || result.reviewsChanged) {
+}
+
+export async function invalidateRemoteCollections(modulesChanged: boolean, reviewsChanged: boolean) {
+  const modules = modulesChanged ? modulesCache.invalidate() : undefined;
+  if (modulesChanged) void queryClient.invalidateQueries({ queryKey: ["sidebar-items"] });
+  if (modulesChanged || reviewsChanged) {
     cardsChanged();
     // Card schedules are under the due counts' key too.
     void queryClient.invalidateQueries({ queryKey: dueCountsKey });
   }
   // PDF names and deletions arrive in the vault; the list is a cheap local query.
   void queryClient.invalidateQueries({ queryKey: documentsKey });
+  await modules;
 }
 
 export function onFileStored(moduleId: string, file: FileType, reindex = true) {
@@ -102,6 +123,7 @@ export function onFileStored(moduleId: string, file: FileType, reindex = true) {
 export function cancelRemoteReindex() {
   for (const timer of reindexTimers.values()) window.clearTimeout(timer);
   reindexTimers.clear();
+  resolveReindexWaiters();
 }
 export async function drainRemoteReindex() {
   cancelRemoteReindex();

@@ -1,10 +1,12 @@
 import { pdfAssets } from "./pdf-assets.mjs";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 function folioNotices(): Plugin {
   return { name: "folio-notices", generateBundle() {
@@ -17,6 +19,78 @@ function folioNotices(): Plugin {
     };
     emit(root, "");
   } };
+}
+
+function webManifest(build: boolean): Plugin {
+  const sizes = [256, 1024];
+  return {
+    name: "web-manifest",
+    buildStart() {
+      const pkg = new URL("./src/lib/web-core/pkg/", import.meta.url);
+      if (build && ["memnoter_wasm.js", "memnoter_wasm_bg.wasm"].some(file => !existsSync(new URL(file, pkg)))) {
+        this.error("The WASM core package is missing. Run scripts/build-web-core.sh with WASI_SDK_PATH set before building the web app.");
+      }
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        return {
+          html: html.replace("/src/main.tsx", "/src/web-main.ts"),
+          tags: [{ tag: "link", attrs: { rel: "manifest", href: "./manifest.webmanifest" }, injectTo: "head" }],
+        };
+      },
+    },
+    generateBundle(_options, bundle) {
+      const icons = sizes.map(size => {
+        const src = `icon-${size}.png`;
+        this.emitFile({ type: "asset", fileName: src, source: readFileSync(new URL(`../../brand/icon-purple-${size}.png`, import.meta.url)) });
+        return { src, sizes: `${size}x${size}`, type: "image/png" };
+      });
+      const manifest = { name: "Memnoter", short_name: "Memnoter", id: "./", start_url: "./", scope: "./", display: "standalone", icons };
+      this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: JSON.stringify(manifest, null, 2) });
+
+      // Cache the app shell, lazy viewers and fetched templates before first offline use.
+      const source = normalizePath(fileURLToPath(new URL("./src/", import.meta.url)));
+      const viewers = new Set([
+        "components/pdf-viewer.tsx",
+        "components/word-editor/index.tsx",
+        "components/presentation-editor/index.tsx",
+        "components/latex-editor/document.tsx",
+        "components/portable-drawing.tsx",
+      ].map(path => source + path));
+      const assets = new Set<string>();
+      const include = (name: string, followDynamic = false) => {
+        if (assets.has(name)) return;
+        assets.add(name);
+        const item = bundle[name];
+        if (item?.type !== "chunk") return;
+        item.imports.forEach(dependency => include(dependency, followDynamic));
+        if (followDynamic) item.dynamicImports.forEach(dependency => include(dependency, true));
+        item.viteMetadata?.importedCss.forEach(file => include(file));
+        if (followDynamic) item.viteMetadata?.importedAssets.forEach(file => include(file));
+      };
+      for (const item of Object.values(bundle)) {
+        if (item.type === "chunk" && item.isEntry) {
+          include(item.fileName);
+          // The startup entry imports the main app while the workers open.
+          item.dynamicImports.forEach(name => include(name));
+        } else if (item.type === "chunk" && item.moduleIds.some(id => id.startsWith(source + "routes/") || id.includes("/node_modules/ts-fsrs/"))) {
+          include(item.fileName);
+        } else if (item.type === "asset" && /^assets\/blank-[^/]+\.pptx$/.test(item.fileName)) {
+          include(item.fileName);
+        } else if (item.fileName.startsWith("pdfjs/") || /^assets\/(worker|open\.worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
+          include(item.fileName);
+        }
+      }
+      for (const item of Object.values(bundle)) {
+        if (item.type === "chunk" && item.moduleIds.some(id => viewers.has(id))) {
+          include(item.fileName, true);
+        }
+      }
+      const version = createHash("sha256").update(Object.keys(bundle).sort().join("\n")).digest("hex").slice(0, 16);
+      this.emitFile({ type: "asset", fileName: "memnoter-app-shell.js", source: `self.memnoterAppShell = ${JSON.stringify({ version, assets: [...assets] })};` });
+    },
+  };
 }
 
 // @ts-expect-error process is a nodejs global
@@ -39,13 +113,15 @@ const deviceDev = process.env.MEMNOTER_DEVICE_DEV === "1";
 let deviceRevision = `${Date.now()}:0`;
 let revision = 0;
 // https://vite.dev/config/
-export default defineConfig(async ({ mode }) => ({
+export default defineConfig(async ({ command, mode }) => ({
   // WKWebView loads editor.html from the bundled dist directory.
   base: "./",
   define: {
     "import.meta.env.VITE_BUILD_STAMP": JSON.stringify(buildStamp()),
   },
   plugins: [
+    pdfAssets(),
+    ...(mode === "web" ? [webManifest(command === "build")] : []),
     folioNotices(),
     tanstackRouter({
       target: "react",
@@ -74,13 +150,12 @@ export default defineConfig(async ({ mode }) => ({
         },
       },
     }] : [react()]),
-    pdfAssets(),
     tailwindcss(),
   ],
   build: {
-    ...(mode === "ios" ? { outDir: "dist/ios" } : {}),
+    ...(mode === "ios" ? { outDir: "dist/ios" } : mode === "web" ? { outDir: "dist-web" } : {}),
     rollupOptions: {
-      input: {
+      input: mode === "web" ? { main: new URL("./index.html", import.meta.url).pathname } : {
         review: new URL("./review-native.html", import.meta.url).pathname,
         editor: new URL("./editor.html", import.meta.url).pathname,
         ...(mode === "ios" ? {} : { main: new URL("./index.html", import.meta.url).pathname }),

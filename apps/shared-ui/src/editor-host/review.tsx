@@ -7,6 +7,7 @@ import { formatInterval, GRADES } from "../lib/fsrs";
 import { postNativeEvent } from "../lib/backend";
 import { useReviewSession } from "../lib/use-review-session";
 import { reviewCountsLabel } from "../lib/review-palette";
+import { formatCount } from "../lib/utils";
 import { BRIDGE_VERSION, type ReviewApi } from "./protocol";
 import "../App.css";
 import "./review.css";
@@ -65,12 +66,12 @@ function ReviewHost() {
   return <main key={card ? `${card.id}:${card.reps}` : 'waiting'} className="review-scroll-container p-8">
     {state.error && <p role="alert">{state.error}</p>}
     {state.error && state.queue === null && <Button variant="secondary" onClick={session.refresh}>Retry</Button>}
-    {state.unindexed.length > 0 && <p>Review is incomplete: {state.unindexed.length} notes could not be checked for cards. Open these notes to include their cards: {state.unindexed.map(note => note.name || 'Untitled note').join(', ')}.</p>}
+    {state.unindexed.length > 0 && <p>Review is incomplete: {formatCount(state.unindexed.length, "note")} could not be checked for cards. Open {state.unindexed.length === 1 ? "this note to include its cards" : "these notes to include their cards"}: {state.unindexed.map(note => note.name || 'Untitled note').join(', ')}.</p>}
     {card ? <><p className="mb-8 text-xs text-muted-foreground">{[...(scope ? [] : [card.moduleName]), ...card.section].join(' / ')}</p><CardFace kind={card.kind} front={card.front} back={card.back} revealed={revealed} revealedSteps={state.revealedSteps} /></>
       : (state.loading || state.queue === null) && !state.error ? <p role="status">Loading cards…</p>
       : state.queue === null ? null
       : state.nextDueAt !== null ? <p>Next card in {formatInterval(state.nextDueAt - now)}. It shows here once it is due.</p>
-      : <><h1>All caught up</h1><p>{state.reviewed ? `You reviewed ${state.reviewed} cards.` : 'No cards are due right now.'}</p></>}
+      : <><h1>All caught up</h1><p>{state.reviewed ? `You reviewed ${formatCount(state.reviewed, "card")}.` : 'No cards are due right now.'}</p></>}
   </main>;
 }
 createRoot(document.getElementById("root")!).render(<ReviewHost />);

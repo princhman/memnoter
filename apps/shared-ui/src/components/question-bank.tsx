@@ -9,6 +9,7 @@ import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximiz
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { call, isNativeHost, postNativeEvent } from "@/lib/backend";
 import { useSyncedImageUrl } from "@/lib/synced-image";
+import { FILE_DOWNLOAD_MESSAGE } from "@/lib/sync/file-requests";
 import { nextPartLabel, partStyleLabel, partStyleOf, PART_STYLES, type PartStyle, questionLabel, questionSource, setBankTarget, useBankTarget, partOutline, useBank, useBankEdit, type BankEdit, type Bank } from "@/lib/question-bank";
 import { cn } from "@/lib/utils";
 import { CropDialog, type Crop as CropBox } from "./image-crop-dialog";
@@ -24,10 +25,10 @@ import "./saved-image.css";
 import "./question-bank.css";
 
 function CropImage({ id, alt, seam, onLoad }: { id: string; alt: string; seam?: string; onLoad: (image: HTMLImageElement) => void }) {
-  const { data, isError } = useSyncedImageUrl("bank-image", id);
+  const { data, isError, waitingForDownload } = useSyncedImageUrl("bank-image", id);
   return data
     ? <div className="question-sheet-crop"><img className={questionCropClass} src={data} alt={alt} style={{ marginTop: seam }} onLoad={event => onLoad(event.currentTarget)} /></div>
-    : <p className="question-sheet-note">{isError ? "Crop unavailable on this device" : "Loading…"}</p>;
+    : <p className="question-sheet-note">{waitingForDownload ? FILE_DOWNLOAD_MESSAGE : isError ? "Crop unavailable on this device" : "Loading…"}</p>;
 }
 
 type ReplacementCrop = NonNullable<BankEdit["crop"]>;

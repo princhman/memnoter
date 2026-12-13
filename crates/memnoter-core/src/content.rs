@@ -21,6 +21,16 @@ pub(crate) mod module_rows {
         .map_err(db_err)?;
         Ok(())
     }
+    pub fn insert_local(tx: &Transaction<'_>, id: &str, name: &str, state: &[u8]) -> CommandResult<()> {
+        insert(tx, id, name, state)?;
+        let placement = sidebar::append_module(tx, id)?;
+        let change = match &placement {
+            Some(placement) => sync::VaultChange::Created { name, placement },
+            None => sync::VaultChange::Name(name),
+        };
+        sync::record_module(tx, id, change)?;
+        Ok(())
+    }
     pub fn rename(tx: &Transaction<'_>, id: &str, name: &str) -> CommandResult<()> {
         tx.execute(
             "update modules set name = ?2 where id = ?1",
@@ -51,18 +61,23 @@ pub fn create_module(db: &Db, name: String) -> CommandResult<String> {
     let conn = conn.transaction().map_err(db_err)?;
     let id = Uuid::new_v4().to_string();
 
-    module_rows::insert(&conn, &id, &name, &[])?;
-
-    sync::record_module(&conn, &id, sync::VaultChange::Name(&name))?;
+    module_rows::insert_local(&conn, &id, &name, &[])?;
     conn.commit().map_err(db_err)?;
     Ok(id)
 }
 
 pub fn modules(db: &Db) -> CommandResult<Vec<Module>> {
     let conn = db.lock()?;
-    let mut stmt = conn.prepare("select * from modules").map_err(db_err)?;
+    // Legacy modules without a placement keep their ID order across devices.
+    let mut stmt = conn
+        .prepare(
+            "select m.id, m.name, m.heading_numbering, json_extract(s.data, '$.sort_order') as sidebar_order
+             from modules m left join sidebar_items s on s.id = m.id and json_extract(s.data, '$.name') is null
+             order by coalesce(sidebar_order, ?1), m.id",
+        )
+        .map_err(db_err)?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map([sidebar::UNPLACED_MODULE_ORDER], |row| {
             Ok(Module {
                 id: row.get(0)?,
                 name: row.get(1)?,

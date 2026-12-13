@@ -10,6 +10,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { registerCommand, useCommand } from "@/lib/commands";
 import { isNativeHost, isTauri, postNativeEvent } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { addDocumentBytes, pickDocuments, type DocumentRecord } from "@/lib/documents";
 import { useDocuments, documentsKey } from "@/lib/use-documents";
 import { useModules } from "@/lib/modules";
@@ -84,7 +85,7 @@ export function AddPdf() {
             if (converted.warnings.length) toast.warning("Some presentation content could not be converted", { description: converted.warnings.join(" "), duration: 15000 });
           } finally { toast.dismiss(conversion); }
         }
-        return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
+        return addDocumentBytes({ moduleId: target, name, bytes });
       }
       if (create) {
         const bytes = create === "latex" ? await packProject(blankProject())
@@ -114,7 +115,7 @@ export function AddPdf() {
     finally { setBusy(false); setPending(null); void client.invalidateQueries({ queryKey: documentsKey }); }
   }
   function pick(target?: string | null) {
-    if (!isTauri()) return;
+    if (!isTauri() && !hasWebShell()) return;
     if (target !== undefined) return void add(target, []);
     setPending({ files: [] });
   }

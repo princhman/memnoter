@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { call } from "@/lib/backend";
 import { defaultImportOptions, importNoteOrder, prepareFolderImport, type ImportFolder, type ImportOptions } from "@/lib/folder-import";
+import { hasWebShell } from "@/lib/web-shell";
 import { importFolder } from "@/lib/import-module";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "./ui/dialog";
 import { Button } from "./ui/button";
@@ -11,6 +12,14 @@ import { Input } from "./ui/input";
 import { ImportNoteList, importCheckboxClass } from "./import-note-list";
 
 type Plan = Awaited<ReturnType<typeof prepareFolderImport>>;
+
+function releasePickedFolder(entries: ImportFolder["entries"] | undefined) {
+  const sourceId = entries?.[0]?.sourceId;
+  if (sourceId && hasWebShell()) {
+    void call("close_import_folder", { sourceId }).catch(error => console.error("Could not release import folder", error));
+  }
+}
+
 export function ImportFolderDialog({ onImported }: { onImported: (id: string) => Promise<void> }) {
   const [folder, setFolder] = useState<ImportFolder>();
   const [name, setName] = useState("");
@@ -25,20 +34,25 @@ export function ImportFolderDialog({ onImported }: { onImported: (id: string) =>
   const [scanning, setScanning] = useState(false);
   useEffect(() => {
     let picking = false;
+    let mounted = true;
     const pick = async () => {
       if (picking) return;
       picking = true;
       try {
         const selected = await call<ImportFolder | null>("pick_import_folder");
         if (!selected) return;
+        if (!mounted) { releasePickedFolder(selected.entries); return; }
         setName(selected.name); setOptions({ ...defaultImportOptions, order: importNoteOrder(selected), excluded: [] });
         setStep(0); setError(""); setPlan(undefined); setImageFolder(undefined); setFolder(selected);
       } catch (e) { importToast("error", "Could not scan folder", [String(e)], "error details"); }
       finally { picking = false; }
     };
     window.addEventListener(IMPORT_FOLDER_EVENT, pick);
-    return () => window.removeEventListener(IMPORT_FOLDER_EVENT, pick);
+    return () => { mounted = false; window.removeEventListener(IMPORT_FOLDER_EVENT, pick); };
   }, []);
+  const extraImages = folder ? options.extraImages : undefined;
+  useEffect(() => () => releasePickedFolder(folder?.entries), [folder]);
+  useEffect(() => () => releasePickedFolder(extraImages), [extraImages]);
   useEffect(() => {
     if (!folder) return;
     let active = true;

@@ -30,6 +30,7 @@ import { SidebarSectionRow } from "./sidebar-section-row";
 import { addFilesLabel, pickPdfs } from "./add-pdf";
 import { openDesktopWindow } from "@/lib/desktop-windows";
 import { isSecondaryWindow, isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,6 +56,7 @@ import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
+import { syncDownloadLabel, syncStatusStore } from "@/lib/sync/manager";
 import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
@@ -73,7 +75,7 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
       {sidebarSections && <Item onClick={() => {
         openSidebarSection(moduleId, { kind: "add" }, router);
       }}><Plus />Add section</Item>}
-      {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
+      {(isTauri() || hasWebShell()) && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
       <Item onClick={() => setRenameOpen(true)}>
         <Pencil />
         Rename
@@ -179,6 +181,8 @@ const AppSidebar = () => {
   const { isPending, error, data } = useModules();
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
+  const preparingCards = useSelector(syncStatusStore, state => state.preparingCards);
+  const downloading = useSelector(syncStatusStore, state => state.initialDownload ? syncDownloadLabel(state) : null);
   const { activeEditor } = useActiveEditor();
   const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
   const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
@@ -194,6 +198,7 @@ const AppSidebar = () => {
   const { toggleSidebar } = useSidebar();
   const version = useAppVersion();
   const { hasUpdate, acknowledge } = useReleaseNotice(version);
+  const showHelp = isTauri() || hasWebShell();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const helpTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -221,7 +226,7 @@ const AppSidebar = () => {
             {sections.map(section => <SidebarMenuItem key={section.id}>
               <SectionTooltip section={section.id} allModules><SidebarMenuButton isActive={section.active} onClick={() => void navigateSection(section.id, undefined, { sharedQuestions: true })}>
                 <section.icon /><span>{section.label}</span>
-                {section.id === "review" && <CardCounts className="ml-auto" counts={total} />}
+                {section.id === "review" && !preparingCards && <CardCounts className="ml-auto" counts={total} />}
               </SidebarMenuButton></SectionTooltip>
             </SidebarMenuItem>)}
           </SidebarMenu>
@@ -234,6 +239,7 @@ const AppSidebar = () => {
 
           {data && (
             <SidebarGroupContent>
+              {data.length === 0 && downloading && <p role="status" className="px-2 py-1 text-xs text-muted-foreground">{downloading}</p>}
               <SidebarModules modules={data} onReorderSection={move => reorderSidebarSection(move, activeEditor)} renderModule={(module, preview) => {
                   const isActive = moduleId === module.id;
                   const showSections = moduleNavigation[module.id]?.sidebarSections ?? sidebarSectionsDefault;
@@ -251,13 +257,13 @@ const AppSidebar = () => {
       </SidebarContent>
 
       <SidebarFooter className="flex-row items-center">
-        {isTauri() && <SidebarHelp triggerRef={helpTrigger} version={version} hasUpdate={hasUpdate}
+        {showHelp && <SidebarHelp triggerRef={helpTrigger} version={version} hasUpdate={hasUpdate}
           onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)} />}
         <div className="ml-auto">
           <UpdateStatus>
             <BetaBadge />
             {/* Sync runs only in the main window; another window would start a second engine. */}
-            {isTauri() && !isSecondaryWindow() && <SyncNowButton />}
+            {(hasWebShell() || (isTauri() && !isSecondaryWindow())) && <SyncNowButton />}
             <IconTooltip label="Settings" hint={formatKeys(action("settings.open").keys)} side="top">
               <Button variant="ghost" size="icon-sm" className="text-muted-foreground aria-[current=page]:text-foreground" aria-label="Settings" render={<Link to="/settings" />}><Settings /></Button>
             </IconTooltip>
@@ -265,7 +271,7 @@ const AppSidebar = () => {
         </div>
       </SidebarFooter>
     </Sidebar>
-    {isTauri() && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} helpTrigger={helpTrigger} />}
+    {showHelp && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} helpTrigger={helpTrigger} />}
     </>
   );
 };

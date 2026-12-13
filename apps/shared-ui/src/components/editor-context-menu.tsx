@@ -6,7 +6,7 @@ import { exitSuggestion } from "@tiptap/suggestion";
 import { useRef, useState } from "react";
 import { BookPlus } from "lucide-react";
 import { toast } from "sonner";
-import { call, capabilities } from "../lib/backend.ts";
+import { call, capabilities, isWebHost } from "../lib/backend.ts";
 import { menuRowClass } from "./ui/surface";
 import { EditorContextSurface, pasteClipboard } from "./editor-context-surface";
 import { InsertMenu, filterItems, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
@@ -151,19 +151,20 @@ export function editorContextMenu(editor: Editor, options: InsertCommandOptions,
     renderer?.destroy();
     renderer = null;
   };
-  const enabled = () => editor.isEditable && !editor.view.dom.hasAttribute("data-native-editor");
+  const enabled = (event: MouseEvent) => editor.isEditable && !editor.view.dom.hasAttribute("data-native-editor") &&
+    !(event.shiftKey && isWebHost());
   return new Plugin({
     props: {
       handleDOMEvents: {
         // WebKit can collapse the selection on secondary mousedown, before the
         // contextmenu event. Position the selection ourselves in that event.
         mousedown: (_view, event) => {
-          if (event.button !== 2 || !enabled()) return false;
+          if (event.button !== 2 || !enabled(event)) return false;
           event.preventDefault();
           return true;
         },
         contextmenu: (view, event) => {
-          if (!enabled()) return false;
+          if (!enabled(event)) return false;
           const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
           if (!hit) return false;
           event.preventDefault();

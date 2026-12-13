@@ -37,6 +37,13 @@ run "shared-ui tests" pnpm --filter memnoter-shared-ui test:ci
 run "cargo test" cargo test --workspace
 run "cargo clippy" cargo clippy --workspace --all-targets -- -D warnings
 
+# Job: web-app
+if [ -z "${WASI_SDK_PATH:-}" ]; then
+  step "Web app: skipped (set WASI_SDK_PATH as described in crates/memnoter-wasm/README.md)"
+else
+  run "Web app build and Chromium tests" ./scripts/check-web-app.sh
+fi
+
 # Job: sync-server (ubuntu-latest)
 run "sync typecheck" pnpm --filter memnoter-sync typecheck
 run "sync tests" pnpm --filter memnoter-sync test

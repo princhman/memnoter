@@ -79,6 +79,7 @@ export type SyncEngineOptions = {
   // Combines several updates of one document; defaults to sending them apart.
   merge?: (updates: Uint8Array[]) => Uint8Array;
   onStatus?: (status: SyncStatus) => void;
+  onReplayEntries?: () => void;
   // Called after remote entries were applied, with the documents they touched.
   onApplied?: (docs: Set<string>) => void;
   ownershipFence?: string;
@@ -105,6 +106,7 @@ export function createSyncEngine({
   onSignedOut,
   merge,
   onStatus,
+  onReplayEntries,
   onApplied,
   ownershipFence,
   onReady,
@@ -280,6 +282,7 @@ export function createSyncEngine({
 
   async function applyEntries(wire: WireEntry[]) {
     if (wire.length === 0) return;
+    if (!ready) onReplayEntries?.();
     // A manual timeout abandons this connection while it may be suspended
     // below; its entries must not land or publish after a newer one's.
     const owner = generation;
@@ -465,10 +468,11 @@ export function createSyncEngine({
   }
 
   return {
-    start() {
+    start(offline = false) {
       if (running) return;
       running = true;
-      open();
+      if (offline) setStatus({ state: "offline", error: null });
+      else open();
     },
     stop() {
       stopEngine();
@@ -477,6 +481,11 @@ export function createSyncEngine({
     // Local changes were written to the outbox.
     nudge() {
       schedulePush();
+    },
+    goOffline() {
+      if (!running) return;
+      disconnect();
+      setStatus({ state: "offline", error: null });
     },
     syncNow(finishUploads?: () => Promise<string | null>) {
       if (manualSync) return;

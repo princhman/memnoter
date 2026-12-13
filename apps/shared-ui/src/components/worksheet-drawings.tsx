@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { call, isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { useSyncedImageUrl } from "@/lib/synced-image";
+import { FILE_DOWNLOAD_MESSAGE } from "@/lib/sync/file-requests";
 import { bankKey, type Bank } from "@/lib/question-bank";
 import { queryClient } from "@/lib/query-client";
 import { answerKey } from "@/lib/worksheet-session";
@@ -13,6 +15,7 @@ type Pending = { canvasId: string; sourceId: string | null; result?: Result; att
 function Preview({ id }: { id: string }) {
   const [failed, setFailed] = useState(false);
   const image = useSyncedImageUrl("worksheet-drawing", id);
+  if (image.waitingForDownload) return <p role="status" className="text-sm text-muted-foreground">{FILE_DOWNLOAD_MESSAGE}</p>;
   return failed || image.isError ? <div role="alert" className="text-sm text-destructive">Drawing preview unavailable. <Button size="sm" variant="ghost" onClick={() => { setFailed(false); void image.refetch(); }}>Retry preview</Button></div>
     : image.data ? <img className="max-h-96 max-w-full rounded-sm bg-white object-contain" src={image.data} alt="Answer drawing" onError={() => setFailed(true)} /> : <p className="text-sm text-muted-foreground">Loading drawing…</p>;
 }
@@ -27,7 +30,7 @@ export function WorksheetDrawings({ moduleId, attemptId, revisionId, leafPartId,
       return value && typeof value.canvasId === "string" && (value.sourceId === null || typeof value.sourceId === "string") ? value : null;
     } catch { return null; }
   });
-  const supported = !readOnly && isTauri();
+  const supported = !readOnly && (isTauri() || hasWebShell());
   const answerRef = useRef(answer);
   answerRef.current = answer;
   const running = useRef(false);

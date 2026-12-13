@@ -10,6 +10,9 @@ import { projectSaver } from "@/lib/latex/save";
 import type { LatexProject } from "@/lib/latex/project";
 import type { PdfViewer } from "@/components/latex-pdf-viewer";
 import type { ComponentProps } from "react";
+import { isWebHost } from "@/lib/backend";
+import { requestSyncedFile } from "@/lib/sync/file-requests";
+import { DocumentDownloadStatus } from "../document-download-status";
 import LatexEditor from ".";
 type Loaded = { project: LatexProject; bytes: Uint8Array; revision: number };
 type Session = ReturnType<typeof openWordDocument>;
@@ -59,6 +62,7 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
   const model = useMemo(() => active ? viewModel(active, session) : undefined, [active, session]);
   const [owner, setOwner] = useState<typeof model>();
   useEffect(() => { void session.refresh(doc); }, [session, doc.id, doc.contentId, doc.available]);
+  useEffect(() => { if (isWebHost() && !doc.available) requestSyncedFile(doc.contentId); }, [doc.contentId, doc.available]);
   useEffect(() => {
     if (!snapshot.bytes || snapshot.downloading || loaded?.revision === snapshot.revision) return;
     setError(undefined);
@@ -93,6 +97,7 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
     return () => { document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide); window.removeEventListener("beforeunload", unload); };
   }, [session, model]);
   if (error) return <div role="alert">{error}</div>;
+  if (isWebHost() && !doc.available && !snapshot.bytes) return <DocumentDownloadStatus size={doc.size} />;
   if (!model) return <div role="status">{snapshot.error ?? "Opening project…"}</div>;
   return <LatexEditor key={model.loaded.revision} documentId={doc.id} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onRename={async name => { await renameDocument({ id: doc.id, name }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} />;
 }

@@ -1,11 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { call } from "./backend";
+import { call, isWebHost } from "./backend";
 import { queryClient } from "./query-client";
 import type { Module } from "./types";
 
 export const modulesKey = ["modules"] as const;
 export function useModules(options: { enabled?: boolean } = {}) {
-  return useQuery({ queryKey: modulesKey, queryFn: () => call<Module[]>("modules"), ...options });
+  return useQuery({
+    queryKey: modulesKey,
+    queryFn: () => call<Module[]>("modules"),
+    // One browser Worker owns all writes. Local edits and sync invalidate
+    // this list explicitly, including after the complete catch-up replay.
+    staleTime: isWebHost() ? Infinity : 0,
+    ...options,
+  });
 }
 export const modulesCache = {
   patch(patch: (modules: Module[]) => Module[]) {

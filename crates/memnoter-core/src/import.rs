@@ -26,8 +26,7 @@ pub fn import_module(
             written.push(path);
         }
         let tx = conn.transaction().map_err(db_err)?;
-        content::module_rows::insert(&tx, &id, &name, &bytes)?;
-        sync::record_module(&tx, &id, sync::VaultChange::Name(&name))?;
+        content::module_rows::insert_local(&tx, &id, &name, &bytes)?;
         for (image, path) in images.iter().zip(&written) {
             tx.execute(
                 "insert into files (id, module_id, path, file_type) values (?1, ?2, ?3, ?4)",

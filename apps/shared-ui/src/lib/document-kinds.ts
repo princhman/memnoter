@@ -3,6 +3,7 @@ import { createElement, lazy, type ComponentType } from "react";
 import { FileText, Presentation, SquareSigma, TextInitial } from "lucide-react";
 import type { PdfViewer } from "@/components/pdf-viewer";
 import type { ComponentProps } from "react";
+import { formatCount } from "./utils";
 
 type Viewer = ComponentType<ComponentProps<typeof PdfViewer>>;
 export const documentKinds = {
@@ -26,7 +27,7 @@ export function documentDownloadName(name: string, kind: DocumentKind) {
   return name.toLowerCase().endsWith(`.${extension}`) ? name : `${name}.${extension}`;
 }
 export function documentLabel(doc: { kind: DocumentKind; available: boolean; pageCount: number | null }) {
-  return !doc.available ? "Downloading" : doc.kind === "pdf" && doc.pageCount !== null ? `${doc.pageCount} pages` : documentKinds[doc.kind].label;
+  return !doc.available ? "Downloading" : doc.kind === "pdf" && doc.pageCount !== null ? formatCount(doc.pageCount, "page") : documentKinds[doc.kind].label;
 }
 
 export function DocumentIcon({ kind, className }: { kind: DocumentKind; className?: string }) {

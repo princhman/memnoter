@@ -3,6 +3,12 @@
 
 import { createStore } from "@tanstack/react-store";
 
+export const FILE_DOWNLOAD_MESSAGE = "Downloading from your other devices";
+
+export function isFileNotDownloaded(error: unknown) {
+  return error instanceof Error && error.message === "File has not been downloaded to this device";
+}
+
 // Bumped whenever a synced image was downloaded.
 export const syncedFilesStore = createStore({ version: 0 });
 

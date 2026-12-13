@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { mkdtemp, readFile } from 'node:fs/promises';
@@ -18,16 +18,27 @@ async function docx() {
   zip.file('word/styles.xml', '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="Heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:sz w:val="40"/></w:rPr></w:style></w:styles>');
   return zip.generateAsync({ type: 'base64' });
 }
-test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
-  const proof = process.env.PROOF_DIR ?? await mkdtemp(join(tmpdir(), 'memnoter-word-text-'));
-  const harness = browserHarness(import.meta.url);
-  const server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
-  await server.listen();
-  const requestedBrowser = process.env.BROWSER; process.env.BROWSER = 'chromium';
-  const browser = await harness.webkit.launch();
-  process.env.BROWSER = requestedBrowser ?? '';
-  try {
-    let page;
+describe('Word text controls save OOXML', { concurrency: false }, () => {
+    let proof, server, browser, page, toolbar;
+    before(async () => {
+      proof = process.env.PROOF_DIR ?? await mkdtemp(join(tmpdir(), 'memnoter-word-text-'));
+      const harness = browserHarness(import.meta.url);
+      server = await harness.createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+      await server.listen();
+      const requestedBrowser = process.env.BROWSER;
+      process.env.BROWSER = 'chromium';
+      try {
+        browser = await harness.webkit.launch();
+      } finally {
+        if (requestedBrowser === undefined) delete process.env.BROWSER;
+        else process.env.BROWSER = requestedBrowser;
+      }
+    }, { timeout: 120_000 });
+    after(async () => {
+      console.log('Word text proof:', proof);
+      await server?.close();
+    }, { timeout: 30_000 });
+
     const open = async () => {
     page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] }); page.setDefaultTimeout(5000);
     await page.addInitScript(({ base64 }) => {
@@ -54,8 +65,6 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
     await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
 
     };
-    await open();
-    let toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
     const menuItem = label => page.getByRole('menuitem', {
       name: new RegExp('^' + RegExp.escape(label) + '(?: (?:Ctrl[+]|⌘).+)?$'),
     });
@@ -91,11 +100,31 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await page.keyboard.press('Home');
       if (select) { await page.keyboard.press('Shift+End'); await page.waitForFunction(() => window.getSelection()?.toString() === 'Original paragraph'); }
     };
-    const scenario = async (name, fn) => { if (process.env.WORD_SCENARIO && !name.includes(process.env.WORD_SCENARIO)) return; return t.test(name, async () => {
-      await page.close(); await open(); toolbar = page.getByRole('toolbar', { name: 'Word formatting' }); await start();
-      try { await fn(); if (new URL(page.url()).pathname === '/files/word') { await page.getByRole('button', { name: 'Files', exact: true }).first().click(); const persisted = await xml(); await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`); await toolbar.waitFor(); assert.equal(await xml(), persisted); } } catch (error) { console.error(name, error.message, await page.locator('body').innerText()); throw error; } finally { await page.screenshot({ path: join(proof, name.replaceAll(/[^a-z0-9]/gi, '-') + '.png') }); }
-    }); };
-    await scenario('native composition after typing across formatting runs', async () => {
+    const scenario = (name, fn) => {
+      if (process.env.WORD_SCENARIO && !name.includes(process.env.WORD_SCENARIO)) return;
+      test(name, { timeout: 120_000 }, async () => {
+        await page?.close();
+        await open();
+        toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+        await start();
+        try {
+          await fn();
+          if (new URL(page.url()).pathname === '/files/word') {
+            await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+            const persisted = await xml();
+            await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+            await toolbar.waitFor();
+            assert.equal(await xml(), persisted);
+          }
+        } catch (error) {
+          console.error(name, error.message, await page.locator('body').innerText());
+          throw error;
+        } finally {
+          await page.screenshot({ path: join(proof, name.replaceAll(/[^a-z0-9]/gi, '-') + '.png') });
+        }
+      });
+    };
+    scenario('native composition after typing across formatting runs', async () => {
       await page.keyboard.type('Latin ');
       await page.keyboard.press('Control+b'); await page.keyboard.type('run'); await page.keyboard.press('Control+b');
       await page.keyboard.type(' ');
@@ -108,7 +137,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await page.reload(); await toolbar.waitFor();
       assert.ok((await page.locator('.word-editor [contenteditable=true]').first().textContent()).startsWith('Latin run 日本Original paragraph'));
     });
-    await scenario('native composition in empty paragraphs after Enter and Backspace', async () => {
+    scenario('native composition in empty paragraphs after Enter and Backspace', async () => {
       const cdp = await page.context().newCDPSession(page);
       await page.keyboard.press('Control+End'); await page.keyboard.press('Enter');
       await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
@@ -119,10 +148,10 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       const paragraphs = await page.evaluate(xml => [...new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'p')].map(p => p.textContent), xml);
       assert.deepEqual(paragraphs, ['Original paragraph', 'Separate words', '日本', '語']);
       await page.reload(); await toolbar.waitFor();
-      assert.equal(await page.locator('.layout-page').getByText('日本', { exact: true }).count(), 1);
-      assert.equal(await page.locator('.layout-page').getByText('語', { exact: true }).count(), 1);
+      await page.locator('.layout-page').getByText('日本', { exact: true }).waitFor();
+      await page.locator('.layout-page').getByText('語', { exact: true }).waitFor();
     });
-    await scenario('lists nesting and exit', async () => {
+    scenario('lists nesting and exit', async () => {
       await start(true); assert.match(await saved(() => tool('Bullets')), /<w:numPr>/);
       for (let level = 1; level <= 3; level++) assert.match(await saved(() => page.keyboard.press('Tab')), new RegExp('w:ilvl w:val="' + level + '"'));
       for (let level = 2; level >= 0; level--) assert.match(await saved(() => page.keyboard.press('Shift+Tab')), new RegExp('w:ilvl w:val="' + level + '"'));
@@ -139,7 +168,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       ['Number styles', 'A. 1. a.', ['%1.', '%2.', '%3.'], ['upperLetter', 'decimal', 'lowerLetter'], 'a.'],
       ['Number styles', 'I. A. 1.', ['%1.', '%2.', '%3.'], ['upperRoman', 'upperLetter', 'decimal'], '1.'],
       ['Number styles', '1. 1.1 1.1.1', ['%1', '%1.%2', '%1.%2.%3'], ['decimal'], '1.1.1'],
-    ]) await scenario('list preset ' + preset, async () => {
+    ]) scenario('list preset ' + preset, async () => {
       const before = await xml();
       const applied = await saved(async () => { await tool(kind); await page.getByRole('menuitem', { name: preset, exact: true }).waitFor(); if (preset === 'Bullets \u2022 ○ ■' || preset === '1. a. i.') { await page.getByRole('menu').last().evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished))); await page.screenshot({ path: join(proof, kind.replaceAll(' ', '-') + '.png') }); } await page.getByRole('menuitem', { name: preset, exact: true }).click(); }); assert.match(applied, /<w:numPr>/);
       const numbering = await (await parts()).file('word/numbering.xml').async('string');
@@ -154,7 +183,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await page.reload(); await toolbar.waitFor();
       assert.equal(await (await parts()).file('word/numbering.xml').async('string'), numbering);
     });
-    await scenario('list preset changes existing list together preserving levels', async () => {
+    scenario('list preset changes existing list together preserving levels', async () => {
       await tool('Bullets'); await page.keyboard.press('End'); await page.keyboard.press('Enter'); await page.keyboard.type('Nested item'); await saved(() => page.keyboard.press('Tab'));
       const before = await xml();
       const value = await saved(() => menu('Number styles', '1) a) i)'));
@@ -163,7 +192,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       const ids = [...value.matchAll(/<w:numId w:val="(\d+)"/g)].map(match => match[1]); assert.equal(new Set(ids).size, 1);
       assert.equal(await saved(() => tool('Undo')), before);
     });
-    await scenario('checklist click enter undo and reopen', async () => {
+    scenario('checklist click enter undo and reopen', async () => {
       await saved(() => tool('Checklist'));
       const unchecked = await xml();
       const first = page.locator('.layout-page [role=checkbox]').first(); await first.waitFor();
@@ -183,13 +212,13 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await saved(() => page.locator('.layout-page [role=checkbox][aria-checked=false]').click());
       assert.equal(await page.locator('.layout-page [role=checkbox][aria-checked=true]').count(), 2);
     });
-    await scenario('numbering selected paragraphs restart continue', async () => {
+    scenario('numbering selected paragraphs restart continue', async () => {
       await page.keyboard.press('Control+Shift+End'); assert.equal(((await saved(() => tool('Numbering'))).match(/<w:numPr>/g) ?? []).length, 2);
       await page.keyboard.press('ArrowRight'); await page.keyboard.press('Control+End'); await saved(() => menu('List options', 'Restart numbering'));
       await menu('List options', 'Continue numbering');
     });
-    for (const trigger of ['1. ', '- ']) await scenario('autoformat ' + trigger, async () => assert.match(await saved(() => page.keyboard.type(trigger)), /<w:numPr>/));
-    await scenario('clipboard plain rich and unformatted', async () => {
+    for (const trigger of ['1. ', '- ']) scenario('autoformat ' + trigger, async () => assert.match(await saved(() => page.keyboard.type(trigger)), /<w:numPr>/));
+    scenario('clipboard plain rich and unformatted', async () => {
       await page.evaluate(() => navigator.clipboard.writeText('Plain clipboard')); assert.match(await saved(() => page.keyboard.press(`${nativeModifier}+v`)), /Plain clipboard/);
       await page.keyboard.press('Enter');
       await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<h2>Rich heading</h2><p><strong>Bold paste</strong> <a href="https://example.com">Link paste</a></p><ul><li>List paste</li></ul>'], { type: 'text/html' }), 'text/plain': new Blob(['Rich plain'], { type: 'text/plain' }) })]));
@@ -205,7 +234,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       ['list', '<ul><li>First item</li><li>Second item</li></ul>', /<w:numPr>/],
       ['table with styled tail', '<table><tr><td>First cell</td></tr></table><h2>Following heading</h2>', /<w:tbl>/],
       ['table', '<table><tr><td>First cell</td><td>Second cell</td></tr></table><p>Following body</p>', /<w:tbl>/],
-    ]) await scenario('paste first block ' + name, async () => {
+    ]) scenario('paste first block ' + name, async () => {
       await start(true); await saved(() => page.keyboard.press('Backspace'));
       const before = await xml();
       await page.evaluate(html => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob(['Fallback'], { type: 'text/plain' }) })]), html);
@@ -225,14 +254,14 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await saved(() => tool('Redo'));
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), pasted);
     });
-    await scenario('paste heading merges into nonempty paragraph', async () => {
+    scenario('paste heading merges into nonempty paragraph', async () => {
       await start();
       await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<h2>First heading</h2><p>Following body</p>'], { type: 'text/html' }), 'text/plain': new Blob(['Fallback'], { type: 'text/plain' }) })]));
       const pasted = await saved(() => page.keyboard.press(`${nativeModifier}+v`));
       assert.doesNotMatch(pasted.slice(0, pasted.indexOf('</w:p>')), /<w:outlineLvl|w:val="Heading2"/);
       assert.match(pasted, /First heading/); assert.match(pasted, /Original paragraph/);
     });
-    await scenario('clipboard between Memnoter note and Word', async () => {
+    scenario('clipboard between Memnoter note and Word', async () => {
       const origin = `http://localhost:${server.httpServer.address().port}`;
       await page.goto(`${origin}/module`);
       const note = page.locator('.tiptap[contenteditable="true"]'); await note.waitFor(); await note.click(); await page.keyboard.type('Memnoter note clipboard'); await page.keyboard.press(`${nativeModifier}+a`); await page.keyboard.press(`${nativeModifier}+c`);
@@ -242,7 +271,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await page.goto(`${origin}/module`); await note.waitFor(); await note.click(); await page.keyboard.press('Control+End'); await page.keyboard.press(`${nativeModifier}+v`);
       await page.waitForFunction(() => document.querySelector('.tiptap')?.textContent.includes('Original paragraph'));
     });
-    if (process.env.WORD_HEADER_FIXTURE) await scenario('imported different first page header', async () => {
+    if (process.env.WORD_HEADER_FIXTURE) scenario('imported different first page header', async () => {
       const base64 = (await readFile(process.env.WORD_HEADER_FIXTURE)).toString('base64');
       await page.evaluate(base64 => { const state = window.wordFixture; state.base64 = base64; localStorage.setItem('word-fixture', JSON.stringify(state)); }, base64);
       await page.reload(); await toolbar.waitFor();
@@ -253,7 +282,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       assert.match(await after.file('word/header3.xml').async('string'), /First page edit/);
       await page.keyboard.press('Escape'); await page.reload(); await toolbar.waitFor(); assert.match(await (await parts()).file('word/header3.xml').async('string'), /First page edit/);
     });
-    await scenario('header footer and page number', async () => {
+    scenario('header footer and page number', async () => {
       await menu('Insert', 'Header'); await page.waitForTimeout(600); await saved(() => page.keyboard.type('Header text')); await page.keyboard.press('Escape'); await page.waitForTimeout(600);
       await menu('Insert', 'Footer'); await page.waitForTimeout(600); await saved(() => page.keyboard.type('Footer text')); await saved(() => menu('Insert', 'Page number')); await page.keyboard.press('Escape'); await page.waitForTimeout(1200);
       const zip = await parts(); const values = await Promise.all(Object.keys(zip.files).filter(name => /word\/(header|footer).*xml$/.test(name)).map(name => zip.file(name).async('string')));
@@ -263,15 +292,15 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       assert.match(await page.locator('.layout-page').first().innerText(), /Footer text1/);
       assert.match(await page.locator('.layout-page').nth(1).innerText(), /Footer text2/);
     });
-    await scenario('horizontal line is a paragraph bottom border', async () => {
+    scenario('horizontal line is a paragraph bottom border', async () => {
       assert.match(await saved(() => menu('Insert', 'Horizontal line')), /<w:pBdr><w:bottom w:val="single"/);
       assert.doesNotMatch(await saved(() => tool('Undo')), /<w:pBdr>/);
     });
-    for (const item of ['Page break', 'Section break (next page)', 'Section break (continuous)', 'Footnote', 'Endnote', 'Date']) await scenario(item, async () => {
+    for (const item of ['Page break', 'Section break (next page)', 'Section break (continuous)', 'Footnote', 'Endnote', 'Date']) scenario(item, async () => {
       const pattern = item === 'Page break' ? /w:type="page"/ : item.startsWith('Section') ? /<w:sectPr>/ : item === 'Date' ? /DATE/ : new RegExp('<w:' + item.toLowerCase() + 'Reference');
       assert.match(await saved(() => menu('Insert', item)), pattern); await saved(() => tool('Undo'));
     });
-    await scenario('layout whole document and caret section undo reopen', async () => {
+    scenario('layout whole document and caret section undo reopen', async () => {
       const zip = await parts();
       zip.file('word/document.xml', (await xml()).replace('</w:pPr>', '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:pPr>'));
       const base64 = await zip.generateAsync({ type: 'base64' });
@@ -301,19 +330,19 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       assert.equal(sections.length, 2); assert.doesNotMatch(sections[0], /w:left="720"/); assert.match(sections[1], /w:left="720"/);
       await page.reload(); await toolbar.waitFor(); assert.equal(await xml(), second);
     });
-    await scenario('symbol returns focus and saves', async () => {
+    scenario('symbol returns focus and saves', async () => {
       await menu('Insert', 'Symbol'); await page.getByRole('dialog').getByRole('textbox').fill('copyright');
       await page.getByRole('dialog').getByRole('button', { name: '©', exact: true }).click(); await page.getByRole('dialog').getByRole('button', { name: 'Insert', exact: true }).click();
       await page.waitForFunction(() => document.activeElement?.classList.contains('ProseMirror'));
       assert.match(await saved(() => page.keyboard.type('after')), /©after/);
       await saved(() => tool('Undo'));
     });
-    await scenario('table of contents from real heading', async () => {
+    scenario('table of contents from real heading', async () => {
       await start(true); await menu('Paragraph style', 'Heading 2'); await page.keyboard.press('Control+End'); assert.match(await saved(() => menu('Insert', 'Table of contents')), /PAGEREF _Toc/);
       await page.locator('.layout-page a[href^="#_Toc"]').first().click();
       assert.match(await saved(() => page.keyboard.type('Jumped ')), /w:val="Heading2"[\s\S]*?Jumped Original paragraph/);
     });
-    for (const representation of ['fields', 'block content control']) await scenario('update table of contents ' + representation + ' current headings pages undo reopen', async () => {
+    for (const representation of ['fields', 'block content control']) scenario('update table of contents ' + representation + ' current headings pages undo reopen', async () => {
       const fixture = await parts();
       fixture.file('word/document.xml', (await xml()).replace('w:val="Normal"', 'w:val="Heading2"').replace('<w:sectPr>', '<w:p><w:pPr><w:pStyle w:val="Heading2"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Later heading</w:t></w:r></w:p><w:p><w:r><w:t>Contents here</w:t></w:r></w:p><w:sectPr>'));
       const base64 = await fixture.generateAsync({ type: 'base64' });
@@ -356,11 +385,11 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       assert.equal((removed.match(/PAGEREF _Toc/g) ?? []).length, 2);
       assert.equal(await saved(() => tool('Undo')), beforeRemoval);
     });
-    await scenario('suggesting text and formatting', async () => {
+    scenario('suggesting text and formatting', async () => {
       await page.getByRole('button', { name: 'Editing', exact: true }).click(); await page.getByRole('menuitem', { name: 'Suggesting', exact: true }).click(); await page.waitForTimeout(300);
       assert.match(await saved(() => page.keyboard.type('Suggested')), /<w:ins[ >]/); await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End'); assert.match(await saved(() => tool('Bold')), /w:rPrChange/);
     });
-    await scenario('find replace colours zoom ruler viewing', async () => {
+    scenario('find replace colours zoom ruler viewing', async () => {
       await page.keyboard.press('Control+Alt+f');
       await page.getByRole('textbox', { name: 'Find', exact: true }).fill('Original');
       await page.getByRole('textbox', { name: 'Replace with', exact: true }).fill('Changed');
@@ -375,7 +404,7 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       assert.equal(await toolbar.getByRole('button', { name: 'Bold', exact: true }).isDisabled(), true);
       const before = await xml(); await page.locator('.word-editor .layout-page').getByText('Changed section', { exact: true }).last().click(); await page.keyboard.type('Blocked'); await page.waitForTimeout(800); assert.equal(await xml(), before);
     });
-    await scenario('colour none and shortcut controls', async () => {
+    scenario('colour none and shortcut controls', async () => {
       await start(true);
       for (const [shortcut, pattern] of [['Control+b', /<w:b[ />]/], ['Control+i', /<w:i[ />]/], ['Control+u', /<w:u /], ['Control+Shift+8', /<w:numPr>/], ['Control+Shift+7', /<w:numPr>/], ['Control+Shift+]', /w:left="720"/]]) {
         assert.match(await saved(() => page.keyboard.press(shortcut)), pattern); await saved(() => tool('Undo'));
@@ -386,14 +415,21 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       await start(true); await tool('Text colour'); await saved(() => page.getByRole('button', { name: '#CC0000', exact: true }).click()); await tool('Text colour'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'Automatic', exact: true }).click()), /CC0000/);
       await tool('Highlight'); await saved(() => page.getByRole('button', { name: '#FFFF00', exact: true }).click()); await tool('Highlight'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'None', exact: true }).click()), /w:highlight/);
     });
-    await scenario('thirty fast undo redo and reopen', async () => {
+    scenario('thirty fast undo redo and reopen', async () => {
       await start(true); for (let i = 0; i < 30; i++) await tool(i % 2 ? 'Italic' : 'Bold');
-      const before = await saved(() => tool('Underline')); for (let i = 0; i < 30; i++) await page.keyboard.press('Control+z'); for (let i = 0; i < 30; i++) await page.keyboard.press('Control+Shift+z');
-      await page.waitForTimeout(1200); assert.equal(await xml(), before);
-      await page.getByRole('button', { name: 'Files', exact: true }).first().click(); await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`); await toolbar.waitFor(); assert.equal(await xml(), before);
+      const before = await saved(() => tool('Underline'));
+      const savesBeforeUndo = await page.evaluate(() => window.wordFixture.saves);
+      for (let i = 0; i < 30; i++) await page.keyboard.press('Control+z');
+      for (let i = 0; i < 30; i++) await page.keyboard.press('Control+Shift+z');
+      await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+      await page.waitForURL(url => url.pathname !== '/files/word');
+      await page.waitForFunction(count => window.wordFixture.saves > count, savesBeforeUndo);
+      assert.equal(await xml(), before);
+      await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+      await toolbar.waitFor();
+      await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).waitFor();
+      assert.equal(await xml(), before);
     });
-    console.log('Word text proof:', proof);
-  } finally { await browser.close(); await server.close(); }
 });
 
 

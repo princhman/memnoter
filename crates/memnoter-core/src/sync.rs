@@ -29,7 +29,10 @@ use crate::{db_err, CommandResult, ContentUpdate, Db, DbGuard};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use yrs::{updates::decoder::Decode, Any, Doc, Map, Out, ReadTxn, StateVector, Transact, Update};
+use yrs::{
+    updates::decoder::Decode, Any, Doc, Map, Out, ReadTxn, StateVector, Transact, TransactionMut,
+    Update, WriteTxn,
+};
 
 pub const VAULT_DOC: &str = "vault";
 const MODULES_MAP: &str = "modules";
@@ -322,6 +325,10 @@ pub fn record_update(conn: &Connection, module_id: &str, bytes: &[u8]) -> Comman
 }
 
 pub enum VaultChange<'a> {
+    Created {
+        name: &'a str,
+        placement: &'a crate::sidebar::SidebarItem,
+    },
     Name(&'a str),
     Deleted,
 }
@@ -340,6 +347,10 @@ pub fn record_module(
     let update = {
         let mut txn = doc.transact_mut();
         match change {
+            VaultChange::Created { name, placement } => {
+                map.insert(&mut txn, format!("{module_id}.name"), name);
+                write_sidebar(&mut txn, std::slice::from_ref(placement))?;
+            }
             VaultChange::Name(name) => {
                 map.insert(&mut txn, format!("{module_id}.name"), name);
             }
@@ -1335,6 +1346,21 @@ fn cursor(conn: &Connection) -> CommandResult<i64> {
     Ok(get_value::<i64>(conn, "cursor")?.unwrap_or(0))
 }
 
+fn write_sidebar(
+    txn: &mut TransactionMut,
+    items: &[crate::sidebar::SidebarItem],
+) -> CommandResult<()> {
+    let map = txn.get_or_insert_map("sidebar");
+    for item in items {
+        map.insert(
+            txn,
+            item.id.as_str(),
+            serde_json::to_string(item).map_err(db_err)?,
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn record_sidebar(
     conn: &Connection,
     items: &[crate::sidebar::SidebarItem],
@@ -1343,16 +1369,9 @@ pub(crate) fn record_sidebar(
         return Ok(());
     }
     let doc = load_vault(conn)?;
-    let map = doc.get_or_insert_map("sidebar");
     let update = {
         let mut txn = doc.transact_mut();
-        for item in items {
-            map.insert(
-                &mut txn,
-                item.id.as_str(),
-                serde_json::to_string(item).map_err(db_err)?,
-            );
-        }
+        write_sidebar(&mut txn, items)?;
         txn.encode_update_v1()
     };
     save_vault(conn, &doc)?;
@@ -1558,15 +1577,7 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
         }
     }
     {
-        let sidebar = doc.get_or_insert_map("sidebar");
-        let mut txn = doc.transact_mut();
-        for item in crate::sidebar::read(conn)? {
-            sidebar.insert(
-                &mut txn,
-                item.id.as_str(),
-                serde_json::to_string(&item).map_err(db_err)?,
-            );
-        }
+        write_sidebar(&mut doc.transact_mut(), &crate::sidebar::read(conn)?)?;
     }
     {
         let file_folders = doc.get_or_insert_map("file_folders");
@@ -1765,8 +1776,7 @@ fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> Co
                 })
                 .map_err(db_err)?;
             let id = uuid::Uuid::new_v4().to_string();
-            crate::content::module_rows::insert(&tx, &id, &name, &[])?;
-            record_module(&tx, &id, VaultChange::Name(&name))?;
+            crate::content::module_rows::insert_local(&tx, &id, &name, &[])?;
             id
         };
         for (id, content) in drafts {
@@ -1842,6 +1852,12 @@ pub struct RemoteEntry {
     pub(crate) seq: i64,
     pub(crate) doc: String,
     pub(crate) bytes: Vec<u8>,
+}
+
+impl RemoteEntry {
+    pub fn new(seq: i64, doc: String, bytes: Vec<u8>) -> Self {
+        Self { seq, doc, bytes }
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -2361,7 +2377,7 @@ pub struct MissingFile {
 
 // Images other devices added that this one has not downloaded, for modules
 // that exist here.
-fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
+pub(crate) fn missing_files(conn: &Connection) -> CommandResult<Vec<MissingFile>> {
     let doc = load_vault(conn)?;
     let mut missing = Vec::new();
     let deleted_documents = permanent_document_deletes(conn, &doc)?;
@@ -2776,14 +2792,14 @@ pub fn sync_store_file(
     file_id: String,
     module_id: String,
     file_type: String,
-    bytes: Vec<u8>,
+    bytes: impl AsRef<[u8]>,
     generation: String,
 ) -> CommandResult<crate::FileType> {
     let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
     require_ownership_replay_safe(&conn)?;
     let dir = data_dir.join("files");
-    store_file(&conn, &dir, &file_id, &module_id, &file_type, &bytes)
+    store_file(&conn, &dir, &file_id, &module_id, &file_type, bytes.as_ref())
 }
 
 // Finishes deletions the vault asked for, e.g. after a crash between storing
@@ -3123,6 +3139,133 @@ mod tests {
             *seq,
         )
         .unwrap()
+    }
+
+    fn module_names(db: &Db) -> Vec<String> {
+        crate::modules(db)
+            .unwrap()
+            .into_iter()
+            .map(|module| module.name)
+            .collect()
+    }
+
+    #[test]
+    fn first_sync_keeps_module_creation_order() {
+        let sender_dir = std::env::temp_dir().join(format!("module-order-{}", uuid::Uuid::new_v4()));
+        let sender = crate::open_db(&sender_dir).unwrap();
+        let a = crate::create_module(&sender, "A".into()).unwrap();
+        let b = crate::create_module(&sender, "B".into()).unwrap();
+        assert!(outbox_docs(&sender.lock().unwrap()).is_empty());
+        enable(&mut sender.lock().unwrap(), "{}").unwrap();
+        let c = crate::create_module(&sender, "C".into()).unwrap();
+        assert_eq!(outbox_docs(&sender.lock().unwrap()), [VAULT_DOC, VAULT_DOC]);
+
+        let (receiver_dir, _) = db();
+        let receiver = crate::open_db(&receiver_dir).unwrap();
+        enable(&mut receiver.lock().unwrap(), "{}").unwrap();
+        transfer(
+            &sender.lock().unwrap(),
+            &mut receiver.lock().unwrap(),
+            &mut 0,
+        );
+
+        assert_eq!(module_names(&sender), ["A", "B", "C"]);
+        assert_eq!(module_names(&receiver), ["A", "B", "C"]);
+        let sidebar = crate::sidebar::sidebar_items(&receiver).unwrap();
+        for (index, id) in [a, b, c].into_iter().enumerate() {
+            let placement = sidebar.iter().find(|item| item.id == id).unwrap();
+            assert_eq!(placement.sort_order, index as i64);
+            assert!(placement.name.is_none() && placement.folder_id.is_none());
+        }
+    }
+
+    #[test]
+    fn legacy_vault_keeps_saved_placements_and_orders_unplaced_modules_consistently() {
+        let (sender_dir, _) = db();
+        let sender = crate::open_db(&sender_dir).unwrap();
+        {
+            let mut conn = sender.lock().unwrap();
+            let tx = conn.transaction().unwrap();
+            // Legacy row order differs from the receiver's insertion order.
+            for (id, name) in [("z", "C"), ("b", "A"), ("a", "B")] {
+                crate::content::module_rows::insert(&tx, id, name, &[]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let placement = crate::sidebar::SidebarItem {
+            id: "b".into(),
+            name: None,
+            folder_id: None,
+            sort_order: 7,
+            collapsed: false,
+            deleted: false,
+        };
+        crate::sidebar::save_sidebar_items(&sender, vec![placement.clone()]).unwrap();
+        enable(&mut sender.lock().unwrap(), "{}").unwrap();
+
+        let (receiver_dir, _) = db();
+        let receiver = crate::open_db(&receiver_dir).unwrap();
+        {
+            let mut conn = receiver.lock().unwrap();
+            enable(&mut conn, "{}").unwrap();
+            conn.execute("delete from sync_outbox", []).unwrap();
+            transfer(&sender.lock().unwrap(), &mut conn, &mut 0);
+            // Opening sync again on an upgraded device adds no placements.
+            enable(&mut conn, "{}").unwrap();
+            assert!(outbox_docs(&conn).is_empty());
+        }
+
+        assert_eq!(module_names(&sender), ["A", "B", "C"]);
+        assert_eq!(module_names(&receiver), ["A", "B", "C"]);
+        assert_eq!(
+            crate::sidebar::sidebar_items(&sender).unwrap(),
+            std::slice::from_ref(&placement)
+        );
+        assert_eq!(crate::sidebar::sidebar_items(&receiver).unwrap(), [placement]);
+    }
+
+    #[test]
+    fn new_modules_follow_unplaced_legacy_modules_without_saving_their_placements() {
+        let (dir, _) = db();
+        let sender = crate::open_db(&dir).unwrap();
+        let placed = crate::create_module(&sender, "Placed".into()).unwrap();
+        {
+            let mut conn = sender.lock().unwrap();
+            let tx = conn.transaction().unwrap();
+            for (id, name) in [("z", "Legacy Z"), ("a", "Legacy A")] {
+                crate::content::module_rows::insert(&tx, id, name, &[]).unwrap();
+            }
+            tx.commit().unwrap();
+            enable(&mut conn, "{}").unwrap();
+        }
+        assert_eq!(module_names(&sender), ["Placed", "Legacy A", "Legacy Z"]);
+        let first = crate::create_module(&sender, "New first".into()).unwrap();
+        let second = crate::create_module(&sender, "New second".into()).unwrap();
+
+        let (dir, _) = db();
+        let receiver = crate::open_db(&dir).unwrap();
+        enable(&mut receiver.lock().unwrap(), "{}").unwrap();
+        transfer(
+            &sender.lock().unwrap(),
+            &mut receiver.lock().unwrap(),
+            &mut 0,
+        );
+
+        for db in [&sender, &receiver] {
+            assert_eq!(
+                module_names(db),
+                ["Placed", "Legacy A", "Legacy Z", "New first", "New second"]
+            );
+            let mut items = crate::sidebar::sidebar_items(db).unwrap();
+            items.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.id.cmp(&b.id)));
+            assert_eq!(
+                items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+                [placed.as_str(), "a", "z", first.as_str(), second.as_str()]
+            );
+            let stored = crate::sidebar::read(&db.lock().unwrap()).unwrap();
+            assert_eq!(stored.len(), 3);
+            assert!(stored.iter().all(|item| item.id != "a" && item.id != "z"));
+        }
     }
 
     #[test]

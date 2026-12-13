@@ -23,6 +23,7 @@ jobs:
       benchmark: ${{ steps.diff.outputs.benchmark }}
       web: ${{ steps.diff.outputs.web }}
       web-shards: ${{ steps.diff.outputs.web-shards }}
+      web-app: ${{ steps.diff.outputs.web-app }}
       sync: ${{ steps.diff.outputs.sync }}
     steps:
       - uses: actions/checkout@v4
@@ -121,9 +122,54 @@ jobs:
             node --experimental-strip-types --import ./tests/support/register.mjs \
             --test --test-timeout=240000 tests/copy-large-note.bench.mjs
 
+  web-app:
+    needs: changes
+    if: needs.changes.outputs.web-app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load WASI SDK pins
+        run: cat scripts/ci/wasi-sdk.env >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: wasm32-wasip1-${{ env.WASI_SDK_ARCHIVE }}
+      - uses: actions/cache@v4
+        id: wasi-sdk
+        with:
+          path: ${{ runner.temp }}/wasi-sdk
+          key: wasi-sdk-${{ env.WASI_SDK_SHA256 }}
+      - name: Install WASI SDK
+        if: steps.wasi-sdk.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$WASI_SDK_ARCHIVE" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/$WASI_SDK_RELEASE/$WASI_SDK_ARCHIVE"
+          printf '%s  %s\n' "$WASI_SDK_SHA256" "$WASI_SDK_ARCHIVE" | sha256sum --check
+          mkdir -p wasi-sdk
+          tar -xzf "$WASI_SDK_ARCHIVE" -C wasi-sdk --strip-components=1
+      - run: pnpm install --frozen-lockfile
+      - name: Normalize Ubuntu cloud mirrors
+        run: sudo python3 scripts/ci/normalize-ubuntu-mirrors.py
+      - run: pnpm --filter memnoter-shared-ui exec playwright install --with-deps --only-shell chromium
+      - name: Build and test the web app
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk
+        run: ./scripts/check-web-app.sh
+
   # Preserve the existing required check name across the job split.
   check:
-    needs: [changes, frontend, rust, web, sync-server]
+    needs: [changes, frontend, rust, web, web-app, sync-server]
     if: always()
     runs-on: ubuntu-latest
     steps:
