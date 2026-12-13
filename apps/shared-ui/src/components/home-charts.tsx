@@ -19,7 +19,7 @@ function describe(rows: Activity[]) {
 export function ActivityCalendar({ days, today, names, onSelect }: Scope & { days: Summary; today: Date }) {
   const thisYear = today.getFullYear();
   const [year, setYear] = useState(thisYear);
-  const first = Math.min(thisYear, ...Array.from(days.keys(), key => Number(key.slice(0, 4))));
+  const first = Math.min(year || thisYear, ...Array.from(days.keys(), key => Number(key.slice(0, 4))));
   const [picked, setPicked] = useState<string>();
   const [hover, setHover] = useState<string>();
   const start = useMemo(() => year ? new Date(year, 0, 1) : offsetDay(today, -364), [today, year]);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter, useSearch } from "@tanstack/react-router";
@@ -6,7 +6,8 @@ import { Plus } from "lucide-react";
 import { NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { call } from "@/lib/backend";
 import { dueCountsKey, useDueCounts } from "@/lib/card-sync";
-import { dateKey, homeActivity, type Activity } from "@/lib/home-activity";
+import { startOfDay, subscribeDay } from "@/lib/day-clock";
+import { homeModule, homeActivity, type Activity } from "@/lib/home-activity";
 import { useModules } from "@/lib/modules";
 import { Button } from "./ui/button";
 import { ActivityCalendar } from "./home-charts";
@@ -22,13 +23,9 @@ export function Home() {
   const setScope = (module?: string) => {
     void router.navigate({ to: "/", search: { module }, replace: true, resetScroll: false });
   };
-  const [day, setDay] = useState(() => dateKey(new Date()));
-  useEffect(() => {
-    const timer = setInterval(() => setDay(dateKey(new Date())), 60000);
-    return () => clearInterval(timer);
-  }, []);
+  const day = useSyncExternalStore(subscribeDay, () => startOfDay(Date.now()));
   const names = useMemo(() => new Map(modules.map(m => [m.id, m.name || "Untitled module"])), [modules]);
-  const selected = scope && names.has(scope) ? scope : undefined;
+  const selected = homeModule(modules, scope);
   const due = useDueCounts();
   const counts = selected ? due.forModule(selected) : due.total;
   const count = counts.new + counts.learning + counts.review;
@@ -37,7 +34,7 @@ export function Home() {
     queryFn: () => call<Activity[]>("home_activity"),
     gcTime: 0,
   });
-  const today = useMemo(() => new Date(day + "T00:00:00"), [day]);
+  const today = useMemo(() => new Date(day), [day]);
   const activity = useMemo(() => homeActivity((history.data ?? []).filter(row => names.has(row.moduleId)), today, selected),
     [history.data, names, today, selected]);
 
@@ -54,7 +51,7 @@ export function Home() {
         </div>, actions)}
       {history.isError ? <div role="alert">Couldn’t load activity. <Button variant="link" onClick={() => void history.refetch()}>Retry</Button></div>
         : history.isSuccess &&
-          <ActivityCalendar key={JSON.stringify([selected, today.getFullYear()])} days={activity} today={today} names={names} onSelect={setScope} />}
+          <ActivityCalendar key={today.getFullYear()} days={activity} today={today} names={names} onSelect={setScope} />}
     </div>
   );
 }

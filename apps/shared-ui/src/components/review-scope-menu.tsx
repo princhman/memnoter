@@ -1,3 +1,4 @@
+import { homeModule } from "@/lib/home-activity";
 import { useModules } from "@/lib/modules";
 import { useSearch } from "@tanstack/react-router";
 import { ChevronDown } from "lucide-react";
@@ -21,12 +22,13 @@ export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSec
   return <ModuleScopeMenu page={page} selected={selected} onSelect={value => void navigateSection(page, value)} />;
 }
 
-export function ModuleScopeMenu({ page, selected, onSelect }: {
+export function ModuleScopeMenu({ page, selected: scope, onSelect }: {
   page: ModuleSection | "home";
   selected?: string;
   onSelect: (id?: string) => void;
 }) {
   const { data: modules = [] } = useModules();
+  const selected = page === "home" ? homeModule(modules, scope) : scope;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger

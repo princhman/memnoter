@@ -4,6 +4,10 @@ export type Activity = {
   reviews: number;
 };
 
+export function homeModule(modules: { id: string }[], scope?: string) {
+  return modules.find(module => module.id === scope)?.id;
+}
+
 export function dateKey(date: Date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
 }

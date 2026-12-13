@@ -14,7 +14,6 @@ pub fn history(db: &Db) -> CommandResult<Vec<Activity>> {
         .prepare(
             "select c.module_id, date(l.review_time / 1000, 'unixepoch', 'localtime') as day, count(*)
              from review_log l join cards c on c.id = l.card_id
-             where c.deleted_at is null
              group by c.module_id, day",
         )
         .map_err(db_err)?;

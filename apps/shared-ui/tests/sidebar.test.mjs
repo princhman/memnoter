@@ -381,7 +381,10 @@ test('Home scopes the whole page to a subject and opens its review queue', async
       window.installTestBridge({ tauri: { invoke: async command => {
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return modules;
-        if (command === 'home_activity') return modules.map(({ id }, i) => ({ moduleId: id, day, reviews: i + 1 }));
+        if (command === 'home_activity') return [
+          ...modules.map(({ id }, i) => ({ moduleId: id, day, reviews: i + 1 })),
+          { moduleId: 'logic', day: (today.getFullYear() - 2) + '-06-01', reviews: 5 },
+        ];
         if (command === 'due_counts') return modules.map(({ id }, i) => ({
           moduleId: id, new: 0, learning: 0, review: i + 1, laterNew: 0, laterLearning: 0, laterReview: 0,
         }));
@@ -389,12 +392,26 @@ test('Home scopes the whole page to a subject and opens its review queue', async
         return [];
       } } });
     });
-    await page.goto(appOrigin());
+    await page.goto(appOrigin() + '/?module=removed');
     const year = new Date().getFullYear();
+    const picker = page.getByRole('button', { name: 'Select home module' });
+    await picker.getByText('All modules').first().waitFor();
     await page.getByText('3 reviews in ' + year).waitFor();
     await page.getByLabel('Activity period').selectOption('0');
     await page.getByText('3 reviews in the last year').waitFor();
-    await page.getByLabel('Activity period').selectOption(String(year));
+    const period = page.getByLabel('Activity period');
+    await period.selectOption(String(year - 2));
+    await page.getByRole('button', { name: /, 5 reviews$/ }).click();
+    await page.getByRole('button', { name: 'Logic 5 reviews' }).click();
+    await page.waitForURL('**/?module=logic');
+    await page.getByText('5 reviews in ' + (year - 2)).waitFor();
+    await picker.click();
+    await page.getByRole('menuitemradio', { name: 'Algebra' }).click();
+    await page.getByText('0 reviews in ' + (year - 2)).waitFor();
+    assert.equal(await period.inputValue(), String(year - 2));
+    await picker.click();
+    await page.getByRole('menuitemradio', { name: 'All modules' }).click();
+    await period.selectOption(String(year));
     const header = page.locator('header.app-header');
     for (const name of ['Select home module', 'New module', 'Review 3 cards']) {
       assert.equal(await header.getByRole('button', { name, exact: true }).count(), 1);

@@ -1049,6 +1049,8 @@ fn home_counts_reviews_by_local_day() {
     assert_eq!(rows.len(), 2);
     assert_ne!(rows[0]["day"], rows[1]["day"]);
     assert!(rows.iter().all(|row| row["moduleId"] == id && row["reviews"] == 1));
+    f.call("sync_cards", json!({"moduleId":id,"cards":[]}));
+    assert_eq!(f.call("home_activity", json!({})), json!(rows));
     f.call("delete_module", json!({"moduleId":id}));
     assert_eq!(f.call("home_activity", json!({})), json!([]));
 }
