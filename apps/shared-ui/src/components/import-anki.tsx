@@ -139,7 +139,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
       const result = await importAnki(session, { ...plan, modules }, setProgress);
       await refresh();
       close();
-      importToast("success", `Imported ${result.modules.length} modules and ${result.cards} cards.`, result.warnings, result.warnings.length === 1 ? "warning" : "warnings");
+      importToast("success", `Imported ${result.modules.length} ${result.modules.length === 1 ? "module" : "modules"} and ${result.cards} ${result.cards === 1 ? "card" : "cards"}.`, result.warnings, result.warnings.length === 1 ? "warning" : "warnings");
       if (result.modules[0]) await onImported(result.modules[0].id);
     } catch (e) { setError(String(e)); void refresh(); }
     finally { setBusy(false); busyRef.current = false; }

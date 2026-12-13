@@ -105,6 +105,17 @@ test("real commit creates modules, reuses sidebar folder, imports review history
   } finally { await page.close(); }
 });
 
+test("the success toast uses singular wording for one module and one card", async () => {
+  const page = await open();
+  try {
+    await page.getByRole("combobox", { name: "Role for Course::B", exact: true }).selectOption("skip");
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("button", { name: "Import", exact: true }).click();
+    await page.getByText("Imported 1 module and 1 card.", { exact: true }).waitFor();
+  } finally { await page.close(); }
+});
+
 test("canvas preserves text labels, leaves unlabelled bytes untouched and warns if drawing is unavailable", async () => {
   const page = await open();
   try {
