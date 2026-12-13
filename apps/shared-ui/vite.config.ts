@@ -3,7 +3,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 function folioNotices(): Plugin {
@@ -17,6 +17,30 @@ function folioNotices(): Plugin {
     };
     emit(root, "");
   } };
+}
+
+function webManifest(): Plugin {
+  const sizes = [256, 1024];
+  return {
+    name: "web-manifest",
+    buildStart() {
+      if (!existsSync(new URL("./src/lib/web-core/pkg/memnoter_wasm.js", import.meta.url))) {
+        this.warn("The WASM core package is missing. This web build uses the offline development core.");
+      }
+    },
+    transformIndexHtml() {
+      return [{ tag: "link", attrs: { rel: "manifest", href: "./manifest.webmanifest" }, injectTo: "head" }];
+    },
+    generateBundle() {
+      const icons = sizes.map(size => {
+        const src = `icon-${size}.png`;
+        this.emitFile({ type: "asset", fileName: src, source: readFileSync(new URL(`../../brand/icon-purple-${size}.png`, import.meta.url)) });
+        return { src, sizes: `${size}x${size}`, type: "image/png" };
+      });
+      const manifest = { name: "Memnoter", short_name: "Memnoter", id: "./", start_url: "./", scope: "./", display: "standalone", icons };
+      this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: JSON.stringify(manifest, null, 2) });
+    },
+  };
 }
 
 // @ts-expect-error process is a nodejs global
@@ -46,6 +70,7 @@ export default defineConfig(async ({ mode }) => ({
     "import.meta.env.VITE_BUILD_STAMP": JSON.stringify(buildStamp()),
   },
   plugins: [
+    ...(mode === "web" ? [webManifest()] : []),
     folioNotices(),
     tanstackRouter({
       target: "react",
@@ -78,9 +103,9 @@ export default defineConfig(async ({ mode }) => ({
     tailwindcss(),
   ],
   build: {
-    ...(mode === "ios" ? { outDir: "dist/ios" } : {}),
+    ...(mode === "ios" ? { outDir: "dist/ios" } : mode === "web" ? { outDir: "dist-web" } : {}),
     rollupOptions: {
-      input: {
+      input: mode === "web" ? { main: new URL("./index.html", import.meta.url).pathname } : {
         review: new URL("./review-native.html", import.meta.url).pathname,
         editor: new URL("./editor.html", import.meta.url).pathname,
         ...(mode === "ios" ? {} : { main: new URL("./index.html", import.meta.url).pathname }),

@@ -1,0 +1,69 @@
+import type { Operation, Reply, Request } from "./protocol";
+
+const events = new EventTarget();
+const pending = new Map<number, { resolve(value: unknown): void; reject(error: unknown): void }>();
+let sequence = 0;
+let worker: Worker | undefined;
+let failure: Error | undefined;
+
+function getWorker() {
+  if (failure) throw failure;
+  if (worker) return worker;
+  const next = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "memnoter-core" });
+  function fail(error: Error) {
+    failure = error;
+    next.terminate();
+    for (const { reject } of pending.values()) reject(error);
+    pending.clear();
+  }
+  next.addEventListener("error", event => fail(new Error(event.message || "Could not load the browser core.")));
+  next.addEventListener("messageerror", () => fail(new Error("Could not read a browser core response.")));
+  next.addEventListener("message", (event: MessageEvent<Reply>) => {
+    const reply = event.data;
+    if (reply.kind === "event") {
+      events.dispatchEvent(new CustomEvent(reply.event, { detail: reply.payload }));
+      return;
+    }
+    const request = pending.get(reply.id);
+    pending.delete(reply.id);
+    if (reply.kind === "error") request?.reject(new Error(reply.message));
+    else request?.resolve(reply.value);
+  });
+  return worker = next;
+}
+
+async function request<T>(operation: Operation): Promise<T> {
+  const transport = getWorker();
+  const id = ++sequence;
+  return new Promise<T>((resolve, reject) => {
+    pending.set(id, { resolve: value => resolve(value as T), reject });
+    try {
+      transport.postMessage({ ...operation, id } satisfies Request);
+    } catch (error) {
+      pending.delete(id);
+      reject(error);
+    }
+  });
+}
+
+export function startWebCore() {
+  return request<{ preview: boolean }>({ kind: "init" });
+}
+
+export function webCoreCall<T>(command: string, args: object = {}) {
+  return request<T>({ kind: "call", command, args });
+}
+
+export function readWebFile(path: string) {
+  return request<Uint8Array>({ kind: "read", path });
+}
+
+export function writeWebFile(path: string, bytes: Uint8Array) {
+  return request<void>({ kind: "write", path, bytes });
+}
+
+export function listenToWebCore<T>(event: string, handler: (event: { event: string; id: number; payload: T }) => void) {
+  const wrapped = (message: Event) => handler({ event, id: 0, payload: (message as CustomEvent<T>).detail });
+  events.addEventListener(event, wrapped);
+  return () => events.removeEventListener(event, wrapped);
+}
