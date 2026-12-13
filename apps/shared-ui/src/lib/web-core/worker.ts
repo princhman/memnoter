@@ -1,0 +1,81 @@
+import type { WebCore, Reply, Request } from "./protocol";
+
+// The generated module may be absent on a frontend-only checkout. A literal
+// glob lets Vite bundle the bindings and their .wasm asset when present.
+const wasm = import.meta.glob<WebCore>("./pkg/memnoter_wasm.js")["./pkg/memnoter_wasm.js"];
+
+function post(reply: Reply, transfer: Transferable[] = []) {
+  self.postMessage(reply, { transfer });
+}
+
+// The core owns one writable database per origin. Hold its lock for the
+// worker's lifetime, with a short wait so the prior page can finish a reload.
+async function lockStorage(preview: boolean) {
+  if (!navigator.locks) throw new Error("Memnoter needs browser storage on HTTPS or localhost.");
+  return new Promise<() => void>((resolve, reject) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(new Error("Memnoter is open in another tab. Close that tab and reload.")), 1500);
+    void navigator.locks.request(preview ? "memnoter-web-preview" : "memnoter-web-core", { signal: abort.signal }, () => {
+      clearTimeout(timer);
+      return new Promise<void>(release => resolve(release));
+    }).catch(error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+async function initialize() {
+  const preview = !wasm || import.meta.env.VITE_WEB_FAKE_CORE === "1";
+  const release = await lockStorage(preview);
+  try {
+    const fake = preview ? (await import("./fake")).createFakeCore() : undefined;
+    const core = fake?.core ?? await wasm!();
+    await core.init();
+    core.set_event_listener((event, payloadJson) => {
+      post({ kind: "event", event, payload: JSON.parse(payloadJson) });
+    });
+    return { core, preview, flush: fake?.flush };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+let initialized: ReturnType<typeof initialize> | undefined;
+async function respond(request: Request) {
+  const { id } = request;
+  try {
+    const { core, preview, flush } = await (initialized ??= initialize());
+    switch (request.kind) {
+      case "init":
+        post({ kind: "result", id, value: { preview } });
+        break;
+      case "call": {
+        const value = JSON.parse(core.call(request.command, JSON.stringify(request.args))) as unknown;
+        await flush?.();
+        post({ kind: "result", id, value });
+        break;
+      }
+      case "read": {
+        const value = core.read_file(request.path);
+        // wasm-bindgen returns owned bytes, but copy if another core returns a view.
+        const bytes = value.buffer instanceof ArrayBuffer && value.byteLength === value.buffer.byteLength ? value : value.slice();
+        post({ kind: "result", id, value: bytes }, [bytes.buffer]);
+        break;
+      }
+      case "write":
+        core.write_file(request.path, request.bytes);
+        await flush?.();
+        post({ kind: "result", id, value: null });
+        break;
+    }
+  } catch (error) {
+    post({ kind: "error", id, message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+let queue = Promise.resolve();
+self.addEventListener("message", (event: MessageEvent<Request>) => {
+  queue = queue.then(() => respond(event.data));
+});

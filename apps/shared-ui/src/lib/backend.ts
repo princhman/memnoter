@@ -4,6 +4,11 @@ import { FILE_SCHEME, type NativeEvent, type NativeEvents } from "../editor-host
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen as tauriListen } from "@tauri-apps/api/event";
+import { listenToWebCore, webCoreCall, writeWebFile } from "./web-core/client";
+import { isWebCredentialCommand, webCredentialCall } from "./web-core/credentials";
+import { webFileUrl } from "./web-core/files";
+import { appFilePath } from "./web-core/protocol";
+import { hasWebShell, isWebShellCommand, setWebShellCoreCall, webShellCall } from "./web-shell";
 
 type NativeMessage = { kind: "call"; id: string; command: string; args: object } |
   NativeEvent;
@@ -31,7 +36,9 @@ export function desktopWindowLabel(): string | null {
 }
 export const isSecondaryWindow = () => desktopWindowLabel()?.startsWith("note-") ?? false;
 export const windowViewStorage = () => isSecondaryWindow() ? sessionStorage : localStorage;
-export const isNativeHost = () => !isTauri() && !!window.webkit?.messageHandlers?.memnoter;
+export const isNativeHost = () => typeof window !== "undefined" && !isTauri() && !!window.webkit?.messageHandlers?.memnoter;
+export const isWebHost = () => typeof window !== "undefined" && !isTauri() && !isNativeHost();
+if (isWebHost()) setWebShellCoreCall(webCoreCall, writeWebFile);
 let sequence = 0;
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
 const listeners = new Map<string, Set<Handler>>();
@@ -75,7 +82,12 @@ export async function call<T>(command: string, args?: object): Promise<T> {
   return result;
 }
 
-function dispatchCall<T>(command: string, args?: object): Promise<T> {
+async function dispatchCall<T>(command: string, args?: object): Promise<T> {
+  if (isWebHost()) {
+    if (isWebCredentialCommand(command)) return await webCredentialCall(command, args ?? {}) as T;
+    if (isWebShellCommand(command)) return webShellCall<T>(command, args);
+    return webCoreCall<T>(command, args);
+  }
   if (!isNativeHost()) {
     const shell = command.startsWith("plugin:") || ["set_update_installing", "open_window", "show_main_settings", "request_desktop_file", "primary_window_ready", "confirm_window_close", "cancel_window_exit", "request_restart", "confirm_exit", "confirm_restart", "set_editor_history", "pick_pdfs", "pick_documents", "pick_local_backup_folder", "pick_import_folder", "pick_import_image_folder", "read_import_images", "pick_anki_package", "close_anki_package", "edit_drawing", "drawing_committed", "check_spelling", "add_to_dictionary", "spelling_languages", "set_spelling_language"].includes(command);
     return (shell ? invoke<T>(command, args as Record<string, unknown> | undefined)
@@ -98,6 +110,7 @@ function dispatchCall<T>(command: string, args?: object): Promise<T> {
 export async function listen<T>(event: string, handler: (event: { event: string; id: number; payload: T }) => void): Promise<() => void> {
   const label = desktopWindowLabel();
   if (label !== null) return tauriListen<T>(event, handler, { target: { kind: "WebviewWindow", label } });
+  if (isWebHost()) return listenToWebCore(event, handler);
   if (!isNativeHost()) return () => {};
   const handlers = listeners.get(event) ?? new Set<Handler>();
   listeners.set(event, handlers);
@@ -114,31 +127,26 @@ export function postNativeEvent<K extends keyof NativeEvents>(event: K, ...args:
 }
 
 export function fileUrl(path: string): string {
+  if (isWebHost()) return webFileUrl(path);
   if (!isNativeHost()) return convertFileSrc(path);
   // All current consumers use FileType.path: <app data>/files/<file id>.
   // Relative files/<id> receipts are accepted too; arbitrary paths are rejected.
-  const normalized = path.replace(/\\/g, "/");
-  const relative = normalized.startsWith("files/") ? normalized : normalized.slice(normalized.lastIndexOf("/files/") + 1);
-  const parts = relative.split("/");
-  if (parts.length !== 2 || parts[0] !== "files" || !parts[1] || parts.some(part => part === "." || part === "..")) {
-    throw new Error("Expected an app data files/<id> path");
-  }
-  return `${FILE_SCHEME}://localhost/${parts.map(encodeURIComponent).join("/")}`;
+  return `${FILE_SCHEME}://localhost/${appFilePath(path).split("/").map(encodeURIComponent).join("/")}`;
 }
 
 export const capabilities = {
-  get drawing() { return isTauri(); },
-  get worksheetDrawing() { return isTauri() || isNativeHost(); },
+  get drawing() { return isTauri() || (isWebHost() && hasWebShell()); },
+  get worksheetDrawing() { return isTauri() || isNativeHost() || (isWebHost() && hasWebShell()); },
   get nativeViewState() { return isNativeHost(); },
   get nativeMenu() { return isTauri() && IS_MAC; },
   get nativeHistory() { return isTauri(); },
   get updates() { return isTauri() && !isSecondaryWindow(); },
   get localBackup() { return isTauri() && !isSecondaryWindow(); },
-  get folderImport() { return isTauri(); },
+  get folderImport() { return isTauri() || (isWebHost() && hasWebShell()); },
   get windowControls() { return isTauri(); },
   // WebView2 spell checks with the Windows checker, which the shell can ask.
   get spelling() { return isTauri() && IS_WINDOWS; },
-  get fullscreenLayout() { return IS_IOS; },
+  get fullscreenLayout() { return IS_IOS && !isWebHost(); },
   get appVersion() { return isTauri(); },
   get appExit() { return isTauri(); },
 };

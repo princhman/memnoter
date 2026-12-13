@@ -1,7 +1,7 @@
 import { settled } from "@/lib/async-work";
 import { onRemote as applyRemote, onFileStored, cancelRemoteReindex, drainRemoteReindex, type ApplyResult } from "./apply-remote.ts";
-// Runs cloud sync for the app: owns the engine, adapts it to the Tauri
-// core commands and folds remote changes into the caches
+// Runs cloud sync for the desktop and browser: owns the engine, adapts it to
+// the core commands and folds remote changes into the caches
 // the editor reads, exactly like a local save would.
 
 import { call as invoke } from "@/lib/backend";
@@ -78,13 +78,13 @@ function writesAllowed() {
   assertWritable();
 }
 
-// Keep transport wakeups in the desktop manager; native only applies caches.
+// The native iOS transport calls this to apply changes to the shared caches.
 export function onRemote(result: ApplyResult) {
   applyRemote(result);
   if (result.filesChanged) fileSync?.kick();
 }
 
-function tauriStore(generation: string): SyncStore {
+function coreStore(generation: string): SyncStore {
   return {
     async cursor() {
       return (await invoke<SyncStatusResponse>("sync_status")).cursor;
@@ -222,7 +222,7 @@ async function run(account: SyncAccount) {
     syncStatusStore.setState((state) => ({ ...state, state: "error", error: "Sign in again to keep syncing." }));
   };
   const current = createSyncEngine({
-    store: tauriStore(generation),
+    store: coreStore(generation),
     key,
     connect: browserSocket(account, unauthorized, controller.signal),
     blobs: blobStore(account, controller.signal, fence?.id),
