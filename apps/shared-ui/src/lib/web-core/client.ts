@@ -1,10 +1,11 @@
-import { STORAGE_IN_USE, type Operation, type Reply, type Request } from "./protocol";
+import { STORAGE_IN_USE, type BinaryCommand, type Operation, type Reply, type Request } from "./protocol";
 
 const events = new EventTarget();
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: unknown): void }>();
 let sequence = 0;
 let worker: Worker | undefined;
 let failure: Error | undefined;
+let starting: Promise<{ preview: boolean }> | undefined;
 
 function getWorker() {
   if (failure) throw failure;
@@ -33,13 +34,13 @@ function getWorker() {
   return worker = next;
 }
 
-async function request<T>(operation: Operation): Promise<T> {
+async function request<T>(operation: Operation, transfer: Transferable[] = []): Promise<T> {
   const transport = getWorker();
   const id = ++sequence;
   return new Promise<T>((resolve, reject) => {
     pending.set(id, { resolve: value => resolve(value as T), reject });
     try {
-      transport.postMessage({ ...operation, id } satisfies Request);
+      transport.postMessage({ ...operation, id } satisfies Request, transfer);
     } catch (error) {
       pending.delete(id);
       reject(error);
@@ -48,11 +49,21 @@ async function request<T>(operation: Operation): Promise<T> {
 }
 
 export function startWebCore() {
-  return request<{ preview: boolean }>({ kind: "init" });
+  return starting ??= request<{ preview: boolean }>({ kind: "init" });
 }
 
 export function webCoreCall<T>(command: string, args: object = {}) {
   return request<T>({ kind: "call", command, args });
+}
+
+// Cleartext sync data comes from decryption buffers that the caller no longer
+// needs. Transfer ownership instead of copying or serializing the bytes.
+export function webCoreBinaryCall<T>(args: BinaryCommand, bytes: Uint8Array[]) {
+  const transfer = new Set<ArrayBuffer>();
+  for (const data of bytes) {
+    if (data.buffer instanceof ArrayBuffer) transfer.add(data.buffer);
+  }
+  return request<T>({ kind: "binary-call", args, bytes }, [...transfer]);
 }
 
 export function readWebFile(path: string) {

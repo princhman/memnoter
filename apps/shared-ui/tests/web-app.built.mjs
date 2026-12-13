@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { preview } from "vite";
+import * as Y from "yjs";
+import { deriveKey, encryptBlob, makeKeyCheck, newSalt } from "../src/lib/sync/crypto.ts";
+import { makeBlobRef, SYNC_CONTRACT, toBase64 } from "../src/lib/sync/protocol.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const pdf = fileURLToPath(new URL("./fixtures/latex/main.pdf", import.meta.url));
@@ -168,4 +171,120 @@ test("a second tab can retry after the first releases browser storage", { timeou
     await button(second, "Try again").click();
     await second.getByRole("link", { name: "First tab note", exact: true })
       .and(second.locator('[data-sidebar="menu-button"]')).waitFor();
+  }));
+
+test("first web sync shows downloads before publishing the vault", { timeout: 30_000 }, () =>
+  withBuiltApp(async (browser, url) => {
+    const page = await browser.newPage();
+    const email = "sync-proof@example.test";
+    const passphrase = "local sync passphrase";
+    const salt = newSalt();
+    const key = await deriveKey(passphrase, salt);
+    const keyInfo = { salt, check: await makeKeyCheck(key) };
+    const moduleId = crypto.randomUUID();
+    const fileId = crypto.randomUUID();
+    const title = "Field notes";
+    const text = "This note came from another device.";
+    const blobId = "8".repeat(32);
+    const vault = new Y.Doc();
+    vault.getMap("modules").set(`${moduleId}.name`, title);
+    vault.getMap("files").set(fileId, JSON.stringify({ module: moduleId, type: "image/png" }));
+    const vaultBytes = await encryptBlob(key, "vault", Y.encodeStateAsUpdate(vault));
+    vault.destroy();
+
+    const note = new Y.Doc();
+    const paragraph = new Y.XmlElement("paragraph");
+    const content = new Y.XmlText();
+    content.insert(0, text);
+    paragraph.insert(0, [content]);
+    const card = new Y.XmlElement("paragraph");
+    card.setAttribute("cardId", crypto.randomUUID());
+    const prompt = new Y.XmlText();
+    prompt.insert(0, "What did sync bring? :: A flashcard.");
+    card.insert(0, [prompt]);
+    const image = new Y.XmlElement("image");
+    image.setAttribute("fileId", fileId);
+    note.getXmlFragment("default").push([paragraph, card, image]);
+    const noteBytes = await encryptBlob(key, moduleId, Y.encodeStateAsUpdate(note));
+    note.destroy();
+    const png = await readFile(new URL("../../../brand/icon-purple-256.png", import.meta.url));
+    const fileBytes = await encryptBlob(key, SYNC_CONTRACT.fileAadPrefix + fileId, png);
+
+    const blobRequested = Promise.withResolvers();
+    const releaseBlob = Promise.withResolvers();
+    const releaseFile = Promise.withResolvers();
+    await page.route("**/v1/**", async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      const headers = { "Access-Control-Allow-Origin": "*" };
+      if (pathname.endsWith("/auth/start")) return route.fulfill({ json: { ok: true, devCode: "123456" }, headers });
+      if (pathname.endsWith("/auth/verify")) return route.fulfill({ json: { email, userId: "test", token: "test" }, headers });
+      if (pathname.endsWith("/key")) return route.fulfill({ json: { key: keyInfo }, headers });
+      if (pathname.endsWith(`/blobs/${blobId}`)) {
+        blobRequested.resolve();
+        await releaseBlob.promise;
+        return route.fulfill({ body: Buffer.from(noteBytes), headers });
+      }
+      if (pathname.endsWith(`/files/${fileId}`)) {
+        await releaseFile.promise;
+        return route.fulfill({ body: Buffer.from(fileBytes), headers });
+      }
+      return route.fulfill({ status: 404, headers });
+    });
+    await page.routeWebSocket("**/v1/sync", socket => {
+      socket.onMessage(message => {
+        const frame = JSON.parse(message);
+        const send = value => socket.send(JSON.stringify(value));
+        if (frame.t === "hello") {
+          if (frame.cursor < 1) send({ t: "entries", entries: [{ seq: 1, doc: "vault", data: toBase64(vaultBytes) }] });
+          if (frame.cursor < 2) send({ t: "entries", entries: [{ seq: 2, doc: moduleId, data: toBase64(makeBlobRef(blobId)) }] });
+          send({ t: "ready", head: 2 });
+        }
+        if (frame.t === "push") send({ t: "ack", id: frame.id, seq: 2 });
+      });
+    });
+
+    await openBuiltApp(page, url);
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await button(page, "Sync & backups").click();
+    await page.getByLabel("Email", { exact: true }).fill(email);
+    await button(page, "Send code").click();
+    await page.getByLabel(/Code sent to/).fill("123456");
+    await button(page, "Continue").click();
+    await page.getByLabel("Sync passphrase", { exact: true }).fill(passphrase);
+    await button(page, "Turn on sync").click();
+    try {
+      await page.getByRole("status").filter({ hasText: "Downloading your notes" }).waitFor();
+      await blobRequested.promise;
+      const reviewCounts = page.locator('[data-sidebar="menu-button"] [aria-label$=" new"]');
+      assert.equal(await reviewCounts.count(), 0);
+      await page.getByRole("link", { name: "Home", exact: true }).click();
+      await page.getByRole("status").filter({ hasText: "Downloading your notes" }).waitFor();
+      assert.equal(await page.getByRole("link", { name: title, exact: true }).count(), 0);
+      assert.equal(await page.getByText("Create your first module to start taking notes.").count(), 0);
+      await page.getByRole("link", { name: "Settings", exact: true }).click();
+      await button(page, "Sync & backups").click();
+      releaseBlob.resolve();
+      await page.getByRole("status").filter({ hasText: "Downloading your files" }).waitFor();
+      await page.getByRole("link", { name: title, exact: true }).waitFor();
+      releaseFile.resolve();
+      await page.getByRole("status").filter({ hasText: "Up to date" }).waitFor();
+      await page.getByRole("link", { name: title, exact: true }).click();
+      await page.locator(".tiptap").getByText(text, { exact: true }).waitFor();
+      const downloaded = await page.evaluate(async id => {
+        const response = await fetch(`__memnoter_files/files/${id}`);
+        if (!response.ok) throw new Error(`Could not read synced image (HTTP ${response.status})`);
+        return Array.from(new Uint8Array(await response.arrayBuffer()));
+      }, fileId);
+      assert.deepEqual(Buffer.from(downloaded), png);
+      await reviewCounts.filter({ hasText: "1" }).waitFor();
+      await page.getByRole("link", { name: "Settings", exact: true }).click();
+      await button(page, "Sync & backups").click();
+      await page.context().setOffline(true);
+      await page.getByRole("status").filter({ hasText: "Offline. Changes are kept" }).waitFor();
+      await page.context().setOffline(false);
+      await page.getByRole("status").filter({ hasText: "Up to date" }).waitFor();
+    } finally {
+      releaseBlob.resolve();
+      releaseFile.resolve();
+    }
   }));

@@ -48,8 +48,10 @@ function protectPendingWebNotes() {
 async function start() {
   if (isWebHost()) {
     document.documentElement.spellcheck = true;
-    const { preview } = await startWebCore();
-    await startWebFiles().catch(error => console.error("Could not start browser files:", error));
+    const [{ preview }] = await Promise.all([
+      startWebCore(),
+      startWebFiles().catch(error => console.error("Could not start browser files:", error)),
+    ]);
     if (preview) console.warn("Memnoter is running with its offline development core. Preview data is kept in a separate browser database.");
     protectPendingWebNotes();
   } else {

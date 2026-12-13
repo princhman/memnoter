@@ -28,8 +28,14 @@ function webManifest(): Plugin {
         this.warn("The WASM core package is missing. This web build uses the offline development core.");
       }
     },
-    transformIndexHtml() {
-      return [{ tag: "link", attrs: { rel: "manifest", href: "./manifest.webmanifest" }, injectTo: "head" }];
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        return {
+          html: html.replace("/src/main.tsx", "/src/web-main.ts"),
+          tags: [{ tag: "link", attrs: { rel: "manifest", href: "./manifest.webmanifest" }, injectTo: "head" }],
+        };
+      },
     },
     generateBundle() {
       const icons = sizes.map(size => {

@@ -10,6 +10,7 @@ import { FileText, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { appStore, setOpenedModule } from "@/lib/store";
+import { syncDownloadLabel, syncStatusStore } from "@/lib/sync/manager";
 import type { Module } from "@/lib/types";
 import appIcon from "../../../../brand/icon-purple-256.png";
 
@@ -42,6 +43,7 @@ export const Route = createFileRoute("/")({
 function Index() {
   const { data: modules } = useModules();
   const recentIds = useSelector(appStore, (state) => state.recentModuleIds);
+  const downloading = useSelector(syncStatusStore, state => state.initialDownload ? syncDownloadLabel(state) : null);
 
   // Recently opened ones first, then the rest in the sidebar's order.
   const byId = new Map(modules?.map((module) => [module.id, module]));
@@ -56,10 +58,10 @@ function Index() {
         <img src={appIcon} alt="" className="size-16 rounded-2xl" draggable={false} />
         <div>
           <h1 className="font-heading text-2xl font-semibold">Memnoter</h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm text-muted-foreground" role={downloading && !modules?.length ? "status" : undefined}>
             {modules?.length
               ? "Pick up where you left off, or start something new."
-              : "Create your first module to start taking notes."}
+              : downloading ?? "Create your first module to start taking notes."}
           </p>
         </div>
         <IconTooltip label="New module" hint={formatKeys(action("module.new").keys)}><Button onClick={() => requestApp(NEW_MODULE_EVENT)}>

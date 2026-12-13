@@ -1,6 +1,7 @@
 export interface WebCore {
   init(): Promise<void>;
   call(command: string, argsJson: string): string;
+  call_binary?(argsJson: string, bytes: Uint8Array[]): string;
   set_event_listener(listener: (event: string, payloadJson: string) => void): void;
   read_file(path: string): Uint8Array;
   write_file(path: string, bytes: Uint8Array): void;
@@ -10,9 +11,14 @@ export interface WebCore {
 
 export const STORAGE_IN_USE = "WebStorageInUseError";
 
+export type BinaryCommand =
+  | { command: "sync_apply"; generation: string; cursor: number; entries: { seq: number; doc: string; length: number }[] }
+  | { command: "sync_store_file"; generation: string; fileId: string; moduleId: string; fileType: string };
+
 export type Operation =
   | { kind: "init" }
   | { kind: "call"; command: string; args: object }
+  | { kind: "binary-call"; args: BinaryCommand; bytes: Uint8Array[] }
   | { kind: "read"; path: string }
   | { kind: "write"; path: string; bytes: Uint8Array }
   | { kind: "export-backup" }

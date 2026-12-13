@@ -2,6 +2,7 @@ import type { SettingCopy } from "./settings-copy";
 import { PASSPHRASE_MIN_LENGTH as MIN_PASSPHRASE } from "@/lib/sync/protocol";
 import { useState, type FormEvent } from "react";
 import { useSelector } from "@tanstack/react-store";
+import { isWebHost } from "@/lib/backend";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -27,6 +28,7 @@ import {
   enableSync,
   enableSyncedPdfMoves,
   retrySync,
+  syncDownloadLabel,
   syncStatusStore,
   type SyncUiStatus,
 } from "@/lib/sync/manager";
@@ -45,9 +47,10 @@ function describe(status: SyncUiStatus) {
   switch (status.state) {
     case "synced":
       return status.lastSyncedAt ? `Up to date as of ${formatTime(status.lastSyncedAt)}.` : "Up to date";
-    case "syncing":
     case "connecting":
-      return "Syncing…";
+      return isWebHost() ? "Connecting to sync…" : "Syncing…";
+    case "syncing":
+      return status.initialDownload ? "Connecting to sync…" : "Syncing…";
     case "offline":
       return "Offline. Changes are kept on this device and sync when you're back online.";
     case "error":
@@ -233,6 +236,7 @@ const SignIn = () => {
 
 const SyncSection = ({ setting }: { setting: SettingCopy }) => {
   const status = useSelector(syncStatusStore, (state) => state);
+  const downloading = syncDownloadLabel(status);
   const [signingOut, setSigningOut] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
@@ -254,9 +258,11 @@ const SyncSection = ({ setting }: { setting: SettingCopy }) => {
         <div className="flex flex-col gap-1">
           <h2 id={setting.id} className="font-medium">{setting.label}</h2>
           <p className="text-sm text-muted-foreground">
-            {status.account
-              ? `Signed in as ${status.account.email}. ${describe(status)}`
-              : setting.description}
+            {status.account ? <>Signed in as {status.account.email}.{" "}
+              <span role={isWebHost() ? "status" : undefined} className={downloading ? "font-medium text-foreground" : undefined}>
+                {downloading ?? describe(status)}
+              </span>
+            </> : setting.description}
           </p>
         </div>
         {status.account && (
