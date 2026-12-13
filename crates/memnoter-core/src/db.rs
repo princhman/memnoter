@@ -234,8 +234,7 @@ pub(crate) fn migrate_module_numbering(conn: &Connection) -> CommandResult<()> {
     Ok(())
 }
 
-// Only the version-zero compatibility migration probes columns. Older hosts
-// may have installed any prefix of the historical unversioned upgrades.
+// Older hosts may have installed any prefix of the historical unversioned upgrades.
 pub(crate) fn ensure_column(
     conn: &Connection,
     table: &str,
@@ -311,7 +310,17 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     |_| Ok(()),
     documents::migrate_word,
     documents::migrate_word_recovery,
+    migrate_module_creation_order,
 ];
+
+fn migrate_module_creation_order(conn: &Connection) -> CommandResult<()> {
+    if ensure_column(conn, "modules", "creation_order", "INTEGER")? {
+        // Preserve the local order across backup and restore.
+        conn.execute("update modules set creation_order = rowid", [])
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {
     conn.execute(

@@ -322,6 +322,7 @@ pub fn record_update(conn: &Connection, module_id: &str, bytes: &[u8]) -> Comman
 }
 
 pub enum VaultChange<'a> {
+    Created { name: &'a str, order: i64 },
     Name(&'a str),
     Deleted,
 }
@@ -340,6 +341,14 @@ pub fn record_module(
     let update = {
         let mut txn = doc.transact_mut();
         match change {
+            VaultChange::Created { name, order } => {
+                map.insert(&mut txn, format!("{module_id}.name"), name);
+                map.insert(
+                    &mut txn,
+                    format!("{module_id}.creation-order"),
+                    Any::BigInt(order),
+                );
+            }
             VaultChange::Name(name) => {
                 map.insert(&mut txn, format!("{module_id}.name"), name);
             }
@@ -1427,6 +1436,7 @@ pub(crate) fn save_vault(conn: &Connection, doc: &Doc) -> CommandResult<()> {
 struct VaultModule {
     name: Option<String>,
     deleted: bool,
+    creation_order: Option<i64>,
 }
 
 fn vault_modules(doc: &Doc) -> BTreeMap<String, VaultModule> {
@@ -1441,6 +1451,9 @@ fn vault_modules(doc: &Doc) -> BTreeMap<String, VaultModule> {
         match (field, value) {
             ("name", Out::Any(Any::String(name))) => module.name = Some(name.to_string()),
             ("deleted", Out::Any(Any::Bool(true))) => module.deleted = true,
+            ("creation-order", Out::Any(Any::BigInt(order))) if order > 0 => {
+                module.creation_order = Some(order);
+            }
             _ => {}
         }
     }
@@ -1463,10 +1476,12 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
     let mut changed = false;
     let mut deleted = Vec::new();
     for (id, module) in vault_modules(doc) {
-        let local: Option<String> = tx
-            .query_row("select name from modules where id = ?1", [&id], |row| {
-                row.get(0)
-            })
+        let local: Option<(String, Option<i64>)> = tx
+            .query_row(
+                "select name, creation_order from modules where id = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()
             .map_err(db_err)?;
         if module.deleted {
@@ -1478,14 +1493,23 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
         let Some(name) = module.name else { continue };
         match local {
             None => {
-                crate::content::module_rows::insert(tx, &id, &name, &[])?;
+                crate::content::module_rows::insert(tx, &id, &name, &[], module.creation_order)?;
                 changed = true;
             }
-            Some(current) if current != name => {
-                crate::content::module_rows::rename(tx, &id, &name)?;
-                changed = true;
+            Some((current, current_order)) => {
+                if current != name {
+                    crate::content::module_rows::rename(tx, &id, &name)?;
+                    changed = true;
+                }
+                if let Some(order) = module.creation_order.filter(|&order| Some(order) != current_order) {
+                    tx.execute(
+                        "update modules set creation_order = ?2 where id = ?1",
+                        params![id, order],
+                    )
+                    .map_err(db_err)?;
+                    changed = true;
+                }
             }
-            Some(_) => {}
         }
     }
     {
@@ -1538,22 +1562,25 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
         .map_err(db_err)?;
     let doc = load_vault(conn)?;
     let map = doc.get_or_insert_map(MODULES_MAP);
-    let modules: Vec<(String, String)> = {
+    let modules: Vec<(String, String, i64)> = {
         let mut stmt = conn
-            .prepare("select id, name from modules")
+            .prepare("select id, name, coalesce(creation_order, rowid) from modules order by rowid")
             .map_err(db_err)?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
     {
         let known = vault_modules(&doc);
         let mut txn = doc.transact_mut();
-        for (id, name) in &modules {
+        for (id, name, order) in &modules {
             let recorded = known.get(id).and_then(|module| module.name.as_deref());
             if recorded != Some(name.as_str()) {
                 map.insert(&mut txn, format!("{id}.name"), name.as_str());
+            }
+            if known.get(id).and_then(|module| module.creation_order).is_none() {
+                map.insert(&mut txn, format!("{id}.creation-order"), Any::BigInt(*order));
             }
         }
     }
@@ -1655,11 +1682,11 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
         [],
     )
     .map_err(db_err)?;
-    seed_reviews(conn, &modules)?;
+    seed_reviews(conn, modules.iter().map(|(id, _, _)| id.as_str()))?;
     crate::card_moves::seed(conn)
 }
 
-fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResult<()> {
+fn seed_reviews<'a>(conn: &Connection, modules: impl Iterator<Item = &'a str>) -> CommandResult<()> {
     conn.execute(
         "delete from sync_docs where doc like ?1",
         [format!("{REVIEW_PREFIX}%")],
@@ -1669,7 +1696,7 @@ fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResul
         "update review_log set sync_id = lower(hex(randomblob(16))) where sync_id is null;",
     )
     .map_err(db_err)?;
-    for (module_id, _) in modules {
+    for module_id in modules {
         let states: Vec<(String, String)> = {
             let mut stmt = conn
                 .prepare(&format!(
@@ -1765,8 +1792,7 @@ fn delete_modules(conn: &mut Connection, files_dir: &Path, ids: &[String]) -> Co
                 })
                 .map_err(db_err)?;
             let id = uuid::Uuid::new_v4().to_string();
-            crate::content::module_rows::insert(&tx, &id, &name, &[])?;
-            record_module(&tx, &id, VaultChange::Name(&name))?;
+            crate::content::module_rows::insert_local(&tx, &id, &name, &[])?;
             id
         };
         for (id, content) in drafts {
@@ -2212,7 +2238,7 @@ pub(crate) fn apply_remote(
         if !module_exists(&tx, &entry.doc)? {
             // Content can arrive before the vault entry that names it, for
             // example after the vault was compacted. The name follows later.
-            crate::content::module_rows::insert(&tx, &entry.doc, "Untitled", &[])?;
+            crate::content::module_rows::insert(&tx, &entry.doc, "Untitled", &[], None)?;
             result.modules_changed = true;
         }
         if !touched.contains(&entry.doc) {
@@ -2919,6 +2945,51 @@ mod tests {
                 .as_deref(),
             Some("Physics")
         );
+    }
+
+    #[test]
+    fn initial_sync_keeps_the_senders_default_module_order() {
+        let (sender_dir, _) = db();
+        let (receiver_dir, _) = db();
+        let sender = crate::open_db(&sender_dir).unwrap();
+        let receiver = crate::open_db(&receiver_dir).unwrap();
+        {
+            // Legacy rows have no saved sidebar placement or creation_order.
+            let mut conn = sender.lock().unwrap();
+            let tx = conn.transaction().unwrap();
+            crate::content::module_rows::insert(&tx, "z", "First", &[], None).unwrap();
+            crate::content::module_rows::insert(&tx, "a", "Second", &[], None).unwrap();
+            tx.commit().unwrap();
+            enable(&mut conn, "{}").unwrap();
+        }
+        let third = crate::content::create_module(&sender, "Third".into()).unwrap();
+        crate::content::rename_module(&sender, third, "Third renamed".into()).unwrap();
+        let entries: Vec<_> = outbox(&sender.lock().unwrap(), i64::MAX)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| RemoteEntry {
+                seq: index as i64 + 1,
+                doc: entry.doc,
+                bytes: entry.bytes,
+            })
+            .collect();
+        let cursor = entries.last().unwrap().seq;
+        {
+            let mut conn = receiver.lock().unwrap();
+            enable(&mut conn, "{}").unwrap();
+            apply_remote(&mut conn, &receiver_dir.join("files"), entries, cursor).unwrap();
+        }
+
+        let names = |db| {
+            crate::content::modules(db)
+                .unwrap()
+                .into_iter()
+                .map(|module| module.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&sender), ["First", "Second", "Third renamed"]);
+        assert_eq!(names(&receiver), names(&sender));
     }
 
     #[test]

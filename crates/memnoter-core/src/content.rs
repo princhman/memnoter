@@ -3,12 +3,39 @@ use crate::*;
 pub(crate) mod module_rows {
     use crate::*;
     use rusqlite::Transaction;
-    pub fn insert(tx: &Transaction<'_>, id: &str, name: &str, state: &[u8]) -> CommandResult<()> {
+    pub fn insert_local(tx: &Transaction<'_>, id: &str, name: &str, state: &[u8]) -> CommandResult<()> {
+        // Allocate the order in the INSERT so two writers cannot read the same
+        // local maximum before either has acquired the SQLite write lock.
+        let order = tx
+            .query_row(
+                "insert into modules (id, name, creation_order)
+                 select ?1, ?2, min(coalesce(max(coalesce(creation_order, rowid)), 0), ?3) + 1 from modules
+                 returning creation_order",
+                params![id, name, i64::MAX - 1],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        insert_content(tx, id, name, state)?;
+        sync::record_module(tx, id, sync::VaultChange::Created { name, order })?;
+        Ok(())
+    }
+
+    pub fn insert(
+        tx: &Transaction<'_>,
+        id: &str,
+        name: &str,
+        state: &[u8],
+        creation_order: Option<i64>,
+    ) -> CommandResult<()> {
         tx.execute(
-            "insert into modules (id, name) values (?1, ?2)",
-            params![id, name],
+            "insert into modules (id, name, creation_order) values (?1, ?2, ?3)",
+            params![id, name, creation_order],
         )
         .map_err(db_err)?;
+        insert_content(tx, id, name, state)
+    }
+
+    fn insert_content(tx: &Transaction<'_>, id: &str, name: &str, state: &[u8]) -> CommandResult<()> {
         tx.execute(
             "insert into contents (module_id, state) values (?1, ?2)",
             params![id, state],
@@ -51,16 +78,18 @@ pub fn create_module(db: &Db, name: String) -> CommandResult<String> {
     let conn = conn.transaction().map_err(db_err)?;
     let id = Uuid::new_v4().to_string();
 
-    module_rows::insert(&conn, &id, &name, &[])?;
-
-    sync::record_module(&conn, &id, sync::VaultChange::Name(&name))?;
+    module_rows::insert_local(&conn, &id, &name, &[])?;
     conn.commit().map_err(db_err)?;
     Ok(id)
 }
 
 pub fn modules(db: &Db) -> CommandResult<Vec<Module>> {
     let conn = db.lock()?;
-    let mut stmt = conn.prepare("select * from modules").map_err(db_err)?;
+    // A module received from an older client has only its local insertion
+    // order. Devices creating notes concurrently can tie, so sort by ID next.
+    let mut stmt = conn
+        .prepare("select id, name, heading_numbering from modules order by coalesce(creation_order, rowid), id")
+        .map_err(db_err)?;
     let rows = stmt
         .query_map([], |row| {
             Ok(Module {
