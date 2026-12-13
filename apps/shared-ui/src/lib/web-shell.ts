@@ -1,6 +1,7 @@
 import type { DocumentRecord } from "./documents";
 import type { AnkiSession } from "./import-anki";
-import type { BinaryCommand } from "./web-core/protocol";
+import { readWebFile } from "./web-core/client";
+import { appFilePath, type BinaryCommand } from "./web-core/protocol";
 
 type CoreCall = <T>(command: string, args?: object) => Promise<T>;
 type WriteFile = (path: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>;
@@ -266,11 +267,13 @@ async function saveDocument(id: string) {
   const record = records.find(row => row.id === id);
   if (!record) throw new Error("Document not found");
   if (!record.available) throw new Error("Document is unavailable");
-  const { base64 } = await call<{ base64: string }>("read_document_content", { id });
-  const name = record.kind === "latex" ? record.name.replace(/\.tex$/i, "") : record.name;
-  const suffix = record.kind === "latex" ? ".zip" : `.${record.kind}`;
-  const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-  downloadWebFile(name.toLowerCase().endsWith(suffix) ? name : name + suffix, new Blob([bytes]));
+  const path = await call<string>("document_path", { id });
+  const bytes = await readWebFile(appFilePath(path));
+  const { documentDownloadName } = await import("./document-kinds");
+  let name = record.name;
+  if (record.kind !== "latex") name = documentDownloadName(name, record.kind);
+  else if (!name.toLowerCase().endsWith(".zip")) name = name.replace(/\.tex$/i, "") + ".zip";
+  downloadWebFile(name, new Blob([bytes]));
   return null;
 }
 

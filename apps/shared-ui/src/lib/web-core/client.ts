@@ -66,7 +66,7 @@ export function webCoreBinaryCall<T>(args: BinaryCommand, input: Uint8Array[]) {
 }
 
 export function readWebFile(path: string) {
-  return request<Uint8Array>({ kind: "read", path });
+  return request<Uint8Array<ArrayBuffer>>({ kind: "read", path });
 }
 
 export function writeWebFile(path: string, bytes: Uint8Array) {

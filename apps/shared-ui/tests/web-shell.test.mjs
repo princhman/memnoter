@@ -165,16 +165,27 @@ test("web save-as downloads the original archive bytes and print opens the brows
   const print = t.mock.fn();
   const createUrl = t.mock.method(URL, "createObjectURL", () => "blob:document");
   const revokeUrl = t.mock.method(URL, "revokeObjectURL", () => {});
+  await import("../src/lib/document-kinds.ts");
+  const OriginalWorker = globalThis.Worker;
+  globalThis.Worker = class extends EventTarget {
+    postMessage({ id, ...request }) {
+      assert.deepEqual(request, { kind: "read", path: "files/source" });
+      this.dispatchEvent(new MessageEvent("message", { data: { kind: "result", id, value: Uint8Array.of(0, 128, 255) } }));
+    }
+  };
+  t.after(() => { globalThis.Worker = OriginalWorker; });
   t.mock.property(globalThis, "window", { print });
   t.mock.property(globalThis, "document", { createElement: () => anchor });
   t.mock.timers.enable({ apis: ["setTimeout"] });
   setWebShellCoreCall(async (command, args) => {
     if (command === "list_documents") return [
       { id: "tex", name: "Article.tex", kind: "latex", available: true },
+      { id: "word", name: "Notes", kind: "docx", available: true },
       { id: "pending", name: "Pending.pdf", kind: "pdf", available: false },
     ];
-    assert.deepEqual([command, args], ["read_document_content", { id: "tex" }]);
-    return { base64: "AID/" };
+    assert.equal(command, "document_path");
+    assert.ok(["tex", "word"].includes(args.id));
+    return "/app/files/source";
   });
   assert.equal(await webShellCall("save_document_as", { id: "tex" }), null);
   assert.equal(anchor.download, "Article.zip");
@@ -182,6 +193,8 @@ test("web save-as downloads the original archive bytes and print opens the brows
   assert.equal(anchor.click.mock.callCount(), 1);
   const blob = createUrl.mock.calls[0].arguments[0];
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [0, 128, 255]);
+  assert.equal(await webShellCall("save_document_as", { id: "word" }), null);
+  assert.equal(anchor.download, "Notes.docx");
   await assert.rejects(webShellCall("save_document_as", { id: "pending" }), /Document is unavailable/);
   t.mock.timers.tick(60000);
   assert.deepEqual(revokeUrl.mock.calls[0].arguments, ["blob:document"]);
