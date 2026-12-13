@@ -3219,7 +3219,7 @@ mod tests {
         assert_eq!(module_names(&receiver), ["A", "B", "C"]);
         assert_eq!(
             crate::sidebar::sidebar_items(&sender).unwrap(),
-            [placement.clone()]
+            std::slice::from_ref(&placement)
         );
         assert_eq!(crate::sidebar::sidebar_items(&receiver).unwrap(), [placement]);
     }

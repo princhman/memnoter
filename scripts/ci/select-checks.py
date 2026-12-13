@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-FLAGS = ('frontend', 'rust', 'browser', 'benchmark', 'sync')
+FLAGS = ('frontend', 'rust', 'browser', 'benchmark', 'web-app', 'sync')
 
 
 def selection(event, base):
@@ -36,24 +36,26 @@ def selection(event, base):
                         'apps/sync/test/fixtures/protocol.json'):
                 selected.add('rust')
             if path.startswith('apps/shared-ui/tests/'):
-                if path.endswith('.test.mjs'):
+                if path == 'apps/shared-ui/tests/web-app.built.mjs':
+                    selected.add('web-app')
+                elif path.endswith('.test.mjs'):
                     selected.add('browser')
                 elif path.endswith('.bench.mjs'):
                     selected.add('benchmark')
                 else:
-                    selected.update(('browser', 'benchmark'))
+                    selected.update(('browser', 'benchmark', 'web-app'))
             elif path.startswith('apps/shared-ui/'):
-                selected.update(('frontend', 'browser', 'benchmark'))
+                selected.update(('frontend', 'browser', 'benchmark', 'web-app'))
             elif path.startswith(('apps/ios/', 'apps/apple-shared/')):
                 # iOS builds and tests run locally on the Mac before push (AGENTS.md).
                 selected.add('frontend')
             elif path.startswith('crates/'):
                 # Browser command harness and sync integration use the real core.
-                selected.update(('frontend', 'rust', 'browser', 'benchmark', 'sync'))
+                selected.update(FLAGS)
             elif path.startswith('apps/sync/'):
-                selected.update(('frontend', 'browser', 'sync'))
+                selected.update(('frontend', 'browser', 'web-app', 'sync'))
             elif path.startswith('apps/desktop/'):
-                selected.update(('frontend', 'rust'))
+                selected.update(('frontend', 'rust', 'web-app'))
             elif path.startswith('apps/marketing/'):
                 selected.add('frontend')  # Repository-wide style lint.
             else:
@@ -81,7 +83,8 @@ def gate(kind, needs):
     expected_shards += ['benchmark'] if outputs['benchmark'] == 'true' else []
     if json.loads(outputs['web-shards']) != expected_shards:
         raise ValueError('missing or inconsistent browser matrix')
-    jobs = {'frontend': 'frontend', 'rust': 'rust', 'web': 'web', 'sync': 'sync-server'}
+    jobs = {'frontend': 'frontend', 'rust': 'rust', 'web': 'web', 'web-app': 'web-app',
+            'sync': 'sync-server'}
     for flag, job in jobs.items():
         if outputs[flag] == 'true' and needs[job]['result'] != 'success':
             raise ValueError(f'selected job did not succeed: {job}')
