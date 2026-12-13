@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/core";
-import { call } from "./backend";
+import { call, isTauri } from "./backend";
 import { IS_MAC } from "./platform";
 import { patchContent, type FileType } from "./content";
 import { flushSaves } from "./saves";
@@ -40,7 +40,7 @@ export async function openMacDrawing(editor: Editor, moduleId: string, target?: 
         expectedSourceId: result.expectedSourceId ?? null, asCopy: result.asCopy });
       if (!await flushSaves()) throw new Error("Could not save the note. Your drawing draft is retained.");
       await call("drawing_committed", { moduleId, imageId });
-    } else if (result.status === "discarded" && !IS_MAC || !target && (
+    } else if (result.status === "discarded" && !(IS_MAC && isTauri()) || !target && (
       result.status === "empty" || result.status === "discarded" || result.status === "active" || (result.status === "cancel" && !result.hasChanges)
     )) {
       execEditor(editor, "discardEmptyDrawing", { imageId });

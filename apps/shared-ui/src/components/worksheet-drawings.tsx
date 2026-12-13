@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { call, isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { useSyncedImageUrl } from "@/lib/synced-image";
 import { bankKey, type Bank } from "@/lib/question-bank";
 import { queryClient } from "@/lib/query-client";
@@ -27,7 +28,7 @@ export function WorksheetDrawings({ moduleId, attemptId, revisionId, leafPartId,
       return value && typeof value.canvasId === "string" && (value.sourceId === null || typeof value.sourceId === "string") ? value : null;
     } catch { return null; }
   });
-  const supported = !readOnly && isTauri();
+  const supported = !readOnly && (isTauri() || hasWebShell());
   const answerRef = useRef(answer);
   answerRef.current = answer;
   const running = useRef(false);

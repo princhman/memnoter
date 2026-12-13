@@ -1,6 +1,7 @@
 import { createStore, useSelector } from "@tanstack/react-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { call, isNativeHost, isTauri } from "./backend";
+import { hasWebShell } from "./web-shell";
 import type { WorksheetRevision, WorksheetCrop, WorksheetPin, WorksheetAnswer } from "./worksheets";
 import { writeOperation, assertWritable } from "./write-lifecycle";
 import { setModulePage } from "./store";
@@ -93,7 +94,7 @@ export async function refreshBankIndex(moduleId: string) {
   await queryClient.invalidateQueries({ queryKey });
 }
 export function useBankGate() {
-  const supported = isTauri() || isNativeHost();
+  const supported = isTauri() || isNativeHost() || hasWebShell();
   return useQuery({ queryKey: ["question-bank-enabled"], queryFn: () => call<boolean>("question_bank_enabled"), enabled: supported, staleTime: Infinity, retry: false }).data === true && supported;
 }
 export function bankQuery(moduleId: string, enabled: boolean) {

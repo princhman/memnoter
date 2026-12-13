@@ -1,6 +1,7 @@
 import { documentKinds, documentDownloadName, type DocumentKind } from "./document-kinds";
 import { invoke } from "@tauri-apps/api/core";
 import { call, isTauri } from "./backend";
+import { hasWebShell } from "./web-shell";
 
 export interface DocumentRecord {
   id: string;
@@ -57,6 +58,7 @@ export const resolveDocumentConflict = (args: { id: string; bytesBase64: string;
 
 export async function downloadDocument({ id }: { id: string }) {
   if (isTauri()) { await invoke("save_document_as", { id }); return; }
+  if (hasWebShell()) { await call("save_document_as", { id }); return; }
   const records = await listDocuments();
   const record = records.find(record => record.id === id);
   if (!record) throw new Error("Document not found");
@@ -71,5 +73,6 @@ export async function downloadDocument({ id }: { id: string }) {
 
 export async function printDocument() {
   if (isTauri()) await invoke("print_document");
+  else if (hasWebShell()) await call("print_document");
   else window.print();
 }
