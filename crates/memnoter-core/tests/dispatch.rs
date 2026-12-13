@@ -927,6 +927,7 @@ fn file_folder_entries_seed_and_converge_through_the_vault_outbox() {
     let a = Fixture::new();
     let b = Fixture::new();
     let module = a.call("create_module", json!({"name":"Math"}));
+    let sidebar = a.call("sidebar_items", json!({}));
     let pdf = a.call(
         "add_document_bytes",
         json!({"moduleId": module, "name": "Lecture notes.pdf", "bytes": b"%PDF-1.7"}),
@@ -985,7 +986,7 @@ fn file_folder_entries_seed_and_converge_through_the_vault_outbox() {
         b.call("file_folder_items", json!({})),
         a.call("file_folder_items", json!({}))
     );
-    assert_eq!(b.call("sidebar_items", json!({})), json!([]));
+    assert_eq!(b.call("sidebar_items", json!({})), sidebar);
 
     let mut left = child.clone();
     let mut right = child.clone();
