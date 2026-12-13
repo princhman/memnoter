@@ -119,8 +119,8 @@ test('Word text controls save OOXML', { timeout: 600_000 }, async t => {
       const paragraphs = await page.evaluate(xml => [...new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'p')].map(p => p.textContent), xml);
       assert.deepEqual(paragraphs, ['Original paragraph', 'Separate words', '日本', '語']);
       await page.reload(); await toolbar.waitFor();
-      assert.equal(await page.locator('.layout-page').getByText('日本', { exact: true }).count(), 1);
-      assert.equal(await page.locator('.layout-page').getByText('語', { exact: true }).count(), 1);
+      await page.locator('.layout-page').getByText('日本', { exact: true }).waitFor();
+      await page.locator('.layout-page').getByText('語', { exact: true }).waitFor();
     });
     await scenario('lists nesting and exit', async () => {
       await start(true); assert.match(await saved(() => tool('Bullets')), /<w:numPr>/);
