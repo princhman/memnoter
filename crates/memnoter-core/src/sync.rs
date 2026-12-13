@@ -3225,6 +3225,50 @@ mod tests {
     }
 
     #[test]
+    fn new_modules_follow_unplaced_legacy_modules_without_saving_their_placements() {
+        let (dir, _) = db();
+        let sender = crate::open_db(&dir).unwrap();
+        let placed = crate::create_module(&sender, "Placed".into()).unwrap();
+        {
+            let mut conn = sender.lock().unwrap();
+            let tx = conn.transaction().unwrap();
+            for (id, name) in [("z", "Legacy Z"), ("a", "Legacy A")] {
+                crate::content::module_rows::insert(&tx, id, name, &[]).unwrap();
+            }
+            tx.commit().unwrap();
+            enable(&mut conn, "{}").unwrap();
+        }
+        assert_eq!(module_names(&sender), ["Placed", "Legacy A", "Legacy Z"]);
+        let first = crate::create_module(&sender, "New first".into()).unwrap();
+        let second = crate::create_module(&sender, "New second".into()).unwrap();
+
+        let (dir, _) = db();
+        let receiver = crate::open_db(&dir).unwrap();
+        enable(&mut receiver.lock().unwrap(), "{}").unwrap();
+        transfer(
+            &sender.lock().unwrap(),
+            &mut receiver.lock().unwrap(),
+            &mut 0,
+        );
+
+        for db in [&sender, &receiver] {
+            assert_eq!(
+                module_names(db),
+                ["Placed", "Legacy A", "Legacy Z", "New first", "New second"]
+            );
+            let mut items = crate::sidebar::sidebar_items(db).unwrap();
+            items.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.id.cmp(&b.id)));
+            assert_eq!(
+                items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+                [placed.as_str(), "a", "z", first.as_str(), second.as_str()]
+            );
+            let stored = crate::sidebar::read(&db.lock().unwrap()).unwrap();
+            assert_eq!(stored.len(), 3);
+            assert!(stored.iter().all(|item| item.id != "a" && item.id != "z"));
+        }
+    }
+
+    #[test]
     fn pdf_deletions_wait_for_vault_ack_and_remote_cleanup_does_not_queue_deletes() {
         for module_deletion in [false, true] {
             let a_dir = std::env::temp_dir().join(format!("pdf-delete-{}", uuid::Uuid::new_v4()));

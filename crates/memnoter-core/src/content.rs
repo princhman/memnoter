@@ -68,17 +68,16 @@ pub fn create_module(db: &Db, name: String) -> CommandResult<String> {
 
 pub fn modules(db: &Db) -> CommandResult<Vec<Module>> {
     let conn = db.lock()?;
-    // Legacy modules without a placement follow the saved order. Their IDs
-    // agree across devices even when their local insertion order differs.
+    // Legacy modules without a placement keep their ID order across devices.
     let mut stmt = conn
         .prepare(
             "select m.id, m.name, m.heading_numbering, json_extract(s.data, '$.sort_order') as sidebar_order
              from modules m left join sidebar_items s on s.id = m.id and json_extract(s.data, '$.name') is null
-             order by sidebar_order is null, sidebar_order, m.id",
+             order by coalesce(sidebar_order, ?1), m.id",
         )
         .map_err(db_err)?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map([sidebar::UNPLACED_MODULE_ORDER], |row| {
             Ok(Module {
                 id: row.get(0)?,
                 name: row.get(1)?,

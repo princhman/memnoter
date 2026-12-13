@@ -3,6 +3,13 @@ use crate::{db_err, CommandResult, Db};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+// Leave room for legacy modules between existing placements and new appends.
+// The value and its neighboring positions are exact JavaScript integers.
+pub(crate) const UNPLACED_MODULE_ORDER: i64 = 1 << 40;
+const UNPLACED_MODULES: &str = "select m.id from modules m
+    left join sidebar_items s on s.id = m.id and json_extract(s.data, '$.name') is null
+    where s.id is null and m.id != ?1";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SidebarItem {
     pub id: String,
@@ -37,7 +44,16 @@ pub(crate) fn append_module(conn: &Connection, id: &str) -> CommandResult<Option
     if saved.iter().any(|item| item.id == id) {
         return Ok(None);
     }
-    let last = saved.iter().map(|item| item.sort_order).max().unwrap_or(-1);
+    let mut last = saved.iter().map(|item| item.sort_order).max().unwrap_or(-1);
+    if last < UNPLACED_MODULE_ORDER
+        && conn
+            .prepare(UNPLACED_MODULES)
+            .map_err(db_err)?
+            .exists([id])
+            .map_err(db_err)?
+    {
+        last = UNPLACED_MODULE_ORDER;
+    }
     let item = SidebarItem {
         id: id.into(),
         name: None,
@@ -52,7 +68,26 @@ pub(crate) fn append_module(conn: &Connection, id: &str) -> CommandResult<Option
 
 pub fn sidebar_items(db: &Db) -> CommandResult<Vec<SidebarItem>> {
     let conn = db.lock()?;
-    read(&conn)
+    let mut items = read(&conn)?;
+    if items
+        .iter()
+        .any(|item| item.sort_order > UNPLACED_MODULE_ORDER)
+    {
+        // Resolve fallback rows for the hosts without storing or syncing them.
+        let mut stmt = conn.prepare(UNPLACED_MODULES).map_err(db_err)?;
+        let ids = stmt.query_map([""], |row| row.get(0)).map_err(db_err)?;
+        for id in ids {
+            items.push(SidebarItem {
+                id: id.map_err(db_err)?,
+                name: None,
+                folder_id: None,
+                sort_order: UNPLACED_MODULE_ORDER,
+                collapsed: false,
+                deleted: false,
+            });
+        }
+    }
+    Ok(items)
 }
 
 pub fn save_sidebar_items(db: &Db, items: Vec<SidebarItem>) -> CommandResult<()> {
