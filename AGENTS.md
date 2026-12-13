@@ -24,7 +24,7 @@ and profiling details.
 
 | Command | Use |
 | --- | --- |
-| `pnpm check:ci` | What CI runs, plus the iOS build on the Mac. Run before a PR; `--quick` skips the iOS build. |
+| `pnpm check:ci` | What CI runs, plus the iOS build on the Mac. Run before a code PR; `--quick` skips the iOS build. |
 | `pnpm test` | shared-ui tests. One file: `node --experimental-strip-types --import ./tests/support/register.mjs --test tests/<name>.test.mjs` in `apps/shared-ui`. |
 | `cargo test -p memnoter-core` | Core tests. |
 | `pnpm dev:device` | LAN shared-ui server for `scripts/ios-install.sh --live` Debug installs. |
@@ -42,8 +42,11 @@ Never run a dev server in the foreground of a tool call.
   `pnpm build`, `cargo build` or `tsc` just to show the user a change.
 - **On a device:** run `scripts/ios-install.sh` (add `--core` after `crates/`
   changes). That build is needed every time, so batch fixes before installing.
-- **Before a PR:** `pnpm check:ci`. That is where the full build belongs.
-- **iOS changes:** CI has no iOS job. If your diff touches `apps/ios/` or
+- **Docs only:** Check the full PR diff with `git diff --check origin/main`
+  and read the changed guidance for consistency. Skip builds, application
+  tests, simulator checks and Sol review when only documentation changed.
+- **Before a code PR:** Run `pnpm check:ci`.
+- **iOS code changes:** CI has no iOS job. If your diff touches `apps/ios/` or
   `apps/apple-shared/`, run `pnpm check:ci` on the Mac and the simulator tests
   in `apps/ios/README.md` (Tests: iPad, then the phone suite on an iPhone)
   before you push, and report the results. Skip this when nothing under those
@@ -181,15 +184,17 @@ Other agents often have uncommitted work in the same checkout.
 
 ## Report
 
-Push your branch but don't open a PR unless the brief says so: the
-orchestrator groups branches into one batch PR, because every PR and every
-merge to main runs the full CI. Put `Fixes PRI-<n>` in your commit message; for
-an issue you didn't fix (not reproduced, waiting on the user), write
-`Refs PRI-<n>` so merging doesn't close it.
-Delegates report the branch, checks and proof to the orchestrator and stop
-without waiting for GitHub CI. After pushing and reporting in Workbench, the
-orchestrator records the outcome and moves every ready issue to **In Review**,
-including behaviour-only fixes supported by checks alone.
+Push your branch. Delegates send the branch, checks and proof to the
+orchestrator and stop. The orchestrator opens a draft PR or updates the
+existing PR. Group related changes from the same round when ready together.
+Use `Fixes PRI-<n>` in commits for completed issues and `Refs PRI-<n>` for
+unfinished ones.
+
+Record the outcome on each ready issue and move it to **In Review**,
+including behaviour-only fixes supported by checks alone. Share the PR link
+and proof in the original Workbench session, then stop. Leave CI and review
+notifications to Linear. Only follow up on failures, feedback or merges
+when the user asks.
 End with: commit SHA (or "uncommitted"), the evidence level reached and on
 which platform, what you verified, what you didn't.
 Never end on any other pending wait; finish waiting first.

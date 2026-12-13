@@ -10,41 +10,37 @@ being asked each time:
 
 1. Commit only your own changes on the feature branch. If the user asks for
    "everything on the branch", list what you'd include first.
-2. Run a sol loop (the `sol-loop` skill), fixing the findings you agree with.
+2. For code changes, run a sol loop (the `sol-loop` skill), fixing the findings you agree with.
    For a visual change, start it only after the user has approved the
    interface, so a review fix can't change what they approved unseen.
    Changes with no UI/UX effect get their sol loop straight away. You start
    the loop; don't ask delegates on visual work to run one first.
-3. Batch: merge the round's ready branches into one
-   `batch/<yyyy-mm-dd>-<topic>` branch, merge the latest `origin/main` into it
-   and check `git diff --stat origin/main` shows only your changes,
-   `pnpm check:ci` once, and open one PR
-   listing `Fixes PRI-<n>` for each issue it finishes (`Refs` for the rest), plus
-   the `Acceptance:` and `Evidence:` lines from the PR template. Every PR and every merge to main runs
-   CI (main runs everything; iOS runs locally, see AGENTS.md), so no PR for a single small fix.
-   Keep visual and behaviour-only work in separate batches only if one would
-   hold the other up; one preview branch then covers all the visual changes.
-   Risk score for Linear Reviews: add to the sol brief "Also reply
+3. Open a draft PR for the ready branch, or update its existing PR. For
+   several related branches ready together, combine them on
+   `batch/<yyyy-mm-dd>-<topic>` and merge the latest `origin/main` into it.
+   Check the full diff and run the applicable checks in `AGENTS.md` once
+   before opening the PR. Include the template’s acceptance and evidence
+   lines and link any issues with `Fixes` or `Refs`.
+   For PRs with Sol review, include a Linear Reviews risk score.
+   Add to the Sol brief "Also reply
    `RISK: <1-4> <one-line reason>` for the whole diff". Post it on the PR as
    `<!-- linear:extension {"version":1,"plugins":[{"plugin":"riskScore","sha":"<full head SHA>","level":<n>,"explanations":["<reason>"]}]} -->`,
    and again after any new push. Don't read the diff yourself for this.
-4. Watch CI with `gh pr checks --watch` and fix red checks yourself; delegates
-   don't wait for it. A visual PR needs green CI only at merge time, so
-   nothing waits on it before the user approves.
-5. Merge when green, if the user approved the feature. Every ready issue sits
-   in Linear **In Review**. A visual PR waits until the user has looked at
-   it; a behaviour-only PR merges on green once the sol loop approves. When
-   the user waives CI for named PRs ("merge, do not wait for ci"), merge those
-   once the rest is satisfied and report the CI state.
-   CI timing claims come from real run timestamps (`gh run view`), never
-   estimates: report the whole run against the user's target.
-6. Draft release notes from the issues shipped since the last tag, show them
+4. Complete the handback in `AGENTS.md` → Report and stop. Leave the PR
+   as a draft. Do not start watchers, poll CI or reviews, or set up
+   automations. Resume only when asked.
+
+## Releases and cleanup
+
+After a requested merge, clean up merged work. For a requested release, follow the tagging steps first.
+
+1. Draft release notes from the issues shipped since the last tag, show them
    to the user, and ask before tagging. Tag with
    `scripts/tag-release.sh v<x.y.z> <notes.md>`: the tag message becomes the
    GitHub release notes, and `release.yml` refuses a tag without them. The
    tag runs desktop installers and TestFlight. There is no Linear release.
    memnoter.com follows the latest GitHub release by itself.
-7. Clean up without being asked, on the Mac and on minipc: remove merged
+2. Clean up on the Mac and minipc: remove merged
    worktrees (`scripts/prune-worktrees.sh --apply`) and unused memnoter sibling
    checkouts, delete merged local branches with `git branch -d`, stop leftover
    dev servers and test browsers, and delete proof files and old temp folders.
@@ -123,7 +119,7 @@ The orchestrator decides how work splits; the user doesn't have to.
 - Preserve issue IDs or PR numbers in merge/squash commits. For rebase merges,
   keep `Fixes PRI-<n>` in commit messages.
 - Release notes are written from the shipped issues in Linear and carried by
-  the tag (Ship flow step 6). The workflow posts them to the GitHub release.
+  the tag (Releases and cleanup). The workflow posts them to the GitHub release.
 - In release notes, refer to an issue by its number
   alone, for example "(316)". Never write `PRI-316`, and don't add `#`: GitHub
   links `#316` to an unrelated issue or PR.
@@ -164,7 +160,7 @@ Don't restate the stack, commands or rules; the delegate already has them.
   done. Work that only exists in a side worktree is not done.
 - Backlog, bugs and roadmap: Linear. `plan.md` is retired.
 - `scripts/prune-worktrees.sh` lists clean, merged worktrees; `--apply` deletes
-  them. Run it as part of cleanup (Ship flow step 7); no need to ask.
+  them. Run it as part of cleanup (Releases and cleanup); no need to ask.
 
 ## Keeping the guides current
 
