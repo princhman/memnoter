@@ -1,11 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
+import { call } from "./backend";
+import { hasWebShell } from "./web-shell";
 
 type Image = { id: string; mimeType: string; bytes: Uint8Array<ArrayBuffer> };
 
 export async function readAnkiMedia(sourceId: string, names: string[]): Promise<Uint8Array<ArrayBuffer>[]> {
   let response: ArrayBuffer | number[];
   try {
-    response = await invoke<ArrayBuffer | number[]>("read_anki_media", { sourceId, names });
+    const read = hasWebShell() ? call : invoke;
+    response = await read<ArrayBuffer | number[]>("read_anki_media", { sourceId, names });
   } catch (error) {
     if (names.length > 1 && String(error).includes("Anki image batch exceeds 128 MiB")) {
       const middle = Math.floor(names.length / 2);
@@ -43,5 +46,5 @@ export function saveAnkiModule(name: string, note: Uint8Array, images: Image[]):
     body.set(image.bytes, offset);
     offset += image.bytes.length;
   }
-  return invoke<string>("import_anki_module", body);
+  return hasWebShell() ? call<string>("import_anki_module", body) : invoke<string>("import_anki_module", body);
 }

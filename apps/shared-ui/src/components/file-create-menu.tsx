@@ -1,5 +1,6 @@
 import { FilePlus, Upload } from "lucide-react";
 import { isNativeHost, isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { DocumentIcon } from "@/lib/document-kinds";
 import { addFilesLabel, newDocument, newDocumentLabels, pickPdfs } from "./add-pdf";
 import type { ContextMenuItem } from "./ui/context-menu";
@@ -12,7 +13,7 @@ export function FileCreateMenuItems({ item: Item, moduleId }: {
   item: typeof ContextMenuItem | typeof DropdownMenuItem;
   moduleId?: string;
 }) {
-  const canUpload = isTauri() || (isNativeHost() && !!moduleId);
+  const canUpload = isTauri() || hasWebShell() || (isNativeHost() && !!moduleId);
   return <>
     {documentKinds.map(kind => <Item key={kind} onClick={() => newDocument(moduleId, kind)}>
       <DocumentIcon kind={kind} />{newDocumentLabels[kind]}
