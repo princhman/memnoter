@@ -129,10 +129,10 @@ jobs:
     timeout-minutes: 20
     env:
       CARGO_BUILD_JOBS: 4
-      WASI_SDK_ARCHIVE: wasi-sdk-30.0-x86_64-linux.tar.gz
-      WASI_SDK_SHA256: 0507679dff16814b74516cd969a9b16d2ced1347388024bc7966264648c78bfb
     steps:
       - uses: actions/checkout@v4
+      - name: Load WASI SDK pins
+        run: cat scripts/ci/wasi-sdk.env >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -154,7 +154,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           curl --fail --silent --show-error --location --retry 3 --output "$WASI_SDK_ARCHIVE" \
-            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-30/$WASI_SDK_ARCHIVE"
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/$WASI_SDK_RELEASE/$WASI_SDK_ARCHIVE"
           printf '%s  %s\n' "$WASI_SDK_SHA256" "$WASI_SDK_ARCHIVE" | sha256sum --check
           mkdir -p wasi-sdk
           tar -xzf "$WASI_SDK_ARCHIVE" -C wasi-sdk --strip-components=1

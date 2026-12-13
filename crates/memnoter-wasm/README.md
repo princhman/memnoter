@@ -16,6 +16,24 @@ pnpm --filter memnoter-shared-ui preview:web
 
 Vite writes the site to `apps/shared-ui/dist-web/`.
 
+## Hosting
+
+In Cloudflare Workers Builds, connect this repository to the `memnoter-app`
+Worker and use these settings.
+
+| Setting | Value |
+| --- | --- |
+| Root directory | Repository root |
+| Config file | `wrangler.jsonc` at the repository root |
+| Build command | `./scripts/build-web-release.sh` |
+| Deploy command | Cloudflare default |
+| Production branch | `web-release` |
+| Non-production branch builds | Off |
+| Custom domain | `app.memnoter.com` |
+
+After pushing a release tag, `scripts/tag-release.sh` advances `web-release`
+to the tagged commit. Workers Builds deploys that commit.
+
 ## Test the built app
 
 Install Playwright's headless Chromium. On Linux, add `--with-deps` if you
