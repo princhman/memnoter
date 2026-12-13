@@ -151,6 +151,21 @@ for (const [kind, file, label, ready] of [
     }));
 }
 
+test("the built web app can create its first PowerPoint presentation offline", { timeout: 60_000 }, () =>
+  withBuiltApp(async (browser, url) => {
+    const page = await browser.newPage();
+    await openBuiltApp(page, url);
+    await createModule(page, "Offline presentation");
+    await selectSection(page, "Files");
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await page.context().setOffline(true);
+    await page.reload();
+    await button(page, "Create or add files").click();
+    await page.getByRole("menuitem", { name: "New PowerPoint presentation", exact: true }).click();
+    await page.waitForURL(/#\/files\/[0-9a-f-]+$/);
+    await page.locator(".presentation-canvas .pptx-surface__slide").waitFor();
+  }));
+
 test("the built web app can open the drawing editor for the first time offline", { timeout: 60_000 }, () =>
   withBuiltApp(async (browser, url) => {
     const page = await browser.newPage();

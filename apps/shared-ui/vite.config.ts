@@ -49,7 +49,7 @@ function webManifest(build: boolean): Plugin {
       const manifest = { name: "Memnoter", short_name: "Memnoter", id: "./", start_url: "./", scope: "./", display: "standalone", icons };
       this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: JSON.stringify(manifest, null, 2) });
 
-      // Cache the app shell and lazy viewers before first offline use.
+      // Cache the app shell, lazy viewers and fetched templates before first offline use.
       const source = normalizePath(fileURLToPath(new URL("./src/", import.meta.url)));
       const viewers = new Set([
         "components/pdf-viewer.tsx",
@@ -75,6 +75,8 @@ function webManifest(build: boolean): Plugin {
           // The startup entry imports the main app while the workers open.
           item.dynamicImports.forEach(name => include(name));
         } else if (item.type === "chunk" && item.moduleIds.some(id => id.startsWith(source + "routes/") || id.includes("/node_modules/ts-fsrs/"))) {
+          include(item.fileName);
+        } else if (item.type === "asset" && /^assets\/blank-[^/]+\.pptx$/.test(item.fileName)) {
           include(item.fileName);
         } else if (item.fileName.startsWith("pdfjs/") || /^assets\/(worker|open\.worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
           include(item.fileName);
