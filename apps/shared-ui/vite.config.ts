@@ -29,8 +29,14 @@ function webManifest(): Plugin {
         this.warn("The WASM core package is missing. This web build uses the offline development core.");
       }
     },
-    transformIndexHtml() {
-      return [{ tag: "link", attrs: { rel: "manifest", href: "./manifest.webmanifest" }, injectTo: "head" }];
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        return {
+          html: html.replace("/src/main.tsx", "/src/web-main.ts"),
+          tags: [{ tag: "link", attrs: { rel: "manifest", href: "./manifest.webmanifest" }, injectTo: "head" }],
+        };
+      },
     },
     generateBundle(_options, bundle) {
       const icons = sizes.map(size => {
@@ -53,7 +59,11 @@ function webManifest(): Plugin {
         item.viteMetadata?.importedCss.forEach(include);
       };
       for (const item of Object.values(bundle)) {
-        if ((item.type === "chunk" && item.isEntry) || /^assets\/(worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
+        if (item.type === "chunk" && item.isEntry) {
+          include(item.fileName);
+          // The startup entry imports the main app while the workers open.
+          item.dynamicImports.forEach(include);
+        } else if (/^assets\/(worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
           include(item.fileName);
         }
       }

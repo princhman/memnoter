@@ -1844,6 +1844,12 @@ pub struct RemoteEntry {
     pub(crate) bytes: Vec<u8>,
 }
 
+impl RemoteEntry {
+    pub fn new(seq: i64, doc: String, bytes: Vec<u8>) -> Self {
+        Self { seq, doc, bytes }
+    }
+}
+
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteUpdate {
@@ -2776,14 +2782,14 @@ pub fn sync_store_file(
     file_id: String,
     module_id: String,
     file_type: String,
-    bytes: Vec<u8>,
+    bytes: impl AsRef<[u8]>,
     generation: String,
 ) -> CommandResult<crate::FileType> {
     let conn = sync_lock(db)?;
     check_generation(&conn, &generation)?;
     require_ownership_replay_safe(&conn)?;
     let dir = data_dir.join("files");
-    store_file(&conn, &dir, &file_id, &module_id, &file_type, &bytes)
+    store_file(&conn, &dir, &file_id, &module_id, &file_type, bytes.as_ref())
 }
 
 // Finishes deletions the vault asked for, e.g. after a crash between storing

@@ -63,9 +63,8 @@ async function respond(request: Request) {
         break;
       }
       case "binary-call": {
-        if (!core.call_binary) throw new Error("Document files require the built browser core.");
-        const { command, args, bytes } = request;
-        const value = JSON.parse(core.call_binary(JSON.stringify({ command, args }), bytes)) as unknown;
+        if (!core.call_binary) throw new Error("Binary commands require the built browser core.");
+        const value = JSON.parse(core.call_binary(JSON.stringify(request.args), request.bytes)) as unknown;
         post({ kind: "result", id, value });
         break;
       }

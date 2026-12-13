@@ -28,11 +28,12 @@ export type FileSyncOptions = {
   key: CryptoKey;
   onStored: (moduleId: string, file: FileType) => void;
   onUnauthorized: () => void;
+  onDownloading?: (downloading: boolean) => void;
   ownershipFence?: string;
   canTransfer?: () => boolean;
 };
 
-export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized, ownershipFence, canTransfer = () => true }: FileSyncOptions) {
+export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized, onDownloading, ownershipFence, canTransfer = () => true }: FileSyncOptions) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
@@ -72,9 +73,9 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     }
     const bytes = await decryptBlob(key, fileDoc(file.fileId), blob);
     if (!running) return;
-    const args = { ...file, generation };
-    const stored = isWebHost() ? await webCoreBinaryCall<FileType>("sync_store_file", args, bytes)
-      : await invoke<FileType>("sync_store_file", { ...args, bytes: Array.from(bytes) });
+    const stored = isWebHost()
+      ? await webCoreBinaryCall<FileType>({ command: "sync_store_file", generation, ...file }, [bytes])
+      : await invoke<FileType>("sync_store_file", { generation, ...file, bytes: Array.from(bytes) });
     notYetAttempts.delete(file.fileId);
     wanted.delete(file.fileId);
     onStored(file.fileType === "application/pdf" ? "" : file.moduleId, stored);
@@ -139,6 +140,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     const pending = new Set(missing.map(file => file.fileId));
     for (const id of notYetAttempts.keys()) if (!pending.has(id)) notYetAttempts.delete(id);
     missing.sort((a, b) => Number(wanted.has(b.fileId)) - Number(wanted.has(a.fileId)));
+    if (running && missing.length) onDownloading?.(true);
     for (const file of missing) {
       if (!running) return uploadError;
       await attempt(file.fileId, () => download(file));
@@ -166,6 +168,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
       console.error("Image sync failed:", error);
       return uploadError ?? `Image sync failed: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
+      onDownloading?.(false);
       draining = null;
     }
   }
@@ -185,6 +188,10 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     kick() {
       window.clearTimeout(kickTimer);
       kickTimer = window.setTimeout(() => void run(), KICK_DELAY_MS);
+    },
+    runNow() {
+      window.clearTimeout(kickTimer);
+      void run();
     },
     flushUploads() {
       window.clearTimeout(kickTimer);

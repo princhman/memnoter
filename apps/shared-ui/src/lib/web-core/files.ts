@@ -10,7 +10,13 @@ export function webFileUrl(path: string) {
   return appUrl(`__memnoter_files/${relative.split("/").map(encodeURIComponent).join("/")}`).href;
 }
 
-export async function startWebFiles() {
+let starting: Promise<void> | undefined;
+
+export function startWebFiles() {
+  return starting ??= registerWebFiles();
+}
+
+async function registerWebFiles() {
   const serviceWorker = navigator.serviceWorker;
   if (!serviceWorker) throw new Error("Browser files require HTTPS or localhost.");
   const script = appUrl("memnoter-files.js");

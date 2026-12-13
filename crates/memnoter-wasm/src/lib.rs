@@ -1,6 +1,6 @@
 #![cfg(target_os = "wasi")]
 
-use memnoter_core::{anki::Sessions, dispatch, CommandResult, Core};
+use memnoter_core::{anki::Sessions, dispatch, sync, CommandResult, Core};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::path::{Component, Path, PathBuf};
@@ -121,7 +121,6 @@ pub extern "C" fn run_command(command_len: usize) -> bool {
 #[derive(Deserialize)]
 #[serde(
     tag = "command",
-    content = "args",
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
@@ -130,46 +129,85 @@ enum BinaryCommand {
         module_id: Option<String>,
         name: String,
     },
+    SyncApply {
+        generation: String,
+        cursor: i64,
+        entries: Vec<BinaryEntry>,
+    },
     SyncStoreFile {
+        generation: String,
         file_id: String,
         module_id: String,
         file_type: String,
-        generation: String,
     },
 }
 
+#[derive(Deserialize)]
+struct BinaryEntry {
+    seq: i64,
+    doc: String,
+    length: usize,
+}
+
 #[no_mangle]
-pub extern "C" fn run_binary_command(metadata_len: usize) -> bool {
-    finish(with_input(metadata_len, |metadata, bytes| {
-        let command = serde_json::from_str(metadata).map_err(message)?;
+pub extern "C" fn run_binary_command(args_len: usize) -> bool {
+    finish(with_input(args_len, |args, mut bytes| {
+        let command = serde_json::from_str(args).map_err(message)?;
         CORE.with_borrow(|slot| {
             let core = slot.as_ref().ok_or("Memnoter is not initialized")?;
-            let response = match command {
+            match command {
                 BinaryCommand::AddDocumentBytes { module_id, name } => {
-                    json(memnoter_core::add_document_bytes(
+                    let result = memnoter_core::add_document_bytes(
                         core.data_dir(),
                         &core.db,
                         module_id,
                         name,
                         bytes.to_vec(),
-                    )?)
+                    )?;
+                    serde_json::to_vec(&result).map_err(message)
+                }
+                BinaryCommand::SyncApply {
+                    generation,
+                    cursor,
+                    entries,
+                } => {
+                    let mut updates = Vec::with_capacity(entries.len());
+                    for entry in entries {
+                        let (update, rest) = bytes
+                            .split_at_checked(entry.length)
+                            .ok_or("Invalid sync entry length")?;
+                        updates.push(sync::RemoteEntry::new(
+                            entry.seq,
+                            entry.doc,
+                            update.to_vec(),
+                        ));
+                        bytes = rest;
+                    }
+                    if !bytes.is_empty() {
+                        return Err("Unexpected trailing sync entry bytes".into());
+                    }
+                    let result =
+                        sync::sync_apply(core.data_dir(), &core.db, updates, cursor, generation)?;
+                    serde_json::to_vec(&result).map_err(message)
                 }
                 BinaryCommand::SyncStoreFile {
+                    generation,
                     file_id,
                     module_id,
                     file_type,
-                    generation,
-                } => json(memnoter_core::sync::sync_store_file(
-                    core.data_dir(),
-                    &core.db,
-                    file_id,
-                    module_id,
-                    file_type,
-                    bytes.to_vec(),
-                    generation,
-                )?),
-            }?;
-            Ok(response.into_bytes())
+                } => {
+                    let result = sync::sync_store_file(
+                        core.data_dir(),
+                        &core.db,
+                        file_id,
+                        module_id,
+                        file_type,
+                        bytes,
+                        generation,
+                    )?;
+                    serde_json::to_vec(&result).map_err(message)
+                }
+            }
         })
     }))
 }

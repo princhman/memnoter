@@ -5,6 +5,7 @@ const pending = new Map<number, { resolve(value: unknown): void; reject(error: u
 let sequence = 0;
 let worker: Worker | undefined;
 let failure: Error | undefined;
+let starting: Promise<{ preview: boolean }> | undefined;
 
 function getWorker() {
   if (failure) throw failure;
@@ -48,17 +49,20 @@ async function request<T>(operation: Operation, transfer: Transferable[] = []): 
 }
 
 export function startWebCore() {
-  return request<{ preview: boolean }>({ kind: "init" });
+  return starting ??= request<{ preview: boolean }>({ kind: "init" });
 }
 
 export function webCoreCall<T>(command: string, args: object = {}) {
   return request<T>({ kind: "call", command, args });
 }
 
-// A full buffer is transferred to the Worker. Copy views that share other data.
-export function webCoreBinaryCall<T>(command: BinaryCommand, args: object, input: Uint8Array) {
-  const bytes = input.buffer instanceof ArrayBuffer && input.byteLength === input.buffer.byteLength ? input : input.slice();
-  return request<T>({ kind: "binary-call", command, args, bytes }, [bytes.buffer]);
+// Transfer whole buffers whose callers have relinquished ownership. Copy
+// partial views so unrelated bytes stay in the page.
+export function webCoreBinaryCall<T>(args: BinaryCommand, input: Uint8Array[]) {
+  const bytes = input.map(chunk => chunk.buffer instanceof ArrayBuffer && chunk.byteLength === chunk.buffer.byteLength
+    ? chunk : chunk.slice());
+  const transfer = new Set(bytes.map(chunk => chunk.buffer as ArrayBuffer));
+  return request<T>({ kind: "binary-call", args, bytes }, [...transfer]);
 }
 
 export function readWebFile(path: string) {

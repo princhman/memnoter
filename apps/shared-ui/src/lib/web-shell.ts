@@ -4,7 +4,7 @@ import type { BinaryCommand } from "./web-core/protocol";
 
 type CoreCall = <T>(command: string, args?: object) => Promise<T>;
 type WriteFile = (path: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>;
-type BinaryCall = <T>(command: BinaryCommand, args: object, bytes: Uint8Array) => Promise<T>;
+type BinaryCall = <T>(args: BinaryCommand, bytes: Uint8Array[]) => Promise<T>;
 let bridge: { call: CoreCall; writeFile?: WriteFile; callBinary?: BinaryCall } | undefined;
 
 export function setWebShellCoreCall(call: CoreCall, writeFile?: WriteFile, callBinary?: BinaryCall) {
@@ -109,7 +109,7 @@ async function pickDocuments(moduleId: string | null, pdfsOnly: boolean) {
       const { callBinary } = coreBridge();
       if (!callBinary) throw new Error("Document imports need the browser's file bridge.");
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const document = await callBinary("add_document_bytes", { moduleId, name: file.name }, bytes);
+      const document = await callBinary({ command: "add_document_bytes", moduleId, name: file.name }, [bytes]);
       results.push({ Ok: pdfsOnly ? document : { kind: "document", document } });
     } catch (error) {
       results.push({ Err: errorMessage(error) });

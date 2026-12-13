@@ -56,6 +56,7 @@ import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
+import { syncStatusStore } from "@/lib/sync/manager";
 import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
@@ -180,6 +181,7 @@ const AppSidebar = () => {
   const { isPending, error, data } = useModules();
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
+  const preparingCards = useSelector(syncStatusStore, state => state.preparingCards);
   const { activeEditor } = useActiveEditor();
   const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
   const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
@@ -223,7 +225,7 @@ const AppSidebar = () => {
             {sections.map(section => <SidebarMenuItem key={section.id}>
               <SectionTooltip section={section.id} allModules><SidebarMenuButton isActive={section.active} onClick={() => void navigateSection(section.id, undefined, { sharedQuestions: true })}>
                 <section.icon /><span>{section.label}</span>
-                {section.id === "review" && <CardCounts className="ml-auto" counts={total} />}
+                {section.id === "review" && !preparingCards && <CardCounts className="ml-auto" counts={total} />}
               </SidebarMenuButton></SectionTooltip>
             </SidebarMenuItem>)}
           </SidebarMenu>

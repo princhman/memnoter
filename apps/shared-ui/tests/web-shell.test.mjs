@@ -39,9 +39,10 @@ test("document pickers preserve native filter, receipt, and per-file error shape
   const legacyPresentation = new File(["slides"], "lecture.ppt");
   const picks = stubPicker(t, [[pdf, bad], [word, legacyWord, legacyPresentation], [word], null]);
   const calls = [];
-  setWebShellCoreCall(async command => assert.fail(`Unexpected JSON command: ${command}`), undefined, async (command, args, bytes) => {
-    assert.ok(bytes instanceof Uint8Array);
-    calls.push({ command, ...args, bytes: [...bytes] });
+  setWebShellCoreCall(async command => assert.fail(`Unexpected JSON command: ${command}`), undefined, async (args, chunks) => {
+    assert.equal(chunks.length, 1);
+    assert.ok(chunks[0] instanceof Uint8Array);
+    calls.push({ ...args, bytes: [...chunks[0]] });
     if (args.name === bad.name) throw new Error("Invalid PDF");
     return { id: args.name };
   });
