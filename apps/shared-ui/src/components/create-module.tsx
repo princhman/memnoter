@@ -2,6 +2,8 @@ import { action, formatKeys } from "@/lib/shortcuts";
 import { ImportAnkiDialog } from "./import-anki";
 import { IMPORT_ANKI_EVENT, IMPORT_FOLDER_EVENT } from "@/lib/app-events";
 import { modulesCache } from "@/lib/modules";
+import { queryClient } from "@/lib/query-client";
+import { sidebarKey } from "@/lib/sidebar-layout";
 import { capabilities } from "@/lib/backend";
 import { ImportFolderDialog } from "./import-folder";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "./ui/dropdown-menu";
@@ -26,6 +28,13 @@ import { Button } from "./ui/button";
 import { SidebarGroupAction } from "./ui/sidebar";
 import { useCommand, registerCommand } from "@/lib/commands";
 import { IconTooltip } from "./icon-tooltip";
+
+function refreshModules() {
+  return Promise.all([
+    modulesCache.invalidate(),
+    queryClient.invalidateQueries({ queryKey: sidebarKey }),
+  ]);
+}
 
 export function CreateModuleButton({ onNewFolder }: { onNewFolder?: () => void }) {
   return <DropdownMenu>
@@ -58,7 +67,7 @@ const CreateModule = () => {
     mutationFn: async (name: string) =>
       invoke<string>("create_module", { name }),
     onSuccess: (moduleId) => {
-      modulesCache.invalidate();
+      void refreshModules();
       setName("");
       setSubmitted(false);
       setOpen(false);
@@ -93,9 +102,9 @@ const CreateModule = () => {
 
   return (
     <>
-    {capabilities.folderImport && <ImportAnkiDialog onImported={async moduleId => { await modulesCache.invalidate(); void navigate({ to: "/$moduleId", params: { moduleId } }); }} />}
+    {capabilities.folderImport && <ImportAnkiDialog onImported={async moduleId => { await refreshModules(); void navigate({ to: "/$moduleId", params: { moduleId } }); }} />}
     {capabilities.folderImport && <ImportFolderDialog onImported={async moduleId => {
-      await modulesCache.invalidate();
+      await refreshModules();
       void navigate({ to: "/$moduleId", params: { moduleId } });
     }} />}
     <Dialog open={open} onOpenChange={setOpen}>

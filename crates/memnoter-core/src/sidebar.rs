@@ -32,6 +32,24 @@ pub(crate) fn store(conn: &Connection, item: &SidebarItem) -> CommandResult<bool
     ).map(|count| count > 0).map_err(db_err)
 }
 
+pub(crate) fn append_module(conn: &Connection, id: &str) -> CommandResult<Option<SidebarItem>> {
+    let saved = read(conn)?;
+    if saved.iter().any(|item| item.id == id) {
+        return Ok(None);
+    }
+    let last = saved.iter().map(|item| item.sort_order).max().unwrap_or(-1);
+    let item = SidebarItem {
+        id: id.into(),
+        name: None,
+        folder_id: None,
+        sort_order: last.max(-1).saturating_add(1),
+        collapsed: false,
+        deleted: false,
+    };
+    store(conn, &item)?;
+    Ok(Some(item))
+}
+
 pub fn sidebar_items(db: &Db) -> CommandResult<Vec<SidebarItem>> {
     let conn = db.lock()?;
     read(&conn)

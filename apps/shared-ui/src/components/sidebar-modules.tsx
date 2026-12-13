@@ -11,14 +11,12 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { call } from '@/lib/backend';
 import { queryClient } from '@/lib/query-client';
 import { writeOperation } from '@/lib/write-lifecycle';
-import { moveSidebarItem, sidebarLayout, type SidebarItem } from '@/lib/sidebar-layout';
+import { moveSidebarItem, sidebarKey, sidebarLayout, type SidebarItem } from '@/lib/sidebar-layout';
 import type { Module } from '@/lib/types';
 import { CreateModuleButton } from './create-module';
 import { SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from './ui/sidebar';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from './ui/dropdown-menu';
 import { FolderNameDialog } from './folder-name-dialog';
-
-export const sidebarKey = ['sidebar-items'] as const;
 
 const positionSectionPreview: Modifier = ({ activatorEvent, activeNodeRect, transform, windowRect }) => {
   if (!(activatorEvent instanceof PointerEvent) || !activeNodeRect || !windowRect) return transform;
