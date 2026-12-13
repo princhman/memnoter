@@ -77,6 +77,25 @@ async function capture(page, name) {
 }
 
 // Run with node --test tests/web-app.built.mjs after building the WASM core and web app.
+test("the built web app can edit its first note and open app routes offline", { timeout: 60_000 }, () =>
+  withBuiltApp(async (browser, url) => {
+    const page = await browser.newPage();
+    await openBuiltApp(page, url);
+    await button(page, "New module").waitFor();
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await page.context().setOffline(true);
+    await createModule(page, "Offline note");
+    const editor = page.locator('.tiptap[contenteditable="true"]');
+    await editor.fill("Written offline");
+    await editor.getByText("Written offline", { exact: true }).waitFor();
+    await page.goto(new URL("#/review", url).href);
+    await page.getByRole("heading", { name: "All caught up", exact: true }).waitFor();
+    await page.goto(new URL("#/files", url).href);
+    await page.locator("[data-files-view]").waitFor();
+    await page.goto(new URL("#/settings", url).href);
+    await button(page, "Sync & backups").waitFor();
+  }));
+
 test("the built web app can open an imported PDF from browser storage", { timeout: 60_000 }, () =>
   withBuiltApp(async (browser, url) => {
     const page = await browser.newPage();

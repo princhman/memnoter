@@ -1,11 +1,12 @@
 import { pdfAssets } from "./pdf-assets.mjs";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 function folioNotices(): Plugin {
   return { name: "folio-notices", generateBundle() {
@@ -47,8 +48,9 @@ function webManifest(): Plugin {
       const manifest = { name: "Memnoter", short_name: "Memnoter", id: "./", start_url: "./", scope: "./", display: "standalone", icons };
       this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: JSON.stringify(manifest, null, 2) });
 
-      // The first navigation is uncontrolled. Cache its entry graph and the
-      // core Worker explicitly; viewer code and fonts are cached as they load.
+      // Cache the entry graph, lazy routes, review scheduler, and storage
+      // worker before first offline use. Other assets are cached as they load.
+      const routes = normalizePath(fileURLToPath(new URL("./src/routes/", import.meta.url)));
       const assets = new Set<string>();
       const include = (name: string) => {
         if (assets.has(name)) return;
@@ -63,6 +65,8 @@ function webManifest(): Plugin {
           include(item.fileName);
           // The startup entry imports the main app while the workers open.
           item.dynamicImports.forEach(include);
+        } else if (item.type === "chunk" && item.moduleIds.some(id => id.startsWith(routes) || id.includes("/node_modules/ts-fsrs/"))) {
+          include(item.fileName);
         } else if (/^assets\/(worker|memnoter_wasm(?:_bg)?)-/.test(item.fileName)) {
           include(item.fileName);
         }
