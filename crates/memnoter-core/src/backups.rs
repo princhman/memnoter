@@ -7,6 +7,8 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+pub mod portable;
+
 const KEEP_BACKUPS: usize = 7;
 const BACKUP_INTERVAL: TimeDelta = TimeDelta::hours(24);
 // Sorts chronologically and is safe as a directory name.
@@ -117,11 +119,7 @@ pub fn create(conn: &Connection, app_dir: &Path, now: DateTime<Utc>) -> CommandR
     let partial = dir.join(format!(".partial-{}", Uuid::new_v4()));
     let result = (|| {
         std::fs::create_dir(&partial).map_err(db_err)?;
-        let db_path = partial.join("main.db");
-        let db_path = db_path
-            .to_str()
-            .ok_or_else(|| "Backup path is not valid UTF-8".to_string())?;
-        conn.execute("VACUUM INTO ?1", [db_path]).map_err(db_err)?;
+        snapshot_database(conn, &partial.join("main.db"))?;
         link_or_copy_dir(&app_dir.join("files"), &partial.join("files"))?;
         std::fs::rename(&partial, dir.join(&id)).map_err(db_err)
     })();
@@ -134,6 +132,12 @@ pub fn create(conn: &Connection, app_dir: &Path, now: DateTime<Utc>) -> CommandR
         created_at: parse_id(&id).unwrap_or(time).timestamp_millis(),
         id,
     })
+}
+
+fn snapshot_database(conn: &Connection, path: &Path) -> CommandResult<()> {
+    let path = path.to_str().ok_or("Backup path is not valid UTF-8")?;
+    conn.execute("VACUUM INTO ?1", [path]).map_err(db_err)?;
+    Ok(())
 }
 
 pub fn prune(app_dir: &Path, keep: usize) -> CommandResult<()> {
@@ -270,13 +274,22 @@ pub fn restore(
     if parse_id(id).is_none() || !source.join("main.db").is_file() {
         return Err("Backup not found".into());
     }
+    restore_snapshot(conn, app_dir, &source, now)
+}
+
+fn restore_snapshot(
+    conn: &mut Connection,
+    app_dir: &Path,
+    source: &Path,
+    now: DateTime<Utc>,
+) -> CommandResult<()> {
     // Keep the current data restorable in case this restore was a mistake.
     create(conn, app_dir, now)?;
     let sync_state = super::sync::restore_sync(conn)?;
     let gone = super::sync::deleted_file_ids(conn)?;
     let annotation_deleted = crate::pdf_annotations::tombstones(conn)?;
     let staging = match stage_restore(
-        &source,
+        source,
         app_dir,
         &sync_state,
         &gone,
@@ -339,9 +352,15 @@ pub fn restore_backup(
     db: &Db,
     id: String,
 ) -> std::result::Result<(), crate::CoreError> {
-    let dir = data_dir;
+    restore_and_refresh(db, |conn| restore(conn, data_dir, &id, Utc::now()))
+}
+
+fn restore_and_refresh(
+    db: &Db,
+    restore: impl FnOnce(&mut Connection) -> CommandResult<()>,
+) -> std::result::Result<(), crate::CoreError> {
     let mut conn = db.lock()?;
-    let result = restore(&mut conn, dir, &id, Utc::now()).map_err(crate::CoreError::from);
+    let result = restore(&mut conn).map_err(crate::CoreError::from);
     // Restored notes can reuse ids and lengths the remembered snapshots had.
     db.note_snapshots.lock().map_err(db_err)?.clear();
     if result.is_ok() {

@@ -192,6 +192,26 @@ pub extern "C" fn write_asset(path_len: usize) -> bool {
 }
 
 #[no_mangle]
+pub extern "C" fn export_backup(_: usize) -> bool {
+    finish(CORE.with_borrow(|slot| {
+        let core = slot.as_ref().ok_or("Memnoter is not initialized")?;
+        memnoter_core::backups::portable::export(core.data_dir(), &core.db)
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn restore_backup(prefix_len: usize) -> bool {
+    finish(with_input(prefix_len, |_, bytes| {
+        CORE.with_borrow(|slot| {
+            let core = slot.as_ref().ok_or("Memnoter is not initialized")?;
+            memnoter_core::backups::portable::restore(core.data_dir(), &core.db, bytes)
+                .map_err(message)?;
+            Ok(Vec::new())
+        })
+    }))
+}
+
+#[no_mangle]
 pub extern "C" fn outbox_event_name() {
     finish(Ok(memnoter_core::sync::OUTBOX_EVENT.as_bytes().to_vec()));
 }

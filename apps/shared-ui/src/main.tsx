@@ -13,6 +13,7 @@ import { fitToVisibleViewport } from "./lib/platform";
 import { isWebHost } from "./lib/backend";
 import { startWebCore } from "./lib/web-core/client";
 import { startWebFiles } from "./lib/web-core/files";
+import { STORAGE_IN_USE } from "./lib/web-core/protocol";
 import { saveQueue, saveStatusStore } from "./lib/saves";
 import { Button } from "./components/ui/button";
 import "./App.css";
@@ -46,10 +47,9 @@ function protectPendingWebNotes() {
 
 async function start() {
   if (isWebHost()) {
-    const [{ preview }] = await Promise.all([
-      startWebCore(),
-      startWebFiles().catch(error => console.error("Could not start browser files:", error)),
-    ]);
+    document.documentElement.spellcheck = true;
+    const { preview } = await startWebCore();
+    await startWebFiles().catch(error => console.error("Could not start browser files:", error));
     if (preview) console.warn("Memnoter is running with its offline development core. Preview data is kept in a separate browser database.");
     protectPendingWebNotes();
   } else {
@@ -68,8 +68,21 @@ async function start() {
 }
 
 void start().catch((error: unknown) => {
+  const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
+  if (error instanceof DOMException && error.name === STORAGE_IN_USE) {
+    root.render(
+      <main className="grid min-h-dvh place-items-center px-6 py-12">
+        <section aria-labelledby="tab-in-use-title" className="flex max-w-md flex-col items-center gap-3 text-center">
+          <h1 id="tab-in-use-title" className="text-balance text-xl font-semibold">Memnoter is already open in another tab</h1>
+          <p className="text-sm text-muted-foreground">Close the other Memnoter tab, then try again here.</p>
+          <Button className="mt-2" onClick={() => window.location.reload()}>Try again</Button>
+        </section>
+      </main>,
+    );
+    return;
+  }
   console.error("Could not start Memnoter:", error);
-  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+  root.render(
     <main className="mx-auto flex max-w-md flex-col items-start gap-4 px-4 py-12" role="alert">
       <h1 className="text-lg font-semibold">Could not open Memnoter</h1>
       <p className="text-sm text-muted-foreground">{error instanceof Error ? error.message : String(error)}</p>

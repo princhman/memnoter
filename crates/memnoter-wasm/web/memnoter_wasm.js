@@ -115,3 +115,11 @@ export function read_file(relativePath) {
 export function write_file(relativePath, bytes) {
     execute("write_asset", relativePath, bytes, () => undefined);
 }
+
+export function export_backup() {
+    return execute("export_backup", "", empty, bytes => bytes.slice());
+}
+
+export function restore_backup(bytes) {
+    execute("restore_backup", "", bytes, () => undefined);
+}

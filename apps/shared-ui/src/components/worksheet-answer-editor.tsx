@@ -20,7 +20,7 @@ import { SlashCommand } from "./slash-menu";
 import { FilesContext, SavedImage, InlineImage } from "./saved-image";
 import { beginDrawing, commitDrawing, discardEmptyDrawing } from "@/editor-host/drawings";
 import { drawingReference } from "@/lib/drawing";
-import { call, capabilities, isNativeHost } from "@/lib/backend";
+import { call, capabilities, isNativeHost, isWebHost } from "@/lib/backend";
 import type { FileType } from "@/lib/content";
 import { assertWritable, writeOperation, type WritePermit } from "@/lib/write-lifecycle";
 import { WorksheetDrawings } from "./worksheet-drawings";
@@ -176,6 +176,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
       inlineMath: InlineMathView, mathBlock: MathBlockView, mermaidView: MermaidView, menus: [LatexSuggest, SlashCommand.configure({ insertImages, nativeDrawing: isNativeHost(), insertDrawing: current => { void runDrawing(current); }, allowedActions: ANSWER_ACTIONS, flashcards: false })],
     } }),
     editorProps: { attributes: state => ({
+      ...(isWebHost() ? { spellcheck: "true" } : {}),
       class: "tiptap worksheet-answer-input",
       "aria-label": `Your answer for question ${label}`,
       "data-answer-empty": String(state.doc.childCount === 1 && state.doc.firstChild?.type.name === "paragraph" && state.doc.firstChild.content.size === 0),

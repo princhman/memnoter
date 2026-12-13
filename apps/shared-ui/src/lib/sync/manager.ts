@@ -425,12 +425,13 @@ export function syncNow() {
 
 // Serialize the entire restore with account transitions. Stop producers before
 // exclusiveWrite suspends saves, then drain already-started work before swapping.
-export function restoreBackup(id: string) {
+export function restoreBackup(source: string | (() => Promise<void>)) {
   return serially(async () => {
     try {
       await stopEngine();
       await exclusiveWrite(async () => {
-        await invoke("restore_backup", { id });
+        if (typeof source === "string") await invoke("restore_backup", { id: source });
+        else await source();
         saveQueue.clear();
       }, { kind: "restore" });
     } finally {

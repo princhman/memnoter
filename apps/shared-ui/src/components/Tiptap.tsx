@@ -21,7 +21,7 @@ import { useEditor, useEditorState, EditorContent } from "@tiptap/react";
 import { Selection } from "@tiptap/pm/state";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
-import { capabilities } from "@/lib/backend";
+import { capabilities, isWebHost } from "@/lib/backend";
 import { openMacDrawing } from "@/lib/mac-drawing";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { redo as yRedo, undo as yUndo } from "@tiptap/y-tiptap";
@@ -134,6 +134,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
             ...(suppressesTextInput(selection)
               ? { inputmode: "none" } : {}),
           } : {}),
+          ...(isWebHost() ? { spellcheck: "true" } : {}),
           class: "tiptap",
           autocapitalize: "off",
           // macOS WebKit also applies capitalisation through text correction.

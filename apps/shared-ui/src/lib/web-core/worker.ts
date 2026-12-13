@@ -1,4 +1,4 @@
-import type { WebCore, Reply, Request } from "./protocol";
+import { STORAGE_IN_USE, type WebCore, type Reply, type Request } from "./protocol";
 
 // The generated module may be absent on a frontend-only checkout. A literal
 // glob lets Vite bundle the bindings and their .wasm asset when present.
@@ -8,13 +8,18 @@ function post(reply: Reply, transfer: Transferable[] = []) {
   self.postMessage(reply, { transfer });
 }
 
+function postBytes(id: number, value: Uint8Array) {
+  const bytes = value.buffer instanceof ArrayBuffer && value.byteLength === value.buffer.byteLength ? value : value.slice();
+  post({ kind: "result", id, value: bytes }, [bytes.buffer]);
+}
+
 // The core owns one writable database per origin. Hold its lock for the
 // worker's lifetime, with a short wait so the prior page can finish a reload.
 async function lockStorage(preview: boolean) {
   if (!navigator.locks) throw new Error("Memnoter needs browser storage on HTTPS or localhost.");
   return new Promise<() => void>((resolve, reject) => {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(new Error("Memnoter is open in another tab. Close that tab and reload.")), 1500);
+    const timer = setTimeout(() => abort.abort(new DOMException("Memnoter is already open in another tab", STORAGE_IN_USE)), 1500);
     void navigator.locks.request(preview ? "memnoter-web-preview" : "memnoter-web-core", { signal: abort.signal }, () => {
       clearTimeout(timer);
       return new Promise<void>(release => resolve(release));
@@ -57,21 +62,27 @@ async function respond(request: Request) {
         post({ kind: "result", id, value });
         break;
       }
-      case "read": {
-        const value = core.read_file(request.path);
-        // wasm-bindgen returns owned bytes, but copy if another core returns a view.
-        const bytes = value.buffer instanceof ArrayBuffer && value.byteLength === value.buffer.byteLength ? value : value.slice();
-        post({ kind: "result", id, value: bytes }, [bytes.buffer]);
+      case "read":
+        postBytes(id, core.read_file(request.path));
         break;
-      }
       case "write":
         core.write_file(request.path, request.bytes);
         await flush?.();
         post({ kind: "result", id, value: null });
         break;
+      case "export-backup":
+        if (!core.export_backup) throw new Error("Backup files require the built browser core.");
+        postBytes(id, core.export_backup());
+        break;
+      case "restore-backup":
+        if (!core.restore_backup) throw new Error("Backup files require the built browser core.");
+        core.restore_backup(new Uint8Array(await request.file.arrayBuffer()));
+        post({ kind: "result", id, value: null });
+        break;
     }
   } catch (error) {
-    post({ kind: "error", id, message: error instanceof Error ? error.message : String(error) });
+    const inUse = error instanceof DOMException && error.name === STORAGE_IN_USE;
+    post({ kind: "error", id, message: error instanceof Error ? error.message : String(error), code: inUse ? STORAGE_IN_USE : undefined });
   }
 }
 

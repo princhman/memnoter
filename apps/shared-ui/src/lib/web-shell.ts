@@ -247,6 +247,15 @@ async function pickBackupFolder() {
   return backupSettings();
 }
 
+export function downloadWebFile(name: string, file: Blob) {
+  const url = URL.createObjectURL(file);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  try { anchor.click(); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 60000); }
+}
+
 async function saveDocument(id: string) {
   const { call } = coreBridge();
   const records = await call<DocumentRecord[]>("list_documents");
@@ -257,12 +266,7 @@ async function saveDocument(id: string) {
   const name = record.kind === "latex" ? record.name.replace(/\.tex$/i, "") : record.name;
   const suffix = record.kind === "latex" ? ".zip" : `.${record.kind}`;
   const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes]));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name.toLowerCase().endsWith(suffix) ? name : name + suffix;
-  try { anchor.click(); }
-  finally { setTimeout(() => URL.revokeObjectURL(url), 60000); }
+  downloadWebFile(name.toLowerCase().endsWith(suffix) ? name : name + suffix, new Blob([bytes]));
   return null;
 }
 

@@ -347,7 +347,7 @@ export class OpfsVolume {
         } catch (error) {
             for (const handle of handles) handle.close();
             if (error.name === "NoModificationAllowedError") {
-                throw new Error("Memnoter storage is already open in another tab", { cause: error });
+                throw new DOMException("Memnoter storage is already open in another tab", "WebStorageInUseError");
             }
             throw error;
         }

@@ -4,18 +4,24 @@ export interface WebCore {
   set_event_listener(listener: (event: string, payloadJson: string) => void): void;
   read_file(path: string): Uint8Array;
   write_file(path: string, bytes: Uint8Array): void;
+  export_backup?(): Uint8Array;
+  restore_backup?(bytes: Uint8Array): void;
 }
+
+export const STORAGE_IN_USE = "WebStorageInUseError";
 
 export type Operation =
   | { kind: "init" }
   | { kind: "call"; command: string; args: object }
   | { kind: "read"; path: string }
-  | { kind: "write"; path: string; bytes: Uint8Array };
+  | { kind: "write"; path: string; bytes: Uint8Array }
+  | { kind: "export-backup" }
+  | { kind: "restore-backup"; file: File };
 
 export type Request = Operation & { id: number };
 export type Reply =
   | { kind: "result"; id: number; value: unknown }
-  | { kind: "error"; id: number; message: string }
+  | { kind: "error"; id: number; message: string; code?: typeof STORAGE_IN_USE }
   | { kind: "event"; event: string; payload: unknown };
 
 export function appFilePath(path: string): string {

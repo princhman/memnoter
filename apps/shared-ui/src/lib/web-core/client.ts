@@ -1,4 +1,4 @@
-import type { Operation, Reply, Request } from "./protocol";
+import { STORAGE_IN_USE, type Operation, type Reply, type Request } from "./protocol";
 
 const events = new EventTarget();
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: unknown): void }>();
@@ -26,7 +26,8 @@ function getWorker() {
     }
     const request = pending.get(reply.id);
     pending.delete(reply.id);
-    if (reply.kind === "error") request?.reject(new Error(reply.message));
+    if (reply.kind === "error") request?.reject(reply.code === STORAGE_IN_USE
+      ? new DOMException(reply.message, STORAGE_IN_USE) : new Error(reply.message));
     else request?.resolve(reply.value);
   });
   return worker = next;
@@ -60,6 +61,14 @@ export function readWebFile(path: string) {
 
 export function writeWebFile(path: string, bytes: Uint8Array) {
   return request<void>({ kind: "write", path, bytes });
+}
+
+export function exportWebBackup() {
+  return request<Uint8Array<ArrayBuffer>>({ kind: "export-backup" });
+}
+
+export function restoreWebBackup(file: File) {
+  return request<void>({ kind: "restore-backup", file });
 }
 
 export function listenToWebCore<T>(event: string, handler: (event: { event: string; id: number; payload: T }) => void) {

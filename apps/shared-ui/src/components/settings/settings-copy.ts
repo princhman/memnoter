@@ -40,5 +40,8 @@ export const settingsCopy = {
   backups: setting("backups", "Backups",
     "A backup is made once a day when the app opens, and the newest 7 are kept."),
   backupNow: setting("backup-now", "Back up now"),
+  webBackups: setting("backups", "Backups", "Download a copy of your notes, flashcards and files as a ZIP archive."),
+  exportBackup: setting("export-backup", "Export backup"),
+  restoreBackupFile: setting("restore-backup-file", "Restore from file…"),
   about: setting("about", "About", "Memnoter version and build"),
 };

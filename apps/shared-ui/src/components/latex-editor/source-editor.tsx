@@ -1,4 +1,5 @@
 import { notePreviewInput } from "@/lib/latex/preview-work";
+import { isWebHost } from "@/lib/backend";
 import { isWriteAdmitted, watchWriteAdmission } from "@/lib/write-lifecycle";
 import { toast } from "sonner";
 import { wrappedIndent } from "./wrapped-indent";
@@ -62,6 +63,7 @@ export const SourceEditor = memo(function SourceEditor({ project, path, onChange
       } }),
       EditorView.updateListener.of(update => { if (update.selectionSet || update.docChanged) onSelection(update.state.doc.lineAt(update.state.selection.main.head).number); if (update.docChanged) { notePreviewInput(); edited = true; onChange(); } }),
     ];
+    if (isWebHost()) extensions.push(EditorView.contentAttributes.of({ spellcheck: "true" }));
     const cached = states.get(path);
     const view = new EditorView({ state: cached?.sliceDoc() === content ? cached.update({effects:StateEffect.reconfigure.of(extensions)}).state : EditorState.create({ doc: content, extensions }), parent: host.current });
     const unwatch = watchWriteAdmission(blocked => view.dispatch({effects:admission.reconfigure(permission(blocked))}));
