@@ -96,6 +96,28 @@ test("the built web app can edit its first note and open app routes offline", { 
     await button(page, "Sync & backups").waitFor();
   }));
 
+test("Shift+right-click leaves spelling corrections to the browser", { timeout: 60_000 }, () =>
+  withBuiltApp(async (browser, url) => {
+    const page = await browser.newPage();
+    await openBuiltApp(page, url);
+    await createModule(page, "Browser spelling");
+    const editor = page.locator('.tiptap[contenteditable="true"]');
+    await editor.fill("retrieeval");
+    await page.evaluate(() => {
+      window.spellingEvents = {};
+      for (const type of ["mousedown", "contextmenu"]) {
+        document.addEventListener(type, event => { window.spellingEvents[type] = event.defaultPrevented; }, { once: true });
+      }
+    });
+    const word = editor.getByText("retrieeval", { exact: true });
+    await word.click({ button: "right", modifiers: ["Shift"] });
+    assert.deepEqual(await page.evaluate(() => window.spellingEvents), { mousedown: false, contextmenu: false });
+    const menu = page.getByRole("combobox", { name: "Filter insert commands" });
+    assert.equal(await menu.count(), 0);
+    await word.click({ button: "right" });
+    await menu.waitFor();
+  }));
+
 test("the built web app can open an imported PDF from browser storage", { timeout: 60_000 }, () =>
   withBuiltApp(async (browser, url) => {
     const page = await browser.newPage();
