@@ -58,7 +58,7 @@ const RestoreBackup = ({
           <DialogTitle>Restore backup?</DialogTitle>
           <DialogDescription>
             {file ? (
-              <>Your notes, flashcards and files will be replaced with the contents of <strong className="break-all">{file.name}</strong>. Memnoter saves a recovery snapshot first, which you can restore from Backups.</>
+              <>Your notes, flashcards and files will be replaced with the contents of <strong className="break-all">{file.name}</strong>. Memnoter saves a recovery snapshot in this browser first. To undo the restore, select Restore… next to the newest snapshot in Backups.</>
             ) : (
               <>All notes and images will be replaced with the backup from {source && "backup" in source && formatTime(source.backup.created_at)}. The current state is backed up first, so you can restore it again from this list.</>
             )}

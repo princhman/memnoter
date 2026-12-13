@@ -1,4 +1,4 @@
-import { settingsCopy } from "./settings-copy";
+import type { SettingCopy } from "./settings-copy";
 import { PASSPHRASE_MIN_LENGTH as MIN_PASSPHRASE } from "@/lib/sync/protocol";
 import { useState, type FormEvent } from "react";
 import { useSelector } from "@tanstack/react-store";
@@ -231,7 +231,7 @@ const SignIn = () => {
   );
 };
 
-const SyncSection = () => {
+const SyncSection = ({ setting }: { setting: SettingCopy }) => {
   const status = useSelector(syncStatusStore, (state) => state);
   const [signingOut, setSigningOut] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -240,7 +240,7 @@ const SyncSection = () => {
   if (status.offlinePreview) {
     return (
       <section className="flex flex-col gap-1">
-        <h2 id={settingsCopy.sync.id} className="font-medium">{settingsCopy.sync.label}</h2>
+        <h2 id={setting.id} className="font-medium">{setting.label}</h2>
         <p className="text-sm text-muted-foreground">
           This preview is permanently offline. Changes stay in this copy.
         </p>
@@ -252,11 +252,11 @@ const SyncSection = () => {
     <section className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 id={settingsCopy.sync.id} className="font-medium">{settingsCopy.sync.label}</h2>
+          <h2 id={setting.id} className="font-medium">{setting.label}</h2>
           <p className="text-sm text-muted-foreground">
             {status.account
               ? `Signed in as ${status.account.email}. ${describe(status)}`
-              : settingsCopy.sync.description}
+              : setting.description}
           </p>
         </div>
         {status.account && (
