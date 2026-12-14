@@ -535,8 +535,10 @@ test('an uncached project shows Compiling in the preview until its first PDF arr
     await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
     await page.addInitScript(latexApp);
     await page.addInitScript(() => {
+      window.previewReads = [];
       const invoke = window.__TAURI_INTERNALS__.invoke;
       window.__TAURI_INTERNALS__.invoke = async (command, ...args) => {
+        if (JSON.stringify(args).includes('latex-sample') || JSON.stringify(args).includes('latex-preview')) window.previewReads.push(command);
         if (command === 'latex_compile') await new Promise(resolve => { window.releaseCompile = resolve; });
         return invoke(command, ...args);
       };
@@ -547,6 +549,7 @@ test('an uncached project shows Compiling in the preview until its first PDF arr
     assert.match(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').innerText(), /Compiling/);
     await page.evaluate(() => releaseCompile());
     await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
+    assert.deepEqual(await page.evaluate(() => window.previewReads), [], 'a transient PDF must not query the library for synthetic IDs');
     assert.equal(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').count(), 0);
   } finally { await browser?.close(); await server.close(); }
 });

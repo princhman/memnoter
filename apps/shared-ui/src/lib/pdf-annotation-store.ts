@@ -215,10 +215,10 @@ export function openPdfAnnotations(documentId: string) {
     },
   };
 }
-export function usePdfAnnotations(documentId: string) {
+export function usePdfAnnotations(documentId: string, enabled = true) {
   // No I/O during render. subscribe starts the SELECT, including Strict Mode remounts.
   const owner = useCallback(() => openPdfAnnotations(documentId), [documentId]);
-  const subscribe = useCallback((listener: () => void) => owner().subscribe(listener), [owner]);
+  const subscribe = useCallback((listener: () => void) => enabled ? owner().subscribe(listener) : () => {}, [owner, enabled]);
   const getSnapshot = useCallback(() => owner().getSnapshot(), [owner]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const actions = useMemo(() => ({ createMark: (input: PdfCanvasMarkInput) => owner().createMark(input), removeMark: (id: string) => owner().removeMark(id), updateTextBox: (id: string, patch: { x?: number; y?: number; body?: string }) => owner().updateTextBox(id, patch), create: (input: PdfAnnotationInput) => owner().create(input),

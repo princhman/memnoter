@@ -233,7 +233,7 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   const root = useRef<HTMLDivElement>(null);
   const pageInput = useRef<HTMLInputElement>(null);
   const [selecting, setSelecting] = useState(false);
-  const annotations = usePdfAnnotations(doc.id);
+  const annotations = usePdfAnnotations(doc.id, !preview);
   const [writeBlocked, setWriteBlocked] = useState(false);
   useEffect(() => watchWriteAdmission(setWriteBlocked), []);
   const [highlightColor, setHighlightColor] = useState<PdfAnnotationColor>(() => {
