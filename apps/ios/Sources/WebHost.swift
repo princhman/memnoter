@@ -2,6 +2,57 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 import ImageIO
+import PDFKit
+
+/// One sheet size in CSS pixels, shared by every page of the print copy.
+/// Pages the page sends rotated a quarter turn are turned back in the PDF.
+struct PrintLayout {
+    let width: CGFloat
+    let height: CGFloat
+    let pages: Int
+    let rotated: Set<Int>
+    init?(_ args: [String: Any]) {
+        guard let width = (args["width"] as? NSNumber)?.doubleValue, let height = (args["height"] as? NSNumber)?.doubleValue,
+              let pages = (args["pages"] as? NSNumber)?.intValue,
+              width.isFinite, height.isFinite, (1...20_000).contains(width), (1...20_000).contains(height),
+              (1...10_000).contains(pages) else { return nil }
+        self.width = width; self.height = height; self.pages = pages
+        rotated = Set((args["rotated"] as? [NSNumber] ?? []).map(\.intValue).filter { (0..<pages).contains($0) })
+    }
+    var landscape: Bool { width > height }
+
+    private final class Renderer: UIPrintPageRenderer {
+        let paper: CGRect
+        init(paper: CGRect) { self.paper = paper; super.init() }
+        override var paperRect: CGRect { paper }
+        override var printableRect: CGRect { paper }
+    }
+
+    @MainActor func pdf(from formatter: UIViewPrintFormatter) throws -> Data {
+        // WebKit cuts pages at the width-to-height ratio of the printable area.
+        // Give it one pixel of slack below each sheet: every sheet starts a new
+        // page, so a rounded-down page height can't push a sliver onto a blank one.
+        let renderer = Renderer(paper: CGRect(x: 0, y: 0, width: width.rounded(.up), height: height.rounded(.up) + 1))
+        formatter.perPageContentInsets = .zero
+        renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+        let count = min(renderer.numberOfPages, pages)
+        guard count > 0 else { throw CocoaError(.featureUnsupported) }
+        let points: CGFloat = 72 / 96
+        let bounds = CGRect(x: 0, y: 0, width: width * points, height: height * points)
+        let data = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+            for index in 0..<count {
+                context.beginPage()
+                context.cgContext.saveGState()
+                context.cgContext.scaleBy(x: points, y: points)
+                renderer.drawPage(at: index, in: renderer.printableRect)
+                context.cgContext.restoreGState()
+            }
+        }
+        guard !rotated.isEmpty, let document = PDFDocument(data: data) else { return data }
+        for index in rotated { document.page(at: index)?.rotation = 90 }
+        return document.dataRepresentation() ?? data
+    }
+}
 
 private func validPdfDocumentId(_ value: String) -> Bool {
     !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value.utf8.count <= 256
@@ -695,15 +746,28 @@ private struct PdfViewStateRecord: Codable {
             if let directory { try? FileManager.default.removeItem(at: directory) }
         }
     }
-    private func printEditor() async throws {
+    private func printEditor(_ args: [String: Any]) async throws {
         guard UIPrintInteractionController.isPrintingAvailable, web.window != nil else {
             throw CocoaError(.featureUnsupported)
         }
         let controller = UIPrintInteractionController.shared
-        guard controller.printFormatter == nil else { throw CocoaError(.featureUnsupported) }
-        controller.printFormatter = web.viewPrintFormatter()
-        defer { controller.printFormatter = nil }
+        guard controller.printFormatter == nil, controller.printingItem == nil, controller.printPageRenderer == nil else {
+            throw CocoaError(.featureUnsupported)
+        }
+        let info = UIPrintInfo.printInfo()
+        info.outputType = .general
+        if let layout = PrintLayout(args) {
+            // Paginate at the document's own page size and print the result as a
+            // PDF, so each logical page or slide becomes exactly one sheet.
+            controller.printingItem = try layout.pdf(from: web.viewPrintFormatter())
+            info.orientation = layout.landscape ? .landscape : .portrait
+        } else {
+            controller.printFormatter = web.viewPrintFormatter()
+        }
+        controller.printInfo = info
+        defer { controller.printFormatter = nil; controller.printingItem = nil }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            // Cancelling the dialog completes without an error, like printing.
             let complete: UIPrintInteractionController.CompletionHandler = { _, _, error in
                 if let error { continuation.resume(throwing: error) }
                 else { continuation.resume() }
@@ -740,7 +804,7 @@ private struct PdfViewStateRecord: Codable {
                         guard token == generation, ready, isLocalEditorFrame(message.frameInfo) else {
                             throw CocoaError(.userCancelled)
                         }
-                        try await printEditor()
+                        try await printEditor(body["args"] as? [String: Any] ?? [:])
                         result = "null"
                     } else if command == "worksheet_drawing_open" {
                         guard token == generation, ready, questionsOpen else { throw CocoaError(.userCancelled) }

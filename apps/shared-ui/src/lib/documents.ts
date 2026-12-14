@@ -69,10 +69,30 @@ export async function downloadDocument({ id }: { id: string }) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-export async function printDocument() {
+export interface PrintLayout { width: number; height: number; pages: number; rotated?: number[] }
+export interface PrintSheet { rotate: boolean; scale: number }
+
+// The iOS host paginates the print copy at one sheet size, the first page's.
+// Pages of the other orientation turn a quarter turn counterclockwise (the
+// host turns their PDF page back); any page still too big shrinks to fit.
+export function printSheets(pages: { width: number; height: number }[]) {
+  const [first = { width: 816, height: 1056 }] = pages;
+  const { width, height } = first;
+  const sheets = pages.map((page): PrintSheet => {
+    const rotate = page.width !== page.height && width !== height && (page.width > page.height) !== (width > height);
+    const [across, down] = rotate ? [page.height, page.width] : [page.width, page.height];
+    const scale = Math.min(1, width / across, height / down);
+    return { rotate, scale: scale > 0.995 ? 1 : scale };
+  });
+  return { width, height, sheets };
+}
+
+// The layout tells the iOS host the sheet size in CSS pixels and how many
+// sheets to print; other platforms read it from the page's @page rules.
+export async function printDocument(layout?: PrintLayout) {
   if (isTauri()) await invoke("print_document");
   else if (isNativeHost()) {
-    await call<void>("print_editor");
+    await call<void>("print_editor", layout ?? {});
     window.dispatchEvent(new Event("afterprint"));
   } else window.print();
 }

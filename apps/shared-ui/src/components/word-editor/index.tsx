@@ -5,7 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { DocxEditor, loadFolioMessages, type DocxEditorProps, type EditorMode, type DocxEditorRef } from "@stll/folio-react";
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
 import { IntlProvider } from "use-intl";
-import { downloadDocument, printDocument, type DocumentRecord } from "@/lib/documents";
+import { downloadDocument, printDocument, printSheets, type DocumentRecord, type PrintLayout } from "@/lib/documents";
+import { isNativeHost } from "@/lib/backend";
 import { backgroundWordSave } from "@/lib/word-background-save";
 import { openWordDocument } from "@/lib/word-document-session";
 import { isWriteAdmitted, watchWriteAdmission } from "@/lib/write-lifecycle";
@@ -363,10 +364,34 @@ async function printPages(instance: DocxEditorRef | null) {
   const sheet = document.createElement("style");
   const first = pages.querySelector<HTMLElement>(".layout-page");
   const width = first?.offsetWidth ?? 816; const height = first?.offsetHeight ?? 1056;
-  const paperSizes = Array.from(copy.querySelectorAll<HTMLElement>(".layout-page"), (page, index) => {
-    page.style.page = `word-page-${index}`;
-    return `@page word-page-${index} { size: ${page.style.width || `${width}px`} ${page.style.height || `${height}px`}; margin: 0; }`;
-  }).join("\n");
+  const copies = Array.from(copy.querySelectorAll<HTMLElement>(".layout-page"));
+  const originals = pages.querySelectorAll<HTMLElement>(".layout-page");
+  const sizes = copies.map((_, index) => ({ width: originals[index]?.offsetWidth || width, height: originals[index]?.offsetHeight || height }));
+  let layout: PrintLayout | undefined;
+  let paperSizes = "", sheetRules = "";
+  if (isNativeHost()) {
+    // iOS paginates at one sheet size and ignores @page sizes: put each page
+    // on its own sheet of the first page's size and tell the host about it.
+    const plan = printSheets(sizes);
+    const rotated: number[] = [];
+    copies.forEach((page, index) => {
+      const { rotate, scale } = plan.sheets[index];
+      const box = document.createElement("div"); box.className = "word-print-sheet";
+      const frame = document.createElement("div");
+      if (rotate) rotated.push(index);
+      frame.style.transform = `${rotate ? `translateY(${sizes[index].width * scale}px) rotate(-90deg) ` : ""}scale(${scale})`;
+      page.replaceWith(box); frame.append(page); box.append(frame);
+    });
+    layout = { width: plan.width, height: plan.height, pages: copies.length, rotated };
+    sheetRules = `#word-print .word-print-sheet { position: relative !important; overflow: hidden !important; width: ${plan.width}px !important; height: ${plan.height}px !important; break-after: page; break-inside: avoid; }
+    #word-print .word-print-sheet:last-child { break-after: auto; }
+    #word-print .word-print-sheet > div { position: absolute; left: 0; top: 0; transform-origin: 0 0; }`;
+  } else {
+    paperSizes = copies.map((page, index) => {
+      page.style.page = `word-page-${index}`;
+      return `@page word-page-${index} { size: ${page.style.width || `${width}px`} ${page.style.height || `${height}px`}; margin: 0; }`;
+    }).join("\n");
+  }
   sheet.textContent = `${paperSizes} #word-print { display: none; } @page { size: ${width}px ${height}px; margin: 0; } @media print {
     html, body { margin: 0 !important; padding: 0 !important; height: auto !important; overflow: visible !important; background: white !important; }
     body > *:not(#word-print) { display: none !important; }
@@ -375,6 +400,7 @@ async function printPages(instance: DocxEditorRef | null) {
     #word-print * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
     #word-print .layout-page { margin: 0 !important; transform: none !important; box-shadow: none !important; border: 0 !important; break-after: page; break-inside: avoid; }
     #word-print .layout-page:last-child { break-after: auto; }
+    ${sheetRules}
   }`;
   document.head.append(sheet); document.body.append(container);
   const cleanup = () => { container.remove(); sheet.remove(); window.removeEventListener("afterprint", cleanup); cleanPrint = undefined; };
@@ -382,7 +408,7 @@ async function printPages(instance: DocxEditorRef | null) {
   window.addEventListener("afterprint", cleanup, { once: true });
   try {
     await Promise.all([document.fonts.ready, preparePrintImages(copy)]);
-    if (cleanPrint === cleanup) await printDocument();
+    if (cleanPrint === cleanup) await printDocument(layout);
   } catch (error) {
     if (cleanPrint === cleanup) cleanup();
     throw error;
