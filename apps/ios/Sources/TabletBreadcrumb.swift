@@ -12,24 +12,23 @@ struct TabletBreadcrumb: View {
     let changeScope: (String?) -> Void
     let changeSection: (String) -> Void
     var compact: Bool = false
-    var combinesMenus = false
-    var showsCombinedSection = true
+    var forceCombinedMenu = false
     var showWholeNote: (() -> Void)?
 
     private var moduleTitle: String { modules.first { $0.id == scope }?.name ?? "All modules" }
-    private var distinctItem: String? {
+    private var separateMenuChrome: CGFloat { compact ? 114 : 78 }
+    private var combinesMenus: Bool {
+        forceCombinedMenu || (item == nil && section != "home" &&
+            Self.textWidth(moduleTitle) + separateMenuChrome + Self.textWidth(section.capitalized) > maximumWidth)
+    }
+
+    private var trailingTitle: String? {
         guard let item else { return nil }
         let name = item.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty,
               name.localizedCaseInsensitiveCompare(moduleTitle) != .orderedSame,
               combinesMenus || name.localizedCaseInsensitiveCompare(section) != .orderedSame else { return nil }
         return item
-    }
-    private var trailingTitle: String? {
-        if let distinctItem { return distinctItem }
-        guard combinesMenus, showsCombinedSection, section != "notes",
-              section.localizedCaseInsensitiveCompare(moduleTitle) != .orderedSame else { return nil }
-        return section.capitalized
     }
 
     /// Toolbar items are laid out at their ideal size, so a cap on the row alone lets long
@@ -43,7 +42,7 @@ struct TabletBreadcrumb: View {
         let section = combinesMenus ? 0 : Self.textWidth(section.capitalized)
         let itemChrome: CGFloat = trailingTitle == nil ? 0 : 24
         // Navigation bar menus add native button padding around their labels.
-        let menuChrome: CGFloat = combinesMenus ? (showsCombinedSection ? 64 : 44) : (compact ? 114 : 78)
+        let menuChrome: CGFloat = combinesMenus ? 44 : separateMenuChrome
         let chrome = menuChrome + itemChrome
         let available = max(trailingTitle == nil ? 40 : 60, maximumWidth - chrome - section)
         let module = Self.textWidth(moduleTitle)
@@ -65,7 +64,7 @@ struct TabletBreadcrumb: View {
                         Button("Whole Note", systemImage: "arrow.up.left.and.arrow.down.right", action: showWholeNote)
                     }
                     Section("Modules") { moduleActions }
-                    Section { sectionActions }
+                    Section("Sections") { sectionActions }
                 } else {
                     moduleActions
                 }
@@ -80,7 +79,7 @@ struct TabletBreadcrumb: View {
                 }.accessibilityLabel("Select module section")
             }
             if let item = trailingTitle {
-                Text(combinesMenus && distinctItem == nil ? "/" : "›").foregroundStyle(.secondary)
+                Text("›").foregroundStyle(.secondary)
                 fittedText(item, width: widths.item, wraps: wrapsTitles)
             }
         }
@@ -102,10 +101,18 @@ struct TabletBreadcrumb: View {
     }
 
     @ViewBuilder private var sectionActions: some View {
-        if !combinesMenus || showWholeNote == nil { Button("Notes", systemImage: "note.text") { changeSection("notes") } }
-        Button("Files", systemImage: "doc.text") { changeSection("files") }
-        if questionsEnabled { Button("Questions", systemImage: "questionmark.circle") { changeSection("questions") } }
-        Button("Review", systemImage: "rectangle.stack") { changeSection("review") }
+        if !combinesMenus || showWholeNote == nil { sectionButton("notes", icon: "note.text") }
+        sectionButton("files", icon: "doc.text")
+        if questionsEnabled { sectionButton("questions", icon: "questionmark.circle") }
+        sectionButton("review", icon: "rectangle.stack")
+    }
+
+    private func sectionButton(_ destination: String, icon: String) -> some View {
+        let selected = combinesMenus && section == destination
+        return Button(destination.capitalized, systemImage: selected ? "checkmark" : icon) {
+            changeSection(destination)
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func breadcrumbLabel(_ title: String, width: CGFloat) -> some View {

@@ -952,7 +952,7 @@ struct RootView: View {
                          questionsEnabled: session != nil,
                          maximumWidth: max(120, detailWidth - phoneBarTrailingWidth),
                          changeScope: changeSectionScope, changeSection: selectSection, compact: true,
-                         combinesMenus: !phoneSplitLayout && detailWidth < 400,
+                         forceCombinedMenu: !phoneSplitLayout && detailWidth < 400,
                          showWholeNote: showWholeNoteFromBreadcrumb)
             .disabled(busy)
     }
@@ -963,7 +963,7 @@ struct RootView: View {
         TabletBreadcrumb(modules: store.modules, scope: sectionScope, section: "review",
                          item: nil, questionsEnabled: session != nil, maximumWidth: width,
                          changeScope: changeSectionScope, changeSection: selectSection,
-                         compact: true, combinesMenus: true, showsCombinedSection: false)
+                         compact: true, forceCombinedMenu: true)
             .disabled(busy)
     }
     private var sectionNavigation: some View {
