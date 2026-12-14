@@ -65,7 +65,7 @@ final class TitleLayoutUITests: XCTestCase {
 
         if !tablet {
             app.navigationBars.buttons["Memnoter"].tap()
-            app.cells["Files"].firstMatch.tap()
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Files")).firstMatch.tap()
             let bar = app.navigationBars
             let separate = bar.buttons["Module scope"]
             let combined = bar.buttons["All modules, module and view"]
