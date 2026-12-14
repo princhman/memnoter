@@ -548,7 +548,7 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
       } finally { await tapPage.close(); }
     });
     // A blurred editor can retain a completely different model caret. Start
-    // at the actual scroll limit and use taps before native reports occlusion.
+    // with the last line near the bottom and tap before native reports occlusion.
     for (const [device, width, height, keyboard] of [['iPhone 11', 414, 896, 336], ['iPad', 820, 1180, 400]]) {
       for (const scenario of ['last caret', 'bar-only line', 'below end', 'late opening', 'visible line']) {
         await t.test(`${device}: hidden keyboard tap ${scenario} reveals once with trailing room`, async () => {
@@ -566,7 +566,8 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
               document.activeElement.blur();
               window.memnoterEditor.setBottomInset(0);
               const container = document.querySelector('.app-scroll-container');
-              container.scrollTop = container.scrollHeight;
+              const end = document.querySelector('.tiptap').getBoundingClientRect().bottom;
+              container.scrollTop += end - container.getBoundingClientRect().bottom + 24;
             });
             await tapPage.waitForTimeout(100);
             const target = await tapPage.evaluate(({ scenario, height, keyboard }) => {
@@ -592,7 +593,8 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
               return { x, y, hitText: hit.startContainer.textContent,
                 before: container.scrollTop, max: container.scrollHeight - container.clientHeight };
             }, { scenario, height, keyboard });
-            assert.ok(Math.abs(target.before - target.max) <= 1, 'reader starts at max scroll');
+            const trailing = target.max - target.before + 24;
+            assert.ok(Math.abs(trailing - (height - 16) * 0.8) < 6, `last line has Mac scroll range: ${trailing}`);
             if (scenario === 'last word') await tapPage.mouse.dblclick(target.x, target.y);
             else await tapPage.touchscreen.tap(target.x, target.y);
             const placed = await tapPage.evaluate(() => ({ text: getSelection().focusNode.textContent, offset: getSelection().focusOffset }));
@@ -644,7 +646,8 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
             if (scenario === 'below end') assert.equal(result.end, result.node.length, 'blank area places caret at note end');
             assert.ok(result.bottom <= result.limit + 1, `caret is covered: ${JSON.stringify(result)}`);
             if (scenario !== 'visible line') assert.ok(result.bottom >= result.limit - 2, `reveal must be minimal: ${JSON.stringify(result)}`);
-            assert.ok(result.max > target.max, 'occlusion must grow trailing scroll range');
+            const growth = result.max - target.max;
+            assert.ok(Math.abs(growth - steps.at(-1) * 0.2) < 3, `keyboard leaves 80% of visible height below the note: ${growth}`);
             assert.ok(result.movements.length <= (scenario === 'visible line' ? 1 : 2), `one tap must move at most once: ${JSON.stringify(result)}`);
             assert.ok(result.movements.every((v, i, values) => i === 0 || v >= values[i - 1]), 'no reverse correction');
           } finally { await tapPage.close(); }

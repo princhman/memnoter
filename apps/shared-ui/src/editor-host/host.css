@@ -29,6 +29,12 @@ body {
   scroll-padding-bottom: calc(var(--bottom-inset, 0px) + 24px);
   padding: max(16px, var(--top-inset, 0px), env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) calc(max(env(safe-area-inset-bottom), calc(var(--bottom-inset, 0px) + 24px)) + var(--anchor-space, 0px)) max(16px, env(safe-area-inset-left));
 }
+/* Match the Mac note's trailing room using the visible area above the keyboard.
+   Keep it outside ProseMirror so native blank-area taps still target the end. */
+.app-scroll-container:not(.native-questions) {
+  --note-visible-height: calc(100dvh - max(16px, var(--top-inset, 0px), env(safe-area-inset-top)) - var(--bottom-inset, 0px));
+  padding-bottom: calc(var(--bottom-inset, 0px) + max(24px, env(safe-area-inset-bottom), var(--note-visible-height) * 0.8) + var(--anchor-space, 0px));
+}
 .tiptap, .tiptap *, input, textarea, [contenteditable="true"] {
   -webkit-user-select: text;
   user-select: text;
