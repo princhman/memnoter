@@ -90,6 +90,7 @@ struct StandaloneDocumentReader: View {
     @State private var session: WebSession?
     @State private var opened = false
     @State private var error: String?
+    @State private var refreshError: String?
     @State private var saveError: String?
     @State private var closing = false
 
@@ -131,6 +132,18 @@ struct StandaloneDocumentReader: View {
         }
         // Also after a WebKit reload: the session's own restore only knows modules.
         .onChange(of: session?.ready) { _, ready in if ready == true { open() } }
+        .onReceive(NotificationCenter.default.publisher(for: .syncDidApply)) { notification in
+            guard let session, session.ready, let result = notification.object as? SyncApplyResult else { return }
+            Task {
+                do {
+                    let payload = try JSONSerialization.jsonObject(with: Data(result.json.utf8))
+                    _ = try await session.callEditor(.applyRemote, ["result": payload], parameters: ["result"])
+                } catch { refreshError = error.localizedDescription }
+            }
+        }
+        .alert("Couldn’t refresh file", isPresented: Binding(get: { refreshError != nil }, set: { if !$0 { refreshError = nil } })) {
+            Button("OK") { refreshError = nil }
+        } message: { Text(refreshError ?? "") }
         .onDisappear {
             session?.web.stopLoading()
             session?.dispose()

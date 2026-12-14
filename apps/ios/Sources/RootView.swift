@@ -652,7 +652,7 @@ struct RootView: View {
         .statusBarHidden(session?.imagePreviewOpen == true)
         .toolbar(removing: .sidebarToggle)
         // The worksheet's own chevron returns to questions; the stack's back would leave the module.
-        .navigationBarBackButtonHidden(isPhone && selected == "questions" && session?.worksheetChrome != nil)
+        .navigationBarBackButtonHidden(isPhone && (returnToFiles || (selected == "questions" && session?.worksheetChrome != nil)))
         // PDF controls own the iPad bar; a competing title can collapse to just an ellipsis.
         .modifier(QuestionScrollEdge(hidden: questionsUnderBar))
         .toolbarBackground(questionsUnderBar ? .hidden : .automatic, for: .navigationBar)
@@ -665,7 +665,7 @@ struct RootView: View {
                 if tabletShowsSidebarButton || tabletBackAction != nil {
                 ToolbarItem(placement: .topBarLeading) {
                     TabletBackControls(showSidebar: tabletShowsSidebarButton, back: tabletBackAction,
-                                       backLabel: selected == "questions" ? "Back to questions" : "Back to note") {
+                                       backLabel: fileBackLabel) {
                         if columnVisibility == .detailOnly {
                             withAnimation { columnVisibility = .all }
                         } else {
@@ -763,11 +763,11 @@ struct RootView: View {
                 // The open PDF's tools sit in their own glass group, above the pane.
                 if isPhone, let reader = session.pdfReader {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { session.pdfCommand(.backToNote) } label: {
-                            Label(selected == "questions" ? "Questions" : "Note", systemImage: "xmark")
+                        Button(action: leaveFile) {
+                            Label(returnToFiles ? "Files" : selected == "questions" ? "Questions" : "Note", systemImage: returnToFiles ? "chevron.backward" : "xmark")
                         }
                         .labelStyle(.titleAndIcon)
-                        .accessibilityLabel(selected == "questions" ? "Back to questions" : "Back to note")
+                        .accessibilityLabel(fileBackLabel)
                     }
                     if reader.supportsReaderTools {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -893,10 +893,18 @@ struct RootView: View {
     private var tabletShowsSidebarButton: Bool {
         canToggleSidebar && (columnVisibility == .detailOnly || !sidebarOnScreen)
     }
+    private var returnToFiles: Bool { primaryLibraryDocumentId != nil && session?.pdfReader != nil }
+    private var fileBackLabel: String {
+        returnToFiles ? "Back to files" : selected == "questions" ? "Back to questions" : "Back to note"
+    }
+    private func leaveFile() {
+        if returnToFiles { navigate("files") }
+        else { session?.pdfCommand(.backToNote) }
+    }
     private var tabletBackAction: (() -> Void)? {
         if primaryFileContent, let reader = session?.pdfReader,
-           selected == "questions" || !reader.fullscreen || !reader.supportsReaderTools {
-            return { session?.pdfCommand(.backToNote) }
+           returnToFiles || selected == "questions" || !reader.fullscreen || !reader.supportsReaderTools {
+            return leaveFile
         }
         guard selected == "questions" else { return nil }
         if session?.worksheetChrome != nil { return { session?.worksheetAction() } }
@@ -956,7 +964,6 @@ struct RootView: View {
                          questionsEnabled: session != nil,
                          maximumWidth: max(120, detailWidth - phoneBarTrailingWidth),
                          changeScope: changeSectionScope, changeSection: selectSection, compact: true,
-                         forceCombinedMenu: !phoneSplitLayout && detailWidth < 400,
                          showWholeNote: showWholeNoteFromBreadcrumb)
             .disabled(busy)
     }
@@ -1510,6 +1517,9 @@ struct RootView: View {
                 }
                 closeFind()
                 showingContents = false
+                if destination == "files", returnToFiles {
+                    _ = try await session?.callEditor(.pdfCommand, ["command": PdfCommand.backToNote.rawValue], parameters: ["command"])
+                }
                 primaryLibraryDocumentId = nil
                 if destination == "questions", let session {
                     if session.ready { try await session.openQuestions(questionScope) }

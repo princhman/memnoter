@@ -18,17 +18,20 @@ struct TabletBreadcrumb: View {
     private var moduleTitle: String { modules.first { $0.id == scope }?.name ?? "All modules" }
     private var separateMenuChrome: CGFloat { compact ? 114 : 78 }
     private var combinesMenus: Bool {
-        forceCombinedMenu || (item == nil && section != "home" &&
-            Self.textWidth(moduleTitle) + separateMenuChrome + Self.textWidth(section.capitalized) > maximumWidth)
+        let itemWidth = distinctTitle.map { Self.textWidth($0) + 24 } ?? 0
+        return forceCombinedMenu || (section != "home" &&
+            Self.textWidth(moduleTitle) + separateMenuChrome + Self.textWidth(section.capitalized) + itemWidth > maximumWidth)
     }
 
-    private var trailingTitle: String? {
+    private var trailingTitle: String? { combinesMenus ? nil : distinctTitle }
+
+    private var distinctTitle: String? {
         guard let item else { return nil }
         let name = item.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty,
               name.localizedCaseInsensitiveCompare(moduleTitle) != .orderedSame,
-              combinesMenus || name.localizedCaseInsensitiveCompare(section) != .orderedSame else { return nil }
-        return item
+              name.localizedCaseInsensitiveCompare(section) != .orderedSame else { return nil }
+        return name
     }
 
     /// Toolbar items are laid out at their ideal size, so a cap on the row alone lets long
@@ -71,6 +74,7 @@ struct TabletBreadcrumb: View {
             } label: {
                 breadcrumbLabel(moduleTitle, width: widths.module)
             }.accessibilityLabel(combinesMenus ? "\(moduleTitle), module and view" : "Module scope")
+                .accessibilityValue(combinesMenus ? section.capitalized : "")
             if !combinesMenus {
                 Text("/").foregroundStyle(.secondary)
                     .fixedSize(horizontal: compact, vertical: false)

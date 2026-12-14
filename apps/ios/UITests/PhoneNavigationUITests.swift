@@ -26,7 +26,8 @@ final class PhoneNavigationUITests: XCTestCase {
         editor.typeText("Saved from iPhone\nQuestion :: Answer")
         let title = app.navigationBars.staticTexts[name]
         // Narrow phones combine the module and section menus into one control.
-        let scope = app.navigationBars.buttons[app.frame.width < 400 ? "\(name), module and view" : "Module scope"]
+        let separate = app.navigationBars.buttons["Module scope"]
+        let scope = separate.exists ? separate : app.navigationBars.buttons["\(name), module and view"]
         XCTAssertTrue(title.exists, "The current module name must remain in the breadcrumb")
         XCTAssertTrue(scope.isHittable, "Module scope must remain reachable beside note actions")
         XCTAssertTrue(title.frame.intersects(scope.frame), "Module title must remain visible within its menu control")
