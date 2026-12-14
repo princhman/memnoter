@@ -18,7 +18,6 @@ export function DocumentViewer(props: ComponentProps<typeof PdfViewer>) {
     void session.refresh(props.doc).then(() => { const bytes = session.getSnapshot().bytes; if (bytes) preloadPresentationBytes(bytes); });
     return () => session.release();
   }, [props.doc]);
-  if (kind.editable && kind.kind !== "latex" && isNativeHost()) return <p className="p-8 text-center text-sm text-muted-foreground">Open this document on your computer</p>;
   const Viewer = kind.viewer;
   return <Suspense fallback={<p className="p-8 text-center text-sm text-muted-foreground">Loading document…</p>}>
     {kind.kind === "pdf" ? <Viewer {...props} /> : <EditableDocumentViewer {...props} />}
