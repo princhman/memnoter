@@ -255,7 +255,7 @@ private struct PdfViewStateRecord: Codable {
     private var questionsScope: String?
     private let isReviewHost: Bool
     var reviewState = ReviewState()
-    var imagePreviewOpen = false
+    var immersivePreviewOpen = false
     var drawingToEdit: DrawingOpenEvent?
     var filesOpen = false
     var pdfCoveringNote = false
@@ -920,8 +920,8 @@ private struct PdfViewStateRecord: Codable {
                     reviewState = try JSONDecoder().decode(ReviewState.self, from: data)
                 case .cardsChanged:
                     NotificationCenter.default.post(name: .cardsDidChange, object: client)
-                case .imagePreview:
-                    imagePreviewOpen = payload["open"] as? Bool == true
+                case .imagePreview, .slideshow:
+                    immersivePreviewOpen = payload["open"] as? Bool == true
                 case .editDrawing:
                     guard payload["moduleId"] as? String == moduleId else { return }
                     drawingToEdit = try JSONDecoder().decode(DrawingOpenEvent.self, from: JSONSerialization.data(withJSONObject: payload))
@@ -1025,7 +1025,7 @@ private struct PdfViewStateRecord: Codable {
         insetReport?.cancel()
         reviewState = ReviewState()
         state = EditorState()
-        imagePreviewOpen = false
+        immersivePreviewOpen = false
         saveStatus = ""
         guard wasReady else {
             error = "The editor stopped while loading. Reopen Memnoter to try again."

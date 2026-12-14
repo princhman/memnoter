@@ -188,6 +188,7 @@ export interface NativeEvents {
   state: EditorState & { moduleId: string };
   ready: { protocolVersion: number };
   imagePreview: { open: boolean };
+  slideshow: { open: boolean };
   editDrawing: { moduleId: string; imageId: string; sourceId: string | null };
   pickPdfs: { moduleId: string };
   openModule: { moduleId: string };

@@ -2,6 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalS
 import { createPortal } from "react-dom";
 import { enterSlideshowScreen, startSlideshowController, listenSlideshowKeys, paintSlideshowSlide, fitSlideToScreen, observeSlideshowScreen, slideshowLinkUnder, followSlideshowLink, type PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import { ChevronDown, ChevronLeft, ChevronRight, X, List, MousePointer2 } from "lucide-react";
+import { postNativeEvent } from "@/lib/backend";
 import { openPresentationLink } from "@/lib/presentation/links";
 import { menuItemClass } from "../ui/surface";
 import { Button } from "../ui/button";
@@ -30,9 +31,13 @@ function Screen({ editor, controller, close }: { editor: PptxEditorInstance; con
   useLayoutEffect(() => {
     if (!root.current) return;
     if (!IS_IOS) return enterSlideshowScreen(root.current, () => controller.exit());
+    postNativeEvent("slideshow", { open: true });
     const before = document.activeElement;
     root.current.focus({ preventScroll: true });
-    return () => { if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true }); };
+    return () => {
+      postNativeEvent("slideshow", { open: false });
+      if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
+    };
   }, [controller]);
   useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {

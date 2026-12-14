@@ -12,6 +12,7 @@ enum NativeEventName: String, Codable {
     case state = "state"
     case ready = "ready"
     case imagePreview = "imagePreview"
+    case slideshow = "slideshow"
     case editDrawing = "editDrawing"
     case pickPdfs = "pickPdfs"
     case openModule = "openModule"

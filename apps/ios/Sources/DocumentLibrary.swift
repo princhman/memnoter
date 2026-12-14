@@ -167,6 +167,9 @@ struct StandaloneDocumentReader: View {
                     ProgressView("Loading \(document.typeLabel)…")
                 }
             }
+            .ignoresSafeArea(.container, edges: session?.immersivePreviewOpen == true ? .all : [])
+            .toolbar(session?.immersivePreviewOpen == true ? .hidden : .automatic, for: .navigationBar)
+            .statusBarHidden(session?.immersivePreviewOpen == true)
             .navigationTitle(document.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

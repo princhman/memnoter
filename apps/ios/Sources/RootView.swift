@@ -286,7 +286,7 @@ struct RootView: View {
     var body: AnyView {
         navigationWithRequests
         .tint(Color("BrandAccent"))
-        .onChange(of: session?.imagePreviewOpen) { _, open in
+        .onChange(of: session?.immersivePreviewOpen) { _, open in
             if open == true {
                 previewColumnVisibility = columnVisibility
                 columnVisibility = .detailOnly
@@ -296,7 +296,7 @@ struct RootView: View {
             }
         }
         .onChange(of: columnVisibility) { _, visibility in
-            if isPhone || session?.imagePreviewOpen == true { return }
+            if isPhone || session?.immersivePreviewOpen == true { return }
             if visibility == .all { sidebarVisible = true }
             else if visibility == .detailOnly { sidebarVisible = false }
         }
@@ -651,9 +651,9 @@ struct RootView: View {
             if open != true { primaryLibraryDocumentId = nil }
         }
         .ignoresSafeArea(.keyboard)
-        .ignoresSafeArea(.container, edges: session?.imagePreviewOpen == true ? .all : (questionsUnderBar ? .top : []))
-        .toolbar(session?.imagePreviewOpen == true ? .hidden : .automatic, for: .navigationBar)
-        .statusBarHidden(session?.imagePreviewOpen == true)
+        .ignoresSafeArea(.container, edges: session?.immersivePreviewOpen == true ? .all : (questionsUnderBar ? .top : []))
+        .toolbar(session?.immersivePreviewOpen == true ? .hidden : .automatic, for: .navigationBar)
+        .statusBarHidden(session?.immersivePreviewOpen == true)
         .toolbar(removing: .sidebarToggle)
         // The worksheet's own chevron returns to questions; the stack's back would leave the module.
         .navigationBarBackButtonHidden(isPhone && (returnToFiles || (selected == "questions" && session?.worksheetChrome != nil)))
