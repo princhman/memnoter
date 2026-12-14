@@ -26,7 +26,6 @@ import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
-import { isNativeHost } from "@/lib/backend";
 import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
 import { WordHistory } from "./toolbar/document-controls";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
