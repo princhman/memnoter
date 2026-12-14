@@ -944,7 +944,7 @@ struct RootView: View {
     /// Room the trailing bar item needs, so the breadcrumb truncates instead of evicting it.
     private var phoneBarTrailingWidth: CGFloat {
         if selected == "review" { return 230 }
-        return module != nil && selected != "questions" ? 165 : 120
+        return selected == "files" || (module != nil && selected != "questions") ? 165 : 120
     }
     private var showWholeNoteFromBreadcrumb: (() -> Void)? {
         guard currentSection == "notes", let session, session.state.focusedSectionId != nil else { return nil }
