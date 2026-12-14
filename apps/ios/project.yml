@@ -71,7 +71,10 @@ targets:
   MemnoterTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+      - path: ../shared-ui/tests/fixtures/doc-import/word97-sample.doc
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
