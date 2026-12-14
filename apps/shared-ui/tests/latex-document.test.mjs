@@ -549,6 +549,10 @@ test('an uncached project shows Compiling in the preview until its first PDF arr
     assert.match(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').innerText(), /Compiling/);
     await page.evaluate(() => releaseCompile());
     await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
+    await page.evaluate(async () => {
+      const { exclusiveWrite } = await import('/src/lib/write-lifecycle.ts');
+      await exclusiveWrite(async () => {});
+    });
     assert.deepEqual(await page.evaluate(() => window.previewReads), [], 'a transient PDF must not query the library for synthetic IDs');
     assert.equal(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').count(), 0);
   } finally { await browser?.close(); await server.close(); }
