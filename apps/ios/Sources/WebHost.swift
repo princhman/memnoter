@@ -821,6 +821,9 @@ private struct PdfViewStateRecord: Codable {
                               ["https", "http", "mailto"].contains(url.scheme ?? "") else { throw CocoaError(.validationMissingMandatoryProperty) }
                         await UIApplication.shared.open(url)
                         result = "null"
+                    } else if command == "tex_archive_download" {
+                        let args = body["args"] as? [String: Any]
+                        result = try await TexArchives.download(name: args?["name"] as? String, maxBytes: args?["maxBytes"] as? Int)
                     } else if command == BridgeProtocol.pdfChunkCommand {
                         let args = try JSONDecoder().decode(PdfChunkArgs.self, from: bytes)
                         let reply = try await client.readPdfChunk(args)

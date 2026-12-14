@@ -1,12 +1,15 @@
 import type { SiglumCompiler } from "@siglum/engine";
 import workerUrl from "@siglum/engine/worker?url";
+import { call, isNativeHost } from "../backend";
 import type { CompileResult, LatexCompiler, LatexProject } from "./project";
 import type { LatexInstallProgress } from "./tauri-compiler";
 import { parseTexLog } from "./tex-log";
 import { SyncTexMap, type SourceLocation, type SourceNavigation, type SyncPoint } from "./synctex";
+import { cacheArchiveStore, directTransport, TexPackageFetcher, type ArchiveTransport, type PinnedIndex } from "./tex-packages";
 
 /** Siglum's TeX Live 2026 runtime (BusyTeX), pinned to engine 0.2.2.
- * Only fixed engine files and TeX Live bundles are downloaded; the document
+ * Only fixed engine files, TeX Live bundles and, for packages the bundles lack,
+ * pinned TeX Live archives are downloaded (see tex-packages.ts); the document
  * is compiled in this web view and never leaves the device. Executable files
  * are checked against the release manifest before they run.
  */
@@ -54,11 +57,44 @@ async function runtimeFile(file: typeof WASM_RUNTIME.wasm | typeof WASM_RUNTIME.
   return fresh;
 }
 
+/** The iOS host downloads archives natively: TeX Live mirrors do not allow
+ * cross-origin reads from the web view. Only the package name is sent. */
+const nativeTransport: ArchiveTransport = async (name, _mirrors, maxBytes) => {
+  const { base64 } = await call<{ base64: string }>("tex_archive_download", { name, maxBytes });
+  const decode = (Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array }).fromBase64;
+  if (decode) return decode(base64);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+};
+
+function packageFetcher(compiler: SiglumCompiler, transport: ArchiveTransport) {
+  const manifest = compiler.bundleManager.fileManifest as Record<string, unknown> | null;
+  const bundledFiles = new Set(Object.keys(manifest ?? {}).map(path => path.slice(path.lastIndexOf("/") + 1)));
+  const packageMap = (compiler.bundleManager.packageMap ?? {}) as Record<string, string>;
+  // Bundles that fetched packages depend on. Loading them with the first run
+  // avoids one extra TeX run per missing file on every compile.
+  const eager = new Set<string>();
+  return new TexPackageFetcher({
+    index: () => import("./texlive-packages.json").then(module => module.default as unknown as PinnedIndex),
+    transport,
+    store: cacheArchiveStore(),
+    bundledFile: name => bundledFiles.has(name),
+    bundledPackage: name => {
+      if (!Object.prototype.hasOwnProperty.call(packageMap, name)) return false;
+      if (!eager.has(packageMap[name])) { eager.add(packageMap[name]); compiler.eagerBundles = [...eager]; }
+      return true;
+    },
+  });
+}
+
 let engine: Promise<SiglumCompiler> | undefined;
+let packages: TexPackageFetcher | undefined;
 const installListeners = new Set<(progress: LatexInstallProgress) => void>();
 
 /** One engine per page: Siglum keeps a single worker and one compile at a time. */
-export function prepareWasmEngine(onProgress?: (progress: LatexInstallProgress) => void): Promise<SiglumCompiler> {
+export function prepareWasmEngine(onProgress?: (progress: LatexInstallProgress) => void, transport: ArchiveTransport = isNativeHost() ? nativeTransport : directTransport): Promise<SiglumCompiler> {
   if (onProgress) installListeners.add(onProgress);
   engine ??= (async () => {
     const report = (bytes: number, total: number) => { for (const listener of installListeners) listener({ phase: "engine", bytes, total }); };
@@ -73,8 +109,9 @@ export function prepareWasmEngine(onProgress?: (progress: LatexInstallProgress) 
       // The worker runs the verified glue from memory, not from the network.
       jsUrl: URL.createObjectURL(new Blob([glue], { type: "text/javascript" })),
       bundlesUrl: `${WASM_RUNTIME.base}/bundles`,
-      // No package proxy: documents use the packages bundled with the runtime.
-      enableCtan: false,
+      // Missing files are resolved by the pinned TeX Live fetcher below.
+      // No ctanProxyUrl is set, so Siglum's package proxy is never contacted.
+      enableCtan: true,
       // The editor keeps its own previews. Do not store document PDFs here.
       enableDocCache: false,
     });
@@ -82,6 +119,9 @@ export function prepareWasmEngine(onProgress?: (progress: LatexInstallProgress) 
     // Engine 0.2.2 is pinned exactly, so its loader can be replaced.
     compiler._loadWasm = async () => { compiler.wasmModule = module; };
     await compiler.init();
+    // Replace Siglum's proxy-backed fetcher with verified TeX Live archives.
+    packages = packageFetcher(compiler, transport);
+    compiler.ctanFetcher = packages as unknown as SiglumCompiler["ctanFetcher"];
     return compiler;
   })();
   engine.catch(() => { engine = undefined; });
@@ -135,6 +175,7 @@ export class WasmLatexCompiler implements LatexCompiler, SourceNavigation {
     const result = await Promise.race([run, aborted]);
     const names = files.map(([name]) => name);
     const diagnostics = parseTexLog(result.log ?? "", project.mainFile, names);
+    for (const failure of packages?.takeFailures() ?? []) diagnostics.push({ severity: "warning", file: project.mainFile, line: 0, message: `TeX package unavailable (${failure})` });
     if (!result.success && !diagnostics.some(diagnostic => diagnostic.severity === "error")) diagnostics.unshift({ severity: "error", file: project.mainFile, line: 0, message: result.error });
     const synctex = result.success && result.syncTexData ? new TextEncoder().encode(result.syncTexData) : undefined;
     if (result.success && result.pdf) this.sync = result.syncTexData ? { text: result.syncTexData, files: names } : undefined;
