@@ -703,7 +703,7 @@ struct RootView: View {
                                     Button { session?.worksheetQuestion(index) } label: {
                                         fittedText(chrome.label(index), width: questionLabelWidth(chrome, index: index))
                                             .font(.subheadline.weight(.medium)).padding(.horizontal, 6).frame(minWidth: 30, minHeight: 30)
-                                            .foregroundStyle(index == chrome.index ? Color.white : Color.primary)
+                                            .foregroundStyle(index == chrome.index ? DrawingStyle.onAccent : Color.primary)
                                             .background(index == chrome.index ? DrawingStyle.accent : .clear, in: RoundedRectangle(cornerRadius: 8))
                                     }.buttonStyle(.plain).accessibilityLabel("Question \(chrome.label(index))")
                                 }
@@ -728,7 +728,7 @@ struct RootView: View {
                         HStack(spacing: 4) {
                             if chrome.finished != true {
                                 Button("Finish") { session?.worksheetAction("worksheet-finish") }
-                                    .buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                    .buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(DrawingStyle.onAccent)
                                     .padding(.horizontal, 14).frame(height: 34)
                                     .background(DrawingStyle.accent, in: Capsule())
                             }
@@ -1839,7 +1839,7 @@ private struct TabletPdfTools: View {
 
     @Environment(\.colorScheme) private var colorScheme
     private var drawing: Bool { reader.drawingTool == "pen" || reader.drawingTool == "eraser" }
-    // Matches --primary in App.css; BrandAccent uses a lighter dark-mode UI tint.
+    // Match the PDF ink palette independently of the control tint.
     private var primaryInk: Color {
         colorScheme == .dark ? Color(red: 55/255, green: 42/255, blue: 172/255) : Color(red: 67/255, green: 45/255, blue: 215/255)
     }

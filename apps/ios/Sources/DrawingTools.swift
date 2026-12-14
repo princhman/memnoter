@@ -2,7 +2,8 @@ import SwiftUI
 import PencilKit
 
 enum DrawingStyle {
-    static let accent = Color(red: 67 / 255, green: 47 / 255, blue: 200 / 255)
+    static let accent = Color("BrandAccent")
+    static let onAccent = Color(uiColor: .systemBackground)
 }
 
 enum DrawingTool: String, CaseIterable, Identifiable {
