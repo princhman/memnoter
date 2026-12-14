@@ -123,6 +123,7 @@ enum EditorApiMethod: String, Codable {
     case refreshModules = "refreshModules"
     case toggleFiles = "toggleFiles"
     case refreshDocuments = "refreshDocuments"
+    case openDocument = "openDocument"
     case pdfSelectionAction = "pdfSelectionAction"
     case pdfCommand = "pdfCommand"
     case exec = "exec"

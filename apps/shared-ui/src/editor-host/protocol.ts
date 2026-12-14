@@ -216,6 +216,8 @@ export interface EditorApi {
   refreshModules(): Promise<void>;
   toggleFiles(): void;
   refreshDocuments(moduleId: string): Promise<void>;
+  /** Shows one document fullscreen by id, with or without a module; never reassigns it. */
+  openDocument?(documentId: string): Promise<void>;
   pdfSelectionAction(action: PdfSelectionAction, color?: string | null): void;
   pdfCommand(command: PdfCommand, value?: string | number | null): void;
   exec(command: ExecCommand, args?: Record<string, unknown>): boolean;
