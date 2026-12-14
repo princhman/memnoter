@@ -262,3 +262,66 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); await rm(proof, { recursive: true, force: true }); }
 });
+
+test('Word opens at actual size on iPhone and keeps fit and formatting within reach', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ logLevel: 'error' });
+  try {
+    await server.listen();
+    const browser = await harness.webkit.launch();
+    const page = await browser.newPage({
+      viewport: { width: 375, height: 667 },
+      hasTouch: true,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+    });
+    await page.addInitScript(base64 => {
+      const record = { id: 'word', moduleId: null, name: 'Example.docx', kind: 'docx', size: 100, available: true, contentId: 'v1' };
+      window.installTestBridge({ tauri: { invoke: async command => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'list_documents') return [record];
+        if (command === 'read_document_content') return { contentId: record.contentId, base64 };
+        return [];
+      } } });
+    }, await docx());
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    const editor = page.locator('.word-editor[data-word-ios]');
+    const paragraph = editor.locator('.layout-page .layout-paragraph').filter({ hasText: 'Original paragraph' }).first();
+    await paragraph.waitFor();
+    await page.waitForFunction(() => document.querySelector('.word-engine')?.inert === false);
+    const paintedWidth = () => paragraph.evaluate(element => element.getBoundingClientRect().width);
+    const originalWidth = await paintedWidth();
+    const paragraphLeft = await paragraph.evaluate(element => element.getBoundingClientRect().left);
+    const editorLeft = await editor.evaluate(element => element.getBoundingClientRect().left);
+    assert.ok(paragraphLeft >= editorLeft && paragraphLeft - editorLeft <= 24, 'the opening text is aligned inside the viewport');
+
+    const zoom = editor.getByRole('button', { name: 'Zoom', exact: true });
+    await zoom.tap();
+    assert.equal(await page.getByLabel('Zoom level').textContent(), '100%');
+    await page.getByRole('menuitem', { name: 'Fit width', exact: true }).tap();
+    await page.waitForFunction(width => {
+      const text = document.querySelector('.layout-page .layout-paragraph');
+      return text && text.getBoundingClientRect().left >= 0 && window.innerWidth >= text.getBoundingClientRect().right && width > text.getBoundingClientRect().width;
+    }, originalWidth);
+    await zoom.tap();
+    await page.getByRole('menuitem', { name: /^Actual size/ }).tap();
+    await page.waitForFunction(width => {
+      const text = document.querySelector('.layout-page .layout-paragraph');
+      return text && Math.abs(text.getBoundingClientRect().width - width) < 1;
+    }, originalWidth);
+
+    const toolbar = editor.getByRole('toolbar', { name: 'Word formatting' });
+    await toolbar.getByRole('button', { name: 'Insert', exact: true }).tap();
+    await page.getByRole('menuitem', { name: /^Page break/ }).waitFor();
+    assert.ok(await toolbar.evaluate(element => element.scrollLeft > 0), 'the action is reachable across the scrolling row');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menuitem', { name: /^Page break/ }).waitFor({ state: 'hidden' });
+    await toolbar.getByRole('button', { name: 'Table', exact: true }).tap();
+    await page.getByLabel('Rows', { exact: true }).selectOption('2');
+    await page.getByLabel('Columns', { exact: true }).selectOption('4');
+    await page.getByRole('button', { name: 'Insert table', exact: true }).tap();
+    await editor.locator('.layout-table .layout-table-cell').nth(7).waitFor();
+    assert.equal(await editor.locator('.layout-table .layout-table-cell').count(), 8);
+  } finally {
+    await server.close();
+  }
+});

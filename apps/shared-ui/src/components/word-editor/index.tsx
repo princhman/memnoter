@@ -25,21 +25,26 @@ import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
-import { IS_IOS, IS_MAC } from "@/lib/platform";
+import { isNativeHost } from "@/lib/backend";
+import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
 import { WordHistory } from "./toolbar/document-controls";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
 const engineMessages = await loadFolioMessages("en");
 const messages = { ...engineMessages, folio: { ...engineMessages.folio, comments: { ...(typeof engineMessages.folio.comments === "object" ? engineMessages.folio.comments : {}), replyPlaceholder: "Reply" } } };
 const wordAuthor = "You";
 const scrollPositions = new Map<string, number>();
-function centerTextColumn(instance: DocxEditorRef) {
+const opensAtActualSize = IS_IOS && !IS_IPAD;
+
+function positionTextColumn(instance: DocxEditorRef, alignStart = false) {
   const root = instance.getScrollRoot();
   const page = root?.querySelector<HTMLElement>(".layout-page");
   const geometry = instance.getEditor()?.getLayout()?.pages[0];
   if (!root || !page || !geometry) return;
-  const textCenter = (geometry.size.w + geometry.margins.left - geometry.margins.right) / 2;
   const pageLeft = page.getBoundingClientRect().left - root.getBoundingClientRect().left + root.scrollLeft;
-  root.scrollLeft = Math.max(0, pageLeft + textCenter * instance.getZoom() - root.clientWidth / 2);
+  const textWidth = geometry.size.w - geometry.margins.left - geometry.margins.right;
+  const zoom = instance.getZoom();
+  const inset = alignStart && textWidth * zoom > root.clientWidth ? 12 : (root.clientWidth - textWidth * zoom) / 2;
+  root.scrollLeft = Math.max(0, pageLeft + geometry.margins.left * zoom - inset);
 }
 type Selection = Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0];
 function selectionStore() {
@@ -102,8 +107,8 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   }, [store]);
   useEffect(() => () => { if (historyTimer.current !== null) clearTimeout(historyTimer.current); }, []);
   const [zoom, setZoom] = useState(100);
-  const [fitWidth, setFitWidth] = useState(true);
-  const fit = useRef(true);
+  const [fitWidth, setFitWidth] = useState(!opensAtActualSize);
+  const fit = useRef(!opensAtActualSize);
   const [ready, setReady] = useState(false);
   const [firstPage, setFirstPage] = useState(false);
   useEffect(() => {
@@ -147,7 +152,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
         const width = fitTextColumn && textWidth ? textWidth : pageWidth;
         const value = Math.min(1, Math.max(.1, Math.floor((host.clientWidth - (fitTextColumn ? 24 : 32)) / width * 100) / 100));
         if (Math.abs(value - instance.getZoom()) > .005) instance.setZoom(value);
-        if (fitTextColumn) requestAnimationFrame(() => requestAnimationFrame(() => centerTextColumn(instance)));
+        if (fitTextColumn) requestAnimationFrame(() => requestAnimationFrame(() => positionTextColumn(instance)));
       }
     }
     setZoom(Math.round(instance.getZoom() * 100));
@@ -185,7 +190,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     if (!IS_IOS) editor.current?.getEditorRef()?.getActiveView()?.focus();
     const root = editor.current?.getScrollRoot();
     if (root) root.scrollTop = scroll.current;
-    if (fitTextColumn && fit.current && editor.current) centerTextColumn(editor.current);
+    if (fitTextColumn && fit.current && editor.current) positionTextColumn(editor.current);
   }, [ready, fitTextColumn]);
   const fontsLoaded = useCallback(() => {
     requestAnimationFrame(fitPages);
@@ -213,7 +218,9 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
           if (view.isDestroyed) return;
           const root = editor.current?.getScrollRoot();
           if (root) root.scrollTop = scroll.current;
-          if (fitTextColumn && fit.current && editor.current) centerTextColumn(editor.current);
+          if (fitTextColumn && editor.current && (fit.current || opensAtActualSize)) {
+            positionTextColumn(editor.current, opensAtActualSize && !fit.current);
+          }
           readyRef.current = true;
           setReady(true);
         });
@@ -302,7 +309,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   const waiting = !state.bytes && !doc.available && !readError;
   const placeholder = <div className="word-loading" role="status" aria-label="Opening document"><div className="word-loading-page" /></div>;
   return <IntlProvider locale="en" messages={messages}><div data-word-ios={IS_IOS || undefined} className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
-    <Chrome store={store} controls={controls} tools={leading} beside={trailing} header={header} fullscreen={fullscreen} title={leading || nativeTools ? "" : doc.name} />
+    <Chrome store={store} controls={controls} tools={leading} beside={trailing} header={header} fullscreen={fullscreen} title={leading || nativeTools || (fullscreen && IS_IOS && isNativeHost()) ? "" : doc.name} />
     {ready && !owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="relative flex min-h-0 min-w-0 flex-1">
       {(readError || loadError || waiting) && <DocumentOpenState moduleId={doc.moduleId} showBack={!leading}

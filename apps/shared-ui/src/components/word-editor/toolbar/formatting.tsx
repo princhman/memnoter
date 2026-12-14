@@ -358,8 +358,9 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
     <MenuItem label="Superscript" hint={wordKeys.superscript} icon={Superscript} checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
     <MenuItem label="Clear formatting" hint={wordKeys.clearFormatting} icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
   </>;
+  const paragraphStyle = <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />;
   const fontTools = (<div className="word-tool-group">
-    <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />
+    {!IS_IOS && paragraphStyle}
     {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
     {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
   </div>);
@@ -377,7 +378,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
             }}
           >
             {props.history && <div className="word-tool-group whitespace-nowrap">{props.history}</div>}
-            {!IS_IOS && fontTools}
+            {IS_IOS ? <div className="word-tool-group">{paragraphStyle}</div> : fontTools}
             <div className="word-tool-group">
               {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, wordKeys.bold)}
               {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, wordKeys.italic)}
@@ -388,6 +389,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
                 {formattingItems}
               </Menu>}
             </div>
+            {IS_IOS && fontTools}
             <div className="word-tool-group">
               {tool("Bullets", <List />, commands.toggleBulletList, selection?.listState.type === "bullet", wordKeys.bullets)}
               {tool("Numbering", <ListOrdered />, commands.toggleNumberedList, selection?.listState.type === "numbered", wordKeys.numbering)}
@@ -416,7 +418,6 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
                 <SubMenu label="Spacing" icon={AlignVerticalSpaceAround}>{spacingItems}</SubMenu>
               </Menu>}
             </div>
-            {IS_IOS && fontTools}
             {!zoomInMenu && <div className="ml-auto flex shrink-0 items-center gap-1">
               <WordZoom zoom={props.zoom} onZoom={props.onZoom} />
             </div>}

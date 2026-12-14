@@ -1,11 +1,11 @@
 import { DocumentZoom } from "../../document-zoom";
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "@stll/folio-core/utils/zoom";
-import { IS_APPLE } from "@/lib/platform";
+import { IS_APPLE, IS_IOS, IS_IPAD } from "@/lib/platform";
 import { wordKeys } from "../shortcuts";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Download, Eye, ListTree, MessageSquare, MessageSquarePlus, MoreHorizontal, MoveHorizontal,
-  Pencil, Printer, Replace, Ruler, Scan, Search, TextCursorInput, type LucideIcon,
+  Pencil, Printer, Replace, Ruler, Scaling, Scan, Search, TextCursorInput, type LucideIcon,
 } from "lucide-react";
 import { HistoryButtons } from "@/components/undo-redo";
 import { ToolButton } from "@/components/ui/tool-button";
@@ -68,6 +68,12 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
   const item = (label: string, icon: LucideIcon, action: () => void, checked?: boolean, hint?: string) => (
     <MenuItem key={label} label={label} icon={icon} action={action} checked={checked} hint={hint} />
   );
+  const showZoomMenu = IS_IOS && !IS_IPAD;
+  const zoomItems = <>
+    {props.zoomInMenu && <WordZoom inMenu zoom={zoom} onZoom={onZoom} />}
+    {item("Fit width", MoveHorizontal, onFitWidth, fitWidth)}
+    {item("Actual size", Scan, () => onZoom(1), !fitWidth && zoom === 100, "Mod-0")}
+  </>;
   return (
     <WordFocus value={() => {
       // An exiting menu must not move focus out of the next menu or dialog.
@@ -93,15 +99,15 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
         >
           <MessageSquare />
         </ToolButton>
+        {showZoomMenu && <Menu label="Zoom" icon={<Scaling className="size-4" />} chevron={false}>
+          {zoomItems}
+        </Menu>}
         <Menu label="More" icon={<MoreHorizontal className="size-4" />} chevron={false}>
           {item("Find", Search, () => editor.current?.openFind(), undefined, wordKeys.find)}
           <MenuItem label="Find and replace" icon={Replace} action={() => editor.current?.openReplace()} disabled={disabled || mode === "viewing"} hint={wordKeys.replace} />
           {item("Outline", ListTree, () => setOutline(!outline), outline)}
           {mode !== "viewing" && item("Ruler", Ruler, () => setRuler(!ruler), ruler)}
-          <DropdownMenuSeparator />
-          {props.zoomInMenu && <WordZoom inMenu zoom={zoom} onZoom={onZoom} />}
-          {item("Fit width", MoveHorizontal, onFitWidth, fitWidth)}
-          {item("Actual size", Scan, () => onZoom(1), !fitWidth && zoom === 100, "Mod-0")}
+          {!showZoomMenu && <><DropdownMenuSeparator />{zoomItems}</>}
           <DropdownMenuSeparator />
           {item("Word count", TextCursorInput, () => {
             const state = editor.current?.getEditor()?.getState();
