@@ -5,7 +5,7 @@ final class TitleLayoutUITests: XCTestCase {
     @MainActor func testTitlesUseAvailableSpaceWithoutEvictingNavigation() throws {
         continueAfterFailure = false
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
-        let name = tablet ? "Research methods and memory" : String(repeating: "Research methods ", count: 6)
+        let name = tablet ? "Research methods and memory" : Array(repeating: "Research methods", count: 6).joined(separator: " ")
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
         app.launch()
@@ -74,7 +74,7 @@ final class TitleLayoutUITests: XCTestCase {
             scope.tap()
             app.buttons[name].firstMatch.tap()
             let menu = bar.buttons["\(name), module and view"]
-            XCTAssertTrue(menu.existsOrWait(timeout: 5))
+            XCTAssertTrue(menu.existsOrWait(timeout: 5), app.navigationBars.debugDescription)
             XCTAssertFalse(bar.staticTexts["Files"].exists)
             XCTAssertFalse(bar.buttons["Select module section"].exists)
             menu.tap()
