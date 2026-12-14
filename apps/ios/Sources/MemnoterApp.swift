@@ -18,6 +18,16 @@ import Darwin
             }
         }.task {
             await store.start()
+            #if DEBUG && targetEnvironment(simulator)
+            // Test the real landscape window even on simulators that ignore
+            // changes to the simulated accelerometer orientation.
+            if store.uiTesting, ProcessInfo.processInfo.arguments.contains("--ui-testing-landscape"),
+               let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeLeft)) { error in
+                    NSLog("Landscape UI test failed: %@", error.localizedDescription)
+                }
+            }
+            #endif
             while !Task.isCancelled {
                 let midnight = Calendar.current.startOfDay(for: Date()).addingTimeInterval(24 * 60 * 60)
                 let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? midnight
@@ -36,7 +46,7 @@ import Darwin
     var sidebarItems: [SidebarItem] { SidebarLayout.items(modules: modules, saved: savedSidebar) }
     var counts: [DueCount] = []
     let preferences: UserDefaults
-    private let uiTesting: Bool
+    fileprivate let uiTesting: Bool
     /// Native UI may use this to identify the disposable, offline bank session.
     let questionBankDevelopment: Bool
     private var startupFailure: String?

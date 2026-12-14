@@ -120,9 +120,33 @@ final class PhoneNavigationUITests: XCTestCase {
         openFind()
     }
 
-    @MainActor private func launchNote(_ name: String) -> XCUIApplication {
+    @MainActor func testLandscapeLibraryFileReturnsToFiles() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone navigation scenario")
+        continueAfterFailure = false
+        let app = launchNote("Astronomy", landscape: true)
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        if !app.buttons["Files"].firstMatch.isHittable {
+            if app.buttons["Show Sidebar"].firstMatch.exists { app.buttons["Show Sidebar"].firstMatch.tap() }
+            else { back(in: app) }
+        }
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Files")).firstMatch.tap()
+        let create = app.buttons["Create or add files"].firstMatch
+        XCTAssertTrue(create.existsOrWait(timeout: 10))
+        create.tap()
+        app.buttons["New presentation"].firstMatch.tap()
+        let exit = app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["Files", "Back to files"])).firstMatch
+        XCTAssertTrue(exit.existsOrWait(timeout: 20))
+        XCTAssertTrue(exit.isHittable)
+        XCTAssertTrue(app.navigationBars.staticTexts["Untitled presentation"].firstMatch.existsOrWait(timeout: 5))
+        exit.tap()
+        XCTAssertTrue(create.existsOrWait(timeout: 10))
+        XCTAssertTrue(app.buttons["Untitled presentation, PowerPoint"].firstMatch.existsOrWait(timeout: 5))
+    }
+
+    @MainActor private func launchNote(_ name: String, landscape: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
+        if landscape { app.launchArguments.append("--ui-testing-landscape") }
         app.launch()
         let add = app.buttons["New module"]
         XCTAssertTrue(add.existsOrWait(timeout: 15))
