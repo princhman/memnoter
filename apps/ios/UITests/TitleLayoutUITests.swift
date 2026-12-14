@@ -62,5 +62,25 @@ final class TitleLayoutUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.frame.contains(close.frame))
         close.tap()
         XCTAssertTrue(actions.isHittable)
+
+        if !tablet {
+            app.navigationBars.buttons["Memnoter"].tap()
+            app.cells["Files"].firstMatch.tap()
+            let bar = app.navigationBars
+            let separate = bar.buttons["Module scope"]
+            let combined = bar.buttons["All modules, module and view"]
+            let scope = app.frame.width < 400 ? combined : separate
+            XCTAssertTrue(scope.existsOrWait(timeout: 5))
+            scope.tap()
+            app.buttons[name].firstMatch.tap()
+            let menu = bar.buttons["\(name), module and view"]
+            XCTAssertTrue(menu.existsOrWait(timeout: 5))
+            XCTAssertFalse(bar.staticTexts["Files"].exists)
+            XCTAssertFalse(bar.buttons["Select module section"].exists)
+            menu.tap()
+            XCTAssertTrue(app.buttons["All modules"].firstMatch.existsOrWait(timeout: 5))
+            XCTAssertTrue(app.buttons["Files"].firstMatch.isHittable)
+            XCTAssertTrue(app.buttons["Review"].firstMatch.isHittable)
+        }
     }
 }
