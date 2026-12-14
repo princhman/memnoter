@@ -14,11 +14,25 @@ jobs:
     # Release and dependency PRs have no Linear issue or demo.
     if: ${{ !startsWith(github.head_ref, 'release/') && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s scripts/tests -p 'test_pr_description.py'
+      - uses: actions/github-script@v7
+        id: comments
+        with:
+          script: |
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: context.issue.number,
+            });
+            core.setOutput('bodies', JSON.stringify(comments.map(comment => comment.body || '')));
       - env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_COMMENTS: ${{ steps.comments.outputs.bodies }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BRANCH: ${{ github.head_ref }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
         run: python3 scripts/ci/check-pr-description.py

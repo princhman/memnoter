@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -92,9 +93,29 @@ def git_command(args, cwd):
             i += 1
         else:
             i += 1
-    if not shared(cwd) or i == len(args):
+    if i == len(args):
         return
     cmd, rest = args[i], args[i + 1:]
+    if cmd == 'push' and not any(flag in rest for flag in ('--delete', '-d')):
+        try:
+            common = subprocess.check_output(['git', '-C', str(cwd), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                             stderr=subprocess.DEVNULL, text=True, timeout=5).strip()
+        except (OSError, subprocess.SubprocessError):
+            return
+        if Path(common).resolve().parent != MAIN:
+            return
+        # Check before the push, including branches in isolated worktrees.
+        policy = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/check-repository-policy.py'))
+        try:
+            branch = subprocess.check_output(['git', '-C', str(cwd), 'symbolic-ref', '--short', 'HEAD'],
+                                             stderr=subprocess.DEVNULL, text=True, timeout=5).strip()
+        except (OSError, subprocess.SubprocessError):
+            branch = ''
+        if branch and not policy['BRANCH'].fullmatch(branch):
+            raise PermissionError(f'Blocked: branch {branch!r} has an unsupported prefix. '
+                                  'Rename it with git branch -m before pushing; use pri-N-slug or fix/feat/chore/docs/slug.')
+    if not shared(cwd):
+        return
     flags = rest[:rest.index('--')] if '--' in rest else rest
     short = ''.join(a[1:] for a in flags if a.startswith('-') and not a.startswith('--'))
     blocked = (

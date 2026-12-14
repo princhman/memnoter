@@ -8,6 +8,7 @@ tag=${1:?usage: scripts/tag-release.sh v1.2.3 notes.md}
 notes=${2:?usage: scripts/tag-release.sh v1.2.3 notes.md}
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag must look like v1.2.3" >&2; exit 1; }
 [[ -n "$(tr -d '[:space:]' < "$notes")" ]] || { echo "$notes is empty" >&2; exit 1; }
+python3 scripts/ci/check-release-notes.py "$notes"
 git fetch origin
 commit=$(git rev-parse --verify HEAD^{commit})
 if ! git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$commit" >/dev/null; then

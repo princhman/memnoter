@@ -44,6 +44,7 @@ jobs:
             echo "::error::$TAG has no release notes. Its message must be 'Memnoter $TAG', a blank line, then the notes. Delete the tag and push it again with notes."
             exit 1
           fi
+          printf '%s\n' "$body" | python3 scripts/ci/check-release-notes.py -
           delimiter="NOTES_$(openssl rand -hex 8)"
           { echo "body<<$delimiter"; printf '%s\n' "$body"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
           printf '%s\n' "$body" >> "$GITHUB_STEP_SUMMARY"

@@ -266,11 +266,12 @@ function DesktopTableOfContents({
   const focusedPos = focusRange ? Number(focusRange.split(":")[0]) : null;
   const scope = items[0]?.pos === focusedPos ? items[0] : null;
   const rootItems = children.get(scope?.id ?? null) ?? [];
-  const railItems = rootItems.length || !scope ? rootItems.flatMap(item => {
+  const railItems = rootItems.flatMap(item => {
     if (item.originalLevel !== 1) return [item];
     const subheadings = children.get(item.id)?.filter(child => child.originalLevel === 2) ?? [];
     return [item, ...subheadings];
-  }) : [scope];
+  });
+  if (scope) railItems.unshift(scope);
   const activeId = useReadingHeading(editor, items);
   const readingPath = useMemo(() => {
     const path = new Set<string>();

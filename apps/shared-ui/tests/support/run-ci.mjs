@@ -6,6 +6,8 @@ const args = rawArgs.filter(arg => arg !== '--skip-benchmark');
 const shard = args.find(arg => arg.startsWith('--test-shard='));
 const run = files => spawnSync(process.execPath, [
   '--experimental-strip-types', '--import', './tests/support/register.mjs',
+  '--test-reporter=spec', '--test-reporter-destination=stdout',
+  '--test-reporter=./tests/support/skip-policy.mjs', '--test-reporter-destination=stderr',
   '--test', '--test-concurrency=2', '--test-timeout=240000', ...files,
 ], { stdio: 'inherit' }).status ?? 1;
 

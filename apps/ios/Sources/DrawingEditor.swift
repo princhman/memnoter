@@ -494,7 +494,7 @@ final class DrawingCanvas: PKCanvasView {
                let state = try? JSONDecoder().decode(DrawingViewState.self, from: data) { canvas.restoreView(state) }
             canvas.delegate = self
             loaded = true
-            status = hasLocalEdits ? "Recovered unsaved changes" : savedStatus
+            status = hasLocalEdits ? "Recovered unsaved changes" : ""
             canvas.toolsEnabled = true
             refreshHistory()
         } catch {
@@ -673,8 +673,6 @@ final class DrawingCanvas: PKCanvasView {
 
     func export() async throws -> Data { try await drafts.export(snapshot) }
 
-    private var savedStatus: String { request.answer == nil ? "Saved in note" : "Saved in answer" }
-
     // Uploaded receipts survive a failed note flush. Retrying the same revision
     // uses the same asset IDs, making publication idempotent.
     func discardLocalChanges() async throws {
@@ -787,7 +785,7 @@ final class DrawingCanvas: PKCanvasView {
         retired = true
         canvas.delegate = nil
         canvas.toolsEnabled = false
-        hasLocalEdits = false; status = savedStatus
+        hasLocalEdits = false; status = ""
     }
 
     private func saveRevision(asCopy: Bool, publish: (String, String, String, String?, Bool) async throws -> Void) async throws {
@@ -808,7 +806,7 @@ final class DrawingCanvas: PKCanvasView {
         // A draft is expendable only after its owner acknowledges a durable save.
         try await drafts.remove(through: uploaded.revision)
         guard uploaded.revision == revision else { try await flush(); throw DrawingFailure.inputChanged }
-        hasLocalEdits = false; status = savedStatus
+        hasLocalEdits = false; status = ""
     }
 }
 
@@ -915,7 +913,7 @@ struct DrawingEditor: View {
     }
     private var optionsMenu: some View {
         Menu {
-            if model.hasLocalEdits { Text(model.status) }
+            if model.hasLocalEdits, !model.status.isEmpty { Text(model.status) }
             Toggle("Draw with finger", isOn: $model.fingerDrawing)
             DrawingPaperPicker(model: model)
             Button("Save a copy", systemImage: "doc.on.doc") { save(asCopy: true) }
