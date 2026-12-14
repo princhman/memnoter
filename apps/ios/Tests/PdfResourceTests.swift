@@ -35,7 +35,6 @@ final class PdfResourceTests: XCTestCase {
                                            kind: kind, size: 1, pageCount: nil, createdAt: 0, available: true)
             XCTAssertEqual(document.displayName, "Original")
             XCTAssertEqual(document.metadata, label)
-            XCTAssertEqual(document.canOpenStandalone, kind == "pdf")
             XCTAssertEqual(document.renamed(" New "), "New.\(suffix)")
             XCTAssertEqual(document.renamed("New.\(suffix.uppercased())"), "New.\(suffix)")
             XCTAssertNil(document.renamed(".\(suffix)"))

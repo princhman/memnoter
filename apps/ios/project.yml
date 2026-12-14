@@ -26,6 +26,13 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
+      # Desktop's blank Word and PowerPoint templates, for New document.
+      - path: ../shared-ui/src/assets/blank.docx
+        buildPhase: resources
+      - path: ../shared-ui/src/assets/blank.pptx
+        buildPhase: resources
+      - path: ../shared-ui/src/assets/blank-pptx-LICENSE.txt
+        buildPhase: resources
       - path: Resources/Web
         type: folder
     preBuildScripts:

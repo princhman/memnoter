@@ -253,7 +253,7 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $showSettings) { if let client = store.client { SettingsView(sync: store.sync, client: client, modules: store.modules, setChapterNumbering: setChapterNumbering, flushEditor: { try await session?.flushForBackup() }, restored: { session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
-        .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: [.pdf], allowsMultipleSelection: true, onCompletion: importPdfs)
+        .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: DocumentImport.contentTypes, allowsMultipleSelection: true, onCompletion: importPdfs)
         .rootViewBoundary()
     }
 
@@ -580,9 +580,13 @@ struct RootView: View {
                            })
                     .id(reviewModule ?? "all")
             } else if selected == "files", let client = store.client {
-                FilesView(client: client, modules: store.modules, moduleFilter: $filesModuleFilter, busy: busy, open: openLibraryDocument, addPdf: beginPdfImport)
+                FilesView(client: client, modules: store.modules, moduleFilter: $filesModuleFilter, busy: busy, open: openLibraryDocument, addFiles: beginPdfImport, create: createLibraryDocument)
                     .fullScreenCover(item: $standaloneLibraryDocument) { document in
-                        StandalonePdfReader(client: client, document: document)
+                        if document.kind == "pdf" {
+                            StandalonePdfReader(client: client, document: document)
+                        } else {
+                            StandaloneDocumentReader(client: client, directory: store.directory, preferences: store.preferences, document: document)
+                        }
                     }
             } else if (module != nil || selected == "questions"), let session {
                 if showingFind && selected != "questions" {
@@ -1114,7 +1118,7 @@ struct RootView: View {
                     .disabled(busy || !session.state.editable)
             }
             PhotosPicker(selection: $image, matching: .images) { Label("Insert photo", systemImage: "photo.badge.plus") }.disabled(busy || !session.state.editable)
-            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add PDF", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
+            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add files", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
         }
         Section {
             Button { session.toggleFiles() } label: { Label(session.filesOpen ? "Hide files" : "Show files", systemImage: "sidebar.right") }
@@ -1138,7 +1142,7 @@ struct RootView: View {
         }
         PhotosPicker(selection: $image, matching: .images) { Label("Insert photo", systemImage: "photo.badge.plus") }.disabled(busy || !session.state.editable)
         if includePdf {
-            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add PDF", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
+            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add files", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
         }
         Button { showingFind = true; findFocused = true } label: { Label("Find in note", systemImage: "magnifyingglass") }.keyboardShortcut("f")
         Button { reviewModule = selected; navigate("review") } label: { Label("Review", systemImage: "rectangle.stack") }
@@ -1213,14 +1217,14 @@ struct RootView: View {
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                         // Rust reads and bounds the file while the security grant
-                        // is live; PDF bytes never expand into a JSON number array.
+                        // is live; file bytes never expand into a JSON number array.
                         try await client.write("add_document", DocumentPathArgs(moduleId: destination, path: url.path))
                         imported = true
                     } catch { failures.append("\(url.lastPathComponent): \(error)") }
                 }
                 if imported, let session, session.ready {
                     do { _ = try await session.callEditor(.refreshDocuments, ["moduleId": destination], parameters: ["moduleId"]) }
-                    catch { failures.append("PDFs were imported, but the files list could not be refreshed: \(error)") }
+                    catch { failures.append("Files were imported, but the files list could not be refreshed: \(error)") }
                 }
                 await store.refresh()
                 if imported { NotificationCenter.default.post(name: .coreDidWrite, object: nil) }
@@ -1388,7 +1392,7 @@ struct RootView: View {
             Button("Questions", systemImage: "questionmark.circle") { navigate("questions", questionScope: module.id) }
         }
         Button("Review", systemImage: "rectangle.stack") { reviewModule = module.id; navigate("review") }
-        Button("Add PDF", systemImage: "doc.badge.plus") { beginPdfImport(module.id) }
+        Button("Add files", systemImage: "doc.badge.plus") { beginPdfImport(module.id) }
         let items = store.sidebarItems
         let folders = items.filter(\.isFolder)
         let current = items.first { $0.id == module.id }?.folder_id
@@ -1440,11 +1444,8 @@ struct RootView: View {
     }
     private func openLibraryDocument(_ document: LibraryDocument) {
         guard !busy else { return }
+        // An unassigned file opens on its own and stays unassigned.
         if document.moduleId.isEmpty {
-            guard document.canOpenStandalone else {
-                store.error = "Open this \(document.typeLabel) file in Memnoter on your computer."
-                return
-            }
             standaloneLibraryDocument = document
             return
         }
@@ -1470,6 +1471,22 @@ struct RootView: View {
                 primaryLibraryDocumentId = document.id
                 if isPhone { phoneColumn = .detail }
             } catch { store.error = error.localizedDescription }
+        }
+    }
+    /// Like desktop, a new blank document opens as soon as it is stored.
+    private func createLibraryDocument(_ kind: NewDocumentKind, in moduleId: String) {
+        guard !busy, let client = store.client, store.modules.contains(where: { $0.id == moduleId }) else { return }
+        busy = true
+        Task {
+            let document: LibraryDocument
+            do { document = try await kind.create(in: moduleId, client: client) }
+            catch {
+                busy = false
+                store.error = error.localizedDescription
+                return
+            }
+            busy = false
+            openLibraryDocument(document)
         }
     }
     private func revealLibraryDocument(_ document: LibraryDocument, in session: WebSession) async throws {
@@ -1612,7 +1629,7 @@ private struct PdfFileMenu: View {
             if reader.activeId != nil {
                 Button { session.pdfCommand(.showFiles) } label: { Label("All files", systemImage: "list.bullet") }
             }
-            Button(action: addPdf) { Label("Add PDF", systemImage: "doc.badge.plus") }
+            Button(action: addPdf) { Label("Add files", systemImage: "doc.badge.plus") }
     }
 }
 

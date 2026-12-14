@@ -12,8 +12,6 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     let createdAt: Int64
     let available: Bool
 
-    var canOpenStandalone: Bool { kind == "pdf" }
-
     var symbol: String {
         switch kind {
         case "docx": "doc.richtext"
@@ -93,7 +91,8 @@ struct FilesView: View {
     @Binding var moduleFilter: String?
     let busy: Bool
     let open: (LibraryDocument) -> Void
-    let addPdf: (String) -> Void
+    let addFiles: (String) -> Void
+    let create: (NewDocumentKind, String) -> Void
     @State private var documents: [LibraryDocument] = []
     @State private var folderPaths: [String: String] = [:]
     @State private var loading = true
@@ -135,7 +134,7 @@ struct FilesView: View {
                 ContentUnavailableView {
                     Label("No files", systemImage: "doc.text")
                 } description: {
-                    Text(modules.isEmpty ? "Create a module to add PDFs." : "Tap Add PDF to choose a file.")
+                    Text(modules.isEmpty ? "Create a module to add files." : "Create a document or add files.")
                 }
                 .listRowBackground(Color.clear)
             }
@@ -148,7 +147,7 @@ struct FilesView: View {
         .toolbar {
             // RootView's breadcrumb already offers module selection on both devices.
             if !modules.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { importButton.disabled(busy || saving) }
+                ToolbarItem(placement: .topBarTrailing) { createMenu.disabled(busy || saving) }
             }
         }
         .alert("Rename file", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -208,14 +207,22 @@ struct FilesView: View {
         }
     }
 
-    @ViewBuilder private var importButton: some View {
-        if let id = moduleFilter ?? (modules.count == 1 ? modules.first?.id : nil) {
-            Button("Add PDF", systemImage: "doc.badge.plus") { addPdf(id) }
-        } else {
-            Menu {
-                ForEach(modules) { module in Button(module.name) { addPdf(module.id) } }
-            } label: { Label("Add PDF", systemImage: "doc.badge.plus") }
+    /// Desktop's file menu: blank documents of each editable kind, then the picker.
+    /// New files always belong to a module, as on desktop.
+    private var createMenu: some View {
+        Menu {
+            if let id = moduleFilter ?? (modules.count == 1 ? modules.first?.id : nil) {
+                createActions(id)
+            } else {
+                ForEach(modules) { module in Menu(module.name) { createActions(module.id) } }
+            }
+        } label: { Label("Create or add files", systemImage: "doc.badge.plus") }
+    }
+    @ViewBuilder private func createActions(_ moduleId: String) -> some View {
+        ForEach(NewDocumentKind.allCases) { kind in
+            Button(kind.label, systemImage: kind.symbol) { create(kind, moduleId) }
         }
+        Button("Add files…", systemImage: "square.and.arrow.down") { addFiles(moduleId) }
     }
     private func beginRename(_ document: LibraryDocument) {
         name = document.displayName
