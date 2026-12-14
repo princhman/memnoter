@@ -1,6 +1,6 @@
 import { documentKinds, documentDownloadName, type DocumentKind } from "./document-kinds";
 import { invoke } from "@tauri-apps/api/core";
-import { call, isTauri } from "./backend";
+import { call, isNativeHost, isTauri } from "./backend";
 
 export interface DocumentRecord {
   id: string;
@@ -71,5 +71,8 @@ export async function downloadDocument({ id }: { id: string }) {
 
 export async function printDocument() {
   if (isTauri()) await invoke("print_document");
-  else window.print();
+  else if (isNativeHost()) {
+    await call<void>("print_editor");
+    window.dispatchEvent(new Event("afterprint"));
+  } else window.print();
 }

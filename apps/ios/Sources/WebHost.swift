@@ -136,7 +136,7 @@ private struct PdfViewStateRecord: Codable {
         viewportChanged?()
     }
 }
-@MainActor @Observable final class WebSession: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, UIScrollViewDelegate {
+@MainActor @Observable final class WebSession: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, UIScrollViewDelegate {
     #if DEBUG
     private var liveURL: URL?
     private var bundledURL: URL!
@@ -158,6 +158,9 @@ private struct PdfViewStateRecord: Codable {
     }
     private var scrollObservations: [NSKeyValueObservation] = []
     #endif
+    @ObservationIgnored private var exportDownload: WKDownload?
+    @ObservationIgnored private var exportDestination: URL?
+    @ObservationIgnored private var exportSheet: UIActivityViewController?
     private var reviewScope: Any = NSNull()
     private var reviewLoaded = false
     var web: WKWebView!
@@ -579,6 +582,11 @@ private struct PdfViewStateRecord: Codable {
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
+        if url.scheme == "blob" || action.shouldPerformDownload {
+            guard action.shouldPerformDownload, url.scheme == "blob",
+                  isLocalEditorFrame(action.sourceFrame) else { return .cancel }
+            return .download
+        }
         if url.scheme == BridgeProtocol.appScheme { return .allow }
         #if DEBUG
         if let liveURL, action.targetFrame?.isMainFrame == true,
@@ -587,6 +595,129 @@ private struct PdfViewStateRecord: Codable {
         #endif
         if ["https", "http", "mailto"].contains(url.scheme ?? "") { await UIApplication.shared.open(url) }
         return .cancel
+    }
+    private func isLocalEditorFrame(_ frame: WKFrameInfo) -> Bool {
+        guard frame.isMainFrame, let url = frame.request.url else { return false }
+        if url.scheme == BridgeProtocol.appScheme && url.host == "localhost" { return true }
+        #if DEBUG
+        if url == liveURL { return true }
+        #endif
+        return false
+    }
+    private var editorPresenter: UIViewController? {
+        guard let root = web.window?.rootViewController else { return nil }
+        var presenter = root
+        while let presented = presenter.presentedViewController { presenter = presented }
+        return presenter.isBeingDismissed || presenter.viewIfLoaded?.window == nil ? nil : presenter
+    }
+    private func showExportError(_ message: String) {
+        self.error = message
+        guard let presenter = editorPresenter, !(presenter is UIAlertController) else { return }
+        let alert = UIAlertController(title: "Couldn’t Export File", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        presenter.present(alert, animated: true)
+    }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        guard exportDownload == nil, exportSheet == nil else {
+            download.cancel { _ in }
+            return
+        }
+        exportDownload = download
+        download.delegate = self
+    }
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
+        guard download === exportDownload else { completionHandler(nil); return }
+        guard response.url?.scheme == "blob" else {
+            exportDownload = nil
+            completionHandler(nil)
+            showExportError("The download did not come from the editor.")
+            return
+        }
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
+        let name = suggestedFilename.components(separatedBy: forbidden).joined(separator: "_")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let filename = name.isEmpty || name.utf8.count > 255 ? "Download" : name
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            let destination = directory.appendingPathComponent(filename, isDirectory: false)
+            exportDestination = destination
+            completionHandler(destination)
+        } catch {
+            exportDownload = nil
+            completionHandler(nil)
+            showExportError(error.localizedDescription)
+        }
+    }
+    func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, decisionHandler: @escaping @MainActor (WKDownload.RedirectPolicy) -> Void) {
+        decisionHandler(.cancel)
+    }
+    func downloadDidFinish(_ download: WKDownload) {
+        guard download === exportDownload, let destination = exportDestination else { return }
+        exportDownload = nil
+        exportDestination = nil
+        let directory = destination.deletingLastPathComponent()
+        guard let presenter = editorPresenter else {
+            try? FileManager.default.removeItem(at: directory)
+            showExportError("Reopen the editor and try exporting again.")
+            return
+        }
+        let sheet = UIActivityViewController(activityItems: [destination], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = web
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: web.bounds.midX, y: web.bounds.midY, width: 1, height: 1)
+        sheet.completionWithItemsHandler = { [weak self] _, _, _, error in
+            try? FileManager.default.removeItem(at: directory)
+            self?.exportSheet = nil
+            if let error { self?.showExportError(error.localizedDescription) }
+        }
+        exportSheet = sheet
+        presenter.present(sheet, animated: true)
+    }
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
+        guard download === exportDownload else { return }
+        exportDownload = nil
+        if let destination = exportDestination {
+            try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
+        }
+        exportDestination = nil
+        if (error as? URLError)?.code != .cancelled && (error as? CocoaError)?.code != .userCancelled {
+            showExportError(error.localizedDescription)
+        }
+    }
+    private func cancelExportDownload() {
+        guard let download = exportDownload else { return }
+        let directory = exportDestination?.deletingLastPathComponent()
+        exportDownload = nil
+        exportDestination = nil
+        download.cancel { _ in
+            if let directory { try? FileManager.default.removeItem(at: directory) }
+        }
+    }
+    private func printEditor() async throws {
+        guard UIPrintInteractionController.isPrintingAvailable, web.window != nil else {
+            throw CocoaError(.featureUnsupported)
+        }
+        let controller = UIPrintInteractionController.shared
+        guard controller.printFormatter == nil else { throw CocoaError(.featureUnsupported) }
+        controller.printFormatter = web.viewPrintFormatter()
+        defer { controller.printFormatter = nil }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let complete: UIPrintInteractionController.CompletionHandler = { _, _, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+            let shown: Bool
+            if web.traitCollection.userInterfaceIdiom == .pad {
+                let anchor = CGRect(x: web.bounds.midX, y: web.bounds.midY, width: 1, height: 1)
+                shown = controller.present(from: anchor, in: web, animated: true, completionHandler: complete)
+            } else {
+                shown = controller.present(animated: true, completionHandler: complete)
+            }
+            if !shown { continuation.resume(throwing: CocoaError(.featureUnsupported)) }
+        }
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         #if DEBUG
@@ -606,7 +737,13 @@ private struct PdfViewStateRecord: Codable {
                 do {
                     let bytes = try JSONSerialization.data(withJSONObject: body["args"] ?? [:])
                     let result: String
-                    if command == "worksheet_drawing_open" {
+                    if command == "print_editor" {
+                        guard token == generation, ready, isLocalEditorFrame(message.frameInfo) else {
+                            throw CocoaError(.userCancelled)
+                        }
+                        try await printEditor()
+                        result = "null"
+                    } else if command == "worksheet_drawing_open" {
                         guard token == generation, ready, questionsOpen else { throw CocoaError(.userCancelled) }
                         result = try await worksheetDrawing.open(body["args"] as? [String: Any] ?? [:])
                     } else if command == "worksheet_drawing_has_draft" {
@@ -782,7 +919,8 @@ private struct PdfViewStateRecord: Codable {
         }
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url, ["https", "http", "mailto"].contains(url.scheme ?? "") { UIApplication.shared.open(url) }
+        if !action.shouldPerformDownload, let url = action.request.url,
+           ["https", "http", "mailto"].contains(url.scheme ?? "") { UIApplication.shared.open(url) }
         return nil
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
@@ -841,6 +979,7 @@ private struct PdfViewStateRecord: Codable {
         catch { self.error = String(describing: error) }
     }
     func dispose() {
+        cancelExportDownload()
         Task { try? await worksheetDrawing.cancel() }
         ready = false
         #if DEBUG
