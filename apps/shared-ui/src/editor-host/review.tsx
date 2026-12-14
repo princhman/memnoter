@@ -13,6 +13,7 @@ import { BRIDGE_VERSION, type ReviewApi } from "./protocol";
 import "../App.css";
 import "./review.css";
 import "./theme";
+import "./controls.css";
 import "katex/dist/katex.min.css";
 
 function ReviewHost() {
