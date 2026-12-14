@@ -138,9 +138,22 @@ test('zero-delay typing survives navigation, document switch, and pane to fullsc
           dispatchEvent(new PopStateEvent('popstate'));
         }
       }, exit);
-      await page.waitForFunction(() => window.exitFixture.saves > 0);
-      const saved = await JSZip.loadAsync(await page.evaluate(() => window.exitFixture.bytes.one), { base64: true });
-      assert.ok((await saved.file('word/document.xml').async('string')).includes(marker), exit + ' saves every character');
+      // A slow typing burst can autosave a prefix before the exit flush. Inspect
+      // successive persisted packages, with one deadline for the complete marker.
+      const deadline = Date.now() + 15_000;
+      let revision = 0;
+      let persisted = '';
+      while (!persisted.includes(marker) && Date.now() < deadline) {
+        const next = await page.waitForFunction(previous => {
+          const { saves, bytes } = window.exitFixture;
+          return saves > previous && { saves, base64: bytes.one };
+        }, revision, { timeout: Math.max(1, deadline - Date.now()) });
+        const { saves, base64 } = await next.jsonValue();
+        revision = saves;
+        const saved = await JSZip.loadAsync(base64, { base64: true });
+        persisted = await saved.file('word/document.xml').async('string');
+      }
+      assert.ok(persisted.includes(marker), exit + ' saves every character');
       if (exit === 'switch') await page.waitForURL('**/files/two');
       if (exit === 'fullscreen') {
         await page.waitForURL(url => url.pathname === '/files/one');
