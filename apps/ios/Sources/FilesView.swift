@@ -56,34 +56,31 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     }
 }
 
-private struct LibraryFolderItem: Decodable, Sendable {
-    let kind: String
-    let id: String
-    let name: String?
-    let parent_id: String?
-    let folder_id: String?
-    let deleted: Bool?
-
-    static func paths(_ items: [Self]) -> [String: String] {
-        let folders = Dictionary(uniqueKeysWithValues: items.filter { $0.kind == "folder" }.map { ($0.id, $0) })
-        var paths: [String: String] = [:]
-        for item in items where item.kind == "placement" {
-            var parent = item.folder_id
-            var names: [String] = []
-            var visited = Set<String>()
-            // A deleted parent releases its contents to the nearest live ancestor.
-            while let id = parent, visited.insert(id).inserted, let folder = folders[id] {
-                if folder.deleted != true, let name = folder.name { names.append(name) }
-                parent = folder.parent_id
-            }
-            if !names.isEmpty { paths[item.id] = names.reversed().joined(separator: " / ") }
-        }
-        return paths
-    }
-}
-
 private struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
 private struct RenameDocumentArgs: Encodable, Sendable { let id: String; let name: String }
+private struct FolderItemArgs: Encodable, Sendable { let item: FileFolderRecord }
+private struct PlaceDocumentsArgs: Encodable, Sendable {
+    struct Target: Encodable, Sendable { let moduleId: String?; let folderId: String?; let after: Bool }
+    let ids: [String]
+    let target: Target
+}
+private struct PlaceFolderArgs: Encodable, Sendable {
+    struct Target: Encodable, Sendable { let moduleId: String?; let parentId: String?; let anchor: String?; let after: Bool }
+    let id: String
+    let target: Target
+}
+
+private enum FolderNaming: Identifiable {
+    case create(parent: String?, module: String?)
+    case rename(FileFolder)
+
+    var id: String {
+        switch self {
+        case .create(let parent, let module): "create:\(parent ?? ""):\(module ?? "")"
+        case .rename(let folder): "rename:\(folder.id)"
+        }
+    }
+}
 
 struct FilesView: View {
     let client: CoreClient
@@ -94,43 +91,42 @@ struct FilesView: View {
     let addFiles: (String) -> Void
     let create: (NewDocumentKind, String) -> Void
     @State private var documents: [LibraryDocument] = []
-    @State private var folderPaths: [String: String] = [:]
+    @State private var items: [FileFolderRecord] = []
+    @State private var canChangeOwner = false
     @State private var loading = true
     @State private var error: String?
     @State private var renaming: LibraryDocument?
     @State private var name = ""
     @State private var deleting: LibraryDocument?
+    @State private var naming: FolderNaming?
+    @State private var folderName = ""
+    @State private var deletingFolder: FileFolder?
     @State private var saving = false
     @State private var revision = 0
+    /// Folded folders, kept across visits like desktop's per-folder fold state.
+    @AppStorage("files.collapsedFolders") private var collapsedFolders = ""
 
     static func validFilter(_ filter: String?, moduleIDs: [String]) -> String? {
         filter.flatMap { moduleIDs.contains($0) ? $0 : nil }
     }
 
-    private var visible: [LibraryDocument] {
-        documents.filter { moduleFilter == nil || $0.moduleId == moduleFilter }
+    private var layout: FileFolderLayout {
+        FileFolderLayout(items: items, documentIds: Set(documents.map(\.id)))
     }
 
     var body: some View {
+        let tree = FileBrowserTree(layout: layout, documents: documents, modules: modules, filter: moduleFilter)
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if loading && documents.isEmpty { ProgressView("Loading files…") }
-            ForEach(visible.filter { $0.moduleId.isEmpty }) { document in
-                documentRow(document)
-            }
-            ForEach(modules.filter { moduleFilter == nil || $0.id == moduleFilter }) { module in
-                let files = visible.filter { $0.moduleId == module.id }
-                if !files.isEmpty {
-                    Section {
-                        ForEach(files) { document in
-                            documentRow(document)
-                        }
-                    } header: {
-                        if moduleFilter == nil { Text(module.name) }
-                    }
+            ForEach(tree.scopes, id: \.self) { scope in
+                if scope.isEmpty || moduleFilter != nil {
+                    rows(tree, parent: nil, scope: scope)
+                } else if let module = modules.first(where: { $0.id == scope }) {
+                    Section(module.name) { rows(tree, parent: nil, scope: scope) }
                 }
             }
-            if !loading && visible.isEmpty && error == nil {
+            if !loading && tree.scopes.allSatisfy({ tree.folders(in: nil, scope: $0).isEmpty && tree.documents(in: nil, scope: $0).isEmpty }) && error == nil {
                 ContentUnavailableView {
                     Label("No files", systemImage: "doc.text")
                 } description: {
@@ -159,7 +155,7 @@ struct FilesView: View {
                 renaming = nil
             }.disabled(renaming?.renamed(name) == nil)
         } message: {
-            if let renaming, let path = folderPaths[renaming.id] { Text(path) }
+            if let renaming, let path = folderPath(renaming) { Text(path) }
         }
         .alert("Delete file?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete file", role: .destructive) {
@@ -170,9 +166,74 @@ struct FilesView: View {
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: {
             if let deleting {
-                let path = [folderPaths[deleting.id], deleting.name].compactMap { $0 }.joined(separator: " / ")
+                let path = [folderPath(deleting), deleting.name].compactMap { $0 }.joined(separator: " / ")
                 Text("“\(path)” will be removed from every device. This cannot be undone.")
             }
+        }
+        .alert(namingTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Name", text: $folderName)
+            Button("Cancel", role: .cancel) { naming = nil }
+            Button(namingAction) { saveFolderName() }
+                .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .alert("Delete folder?", isPresented: Binding(get: { deletingFolder != nil }, set: { if !$0 { deletingFolder = nil } })) {
+            Button("Delete folder", role: .destructive) {
+                if let folder = deletingFolder, var record = record(folder.id) {
+                    record.deleted = true
+                    mutate("save_file_folder_item", FolderItemArgs(item: record))
+                }
+                deletingFolder = nil
+            }
+            Button("Cancel", role: .cancel) { deletingFolder = nil }
+        } message: {
+            if let deletingFolder {
+                Text("“\(layout.path(of: deletingFolder.id).joined(separator: " / "))” is removed. Its files and subfolders move up a level.")
+            }
+        }
+    }
+
+    /// One level of a section: its folders, then its files, as on desktop.
+    private func rows(_ tree: FileBrowserTree, parent: String?, scope: String) -> AnyView {
+        AnyView(Group {
+            ForEach(tree.folders(in: parent, scope: scope)) { folder in
+                folderRow(tree, folder, scope: scope)
+            }
+            ForEach(tree.documents(in: parent, scope: scope)) { document in
+                documentRow(document)
+            }
+        })
+    }
+
+    private func folderRow(_ tree: FileBrowserTree, _ folder: FileFolder, scope: String) -> some View {
+        let expanded = Binding(
+            get: { !collapsed.contains(folder.id) },
+            set: { open in
+                var ids = collapsed
+                if open { ids.remove(folder.id) } else { ids.insert(folder.id) }
+                collapsedFolders = ids.sorted().joined(separator: "\n")
+            })
+        return DisclosureGroup(isExpanded: expanded) {
+            rows(tree, parent: folder.id, scope: scope)
+        } label: {
+            Button { withAnimation { expanded.wrappedValue.toggle() } } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 24)
+                    Text(folder.name).foregroundStyle(.primary).lineLimit(2).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .contextMenu {
+                Button("New folder", systemImage: "folder.badge.plus") { beginFolder(.create(parent: folder.id, module: scope.isEmpty ? nil : scope)) }
+                Button("Rename", systemImage: "pencil") { beginFolder(.rename(folder)) }
+                moveMenu(.folder(folder, scope: scope))
+                Button("Delete folder", systemImage: "folder.badge.minus", role: .destructive) { deletingFolder = folder }
+            }
+            .swipeActions {
+                Button("Delete") { deletingFolder = folder }.tint(.red)
+                Button("Rename") { beginFolder(.rename(folder)) }
+            }
+            .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
         }
     }
 
@@ -180,16 +241,10 @@ struct FilesView: View {
         Button { open(document) } label: {
             HStack(spacing: 10) {
                 Image(systemName: document.symbol).foregroundStyle(.secondary).frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(document.displayName)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                    if let path = folderPaths[document.id] {
-                        Text(path).font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(2).truncationMode(.middle)
-                    }
-                }
+                Text(document.displayName)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
                 Spacer(minLength: 0)
                 Text(document.metadata).font(.caption).foregroundStyle(.secondary)
                     .layoutPriority(1)
@@ -199,11 +254,36 @@ struct FilesView: View {
         .contextMenu {
             Button("Open", systemImage: document.symbol) { open(document) }
             Button("Rename", systemImage: "pencil") { beginRename(document) }
+            if canChangeOwner || !layout.folders.isEmpty { moveMenu(.document(document)) }
             Button("Delete", systemImage: "trash", role: .destructive) { deleting = document }
         }
         .swipeActions {
             Button("Delete") { deleting = document }.tint(.red)
             Button("Rename") { beginRename(document) }
+        }
+    }
+
+    /// Desktop's Move to… destinations: the top level, every folder that
+    /// accepts the item, then module top levels when ownership can change.
+    @ViewBuilder private func moveMenu(_ source: FileMoveSource) -> some View {
+        let options = FileMoveOptions(source, layout: layout, documents: documents, moduleIds: modules.map(\.id),
+                                      canChangeOwner: canChangeOwner)
+        if options.toTopLevel || !options.folders.isEmpty || !options.modules.isEmpty {
+            Menu {
+                if options.toTopLevel {
+                    Button("Files", systemImage: "arrow.up.to.line") { move(source, into: nil) }
+                }
+                ForEach(options.folders, id: \.folder.id) { option in
+                    Button(option.path, systemImage: "folder") { move(source, into: option.folder.id) }
+                }
+                if !options.modules.isEmpty {
+                    Section("Modules") {
+                        ForEach(options.modules, id: \.self) { scope in
+                            Button(moduleName(scope)) { move(source, toModule: scope) }
+                        }
+                    }
+                }
+            } label: { Label("Move to…", systemImage: "folder") }
         }
     }
 
@@ -223,18 +303,91 @@ struct FilesView: View {
             Button(kind.label, systemImage: kind.symbol) { create(kind, moduleId) }
         }
         Button("Add files…", systemImage: "square.and.arrow.down") { addFiles(moduleId) }
+        Button("New folder", systemImage: "folder.badge.plus") { beginFolder(.create(parent: nil, module: moduleId)) }
+    }
+
+    private var collapsed: Set<String> {
+        Set(collapsedFolders.split(separator: "\n").map(String.init))
+    }
+    private var namingTitle: String {
+        if case .rename = naming { return "Rename folder" }
+        return "New folder"
+    }
+    private var namingAction: String {
+        if case .rename = naming { return "Rename" }
+        return "Create"
+    }
+    private func moduleName(_ scope: String) -> String {
+        scope.isEmpty ? "Unassigned" : modules.first { $0.id == scope }.map { $0.name.isEmpty ? "Untitled module" : $0.name } ?? ""
+    }
+    private func folderPath(_ document: LibraryDocument) -> String? {
+        let names = layout.path(of: layout.locations[document.id])
+        return names.isEmpty ? nil : names.joined(separator: " / ")
+    }
+    private func record(_ id: String) -> FileFolderRecord? {
+        items.first { $0.id == id }
     }
     private func beginRename(_ document: LibraryDocument) {
         name = document.displayName
         renaming = document
     }
+    private func beginFolder(_ next: FolderNaming) {
+        if case .rename(let folder) = next { folderName = folder.name } else { folderName = "" }
+        naming = next
+    }
+    private func saveFolderName() {
+        let trimmed = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let current = naming, !trimmed.isEmpty else { return }
+        naming = nil
+        switch current {
+        case .create(let parent, let module):
+            if let parent { setExpanded(parent) }
+            mutate("save_file_folder_item", FolderItemArgs(item: .folder(name: trimmed, parent: parent, module: module)))
+        case .rename(let folder):
+            guard var saved = record(folder.id) else { return }
+            saved.name = trimmed
+            mutate("save_file_folder_item", FolderItemArgs(item: saved))
+        }
+    }
+    private func setExpanded(_ id: String) {
+        var ids = collapsed
+        if ids.remove(id) != nil { collapsedFolders = ids.sorted().joined(separator: "\n") }
+    }
+    /// Within Files: only the folder placement changes, never the module.
+    private func move(_ source: FileMoveSource, into folder: String?) {
+        if let folder { setExpanded(folder) }
+        switch source {
+        case .document(let document):
+            let sortOrder = record(document.id)?.sort_order ?? 0
+            mutate("save_file_folder_item", FolderItemArgs(item: .placement(document.id, in: folder, sortOrder: sortOrder)))
+        case .folder(let moving, _):
+            guard var saved = record(moving.id) else { return }
+            saved.parent_id = folder
+            saved.sort_order = 0
+            mutate("save_file_folder_item", FolderItemArgs(item: saved))
+        }
+    }
+    /// To a module's top level, changing ownership of the item and everything in it.
+    private func move(_ source: FileMoveSource, toModule scope: String) {
+        let owner = scope.isEmpty ? nil : scope
+        switch source {
+        case .document(let document):
+            mutate("place_documents", PlaceDocumentsArgs(ids: [document.id], target: .init(moduleId: owner, folderId: nil, after: false)))
+        case .folder(let moving, _):
+            let tree = FileBrowserTree(layout: layout, documents: documents, modules: modules, filter: nil)
+            let anchor = tree.folders(in: nil, scope: scope).last { $0.id != moving.id }?.id
+            mutate("place_folder", PlaceFolderArgs(id: moving.id, target: .init(moduleId: owner, parentId: nil, anchor: anchor, after: true)))
+        }
+    }
     private func reload() async {
         do {
             let result: [LibraryDocument] = try await client.call("list_documents", Empty())
-            let items: [LibraryFolderItem] = try await client.call("file_folder_items", Empty())
+            let folders: [FileFolderRecord] = try await client.call("file_folder_items", Empty())
+            let ownership = (try? await client.call("document_ownership_moves_enabled", Empty(), as: Bool.self)) ?? false
             try Task.checkCancellation()
-            folderPaths = LibraryFolderItem.paths(items)
+            items = folders
             documents = result
+            canChangeOwner = ownership
             error = nil
         } catch is CancellationError { return }
         catch { self.error = error.localizedDescription }
