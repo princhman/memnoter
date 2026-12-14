@@ -41,6 +41,7 @@ import {
 import { ToolButton } from "@/components/ui/tool-button";
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
+import { IS_IOS } from "@/lib/platform";
 import { formatKeys } from "@/lib/shortcuts";
 import { useWordShortcuts, wordKeys, wordStyleKeys } from "../shortcuts";
 import { isWriteAdmitted } from "@/lib/write-lifecycle";
@@ -69,13 +70,13 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
-  const zoomInMenu = width < 980;
+  const zoomInMenu = IS_IOS || width < 980;
   const { setZoomInMenu } = props;
   useLayoutEffect(() => setZoomInMenu(zoomInMenu), [zoomInMenu, setZoomInMenu]);
   const [collapse, setCollapse] = useState(0);
   useLayoutEffect(() => {
     const element = row.current;
-    if (!element) return;
+    if (IS_IOS || !element) return;
     const observer = new ResizeObserver(() => {
       setWidth(element.clientWidth);
       setCollapse(0);
@@ -86,7 +87,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
   }, []);
   useLayoutEffect(() => {
     const element = row.current;
-    if (!element) return;
+    if (IS_IOS || !element) return;
     const style = getComputedStyle(element);
     const groups = Array.from(element.children);
     const occupied = groups.reduce((sum, group) => sum + group.getBoundingClientRect().width, 0)
@@ -357,6 +358,11 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
     <MenuItem label="Superscript" hint={wordKeys.superscript} icon={Superscript} checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
     <MenuItem label="Clear formatting" hint={wordKeys.clearFormatting} icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
   </>;
+  const fontTools = (<div className="word-tool-group">
+    <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />
+    {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
+    {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
+  </div>);
   return (
     <WordFocus value={() => captionFocus.current ? false : editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
       <FolioUIProvider components={folioComponents}>
@@ -371,11 +377,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
             }}
           >
             {props.history && <div className="word-tool-group whitespace-nowrap">{props.history}</div>}
-            <div className="word-tool-group">
-              <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />
-              {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
-              {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
-            </div>
+            {!IS_IOS && fontTools}
             <div className="word-tool-group">
               {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, wordKeys.bold)}
               {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, wordKeys.italic)}
@@ -414,6 +416,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
                 <SubMenu label="Spacing" icon={AlignVerticalSpaceAround}>{spacingItems}</SubMenu>
               </Menu>}
             </div>
+            {IS_IOS && fontTools}
             {!zoomInMenu && <div className="ml-auto flex shrink-0 items-center gap-1">
               <WordZoom zoom={props.zoom} onZoom={props.onZoom} />
             </div>}
