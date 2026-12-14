@@ -3,6 +3,7 @@ import workerUrl from "@siglum/engine/worker?url";
 import type { CompileResult, LatexCompiler, LatexProject } from "./project";
 import type { LatexInstallProgress } from "./tauri-compiler";
 import { parseTexLog } from "./tex-log";
+import { SyncTexMap, type SourceLocation, type SourceNavigation, type SyncPoint } from "./synctex";
 
 /** Siglum's TeX Live 2026 runtime (BusyTeX), pinned to engine 0.2.2.
  * Only fixed engine files and TeX Live bundles are downloaded; the document
@@ -92,9 +93,21 @@ function text(value: string | Uint8Array) { return typeof value === "string" ? v
 /** Compiles on the device with TeX Live in WebAssembly. Runs are serialized:
  * an aborted run settles in the background before the next one starts.
  */
-export class WasmLatexCompiler implements LatexCompiler {
+export class WasmLatexCompiler implements LatexCompiler, SourceNavigation {
   private static queue: Promise<unknown> = Promise.resolve();
+  // Navigation follows the last PDF this compiler produced. A failed run keeps
+  // showing the previous PDF, so it keeps that PDF's map too. Parsed on demand.
+  private sync: { text: string; files: string[]; map?: SyncTexMap } | undefined;
   constructor(private readonly documentId: string = crypto.randomUUID()) {}
+  private syncMap(): SyncTexMap | null {
+    const sync = this.sync;
+    if (!sync) return null;
+    try { sync.map ??= SyncTexMap.parse(sync.text, sync.files); }
+    catch { this.sync = undefined; return null; }
+    return sync.map;
+  }
+  async forward(file: string, line: number): Promise<SyncPoint | null> { return this.syncMap()?.forward(file, line) ?? null; }
+  async inverse(page: number, x: number, y: number): Promise<SourceLocation | null> { return this.syncMap()?.inverse(page, x, y) ?? null; }
   async compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> {
     signal.throwIfAborted();
     const start = performance.now();
@@ -124,6 +137,7 @@ export class WasmLatexCompiler implements LatexCompiler {
     const diagnostics = parseTexLog(result.log ?? "", project.mainFile, names);
     if (!result.success && !diagnostics.some(diagnostic => diagnostic.severity === "error")) diagnostics.unshift({ severity: "error", file: project.mainFile, line: 0, message: result.error });
     const synctex = result.success && result.syncTexData ? new TextEncoder().encode(result.syncTexData) : undefined;
+    if (result.success && result.pdf) this.sync = result.syncTexData ? { text: result.syncTexData, files: names } : undefined;
     return { pdf: result.success ? result.pdf : undefined, synctex, diagnostics, ms: performance.now() - start, finalPass: true };
   }
 }

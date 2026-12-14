@@ -3,6 +3,7 @@ import { isTauri } from "../backend";
 import { IS_IOS, IS_WINDOWS } from "../platform";
 import { TauriLatexCompiler, type LatexInstallProgress } from "./tauri-compiler";
 import type { LatexCompiler } from "./project";
+import type { SourceNavigation } from "./synctex";
 type Availability = { kind: "ready" } | { kind: "checking" } | { kind: "installing"; progress: LatexInstallProgress | null } | { kind: "failed"; message: string } | { kind: "unavailable"; message: string };
 export function useLatexCompiler(supplied: LatexCompiler | undefined, documentId?: string) {
   const desktop = !supplied && isTauri() && !IS_IOS && !IS_WINDOWS;
@@ -12,7 +13,7 @@ export function useLatexCompiler(supplied: LatexCompiler | undefined, documentId
   const [attempt, retry] = useState(0);
   const [packageProgress, setPackageProgress] = useState<LatexInstallProgress | null>(null);
   const native = useMemo(() => desktop ? new TauriLatexCompiler(undefined, progress => setAvailability({ kind: "installing", progress }), setPackageProgress, documentId) : null, [desktop, documentId]);
-  const [wasm, setWasm] = useState<LatexCompiler | null>(null);
+  const [wasm, setWasm] = useState<(LatexCompiler & SourceNavigation) | null>(null);
   useEffect(() => {
     if (!device) return;
     let disposed = false;
@@ -40,5 +41,8 @@ export function useLatexCompiler(supplied: LatexCompiler | undefined, documentId
   }, [native, attempt]);
   useEffect(() => () => { native?.dispose(); }, [native]);
   const again = useCallback(() => retry(value => value + 1), []);
-  return { compiler: supplied ?? (availability.kind === "ready" ? native ?? wasm : null), native, availability, packageProgress, retry: again };
+  // A supplied compiler navigates when it can answer SyncTeX lookups itself.
+  const suppliedSync = supplied && "forward" in supplied && "inverse" in supplied ? supplied as LatexCompiler & SourceNavigation : null;
+  const sync: SourceNavigation | null = suppliedSync ?? native ?? wasm;
+  return { compiler: supplied ?? (availability.kind === "ready" ? native ?? wasm : null), native, sync, availability, packageProgress, retry: again };
 }
