@@ -286,6 +286,9 @@ struct RootView: View {
     var body: AnyView {
         navigationWithRequests
         .tint(Color("BrandAccent"))
+        .onChange(of: phoneSplitLayout && primaryFileContent) { _, editing in
+            if editing { columnVisibility = .detailOnly }
+        }
         .onChange(of: session?.immersivePreviewOpen) { _, open in
             if open == true {
                 previewColumnVisibility = columnVisibility
@@ -738,7 +741,7 @@ struct RootView: View {
             // Compact Home already has a centered navigation title.
             if isPhone && !usesCompactReviewToolbar && (selected != "home" || phoneSplitLayout)
                 && (selected != "questions" || session?.worksheetChrome == nil) {
-                ToolbarItem(placement: phoneSplitLayout || session?.pdfReader == nil ? .topBarLeading : .principal) {
+                ToolbarItem(placement: session?.pdfReader == nil ? .topBarLeading : .principal) {
                     if module != nil || selected == "questions", let reader = session?.pdfReader {
                         Text(reader.title).lineLimit(1).truncationMode(.middle)
                             .accessibilityIdentifier("module.title")
