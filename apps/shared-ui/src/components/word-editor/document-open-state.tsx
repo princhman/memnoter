@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { isNativeHost } from "@/lib/backend";
 import { Button } from "../ui/button";
 
 // Keep the owning pane's header and navigation outside the loading surface.
@@ -19,7 +20,7 @@ export function DocumentOpenState({ message, waiting, retry, moduleId, showBack,
       {children}
       <div className="flex flex-wrap items-center justify-center gap-2 empty:hidden">
         {retry && <Button size="sm" variant="ghost" onClick={retry}>Try again</Button>}
-        {showBack && <Button size="sm" variant="ghost" onClick={() => {
+        {showBack && (moduleId || !isNativeHost()) && <Button size="sm" variant="ghost" onClick={() => {
           if (moduleId) void navigate({ to: "/$moduleId", params: { moduleId } });
           else void navigate({ to: "/files" });
         }}>{moduleId ? "Back to notes" : "Back to files"}</Button>}

@@ -611,7 +611,6 @@ private struct PdfViewStateRecord: Codable {
         return presenter.isBeingDismissed || presenter.viewIfLoaded?.window == nil ? nil : presenter
     }
     private func showExportError(_ message: String) {
-        self.error = message
         guard let presenter = editorPresenter, !(presenter is UIAlertController) else { return }
         let alert = UIAlertController(title: "Couldn’t Export File", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
