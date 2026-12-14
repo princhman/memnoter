@@ -1,7 +1,7 @@
 import { DocumentOpenState } from "../word-editor/document-open-state";
 import { toast } from "sonner";
 import { IS_IOS } from "@/lib/platform";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { EditorSnapshot } from "@pptx-editor.dev/core/contracts";
 import { createPptxEditor, textClipboardParagraphs } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
@@ -226,6 +226,26 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const readError = !state.bytes && !state.downloading ? state.error : null;
   const loadError = error || readError;
   const opening = !opened && !loadError;
+  const railId = useId();
+  useEffect(() => {
+    if (!IS_IOS || !railOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest(".presentation-rail, .presentation-slide-picker, [data-slot=dropdown-menu-content]")) setRailOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "Escape") return;
+      const trigger = root.current?.querySelector<HTMLButtonElement>(".presentation-slide-picker");
+      if (!trigger?.getClientRects().length) return;
+      setRailOpen(false);
+      trigger.focus({ preventScroll: true });
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [railOpen]);
   const controls = <PresentationControls editor={editor} flushForDownload={() => session.flushForDownload()} present={from => { if (IS_IOS && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur(); setPresenting(from); }} find={replace => shortcutControls.current[replace ? "replace" : "find"]()} beside={trailing} />;
   return <div ref={root} className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-presentation-ios={IS_IOS || undefined} data-document-id={doc.id} data-rail-open={railOpen} data-presentation-pan={IS_IOS && pan && !fit} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
       activity.current = performance.now();
@@ -251,7 +271,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (text) editor.exec({ type: "pasteText", paragraphs: textClipboardParagraphs({ text }) });
     }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
-    {header ? createPortal(<>{leading}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{controls}</div>}
+    {header ? createPortal(<>{leading}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!IS_IOS && !leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{controls}</div>}
     <PresentationToolbar editor={editor} />
     {opened && !loadError && state.error && state.bytes && <p role="alert" className="max-h-24 overflow-auto px-3 py-1 text-sm text-destructive [overflow-wrap:anywhere]">{state.error}</p>}
     {opened && !owned && state.bytes && session.serializer && session.serializer !== serializer && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
@@ -259,7 +279,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       {(loadError || opening) && <DocumentOpenState moduleId={doc.moduleId} showBack={!leading && (!!loadError || !doc.available)}
         waiting={opening} retry={readError ? () => { void session.refresh(doc); } : undefined}
         message={loadError || (!doc.available ? "Waiting for this presentation to download…" : "Opening presentation…")} />}
-    <div className="presentation-body" inert={!!loadError || opening}><div className="pptx-rail presentation-rail-marker"><PresentationRailMenu editor={editor}><SlideRail editor={editor} close={() => setRailOpen(false)} /></PresentationRailMenu></div><div className="presentation-main">
+    <div className="presentation-body" inert={!!loadError || opening}><div className="pptx-rail presentation-rail-marker"><PresentationRailMenu editor={editor}><SlideRail editor={editor} id={railId} open={railOpen} close={() => setRailOpen(false)} /></PresentationRailMenu></div><div className="presentation-main">
       <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onPointerDownCapture={event => {
         if (IS_IOS && pan && !fit && event.pointerType === "touch") event.stopPropagation();
       }} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
@@ -274,7 +294,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
         } catch { toast.error("This picture could not be opened."); }
       }} /><ShapeDrawingLayer editor={editor} /></PresentationContextMenu>
       <PresentationFind editor={editor} /><PresentationLinkEditor editor={editor} /><PresentationTableControls editor={editor} />
-      <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} pan={pan} togglePan={IS_IOS && !fit ? () => setPan(value => !value) : undefined} />} />
+      <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railId={railId} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} pan={pan} togglePan={IS_IOS && !fit ? () => setPan(value => !value) : undefined} />} />
     </div></div>
     </div>
     {presenting && <PresentationShow editor={editor} from={presenting} close={() => setPresenting(null)} />}

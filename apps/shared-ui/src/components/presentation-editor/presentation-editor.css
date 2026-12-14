@@ -127,7 +127,7 @@
 .presentation-text-colour > button { padding-inline:0; }
 
 .presentation-toolbar-row { display:contents; }
-.presentation-show[data-presentation-ios] .presentation-show-slide { touch-action:none; }
+.presentation-show[data-presentation-ios] { touch-action:pan-y; }
 .presentation-show[data-presentation-ios] .presentation-show-controls button { min-width:44px; min-height:44px; }
 .presentation-show[data-presentation-ios] .presentation-show-list { bottom:calc(76px + env(safe-area-inset-bottom, 0px)); }
 .presentation-show[data-presentation-ios] .presentation-show-list button { min-height:44px; }
@@ -135,38 +135,26 @@
 .presentation-editor[data-presentation-ios] .presentation-header { padding-inline:4px; overflow:hidden; }
 .presentation-controls[data-presentation-ios] .presentation-present-label { display:none; }
 .presentation-editor[data-presentation-ios] .presentation-toolbar {
-  display:flex;
-  flex-direction:column;
-  align-items:stretch;
-  gap:0;
-  height:auto;
-  padding:0;
-  overflow:visible;
-}
-.presentation-editor[data-presentation-ios] .presentation-toolbar-row {
-  display:flex;
-  align-items:center;
-  min-width:0;
-  min-height:44px;
-  gap:6px;
-  padding-inline:4px;
-  overflow-x:auto;
-  scrollbar-width:none;
+  height:44px;
+  gap:8px;
+  padding:0 4px;
 }
 .presentation-editor[data-presentation-ios] :is(.presentation-toolbar, .presentation-navigation, .presentation-slide-actions) button {
   min-width:44px;
   min-height:44px;
 }
+.presentation-controls[data-presentation-ios] > button { min-width:44px; min-height:44px; }
 .presentation-editor[data-presentation-ios] .presentation-tools-group { gap:0; }
-.presentation-editor[data-presentation-ios] .presentation-toolbar-row > :last-child { margin-inline-end:4px; }
 .presentation-editor[data-presentation-ios] .presentation-slide-actions { display:flex; justify-content:flex-end; padding-inline:4px; }
-.presentation-editor[data-presentation-ios] .presentation-slide-list { top:44px; padding-top:0; }
+.presentation-editor[data-presentation-ios] .presentation-slide-actions + .presentation-slide-list { top:44px; padding-top:0; }
 .presentation-editor[data-presentation-ios] .presentation-rail-resize { width:18px; right:-9px; }
 .presentation-editor[data-presentation-ios] :is(.presentation-notes textarea, .pptx-surface__input) { font-size:16px; }
 @container (max-width:650px) {
-  .presentation-editor[data-presentation-ios] .presentation-rail { bottom:48px; }
+  .presentation-editor[data-presentation-ios][data-rail-open=true] .presentation-rail {
+    inset:auto 8px 48px auto;
+    height:min(320px, calc(100% - 56px));
+  }
   .presentation-editor[data-presentation-ios] .presentation-navigation { padding-right:4px; }
-  .presentation-editor[data-presentation-ios] .presentation-navigation > span { min-width:3rem; }
   .presentation-editor[data-presentation-ios] .presentation-canvas { --doc-slide-padding:16px; }
 }
 

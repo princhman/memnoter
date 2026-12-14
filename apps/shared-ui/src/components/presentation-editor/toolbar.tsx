@@ -69,8 +69,8 @@ export function PresentationControls({ editor, flushForDownload, present, find, 
     {footer && <PresentationFooter editor={editor} close={() => setFooter(false)} />}
   </div>;
 }
-export function Menu({ label, ariaLabel, icon, children, disabled, triggerClassName, hint }: { label: string; ariaLabel?: string; icon?: ReactNode; children: ReactNode; disabled?: boolean; triggerClassName?: string; hint?: string }) {
-  return <DropdownMenu><DropdownMenuTrigger disabled={disabled} render={icon ? <ToolButton label={ariaLabel ?? label} hint={hint} className={triggerClassName ?? "size-7"} /> : <Button variant="ghost" size="sm" className="h-7 max-w-36 gap-1 px-1.5" aria-label={ariaLabel ?? label} title={hint ? `${ariaLabel ?? label} (${hint})` : undefined} />}>{icon ?? <><span className="truncate" title={label}>{label}</span><ChevronDown className="size-3" /></>}</DropdownMenuTrigger><DropdownMenuContent>{children}</DropdownMenuContent></DropdownMenu>;
+export function Menu({ label, ariaLabel, icon, children, disabled, triggerClassName, hint, pressed }: { label: string; ariaLabel?: string; icon?: ReactNode; children: ReactNode; disabled?: boolean; triggerClassName?: string; hint?: string; pressed?: boolean }) {
+  return <DropdownMenu><DropdownMenuTrigger disabled={disabled} render={icon ? <ToolButton label={ariaLabel ?? label} hint={hint} pressed={pressed} className={triggerClassName ?? "size-7"} /> : <Button variant="ghost" size="sm" className="h-7 max-w-36 gap-1 px-1.5" aria-label={ariaLabel ?? label} title={hint ? `${ariaLabel ?? label} (${hint})` : undefined} />}>{icon ?? <><span className="truncate" title={label}>{label}</span><ChevronDown className="size-3" /></>}</DropdownMenuTrigger><DropdownMenuContent>{children}</DropdownMenuContent></DropdownMenu>;
 }
 function LayoutPreview({ editor, id }: { editor: PptxEditorInstance; id: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -172,10 +172,23 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   const layouts = <LayoutMenu editor={editor} insert anchor={narrow ? undefined : newSlideGroup.current} />;
   const listOptions = <Menu triggerClassName="h-7 w-4" label="Bulleted list options" icon={<ChevronDown className="size-3" />} disabled={disabled}><TextListItems editor={editor} /></Menu>;
   const numberingOptions = <Menu triggerClassName="h-7 w-4" label="Numbered list options" icon={<ChevronDown className="size-3" />} disabled={disabled}><TextListItems editor={editor} numbered /></Menu>;
+  const touchList = (numbered: boolean) => {
+    const Icon = numbered ? ListOrdered : List;
+    const active = numbered ? state.format?.numbering : state.format?.bullets;
+    const label = numbered ? "Numbered list" : "Bulleted list";
+    return <Menu label={label} icon={<Icon />} pressed={active} disabled={disabled}>
+      <CommandItems editor={editor} actions={[[active ? "Remove list" : `Add ${label.toLowerCase()}`, Icon, { type: numbered ? "toggleNumbering" : "toggleBullets" }]]} />
+      <DropdownMenuSeparator />
+      <TextListItems editor={editor} numbered={numbered} />
+    </Menu>;
+  };
   const arrange = state.selection !== "none" && <ArrangeMenu editor={editor} compact={compact} />;
   const more = compact && (text || state.geometry === "shape" || state.geometry === "connector" || compactInsert);
-  return <div ref={bar} role="toolbar" aria-label="Presentation formatting" className="presentation-toolbar">
-    <div className="presentation-toolbar-row">
+  const contextFirst = IS_IOS && state.selection !== "none";
+  useLayoutEffect(() => {
+    if (IS_IOS && bar.current) bar.current.scrollLeft = 0;
+  }, [contextFirst]);
+  const insertRow = <div key="insert" className="presentation-toolbar-row">
       <div ref={newSlideGroup} className="presentation-tools-group">
         <IconTooltip label="New slide" hint={presentationHint("newSlide")}><Button variant="ghost" size="sm" aria-label="New slide" className={IS_IOS || compactInsert ? "size-7 p-0" : "h-7 gap-1 px-1.5"} disabled={disabled} onClick={() => run({ type: "addSlide" })}><Plus className="size-4" />{!IS_IOS && !compactInsert && "New slide"}</Button></IconTooltip>
         {!narrow && layouts}
@@ -197,9 +210,20 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
         }} />
         <Menu label="Shape" icon={<Shapes />} hint={presentationHint("shape")} disabled={disabled}><ShapeMenuItems /></Menu><span title={presentationHint("table")}><TablePicker disabled={disabled} icon={<Table2 className="size-4" />} insert={(rows, cols) => run({ type: "insertTable", rows, cols })} /></span>
       </div>
-    </div>
-    <div className="presentation-toolbar-row">
+    </div>;
+  const contextRow = <div key="context" className="presentation-toolbar-row">
       <div className="presentation-tools-group presentation-context-tools">
+        {state.selection === "none" && <><PresentationBackground editor={editor} disabled={disabled} /><LayoutMenu editor={editor} /></>}
+        {state.image && <>{action("Crop", <Crop />, { type: "toggleCrop" }, state.cropping)}<PresentationImageTools editor={editor} /></>}
+        {!compactFont && !IS_IOS && fontTools}
+        {text && <>
+          {action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}
+          {IS_IOS ? <>{touchList(false)}{touchList(true)}</> : <>
+          <span className="flex items-center">{action("Bulleted list", <List />, { type: "toggleBullets" }, state.format?.bullets)}{!narrow && listOptions}</span>
+          <span className="flex items-center">{action("Numbered list", <ListOrdered />, { type: "toggleNumbering" }, state.format?.numbering)}{!narrow && numberingOptions}</span>
+          </>}
+        </>}
+        {IS_IOS && fontTools}
         {IS_IOS && <Menu label="Object actions" icon={<Clipboard />} disabled={disabled}>
           <DropdownMenuItem disabled={state.selection === "none"} onClick={() => void presentationClipboard(editor, "cut")}>Cut</DropdownMenuItem>
           <DropdownMenuItem disabled={state.selection === "none"} onClick={() => void presentationClipboard(editor, "copy")}>Copy</DropdownMenuItem>
@@ -207,15 +231,6 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
           <DropdownMenuSeparator />
           <CommandItems editor={editor} actions={[["Duplicate", CopyPlus, { type: "duplicate" }], ["Delete", Trash2, { type: "delete" }]]} />
         </Menu>}
-        {state.selection === "none" && <><PresentationBackground editor={editor} disabled={disabled} /><LayoutMenu editor={editor} /></>}
-        {state.image && <>{action("Crop", <Crop />, { type: "toggleCrop" }, state.cropping)}<PresentationImageTools editor={editor} /></>}
-        {!compactFont && !IS_IOS && fontTools}
-        {text && <>
-          {action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}
-          <span className="flex items-center">{action("Bulleted list", <List />, { type: "toggleBullets" }, state.format?.bullets)}{!narrow && listOptions}</span>
-          <span className="flex items-center">{action("Numbered list", <ListOrdered />, { type: "toggleNumbering" }, state.format?.numbering)}{!narrow && numberingOptions}</span>
-        </>}
-        {IS_IOS && fontTools}
         {!compact && secondaryTools}
         {more && <Picker label="More formatting" disabled={disabled} icon={<MoreHorizontal />}>{close => <div className="flex max-h-[calc(var(--available-height,100dvh)-8px)] max-w-[min(20rem,calc(100vw-24px))] flex-wrap items-center gap-1 overflow-y-auto p-1">
           {compactFont && fontTools}
@@ -229,7 +244,9 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
         </div>}</Picker>}
       </div>
       {!narrow && arrange}
-    </div>
+    </div>;
+  return <div ref={bar} role="toolbar" aria-label="Presentation formatting" className="presentation-toolbar">
+    {contextFirst ? [contextRow, insertRow] : [insertRow, contextRow]}
   </div>;
 }
 export function ArrangeMenu({ editor, compact = false }: { editor: PptxEditorInstance; compact?: boolean }) {
