@@ -22,6 +22,9 @@ import { updatePdfPane, useAnyWorksheetOpen } from "@/lib/pdf-pane";
 import SaveStatus from "@/components/save-status";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { postNativeEvent } from "@/lib/backend";
+import { AddPdf } from "@/components/add-pdf";
+import { listDocuments } from "@/lib/documents";
+import { documentsKey } from "@/lib/use-documents";
 import { queryClient } from "@/lib/query-client";
 import { saveStatusStore } from "@/lib/saves";
 import { imageStatusStore, flushAll } from "@/lib/write-lifecycle";
@@ -118,6 +121,16 @@ export function Host() {
     let queue = Promise.resolve();
     window.memnoterEditor = {
       toggleFiles() { if (!questionSurface.current.open) getEditor(true); pdfActions.current?.toggleFiles(); },
+      openDocument(documentId) {
+        const operation = queue.then(async () => {
+          await flushHostWrites();
+          const documents = await queryClient.fetchQuery({ queryKey: documentsKey, queryFn: () => listDocuments(), staleTime: 0 });
+          if (!documents.some(doc => doc.id === documentId)) throw new Error("Document not found");
+          await router.navigate({ to: "/files/$documentId", params: { documentId } });
+        }).catch(error => { throw fail(error); });
+        queue = settled(operation);
+        return operation;
+      },
       async refreshDocuments(id) { await pdfActions.current?.refreshDocuments(id); },
       pdfSelectionAction(action, color) { pdfSelectionControls.run(action, color); },
       pdfCommand(command, value) { pdfActions.current?.pdfCommand(command, value); },
@@ -427,7 +440,7 @@ export function Host() {
     if (questions.moduleId) updatePdfPane(questions.moduleId, { open: true, active: documentId });
     else setQuestionSourceOpen(documentId);
   };
-  return <EditorHostProvider value={editorHost}><NativePdfWorkspace questions={questions.open} moduleId={questions.open ? questions.moduleId : moduleId} actions={pdfActions} sourceDocumentId={worksheetModule ? null : questionSourceOpen} onCloseSource={() => setQuestionSourceOpen(null)}><SaveStatus />
+  return <EditorHostProvider value={editorHost}><NativePdfWorkspace questions={questions.open} moduleId={questions.open ? questions.moduleId : moduleId} actions={pdfActions} sourceDocumentId={worksheetModule ? null : questionSourceOpen} onCloseSource={() => setQuestionSourceOpen(null)}><SaveStatus /><AddPdf />
     <main ref={container} style={questions.open ? { display: "none" } : undefined} className="app-scroll-container h-full overflow-y-auto p-4">
       {moduleId && <Tiptap key={moduleId} moduleId={moduleId} sidebarSectionsEnabled={() => tracksSidebarSections.current} />}
     </main>

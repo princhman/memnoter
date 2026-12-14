@@ -1178,3 +1178,49 @@ test('native group card commands publish menu eligibility, preserve content and 
     }
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('native Files opens a module Word document and a standalone presentation in the editors', async () => {
+  const { readFileSync } = await import('node:fs');
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true });
+    const files = ['docx', 'pptx'].map(kind => {
+      const bytes = readFileSync(new URL('../src/assets/blank.' + kind, import.meta.url));
+      return { id: kind, kind, moduleId: kind === 'docx' ? 'math' : '', moduleName: kind === 'docx' ? 'Math' : '',
+        name: 'Example.' + kind, size: bytes.length, available: true, createdAt: 1, pageCount: null,
+        contentId: kind, base64: bytes.toString('base64') };
+    });
+    await page.addInitScript(files => {
+      window.installTestBridge({ native(message) {
+        if (message.kind !== 'call') return;
+        const { command, args, id } = message;
+        let result = null;
+        if (command === 'modules') result = [{ id: 'math', name: 'Math' }];
+        if (command === 'get_content') result = { state: [], updates: [], files: [] };
+        if (command === 'list_documents') result = files.filter(file => !args?.moduleId || file.moduleId === args.moduleId);
+        if (command === 'read_document_content') result = files.find(file => file.id === args.id);
+        if (['unindexed_modules', 'unindexed_card_modules', 'card_schedules', 'sync_cards'].includes(command)) result = [];
+        queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+      } });
+    }, files);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.memnoterEditor);
+    await page.evaluate(async () => {
+      document.documentElement.classList.add('native-phone');
+      const api = window.memnoterEditor;
+      await api.open('math');
+      await api.refreshDocuments('math');
+      api.pdfCommand('openFile', 'docx');
+    });
+    await page.locator('.word-editor .layout-page').first().waitFor();
+    await page.evaluate(() => window.memnoterEditor.openDocument('pptx'));
+    await page.locator('.presentation-body:not([inert]) .presentation-canvas').waitFor();
+    await assert.rejects(page.evaluate(() => window.memnoterEditor.openDocument('missing')), /Document not found/);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});

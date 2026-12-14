@@ -31,7 +31,7 @@ function FullscreenPdf({ documentId, noteModuleId }: { documentId: string; noteM
   const doc = docs?.find(doc => doc.id === documentId);
   const page = useRouterState({ select: state => state.location.search.page });
   const initialPage = typeof page === "number" && Number.isSafeInteger(page) && page > 0 ? page : undefined;
-  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen nativeTools quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
+  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen nativeTools={!!doc.moduleId} quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
     : <p role={error ? "alert" : "status"} className="p-4 text-sm text-muted-foreground">{error?.message ?? (docs ? "Source PDF is no longer available. Your saved quote is still available." : "Loading document…")}</p>;
 }
 
