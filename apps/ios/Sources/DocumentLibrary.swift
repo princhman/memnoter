@@ -19,7 +19,8 @@ enum DocumentImport {
     /// Stores one picked file or folder in the module. Call while the file's security grant is live.
     @MainActor static func store(_ url: URL, in moduleId: String, client: CoreClient, session: WebSession?) async throws -> Outcome {
         let kind = url.pathExtension.lowercased()
-        guard let limit = conversionLimits[kind] else {
+        let directory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        guard !directory, let limit = conversionLimits[kind] else {
             // Rust reads and bounds the file (or packs the folder) itself, so file
             // bytes never expand into a JSON number array.
             try await client.write("add_document", DocumentPathArgs(moduleId: moduleId, path: url.path))

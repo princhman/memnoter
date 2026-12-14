@@ -77,7 +77,7 @@ struct RootView: View {
     private var primaryFileContent: Bool {
         if isPhone { return session?.pdfReader != nil }
         guard let reader = session?.pdfReader else { return false }
-        return reader.fullscreen || (reader.activeId != nil && reader.activeId == primaryLibraryDocumentId)
+        return reader.fullscreen || session?.pdfCoveringNote == true
     }
     private var tabletBreadcrumbWidth: CGFloat {
         let leading: CGFloat = tabletShowsSidebarButton ? 100 : 48
@@ -897,7 +897,7 @@ struct RootView: View {
     private var tabletShowsSidebarButton: Bool {
         canToggleSidebar && (columnVisibility == .detailOnly || !sidebarOnScreen)
     }
-    private var returnToFiles: Bool { primaryLibraryDocumentId != nil && session?.pdfReader != nil }
+    private var returnToFiles: Bool { primaryLibraryDocumentId != nil && primaryFileContent }
     private var fileBackLabel: String {
         returnToFiles ? "Back to files" : selected == "questions" ? "Back to questions" : "Back to note"
     }

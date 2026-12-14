@@ -7,6 +7,7 @@ import { printSheets } from '../src/lib/documents.ts';
 test('print sheets keep pages of the first size and turn the other orientation', () => {
   const letter = { width: 816, height: 1056 };
   const landscape = { width: 1056, height: 816 };
+  assert.equal(printSheets([letter, { ...letter, width: 820 }]).sheets[1].scale, 816 / 820);
   const a4 = { width: 794, height: 1123 };
   assert.deepEqual(printSheets([letter, landscape, a4]), {
     width: 816, height: 1056,

@@ -82,7 +82,7 @@ export function printSheets(pages: { width: number; height: number }[]) {
     const rotate = page.width !== page.height && width !== height && (page.width > page.height) !== (width > height);
     const [across, down] = rotate ? [page.height, page.width] : [page.width, page.height];
     const scale = Math.min(1, width / across, height / down);
-    return { rotate, scale: scale > 0.995 ? 1 : scale };
+    return { rotate, scale };
   });
   return { width, height, sheets };
 }
