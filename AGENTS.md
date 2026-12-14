@@ -156,10 +156,11 @@ Other agents often have uncommitted work in the same checkout.
   there stops the installed app from starting. Use `pnpm dev:copy`.
 - Older builds delete Yjs nodes, marks and attributes they don't know, and the
   deletion syncs. If you add one, say so in your report.
-- `apps/sync` and `apps/marketing` deploy from `main` through the Cloudflare
-  dashboard. Never deploy them by hand or add a deploy workflow;
-  `pnpm lint` rejects both.
-- `apps/sync` goes live on merge, before any app update reaches users. It must
+- Cloudflare deploys `apps/marketing` from `main` and `apps/sync` from
+  `sync-release`. Tagging a release advances `sync-release`. For urgent fixes,
+  only the user runs `scripts/release-sync.sh`. Never deploy either app
+  directly or add a deploy workflow. `pnpm lint` rejects both.
+- `apps/sync` still goes live before the released apps reach users. It must
   keep working with the latest released app: only add endpoints and optional
   fields. A protocol change raises `version` in
   `apps/sync/test/fixtures/protocol.json` but leaves `oldestVersion`, so the

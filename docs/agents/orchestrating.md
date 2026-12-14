@@ -38,7 +38,8 @@ After a requested merge, clean up merged work. For a requested release, follow t
    to the user, and ask before tagging. Tag with
    `scripts/tag-release.sh v<x.y.z> <notes.md>`: the tag message becomes the
    GitHub release notes, and `release.yml` refuses a tag without them. The
-   tag runs desktop installers and TestFlight. There is no Linear release.
+   tag runs desktop installers and TestFlight. The script advances
+   `sync-release` to deploy the sync Worker. There is no Linear release.
    memnoter.com follows the latest GitHub release by itself.
 2. Clean up on the Mac and minipc: remove merged
    worktrees (`scripts/prune-worktrees.sh --apply`) and unused memnoter sibling

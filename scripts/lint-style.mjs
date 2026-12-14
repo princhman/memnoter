@@ -7,7 +7,7 @@
 //                  Dark floating surfaces rely on fill plus a stronger shadow.
 //                  Dividers inside them are fine.
 //   manual-deploy  no hand deploys or deploy workflows for Cloudflare apps:
-//                  apps/sync and apps/marketing deploy from main via the dashboard.
+//                  Cloudflare deploys apps/sync from sync-release and apps/marketing from main.
 // A line containing `lint-allow: <rule>` is exempt, for text that has to show
 // the character itself.
 import { execFileSync } from "node:child_process";
@@ -57,7 +57,7 @@ for (const file of files) {
   lines.get(file).forEach((text, index) => {
     const allowed = file === ALLOWED_DEPLOY.file && ALLOWED_DEPLOY.line.test(text.trim());
     if (!allowed && (MANUAL_DEPLOY.test(text) || (file.startsWith(".github/") && WORKFLOW_DEPLOY.test(text)))) {
-      report(file, index + 1, "manual-deploy", "Cloudflare apps deploy from main; never by hand or from a workflow");
+      report(file, index + 1, "manual-deploy", "Cloudflare apps deploy through Workers Builds. Direct deploys and deploy workflows are forbidden");
     }
     if (!STYLE_CHECKED.test(file)) return;
     if (text.includes("\u2014")) report(file, index + 1, "em-dash", "use a comma, colon or full stop");

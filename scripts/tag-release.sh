@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tag a release with its notes: scripts/tag-release.sh v1.2.3 notes.md
 # The tag message becomes the GitHub release notes (release.yml
-# refuses a tag without them). Run on the merged release commit on main.
+# refuses a tag without them). The sync-release branch advances to the tagged
+# commit to trigger Workers Builds. Run on the merged release commit on main.
 set -euo pipefail
 tag=${1:?usage: scripts/tag-release.sh v1.2.3 notes.md}
 notes=${2:?usage: scripts/tag-release.sh v1.2.3 notes.md}
@@ -13,3 +14,7 @@ version=$(node -p "require('./package.json').version")
 { printf 'Memnoter %s\n\n' "$tag"; cat "$notes"; } | git tag -a --cleanup=verbatim "$tag" -F -
 git for-each-ref --format='%(contents:body)' "refs/tags/$tag"
 git push origin "refs/tags/$tag"
+if ! git push origin "refs/tags/$tag^{commit}:refs/heads/sync-release"; then
+  echo "Tag $tag was pushed, but sync-release could not advance. Its update must be a fast-forward." >&2
+  exit 1
+fi

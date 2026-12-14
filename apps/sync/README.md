@@ -9,6 +9,20 @@ pnpm test     # Worker, Durable Objects and R2, run locally
 pnpm dev      # local server on :8787 (needs .dev.vars, see wrangler.jsonc)
 ```
 
+## Workers Builds setup
+
+After the release-branch PR merges, create `sync-release` at the commit
+currently live. If that commit is the current `origin/main`, run:
+
+```sh
+git fetch origin
+git push origin origin/main:refs/heads/sync-release
+```
+
+If the live commit differs, use its SHA in place of `origin/main`.
+Then set the production branch to `sync-release` in Cloudflare Workers Builds
+and turn off non-production branch builds.
+
 ## App Review sign-in
 
 Set both optional Worker secrets from `apps/sync` to enable sign-in with a
