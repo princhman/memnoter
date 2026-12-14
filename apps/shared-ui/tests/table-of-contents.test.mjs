@@ -2,7 +2,6 @@ import { browserHarness, waitForEditorSelection } from "./support/browser.mjs";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import * as Y from "yjs";
 
 const { createServer, webkit } = browserHarness(import.meta.url);
 
@@ -352,7 +351,7 @@ test("hover reveals the chosen Contents focus action and keyboard unfocus restor
 });
 
 test("Contents can unfocus a parent heading with the pointer or keyboard", async () => {
-  const doc = new Y.Doc();
+  await load();
   const blocks = [
     ["Overview", 1], ["These notes cover how a compiler turns a source file into a program."],
     ["Compilation", 1], ["The compiler checks the source code before producing an object file."],
@@ -360,34 +359,10 @@ test("Contents can unfocus a parent heading with the pointer or keyboard", async
     ["Code generation", 2], ["The compiler turns the parsed program into machine instructions."],
     ["Linking", 1], ["The linker combines object files and resolves references between them."],
   ];
-  doc.getXmlFragment("default").insert(0, blocks.map(([text, level]) => {
-    const block = new Y.XmlElement(level ? "heading" : "paragraph");
-    if (level) block.setAttribute("level", level);
-    const title = new Y.XmlText();
-    title.insert(0, text);
-    block.insert(0, [title]);
-    return block;
-  }));
-  const state = [...Y.encodeStateAsUpdate(doc)];
-  doc.destroy();
-  await page.addInitScript(state => {
-    const updates = [];
-    window.installTestBridge({ tauri: { invoke: async (command, args) => {
-      if (command === "modules") return [{ id: "compiler", name: "Compiler notes" }];
-      if (command === "get_content") return { state, updates: [...updates], files: [] };
-      if (command === "add_update") {
-        const saved = { id: updates.length + 1, bytes: args.bytes };
-        updates.push(saved);
-        return saved;
-      }
-      if (command === "plugin:window|is_fullscreen") return false;
-      return [];
-    } } });
-  }, state);
-  await page.setViewportSize({ width: 1150, height: 720 });
-  await page.goto(`http://localhost:${server.httpServer.address().port}/compiler`, { waitUntil: "commit" });
-  await page.locator(".tiptap[contenteditable=true]").waitFor();
-  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(blocks => editor.commands.setContent(blocks.map(([text, level]) => {
+    const tag = level ? `h${level}` : "p";
+    return `<${tag}>${text}</${tag}>`;
+  }).join("")), blocks);
 
   const parent = "Compilation";
   const compilation = page.locator(".tiptap h1").getByText(parent, { exact: true });
@@ -396,14 +371,11 @@ test("Contents can unfocus a parent heading with the pointer or keyboard", async
     top: heading.getBoundingClientRect().top,
     selection: heading.closest(".tiptap").editor.state.selection.toJSON(),
   }));
-  const pause = async () => { if (process.env.PROOF_DIR) await page.waitForTimeout(1000); };
 
   for (const method of ["pointer", "keyboard"]) {
     await dash(parent).hover();
     await popup(parent).getByRole("button", { name: parent, exact: true }).hover();
     const focus = popup(parent).getByRole("button", { name: `Focus on ${parent}`, exact: true });
-    await focus.hover();
-    await pause();
     await focus.click();
     await page.locator(".section-focus-start").getByText(parent, { exact: true }).waitFor();
     await popup(parent).waitFor({ state: "detached" });
@@ -412,15 +384,9 @@ test("Contents can unfocus a parent heading with the pointer or keyboard", async
     await page.getByText(blocks[3][0], { exact: true }).click();
     await waitForEditorSelection(page);
     const before = await notePosition();
-    await pause();
     await dash(parent).hover();
     await popup(parent).getByRole("button", { name: parent, exact: true }).hover();
     const unfocus = popup(parent).getByRole("button", { name: `Unfocus ${parent}`, exact: true });
-    await unfocus.hover();
-    if (process.env.PROOF_DIR && method === "pointer") {
-      await page.screenshot({ path: `${process.env.PROOF_DIR}/contents-unfocus-focused-parent.png` });
-    }
-    await pause();
     if (method === "pointer") {
       await unfocus.click();
     } else {
@@ -433,7 +399,6 @@ test("Contents can unfocus a parent heading with the pointer or keyboard", async
     const restored = await notePosition();
     assert.deepEqual(restored.selection, before.selection);
     assert.ok(Math.abs(restored.top - before.top) <= 1, "Unfocus retains the section on screen");
-    await pause();
   }
 });
 
