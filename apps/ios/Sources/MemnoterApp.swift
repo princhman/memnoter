@@ -93,11 +93,26 @@ import Darwin
             client = opened
             await refresh()
             if !questionBankDevelopment, let client {
-                let sync = SyncClient(core: client)
+                let keychain = uiTesting ? SyncKeychain(service: "com.memnoter.uitests.\(directory.lastPathComponent)") : SyncKeychain()
+                let sync = SyncClient(core: client, keychain: keychain)
                 self.sync = sync
                 // Keep the coordinator available to the normal view lifecycle,
                 // but never load a real Keychain account during an isolated UI test.
                 if !uiTesting { await sync.start() }
+                #if DEBUG && targetEnvironment(simulator)
+                // Use the same disposable UI-test UUID on two simulators to
+                // exercise the real sync client against the local test worker.
+                if uiTesting, ProcessInfo.processInfo.arguments.contains("--ui-testing-local-sync") {
+                    let server = "http://localhost:8787"
+                    let id = directory.lastPathComponent
+                    let email = "ui-\(id)@example.com"
+                    let start = try await sync.api(server, SyncConfiguration.path("authStart"), method: "POST", body: ["email": email])
+                    guard let code = start["devCode"] as? String else { throw SyncFailure(message: "Start the local test worker.") }
+                    let (token, user, _) = try await sync.signIn(server: server, email: email, code: code)
+                    try await sync.unlock(server: server, email: email, token: token, user: user, passphrase: id)
+                    try keychain.delete()
+                }
+                #endif
             }
             try await client?.dailyBackup() }
         catch { self.error = error.localizedDescription }
