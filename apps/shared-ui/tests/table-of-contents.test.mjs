@@ -2,6 +2,7 @@ import { browserHarness, waitForEditorSelection } from "./support/browser.mjs";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import * as Y from "yjs";
 
 const { createServer, webkit } = browserHarness(import.meta.url);
 
@@ -324,7 +325,7 @@ test("descendants preserve relative indentation and render inline math", async (
 
 test("hover reveals the chosen Contents focus action and keyboard unfocus restores the note", async () => {
   await load();
-  // A focused heading with children shows their dashes instead of its own.
+  // Add a leaf heading to exercise the single-dash Contents state.
   await page.evaluate(title => editor.commands.insertContentAt(editor.state.doc.content.size, `<h1>${title}</h1><p>Section text</p>`), root(3));
   await selectHeading(root(1));
   await dash(root(3)).hover();
@@ -348,6 +349,92 @@ test("hover reveals the chosen Contents focus action and keyboard unfocus restor
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), root(3));
   const restored = await page.locator('.tiptap h1').filter({ hasText: root(3) }).evaluate(node => node.getBoundingClientRect().top);
   assert.ok(Math.abs(restored - top) <= 1, 'Unfocus retains the section on screen');
+});
+
+test("Contents can unfocus a parent heading with the pointer or keyboard", async () => {
+  const doc = new Y.Doc();
+  const blocks = [
+    ["Overview", 1], ["These notes cover how a compiler turns a source file into a program."],
+    ["Compilation", 1], ["The compiler checks the source code before producing an object file."],
+    ["Parsing", 2], ["The parser groups tokens according to the language's grammar."],
+    ["Code generation", 2], ["The compiler turns the parsed program into machine instructions."],
+    ["Linking", 1], ["The linker combines object files and resolves references between them."],
+  ];
+  doc.getXmlFragment("default").insert(0, blocks.map(([text, level]) => {
+    const block = new Y.XmlElement(level ? "heading" : "paragraph");
+    if (level) block.setAttribute("level", level);
+    const title = new Y.XmlText();
+    title.insert(0, text);
+    block.insert(0, [title]);
+    return block;
+  }));
+  const state = [...Y.encodeStateAsUpdate(doc)];
+  doc.destroy();
+  await page.addInitScript(state => {
+    const updates = [];
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command === "modules") return [{ id: "compiler", name: "Compiler notes" }];
+      if (command === "get_content") return { state, updates: [...updates], files: [] };
+      if (command === "add_update") {
+        const saved = { id: updates.length + 1, bytes: args.bytes };
+        updates.push(saved);
+        return saved;
+      }
+      if (command === "plugin:window|is_fullscreen") return false;
+      return [];
+    } } });
+  }, state);
+  await page.setViewportSize({ width: 1150, height: 720 });
+  await page.goto(`http://localhost:${server.httpServer.address().port}/compiler`, { waitUntil: "commit" });
+  await page.locator(".tiptap[contenteditable=true]").waitFor();
+  await page.evaluate(() => document.fonts.ready);
+
+  const parent = "Compilation";
+  const compilation = page.locator(".tiptap h1").getByText(parent, { exact: true });
+  const noteHeadings = page.locator(".tiptap :is(h1, h2):visible");
+  const notePosition = () => compilation.evaluate(heading => ({
+    top: heading.getBoundingClientRect().top,
+    selection: heading.closest(".tiptap").editor.state.selection.toJSON(),
+  }));
+  const pause = async () => { if (process.env.PROOF_DIR) await page.waitForTimeout(1000); };
+
+  for (const method of ["pointer", "keyboard"]) {
+    await dash(parent).hover();
+    await popup(parent).getByRole("button", { name: parent, exact: true }).hover();
+    const focus = popup(parent).getByRole("button", { name: `Focus on ${parent}`, exact: true });
+    await focus.hover();
+    await pause();
+    await focus.click();
+    await page.locator(".section-focus-start").getByText(parent, { exact: true }).waitFor();
+    await popup(parent).waitFor({ state: "detached" });
+    assert.deepEqual(await noteHeadings.allTextContents(), [parent, "Parsing", "Code generation"]);
+
+    await page.getByText(blocks[3][0], { exact: true }).click();
+    await waitForEditorSelection(page);
+    const before = await notePosition();
+    await pause();
+    await dash(parent).hover();
+    await popup(parent).getByRole("button", { name: parent, exact: true }).hover();
+    const unfocus = popup(parent).getByRole("button", { name: `Unfocus ${parent}`, exact: true });
+    await unfocus.hover();
+    if (process.env.PROOF_DIR && method === "pointer") {
+      await page.screenshot({ path: `${process.env.PROOF_DIR}/contents-unfocus-focused-parent.png` });
+    }
+    await pause();
+    if (method === "pointer") {
+      await unfocus.click();
+    } else {
+      await unfocus.focus();
+      await page.keyboard.press("Enter");
+      await waitNames(".toc-dash:focus", [parent]);
+    }
+    await page.locator(".section-focused").waitFor({ state: "detached" });
+    assert.deepEqual(await noteHeadings.allTextContents(), blocks.filter(([, level]) => level).map(([text]) => text));
+    const restored = await notePosition();
+    assert.deepEqual(restored.selection, before.selection);
+    assert.ok(Math.abs(restored.top - before.top) <= 1, "Unfocus retains the section on screen");
+    await pause();
+  }
 });
 
 test("deletion respects the focused section boundaries", async () => {
