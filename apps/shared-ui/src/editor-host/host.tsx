@@ -24,6 +24,7 @@ import { useActiveEditor } from "@/lib/active-editor-context";
 import { postNativeEvent } from "@/lib/backend";
 import { AddPdf } from "@/components/add-pdf";
 import { listDocuments } from "@/lib/documents";
+import { convertLegacyDocument } from "./legacy-import";
 import { documentsKey } from "@/lib/use-documents";
 import { queryClient } from "@/lib/query-client";
 import { saveStatusStore } from "@/lib/saves";
@@ -131,6 +132,7 @@ export function Host() {
         queue = settled(operation);
         return operation;
       },
+      convertLegacyDocument,
       async refreshDocuments(id) { await pdfActions.current?.refreshDocuments(id); },
       pdfSelectionAction(action, color) { pdfSelectionControls.run(action, color); },
       pdfCommand(command, value) { pdfActions.current?.pdfCommand(command, value); },

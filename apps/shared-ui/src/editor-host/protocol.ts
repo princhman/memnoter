@@ -218,6 +218,8 @@ export interface EditorApi {
   refreshDocuments(moduleId: string): Promise<void>;
   /** Shows one document fullscreen by id, with or without a module; never reassigns it. */
   openDocument(documentId: string): Promise<void>;
+  /** Converts a legacy .doc or .ppt to .docx or .pptx before native stores it; bytes travel as base64. */
+  convertLegacyDocument(name: string, base64: string): Promise<{ name: string; base64: string; warnings: string[] }>;
   pdfSelectionAction(action: PdfSelectionAction, color?: string | null): void;
   pdfCommand(command: PdfCommand, value?: string | number | null): void;
   exec(command: ExecCommand, args?: Record<string, unknown>): boolean;

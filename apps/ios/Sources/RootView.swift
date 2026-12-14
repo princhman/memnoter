@@ -42,6 +42,7 @@ struct RootView: View {
     @State private var prototypeDrawingAvailable = false
     @State private var showingPdfImporter = false
     @State private var pdfImportModuleId: String?
+    @State private var importWarning: String?
     @State private var filesModuleFilter: String?
     @State private var find = ""
     @State private var showingContents = false
@@ -254,6 +255,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $showSettings) { if let client = store.client { SettingsView(sync: store.sync, client: client, modules: store.modules, setChapterNumbering: setChapterNumbering, flushEditor: { try await session?.flushForBackup() }, restored: { session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
         .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: DocumentImport.contentTypes, allowsMultipleSelection: true, onCompletion: importPdfs)
+        .alert("Some presentation content could not be converted", isPresented: Binding(get: { importWarning != nil }, set: { if !$0 { importWarning = nil } })) {
+            Button("OK") { importWarning = nil }
+        } message: { Text(importWarning ?? "") }
         .rootViewBoundary()
     }
 
@@ -1217,17 +1221,21 @@ struct RootView: View {
             Task {
                 defer { busy = false }
                 var failures: [String] = []
+                var warnings: [String] = []
                 var imported = false
                 for url in urls {
                     do {
                         guard url.isFileURL else { throw URLError(.badURL) }
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        // Rust reads and bounds the file while the security grant
-                        // is live; file bytes never expand into a JSON number array.
-                        try await client.write("add_document", DocumentPathArgs(moduleId: destination, path: url.path))
+                        let outcome = try await DocumentImport.store(url, in: destination, client: client, session: session)
+                        if !outcome.warnings.isEmpty { warnings.append("\(url.lastPathComponent): \(outcome.warnings.joined(separator: " "))") }
                         imported = true
-                    } catch { failures.append("\(url.lastPathComponent): \(error)") }
+                    } catch {
+                        // Conversion errors are written for people; core errors keep their full text.
+                        let message = (error as? DocumentImport.ImportError)?.message ?? String(describing: error)
+                        failures.append("\(url.lastPathComponent): \(message)")
+                    }
                 }
                 if imported, let session, session.ready {
                     do { _ = try await session.callEditor(.refreshDocuments, ["moduleId": destination], parameters: ["moduleId"]) }
@@ -1235,7 +1243,10 @@ struct RootView: View {
                 }
                 await store.refresh()
                 if imported { NotificationCenter.default.post(name: .coreDidWrite, object: nil) }
-                if !failures.isEmpty { store.error = failures.joined(separator: "\n") }
+                if !failures.isEmpty {
+                    let converted = warnings.isEmpty ? [] : ["Some presentation content could not be converted:"] + warnings
+                    store.error = (failures + converted).joined(separator: "\n")
+                } else if !warnings.isEmpty { importWarning = warnings.joined(separator: "\n") }
             }
         }
     }
