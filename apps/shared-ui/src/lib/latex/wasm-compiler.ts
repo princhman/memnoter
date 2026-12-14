@@ -39,13 +39,18 @@ async function download(file: { path: string; size: number; sha256: string }, on
   return bytes;
 }
 
-async function cachedEngine(): Promise<Uint8Array | undefined> {
+async function runtimeFile(file: typeof WASM_RUNTIME.wasm | typeof WASM_RUNTIME.glue, progress?: (bytes: number, total: number) => void) {
+  const url = `${WASM_RUNTIME.base}/${file.path}`;
   try {
-    const response = await (await caches.open(WASM_CACHE)).match(`${WASM_RUNTIME.base}/${WASM_RUNTIME.wasm.path}`);
-    if (!response) return undefined;
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return bytes.byteLength === WASM_RUNTIME.wasm.size && await sha256(bytes) === WASM_RUNTIME.wasm.sha256 ? bytes : undefined;
-  } catch { return undefined; }
+    const response = await (await caches.open(WASM_CACHE)).match(url);
+    if (response) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength === file.size && await sha256(bytes) === file.sha256) return bytes;
+    }
+  } catch { /* Cache Storage may be unavailable. */ }
+  const fresh = await download(file, progress);
+  try { await (await caches.open(WASM_CACHE)).put(url, new Response(fresh)); } catch { /* Storage may be full. */ }
+  return fresh;
 }
 
 let engine: Promise<SiglumCompiler> | undefined;
@@ -56,13 +61,10 @@ export function prepareWasmEngine(onProgress?: (progress: LatexInstallProgress) 
   if (onProgress) installListeners.add(onProgress);
   engine ??= (async () => {
     const report = (bytes: number, total: number) => { for (const listener of installListeners) listener({ phase: "engine", bytes, total }); };
-    let wasm = await cachedEngine();
-    if (!wasm) {
-      const fresh = await download(WASM_RUNTIME.wasm, report);
-      wasm = fresh;
-      try { await (await caches.open(WASM_CACHE)).put(`${WASM_RUNTIME.base}/${WASM_RUNTIME.wasm.path}`, new Response(fresh, { headers: { "content-type": "application/wasm" } })); } catch { /* Cache Storage may be unavailable. */ }
-    }
-    const [module, glue] = await Promise.all([WebAssembly.compile(wasm as Uint8Array<ArrayBuffer>), download(WASM_RUNTIME.glue)]);
+    const [module, glue] = await Promise.all([
+      runtimeFile(WASM_RUNTIME.wasm, report).then(bytes => WebAssembly.compile(bytes)),
+      runtimeFile(WASM_RUNTIME.glue),
+    ]);
     const { SiglumCompiler } = await import("@siglum/engine");
     const compiler = new SiglumCompiler({
       workerUrl,
@@ -92,6 +94,7 @@ function text(value: string | Uint8Array) { return typeof value === "string" ? v
  */
 export class WasmLatexCompiler implements LatexCompiler {
   private static queue: Promise<unknown> = Promise.resolve();
+  constructor(private readonly documentId: string = crypto.randomUUID()) {}
   async compile(project: LatexProject, signal: AbortSignal): Promise<CompileResult> {
     signal.throwIfAborted();
     const start = performance.now();
@@ -103,7 +106,12 @@ export class WasmLatexCompiler implements LatexCompiler {
       signal.throwIfAborted();
       const compiler = await prepareWasmEngine();
       signal.throwIfAborted();
-      return compiler.compile(text(main), { mainFile: project.mainFile, additionalFiles, useCache: false });
+      // Siglum caches auxiliary files independently of useCache. Scope its
+      // keys while this project owns the serialized worker, including on abort.
+      const key = compiler.runtimeKey;
+      compiler.runtimeKey = `${key}_${this.documentId}`;
+      try { return await compiler.compile(text(main), { mainFile: project.mainFile, additionalFiles, useCache: false }); }
+      finally { compiler.runtimeKey = key; }
     });
     WasmLatexCompiler.queue = run;
     const aborted = new Promise<never>((_, reject) => {

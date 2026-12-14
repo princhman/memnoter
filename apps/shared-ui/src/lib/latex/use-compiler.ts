@@ -20,10 +20,10 @@ export function useLatexCompiler(supplied: LatexCompiler | undefined, documentId
     void import("./wasm-compiler").then(async ({ prepareWasmEngine, WasmLatexCompiler }) => {
       await prepareWasmEngine(progress => { if (!disposed) setAvailability({ kind: "installing", progress }); });
       if (disposed) return;
-      setWasm(new WasmLatexCompiler()); setAvailability({ kind: "ready" });
+      setWasm(new WasmLatexCompiler(documentId)); setAvailability({ kind: "ready" });
     }).catch(error => { if (!disposed) setAvailability({ kind: "failed", message: error instanceof Error ? error.message : String(error) }); });
     return () => { disposed = true; };
-  }, [device, attempt]);
+  }, [device, attempt, documentId]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
