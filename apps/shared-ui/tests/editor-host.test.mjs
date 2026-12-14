@@ -1189,7 +1189,7 @@ test('native Files opens a module Word document and a standalone presentation in
   try {
     await server.listen();
     browser = await webkit.launch();
-    const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true });
+    const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" });
     const files = ['docx', 'pptx'].map(kind => {
       const bytes = readFileSync(new URL('../src/assets/blank.' + kind, import.meta.url));
       return { id: kind, kind, moduleId: kind === 'docx' ? 'math' : '', moduleName: kind === 'docx' ? 'Math' : '',
@@ -1218,6 +1218,16 @@ test('native Files opens a module Word document and a standalone presentation in
       await api.openDocument('docx');
     });
     await page.locator('.word-editor .layout-page').first().waitFor();
+    const row = page.getByRole('toolbar', { name: 'Word formatting' });
+    const editing = row.getByRole('button', { name: 'Editing', exact: true });
+    const bold = row.getByRole('button', { name: 'Bold', exact: true });
+    await editing.waitFor();
+    await bold.scrollIntoViewIfNeeded();
+    assert.ok(await row.evaluate(element => element.scrollLeft > 0), 'formatting scrolls into reach on the phone');
+    assert.equal((await editing.boundingBox()).y, (await bold.boundingBox()).y);
+    await editing.tap();
+    await page.getByRole('menuitem', { name: 'Viewing' }).waitFor();
+    await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 1376, height: 1032 });
     await page.locator('.native-editor-workspace[data-wide="true"] .native-pdf-cover .word-editor').waitFor();
     await page.evaluate(() => window.memnoterEditor.openDocument('pptx'));

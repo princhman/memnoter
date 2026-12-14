@@ -62,7 +62,7 @@ import { InsertLayoutMenus, insertWordNote } from "./insert-layout";
 import { checklist, ListPresets } from "./list-presets";
 import { StyleFontControls } from "./style-font";
 
-export function WordToolbar(props: WordControlsProps & { history?: ReactNode; setZoomInMenu: (value: boolean) => void }) {
+export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; setZoomInMenu: (value: boolean) => void }) {
   const { editor, selection, mode, disabled, onComment, ready, findNavigation, canUndo, canRedo } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
   const symbolTarget = useRef<ReturnType<typeof captureSymbolTarget>>(null);
@@ -377,7 +377,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
               if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
             }}
           >
-            {props.history && <div className="word-tool-group whitespace-nowrap">{props.history}</div>}
+            {props.leading && <div className="word-tool-group whitespace-nowrap">{props.leading}</div>}
             {IS_IOS ? <div className="word-tool-group">{paragraphStyle}</div> : fontTools}
             <div className="word-tool-group">
               {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, wordKeys.bold)}

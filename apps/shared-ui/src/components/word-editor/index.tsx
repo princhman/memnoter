@@ -72,7 +72,15 @@ function Chrome({ store, controls, header, tools, beside, fullscreen, title }: {
   const [zoomInMenu, setZoomInMenu] = useState(false);
   const documentControls = <WordDocumentControls {...props} zoomInMenu={zoomInMenu} beside={beside} paneHistory={!fullscreen || IS_IOS} />;
   const historyHost = fullscreen && !IS_MAC && !IS_IOS ? document.getElementById("history-actions") : null;
-  return <>{historyHost && createPortal(<WordHistory {...props} />, historyHost)}{fullscreen && header ? createPortal(<>{tools}{documentControls}</>, header) : <div className="word-reader-tools">{tools}{title && <span className="word-reader-title">{title}</span>}{documentControls}</div>}<WordToolbar {...props} setZoomInMenu={setZoomInMenu} history={fullscreen && IS_MAC && <WordHistory {...props} />} /></>;
+  const readerTools = <>{tools}{title && <span className="word-reader-title">{title}</span>}{documentControls}</>;
+  const leading = IS_IOS ? readerTools : fullscreen && IS_MAC && <WordHistory {...props} />;
+  return <>
+    {historyHost && createPortal(<WordHistory {...props} />, historyHost)}
+    {!IS_IOS && (fullscreen && header
+      ? createPortal(<>{tools}{documentControls}</>, header)
+      : <div className="word-reader-tools">{readerTools}</div>)}
+    <WordToolbar {...props} setZoomInMenu={setZoomInMenu} leading={leading} />
+  </>;
 }
 type WordEditorProps = { doc: DocumentRecord; fullscreen?: boolean; nativeTools?: boolean; leading?: ReactNode; trailing?: ReactNode };
 export function WordEditor(props: WordEditorProps) { return <WordEditorSession key={props.doc.id} {...props} />; }

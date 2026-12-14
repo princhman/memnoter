@@ -222,14 +222,13 @@
 }
 .word-reader-tools > span { flex: 1 1 auto; min-width: 0; }
 
-.word-editor[data-word-ios] :is(.word-reader-tools, .word-formatting-toolbar) {
-  height: 52px;
-}
 .word-editor[data-word-ios] .word-formatting-toolbar {
+  height: 52px;
+  scrollbar-width: none;
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
-.word-editor[data-word-ios] :is(.word-reader-tools, .word-formatting-toolbar) button {
+.word-editor[data-word-ios] .word-formatting-toolbar button {
   min-height: 44px;
   min-width: 44px;
 }
