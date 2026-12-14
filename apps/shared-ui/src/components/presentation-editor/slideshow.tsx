@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, X, List, MousePointer2 } from "lucide-react"
 import { openPresentationLink } from "@/lib/presentation/links";
 import { menuItemClass } from "../ui/surface";
 import { ToolButton } from "../ui/tool-button";
+import { IS_IOS } from "@/lib/platform";
 import { formatKeys, matchesShortcut } from "@/lib/shortcuts";
 
 const pointerKey = "l";
@@ -20,9 +21,17 @@ function Screen({ editor, controller, close }: { editor: PptxEditorInstance; con
   const laser = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const slide = useRef<HTMLDivElement>(null);
+  const swipe = useRef<{ id: number; x: number; y: number } | null>(null);
+  const swiped = useRef(false);
   const state = useSyncExternalStore(useCallback(cb => controller.subscribe(cb), [controller]), () => controller.state);
   const [size, setSize] = useState({ w: 0, h: 0, dpr: 1 });
-  useLayoutEffect(() => { if (root.current) return enterSlideshowScreen(root.current, () => controller.exit()); }, [controller]);
+  useLayoutEffect(() => {
+    if (!root.current) return;
+    if (!IS_IOS) return enterSlideshowScreen(root.current, () => controller.exit());
+    const before = document.activeElement;
+    root.current.focus({ preventScroll: true });
+    return () => { if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true }); };
+  }, [controller]);
   useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.target instanceof Node) || !root.current?.contains(event.target) ||
@@ -45,11 +54,26 @@ function Screen({ editor, controller, close }: { editor: PptxEditorInstance; con
   }, [list, state.index]);
   const snapshot = editor.snapshot();
   const fit = fitSlideToScreen(size.w, size.h, snapshot.slideWidth, snapshot.slideHeight, size.dpr);
-  return <div ref={root} role="dialog" aria-modal="true" aria-label="Presentation" className="presentation-show" tabIndex={-1} style={{ background: state.screen === "white" ? "white" : "black" }} onPointerLeave={() => { if (laser.current) laser.current.hidden = true; }} onPointerMove={event => {
+  return <div ref={root} role="dialog" aria-modal="true" aria-label="Presentation" className="presentation-show" data-presentation-ios={IS_IOS || undefined} tabIndex={-1} style={{ background: state.screen === "white" ? "white" : "black" }} onPointerDown={event => {
+    swiped.current = false;
+    if (event.pointerType !== "touch" || !event.isPrimary || pointer ||
+      (event.target instanceof Element && event.target.closest(".presentation-show-controls, .presentation-show-list"))) return;
+    swipe.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  }} onPointerCancel={() => { swipe.current = null; }} onPointerUp={event => {
+    const start = swipe.current;
+    if (start?.id !== event.pointerId) return;
+    swipe.current = null;
+    const dx = event.clientX - start.x;
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(event.clientY - start.y) * 1.5) return;
+    swiped.current = true;
+    if (dx < 0) controller.next(); else controller.previous();
+  }} onPointerLeave={() => { if (laser.current) laser.current.hidden = true; }} onPointerMove={event => {
     if (!laser.current) return;
     laser.current.hidden = event.target instanceof Element && !!event.target.closest(".presentation-show-controls, .presentation-show-list");
     laser.current.style.transform = `translate(${event.clientX}px, ${event.clientY}px)`;
   }} onClick={event => {
+    if (swiped.current) { swiped.current = false; return; }
+    if (IS_IOS && pointer) return;
     const href = slideshowLinkUnder(editor.session, state, slide.current, snapshot.slideWidth, snapshot.slideHeight, event.clientX, event.clientY);
     if (href) openPresentationLink(href, target => followSlideshowLink(controller, document, target)); else controller.next();
   }}>

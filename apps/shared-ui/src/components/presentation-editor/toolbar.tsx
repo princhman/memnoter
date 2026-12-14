@@ -4,12 +4,14 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { slideThemeFonts } from "@pptx-editor.dev/core/editor";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
-import { Bold, Italic, Underline, Scan, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Pencil, Crop, AlignLeft, List, ListOrdered, AlignVerticalSpaceAround, Layers, Minus, LayoutTemplate, AlignCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, BringToFront, CaseSensitive, Download, FlipHorizontal, FlipVertical, Folder, Folders, Group, Heading, Maximize, PanelBottom, Pilcrow, Printer, RotateCcw, RotateCw, Search, Replace, SendToBack, Ungroup, ZoomIn } from "lucide-react";
+import { Bold, Italic, Underline, Scan, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Pencil, Crop, AlignLeft, List, ListOrdered, AlignVerticalSpaceAround, Layers, Minus, LayoutTemplate, AlignCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, BringToFront, CopyPlus, Trash2, Clipboard, CaseSensitive, Download, FlipHorizontal, FlipVertical, Folder, Folders, Group, Heading, Maximize, PanelBottom, Pilcrow, Printer, RotateCcw, RotateCw, Search, Replace, SendToBack, Ungroup, ZoomIn } from "lucide-react";
 import { HistoryButtons } from "../undo-redo";
 import { ToolButton } from "../ui/tool-button";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "../ui/dropdown-menu";
 import { Picker, ColourPicker, TablePicker } from "../document-pickers";
+import { IS_IOS } from "@/lib/platform";
+import { presentationClipboard } from "./clipboard";
 import { downloadDocument } from "@/lib/documents";
 import { PresentationImageTools } from "./image-tools";
 import { PresentationLink } from "./link";
@@ -41,7 +43,7 @@ export function PresentationControls({ editor, flushForDownload, present, find, 
     catch (error) { toast.error(error instanceof Error ? error.message : "Could not download presentation"); }
   };
   const [footer, setFooter] = useState(false);
-  return <div className="ml-auto flex shrink-0 items-center gap-1">
+  return <div data-presentation-ios={IS_IOS || undefined} className="presentation-controls ml-auto flex shrink-0 items-center gap-1">
     <Menu label={`${Math.round(state.zoom * 100)}%`} ariaLabel="Zoom" disabled={!state.ready}>
       <DocumentZoom inMenu percent={Math.round(state.zoom * 100)} canDecrease={state.zoom > .1} canIncrease={state.zoom < 4}
         outHint={presentationHint("zoomOut")} inHint={presentationHint("zoomIn")}
@@ -127,7 +129,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   const [collapse, setCollapse] = useState(0);
   useLayoutEffect(() => {
     const row = bar.current;
-    if (!row) return;
+    if (IS_IOS || !row) return;
     const observer = new ResizeObserver(() => {
       setWidth(row.clientWidth);
       setCollapse(0);
@@ -140,7 +142,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   }, [state.geometry, state.selection, state.image, state.table, state.format?.fontFamily, state.format?.fontSize]);
   useLayoutEffect(() => {
     const row = bar.current;
-    if (row && row.scrollWidth > row.clientWidth + 1 && collapse < 4) setCollapse(collapse + 1);
+    if (!IS_IOS && row && row.scrollWidth > row.clientWidth + 1 && collapse < 4) setCollapse(collapse + 1);
   }, [width, collapse, state.geometry, state.selection, state.image, state.table, state.format?.fontFamily, state.format?.fontSize]);
   const compact = collapse >= 1;
   const compactFont = collapse >= 2;
@@ -173,49 +175,61 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   const arrange = state.selection !== "none" && <ArrangeMenu editor={editor} compact={compact} />;
   const more = compact && (text || state.geometry === "shape" || state.geometry === "connector" || compactInsert);
   return <div ref={bar} role="toolbar" aria-label="Presentation formatting" className="presentation-toolbar">
-    <div ref={newSlideGroup} className="presentation-tools-group">
-      <IconTooltip label="New slide" hint={presentationHint("newSlide")}><Button variant="ghost" size="sm" aria-label="New slide" className={compactInsert ? "size-7 p-0" : "h-7 gap-1 px-1.5"} disabled={disabled} onClick={() => run({ type: "addSlide" })}><Plus className="size-4" />{!compactInsert && "New slide"}</Button></IconTooltip>
-      {!narrow && layouts}
-    </div>
-    <div className="presentation-tools-group" data-presentation-insert>
-      {!compactInsert && insertTools()}
-      <input ref={file} hidden type="file" accept="image/*" onChange={async event => {
-        const image = event.target.files?.[0]; if (!image) return;
-        event.target.value = "";
-        const handle = JSON.stringify(editor.getDocumentHandle()), slide = editor.snapshot().currentSlide;
-        try {
-          const bytes = new Uint8Array(await image.arrayBuffer());
-          const bitmap = await createImageBitmap(image);
+    <div className="presentation-toolbar-row">
+      <div ref={newSlideGroup} className="presentation-tools-group">
+        <IconTooltip label="New slide" hint={presentationHint("newSlide")}><Button variant="ghost" size="sm" aria-label="New slide" className={IS_IOS || compactInsert ? "size-7 p-0" : "h-7 gap-1 px-1.5"} disabled={disabled} onClick={() => run({ type: "addSlide" })}><Plus className="size-4" />{!IS_IOS && !compactInsert && "New slide"}</Button></IconTooltip>
+        {!narrow && layouts}
+      </div>
+      <div className="presentation-tools-group" data-presentation-insert>
+        {!compactInsert && insertTools()}
+        <input ref={file} hidden type="file" accept="image/*" onChange={async event => {
+          const image = event.target.files?.[0]; if (!image) return;
+          event.target.value = "";
+          const handle = JSON.stringify(editor.getDocumentHandle()), slide = editor.snapshot().currentSlide;
           try {
-            if (handle !== JSON.stringify(editor.getDocumentHandle()) || slide !== editor.snapshot().currentSlide) return;
-            run({ type: "insertImage", bytes, mime: image.type, width: bitmap.width, height: bitmap.height });
-          } finally { bitmap.close(); }
-        } catch { toast.error("This picture could not be opened."); }
-      }} />
-      <Menu label="Shape" icon={<Shapes />} hint={presentationHint("shape")} disabled={disabled}><ShapeMenuItems /></Menu><span title={presentationHint("table")}><TablePicker disabled={disabled} icon={<Table2 className="size-4" />} insert={(rows, cols) => run({ type: "insertTable", rows, cols })} /></span>
+            const bytes = new Uint8Array(await image.arrayBuffer());
+            const bitmap = await createImageBitmap(image);
+            try {
+              if (handle !== JSON.stringify(editor.getDocumentHandle()) || slide !== editor.snapshot().currentSlide) return;
+              run({ type: "insertImage", bytes, mime: image.type, width: bitmap.width, height: bitmap.height });
+            } finally { bitmap.close(); }
+          } catch { toast.error("This picture could not be opened."); }
+        }} />
+        <Menu label="Shape" icon={<Shapes />} hint={presentationHint("shape")} disabled={disabled}><ShapeMenuItems /></Menu><span title={presentationHint("table")}><TablePicker disabled={disabled} icon={<Table2 className="size-4" />} insert={(rows, cols) => run({ type: "insertTable", rows, cols })} /></span>
+      </div>
     </div>
-    <div className="presentation-tools-group presentation-context-tools">
-      {state.selection === "none" && <><PresentationBackground editor={editor} disabled={disabled} /><LayoutMenu editor={editor} /></>}
-      {state.image && <>{action("Crop", <Crop />, { type: "toggleCrop" }, state.cropping)}<PresentationImageTools editor={editor} /></>}
-      {!compactFont && fontTools}
-      {text && <>
-        {action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}
-        <span className="flex items-center">{action("Bulleted list", <List />, { type: "toggleBullets" }, state.format?.bullets)}{!narrow && listOptions}</span>
-        <span className="flex items-center">{action("Numbered list", <ListOrdered />, { type: "toggleNumbering" }, state.format?.numbering)}{!narrow && numberingOptions}</span>
-      </>}
-      {!compact && secondaryTools}
-      {more && <Picker label="More formatting" disabled={disabled} icon={<MoreHorizontal />}>{close => <div className="flex max-h-[calc(var(--available-height,100dvh)-8px)] max-w-[min(20rem,calc(100vw-24px))] flex-wrap items-center gap-1 overflow-y-auto p-1">
-        {compactFont && fontTools}
-        {text && narrow && <>
-          <Menu label="Bulleted list options" icon={<List />}><TextListItems editor={editor} /></Menu>
-          <Menu label="Numbered list options" icon={<ListOrdered />}><TextListItems editor={editor} numbered /></Menu>
+    <div className="presentation-toolbar-row">
+      <div className="presentation-tools-group presentation-context-tools">
+        {IS_IOS && <Menu label="Object actions" icon={<Clipboard />} disabled={disabled}>
+          <DropdownMenuItem disabled={state.selection === "none"} onClick={() => void presentationClipboard(editor, "cut")}>Cut</DropdownMenuItem>
+          <DropdownMenuItem disabled={state.selection === "none"} onClick={() => void presentationClipboard(editor, "copy")}>Copy</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void presentationClipboard(editor, "paste")}>Paste</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <CommandItems editor={editor} actions={[["Duplicate", CopyPlus, { type: "duplicate" }], ["Delete", Trash2, { type: "delete" }]]} />
+        </Menu>}
+        {state.selection === "none" && <><PresentationBackground editor={editor} disabled={disabled} /><LayoutMenu editor={editor} /></>}
+        {state.image && <>{action("Crop", <Crop />, { type: "toggleCrop" }, state.cropping)}<PresentationImageTools editor={editor} /></>}
+        {!compactFont && !IS_IOS && fontTools}
+        {text && <>
+          {action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}
+          <span className="flex items-center">{action("Bulleted list", <List />, { type: "toggleBullets" }, state.format?.bullets)}{!narrow && listOptions}</span>
+          <span className="flex items-center">{action("Numbered list", <ListOrdered />, { type: "toggleNumbering" }, state.format?.numbering)}{!narrow && numberingOptions}</span>
         </>}
-        {secondaryTools}
-        {compactInsert && insertTools(close)}
-        {narrow && <>{layouts}{arrange}</>}
-      </div>}</Picker>}
+        {IS_IOS && fontTools}
+        {!compact && secondaryTools}
+        {more && <Picker label="More formatting" disabled={disabled} icon={<MoreHorizontal />}>{close => <div className="flex max-h-[calc(var(--available-height,100dvh)-8px)] max-w-[min(20rem,calc(100vw-24px))] flex-wrap items-center gap-1 overflow-y-auto p-1">
+          {compactFont && fontTools}
+          {text && narrow && <>
+            <Menu label="Bulleted list options" icon={<List />}><TextListItems editor={editor} /></Menu>
+            <Menu label="Numbered list options" icon={<ListOrdered />}><TextListItems editor={editor} numbered /></Menu>
+          </>}
+          {secondaryTools}
+          {compactInsert && insertTools(close)}
+          {narrow && <>{layouts}{arrange}</>}
+        </div>}</Picker>}
+      </div>
+      {!narrow && arrange}
     </div>
-    {!narrow && arrange}
   </div>;
 }
 export function ArrangeMenu({ editor, compact = false }: { editor: PptxEditorInstance; compact?: boolean }) {
