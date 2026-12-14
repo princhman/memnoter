@@ -11,17 +11,14 @@ pnpm dev      # local server on :8787 (needs .dev.vars, see wrangler.jsonc)
 
 ## Workers Builds setup
 
-After the release-branch PR merges, create `sync-release` at the commit
-currently live. If that commit is the current `origin/main`, run:
-
-```sh
-git fetch origin
-git push origin origin/main:refs/heads/sync-release
-```
-
-If the live commit differs, use its SHA in place of `origin/main`.
-Then set the production branch to `sync-release` in Cloudflare Workers Builds
-and turn off non-production branch builds.
+1. After the release-branch PR merges, pause merges to `main` and wait until
+   no Cloudflare Workers Builds build is queued or running.
+2. Find the active deployment's commit SHA in the Cloudflare dashboard. Run
+   `git fetch origin` and `git push origin <active-commit-sha>:refs/heads/sync-release`.
+3. Set the Workers Builds production branch to `sync-release` and turn off
+   non-production branch builds.
+4. Confirm the active deployment's commit matches the tip of `sync-release`,
+   then resume merges to `main`.
 
 ## App Review sign-in
 
