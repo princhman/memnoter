@@ -1509,8 +1509,9 @@ struct RootView: View {
     }
     private func revealLibraryDocument(_ document: LibraryDocument, in session: WebSession) async throws {
         try await session.open(document.moduleId)
-        _ = try await session.callEditor(.refreshDocuments, ["moduleId": document.moduleId], parameters: ["moduleId"])
-        _ = try await session.callEditor(.pdfCommand, ["command": PdfCommand.openFile.rawValue, "value": document.id], parameters: ["command", "value"])
+        // The library opens the document as the primary surface, even when
+        // a rotation makes the note wide enough for a second pane.
+        _ = try await session.callEditor(.openDocument, ["documentId": document.id], parameters: ["documentId"])
     }
     func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil) {
         guard !busy else { return }

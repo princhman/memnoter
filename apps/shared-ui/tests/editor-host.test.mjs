@@ -1212,10 +1212,11 @@ test('native Files opens a module Word document and a standalone presentation in
       document.documentElement.classList.add('native-phone');
       const api = window.memnoterEditor;
       await api.open('math');
-      await api.refreshDocuments('math');
-      api.pdfCommand('openFile', 'docx');
+      await api.openDocument('docx');
     });
     await page.locator('.word-editor .layout-page').first().waitFor();
+    await page.setViewportSize({ width: 1376, height: 1032 });
+    await page.locator('.native-editor-workspace[data-wide="true"] .native-pdf-cover .word-editor').waitFor();
     await page.evaluate(() => window.memnoterEditor.openDocument('pptx'));
     await page.locator('.presentation-body:not([inert]) .presentation-canvas').waitFor();
     await assert.rejects(page.evaluate(() => window.memnoterEditor.openDocument('missing')), /Document not found/);
