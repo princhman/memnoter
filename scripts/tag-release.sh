@@ -10,12 +10,15 @@ notes=${2:?usage: scripts/tag-release.sh v1.2.3 notes.md}
 [[ -n "$(tr -d '[:space:]' < "$notes")" ]] || { echo "$notes is empty" >&2; exit 1; }
 git fetch origin
 commit=$(git rev-parse --verify HEAD^{commit})
-if ! git merge-base --is-ancestor "$commit" origin/main; then
-  echo "HEAD must be on origin/main before it can be tagged for release." >&2
+if ! git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$commit" >/dev/null; then
+  echo "HEAD must be on the first-parent history of origin/main before it can be tagged for release." >&2
   exit 1
 fi
 version=$(git show "$commit:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')
 [[ "${tag#v}" == "$version" ]] || { echo "package.json is $version, not ${tag#v}" >&2; exit 1; }
+if [[ "$(git rev-parse --verify --quiet refs/remotes/origin/sync-release)" == "$commit" ]]; then
+  echo "sync-release already points to $commit. The tag will not trigger a sync build. If the build failed, retry it from the Cloudflare dashboard." >&2
+fi
 # verbatim: the default cleanup drops Markdown "## Heading" lines as comments.
 { printf 'Memnoter %s\n\n' "$tag"; cat "$notes"; } | git tag -a --cleanup=verbatim "$tag" "$commit" -F -
 tag_ref="refs/tags/$tag"

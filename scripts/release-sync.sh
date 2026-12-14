@@ -6,18 +6,22 @@ target=${1:?usage: scripts/release-sync.sh <commit>}
 
 git fetch --prune origin
 commit=$(git rev-parse --verify --end-of-options "$target^{commit}")
-if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
-  echo "$commit must be on origin/main." >&2
+if ! git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$commit" >/dev/null; then
+  echo "$commit must be on the first-parent history of origin/main." >&2
   exit 1
 fi
 
 range=$commit
-if git show-ref --verify --quiet refs/remotes/origin/sync-release; then
-  if ! git merge-base --is-ancestor refs/remotes/origin/sync-release "$commit"; then
+if current=$(git rev-parse --verify --quiet refs/remotes/origin/sync-release); then
+  if [[ "$current" == "$commit" ]]; then
+    echo "sync-release already points to $commit. If the build failed, retry it from the Cloudflare dashboard." >&2
+    exit 1
+  fi
+  if ! git merge-base --is-ancestor "$current" "$commit"; then
     echo "sync-release could not advance to $commit. Its update must be a fast-forward." >&2
     exit 1
   fi
-  range="refs/remotes/origin/sync-release..$commit"
+  range="$current..$commit"
 fi
 
 git --no-pager log --oneline "$range" -- apps/sync
