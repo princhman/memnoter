@@ -1,3 +1,4 @@
+import { isNativeHost } from "@/lib/backend";
 import { DocumentZoom } from "../document-zoom";
 import { createPortal } from "react-dom";
 import { useNativeHistory } from "@/lib/native-history";
@@ -358,12 +359,14 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       </DropdownMenuContent></DropdownMenu>
   </div>;
   return <WordFocus.Provider value={() => visible !== "pdf" ? view.current?.contentDOM ?? false : false}><div ref={root} tabIndex={-1} className="latex-editor flex h-full min-h-0 flex-col bg-background text-foreground" data-latex-editor onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files), true); } }} onClickCapture={event => { if ((event.metaKey || event.ctrlKey) && event.target instanceof Element && event.target.closest(".cm-content")) { event.preventDefault(); const editor = view.current; const position = editor?.posAtCoords({ x: event.clientX, y: event.clientY }); if (editor && position !== null && position !== undefined) editor.dispatch({selection:{anchor:position}}); void showInPdf(); } }} onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); void addFiles(files, true); } }}>
-    {fullscreen && headerHost ? createPortal(<>{!compact && <>{compileStatus}{headerControls}</>}{trailing}</>, headerHost) : <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-2 px-3">
+    {isNativeHost() ? <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-1 px-2">
+      <div className="mr-auto min-w-0">{compileStatus}</div>{headerControls}
+    </header> : fullscreen && headerHost ? createPortal(<>{!compact && <>{compileStatus}{headerControls}</>}{trailing}</>, headerHost) : <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-2 px-3">
       {leading ?? <ToolButton label="Back to files" onClick={onClose}><ArrowLeft /></ToolButton>}
       <span className="min-w-0 flex-1 truncate text-sm">{!leading && name}</span>
       {!compact && <>{compileStatus}{headerControls}</>}{trailing}
     </header>}
-    {compact && <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-end gap-1 px-2">
+    {!isNativeHost() && compact && <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-end gap-1 px-2">
       <div className="mr-auto min-w-0">{compileStatus}</div>{headerControls}
     </div>}
     {readOnly && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}

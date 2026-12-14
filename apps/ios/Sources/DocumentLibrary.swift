@@ -15,9 +15,9 @@ enum NewDocumentKind: String, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .docx: "New Word document"
-        case .pptx: "New PowerPoint presentation"
-        case .latex: "New LaTeX document"
+        case .docx: "New document"
+        case .pptx: "New presentation"
+        case .latex: "New LaTeX file"
         }
     }
 
