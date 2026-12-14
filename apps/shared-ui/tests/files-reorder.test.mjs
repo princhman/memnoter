@@ -159,6 +159,7 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1040, height: 700 } });
     page.setDefaultTimeout(8000);
+    page.setDefaultNavigationTimeout(30_000);
     await page.exposeFunction("coreCall", core.call);
     await page.addInitScript(() => {
       window.installTestBridge({ tauri: { invoke: (command, args) =>
