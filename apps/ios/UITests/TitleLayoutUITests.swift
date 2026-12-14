@@ -74,7 +74,7 @@ final class TitleLayoutUITests: XCTestCase {
             scope.tap()
             app.buttons[name].firstMatch.tap()
             let menu = bar.buttons["\(name), module and view"]
-            XCTAssertTrue(menu.existsOrWait(timeout: 5), app.navigationBars.debugDescription)
+            XCTAssertTrue(menu.existsOrWait(timeout: 5), app.debugDescription)
             XCTAssertFalse(bar.staticTexts["Files"].exists)
             XCTAssertFalse(bar.buttons["Select module section"].exists)
             menu.tap()
