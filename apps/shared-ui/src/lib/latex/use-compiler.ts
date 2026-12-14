@@ -6,10 +6,24 @@ import type { LatexCompiler } from "./project";
 type Availability = { kind: "ready" } | { kind: "checking" } | { kind: "installing"; progress: LatexInstallProgress | null } | { kind: "failed"; message: string } | { kind: "unavailable"; message: string };
 export function useLatexCompiler(supplied: LatexCompiler | undefined, documentId?: string) {
   const desktop = !supplied && isTauri() && !IS_IOS && !IS_WINDOWS;
-  const [availability, setAvailability] = useState<Availability>(() => supplied ? { kind: "ready" } : desktop ? { kind: "checking" } : { kind: "unavailable", message: "PDF compilation is available on Mac and Linux. You can edit and download the source here." });
+  // iPhone and iPad compile in the web view with TeX Live in WebAssembly.
+  const device = !supplied && IS_IOS;
+  const [availability, setAvailability] = useState<Availability>(() => supplied ? { kind: "ready" } : desktop || device ? { kind: "checking" } : { kind: "unavailable", message: "PDF compilation is available on Mac and Linux. You can edit and download the source here." });
   const [attempt, retry] = useState(0);
   const [packageProgress, setPackageProgress] = useState<LatexInstallProgress | null>(null);
   const native = useMemo(() => desktop ? new TauriLatexCompiler(undefined, progress => setAvailability({ kind: "installing", progress }), setPackageProgress, documentId) : null, [desktop, documentId]);
+  const [wasm, setWasm] = useState<LatexCompiler | null>(null);
+  useEffect(() => {
+    if (!device) return;
+    let disposed = false;
+    setAvailability({ kind: "checking" });
+    void import("./wasm-compiler").then(async ({ prepareWasmEngine, WasmLatexCompiler }) => {
+      await prepareWasmEngine(progress => { if (!disposed) setAvailability({ kind: "installing", progress }); });
+      if (disposed) return;
+      setWasm(new WasmLatexCompiler()); setAvailability({ kind: "ready" });
+    }).catch(error => { if (!disposed) setAvailability({ kind: "failed", message: error instanceof Error ? error.message : String(error) }); });
+    return () => { disposed = true; };
+  }, [device, attempt]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -26,5 +40,5 @@ export function useLatexCompiler(supplied: LatexCompiler | undefined, documentId
   }, [native, attempt]);
   useEffect(() => () => { native?.dispose(); }, [native]);
   const again = useCallback(() => retry(value => value + 1), []);
-  return { compiler: supplied ?? (availability.kind === "ready" ? native : null), native, availability, packageProgress, retry: again };
+  return { compiler: supplied ?? (availability.kind === "ready" ? native ?? wasm : null), native, availability, packageProgress, retry: again };
 }

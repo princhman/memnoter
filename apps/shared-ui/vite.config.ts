@@ -102,6 +102,9 @@ export default defineConfig(async ({ mode }) => ({
     dedupe: ["react", "react-dom", "use-intl"],
     alias: {
       "@": new URL("./src", import.meta.url).pathname,
+      // blake3-wasm 2.1.5 has an incomplete browser entry. Siglum falls back
+      // to its own change-detection hash, as its bundler guide describes.
+      "blake3-wasm/browser.js": new URL("./src/lib/latex/blake3-disabled.ts", import.meta.url).pathname,
     },
   },
 
