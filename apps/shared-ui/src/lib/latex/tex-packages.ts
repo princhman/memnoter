@@ -18,7 +18,7 @@ export interface PinnedIndex {
   dependencies: Record<string, string[]>;
 }
 /** Downloads `<mirror>/archive/<name>.tar.xz`. Bytes are verified by the caller. */
-export type ArchiveTransport = (name: string, mirrors: readonly string[], maxBytes: number) => Promise<Uint8Array>;
+export type ArchiveTransport = (name: string, mirrors: readonly string[], maxBytes: number, signal?: AbortSignal) => Promise<Uint8Array>;
 export interface ArchiveStore {
   get(key: string): Promise<Uint8Array | undefined>;
   put(key: string, bytes: Uint8Array): Promise<void>;
@@ -42,7 +42,7 @@ const TEXMF = "/texlive/texmf-dist/";
 /** Only trees the TeX engines read. Documentation, sources and scripts are dropped. */
 const RUNTIME_TREES = new Set(["tex", "fonts", "bibtex", "dvips"]);
 const EXTENSIONS = [".sty", ".cls", ".def", ".clo", ".fd", ".cfg", ".tex", ".ldf", ".tfm", ".pfb", ".otf", ".ttf"];
-/** One unpacked archive, including the parts that are dropped. */
+/** All unpacked archives in a compile, including the parts that are dropped. */
 const MAX_EXPANDED_BYTES = 128 * 1024 * 1024;
 /** One request's dependency closure. Siglum's retry loop still fetches anything else that proves missing. */
 const MAX_CLOSURE_BYTES = 48 * 1024 * 1024;
@@ -54,11 +54,11 @@ export async function sha512(bytes: Uint8Array): Promise<string> {
 }
 
 /** Plain HTTPS download. Used where cross-origin reads are allowed (tests, Node). */
-export const directTransport: ArchiveTransport = async (name, mirrors, maxBytes) => {
+export const directTransport: ArchiveTransport = async (name, mirrors, maxBytes, signal) => {
   let failure: unknown;
   for (const mirror of mirrors) {
     try {
-      const response = await fetch(`${mirror}/archive/${encodeURIComponent(name)}.tar.xz`, { credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+      const response = await fetch(`${mirror}/archive/${encodeURIComponent(name)}.tar.xz`, { signal, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
       const chunks: Uint8Array[] = [];
       let total = 0;
@@ -198,6 +198,14 @@ export class TexPackageFetcher {
   private readonly inflight = new Map<string, Promise<Map<string, Uint8Array>>>();
   private fileIndex: Map<string, string> | undefined;
   private failures: string[] = [];
+  private expanded = 0;
+  private signal?: AbortSignal;
+
+  beginCompile(signal: AbortSignal) {
+    this.signal = signal;
+    this.failures = [];
+    this.clearMountedFiles();
+  }
   private readonly options: TexPackageOptions;
   fetchCount = 0;
   constructor(options: TexPackageOptions) { this.options = options; }
@@ -244,11 +252,19 @@ export class TexPackageFetcher {
     const key = `${name}-${digest.slice(0, 32)}.tar.xz`;
     const cached = await this.options.store?.get(key);
     if (cached && cached.byteLength === size && await sha512(cached) === digest) return cached;
-    const bytes = await this.options.transport(name, index.mirrors, Math.min(size, index.maxArchiveBytes));
-    if (bytes.byteLength !== size || await sha512(bytes) !== digest) throw new Error(`The download of TeX package ${name} did not match TeX Live`);
-    this.fetchCount++;
-    await this.options.store?.put(key, bytes);
-    return bytes;
+    let failure: unknown;
+    for (const mirror of index.mirrors) {
+      this.signal?.throwIfAborted();
+      try {
+        const bytes = await this.options.transport(name, [mirror], Math.min(size, index.maxArchiveBytes), this.signal);
+        this.signal?.throwIfAborted();
+        if (bytes.byteLength !== size || await sha512(bytes) !== digest) throw new Error(`The download of TeX package ${name} did not match TeX Live`);
+        this.fetchCount++;
+        await this.options.store?.put(key, bytes);
+        return bytes;
+      } catch (error) { failure = error; }
+    }
+    throw failure ?? new Error("No TeX package mirror available");
   }
 
   private load(index: PinnedIndex, name: string): Promise<Map<string, Uint8Array>> {
@@ -260,7 +276,11 @@ export class TexPackageFetcher {
         const [size, , relocate] = index.packages[name];
         if (size > index.maxArchiveBytes) throw new Error(`TeX package ${name} is too large to download on this device`);
         const archive = await this.archive(index, name);
-        const tar = await (this.options.unxz ?? unxz)(archive, MAX_EXPANDED_BYTES);
+        this.signal?.throwIfAborted();
+        const tar = await (this.options.unxz ?? unxz)(archive, MAX_EXPANDED_BYTES - this.expanded);
+        this.signal?.throwIfAborted();
+        if (this.expanded + tar.byteLength > MAX_EXPANDED_BYTES) throw new Error("TeX package expansion limit exceeded");
+        this.expanded += tar.byteLength;
         const files = new Map<string, Uint8Array>();
         for (const entry of readTar(tar)) {
           const path = runtimePath(entry.path, relocate === 1);
@@ -303,6 +323,7 @@ export class TexPackageFetcher {
 
   /** Siglum calls this with a package name or file stem; older TeX Live years are not offered. */
   async fetchPackage(packageName: string, options: { tlYear?: number | null } = {}): Promise<PackageResult | null> {
+    this.signal?.throwIfAborted();
     if (options.tlYear) return null;
     const name = await this.resolve(packageName);
     if (!name) { this.log(`[TEX] ${packageName}: not in TeX Live`); return null; }
@@ -310,10 +331,12 @@ export class TexPackageFetcher {
     const files = new Map<string, Uint8Array>();
     let found = false;
     for (const member of await this.closure(index, name)) {
+      this.signal?.throwIfAborted();
       try {
         for (const [path, bytes] of await this.load(index, member)) files.set(path, bytes);
         if (member === name) found = true;
       } catch (error) {
+        this.signal?.throwIfAborted();
         const message = error instanceof Error ? error.message : String(error);
         this.log(`[TEX] ${member}: ${message}`);
         if (member === name) { this.failures.push(`${name}: ${message}`); return null; }
@@ -341,5 +364,5 @@ export class TexPackageFetcher {
   getCachedFiles(): Record<string, Uint8Array> { return Object.fromEntries(this.fileCache); }
   getMountedFiles(): string[] { return [...this.fileCache.keys()]; }
   getStats() { return { fetchCount: this.fetchCount, mountedFiles: this.fileCache.size }; }
-  clearMountedFiles() { this.fileCache.clear(); this.loaded.clear(); }
+  clearMountedFiles() { this.expanded = 0; this.fileCache.clear(); this.loaded.clear(); }
 }

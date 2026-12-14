@@ -125,3 +125,27 @@ test("archive members cannot escape the TeX tree or install formats", () => {
   const archive = tar([{ path: "././@LongLink", type: "L", body: long }, { path: "truncated", body: "x" }]);
   assert.deepEqual(readTar(archive).map(file => file.path), [long]);
 });
+
+test("a bad mirror falls back, and cancellation leaves the next compile empty", async () => {
+  const archive = tar([{ path: "tex/latex/test/test.sty", body: "ok" }]);
+  const index = await fixture({ test: archive, helper: archive }, { dependencies: { test: ["helper"] } });
+  index.mirrors = ["first", "second"];
+  const controller = new AbortController();
+  const requests = [];
+  const fetcher = new TexPackageFetcher({
+    index: async () => index, unxz: async bytes => bytes,
+    transport: async (name, [mirror], limit, signal) => {
+      requests.push([name, mirror]);
+      assert.equal(signal, controller.signal);
+      if (name === "helper") controller.abort();
+      return mirror === "first" ? new Uint8Array(limit) : archive;
+    },
+  });
+  fetcher.beginCompile(controller.signal);
+  await assert.rejects(fetcher.fetchPackage("test"), { name: "AbortError" });
+  assert.deepEqual(requests, [["test", "first"], ["test", "second"], ["helper", "first"]]);
+  assert.equal(fetcher.getMountedFiles().length, 1);
+  fetcher.beginCompile(new AbortController().signal);
+  assert.deepEqual(fetcher.getMountedFiles(), []);
+  assert.deepEqual(fetcher.takeFailures(), []);
+});

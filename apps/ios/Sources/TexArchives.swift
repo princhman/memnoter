@@ -12,6 +12,13 @@ enum TexArchives {
     ]
     static let maximumBytes = 16 * 1024 * 1024
 
+    private final class PinnedMirror: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -21,7 +28,7 @@ enum TexArchives {
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 180
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: PinnedMirror(), delegateQueue: nil)
     }()
 
     static func validName(_ name: String) -> Bool {
@@ -32,31 +39,25 @@ enum TexArchives {
     }
 
     /// Returns `{"base64": …}` for the bridge.
-    static func download(name: String?, maxBytes: Int?) async throws -> String {
-        guard let name, validName(name) else { throw URLError(.badURL) }
+    static func download(name: String?, maxBytes: Int?, mirror: String?) async throws -> String {
+        guard let name, validName(name), let mirror, mirrors.contains(mirror) else { throw URLError(.badURL) }
         let limit = min(max(maxBytes ?? maximumBytes, 0), maximumBytes)
-        var failure: Error = URLError(.cannotFindHost)
-        for mirror in mirrors {
-            guard let url = URL(string: "\(mirror)/archive/\(name).tar.xz") else { continue }
-            do {
-                var request = URLRequest(url: url)
-                request.httpShouldHandleCookies = false
-                let (bytes, response) = try await session.bytes(for: request)
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
-                if http.expectedContentLength > Int64(limit) { throw URLError(.dataLengthExceedsMaximum) }
-                var data = Data()
-                data.reserveCapacity(max(0, Int(min(http.expectedContentLength, Int64(limit)))))
-                for try await byte in bytes {
-                    data.append(byte)
-                    if data.count > limit { throw URLError(.dataLengthExceedsMaximum) }
-                }
-                let reply = try JSONSerialization.data(withJSONObject: ["base64": data.base64EncodedString()])
-                return String(decoding: reply, as: UTF8.self)
-            } catch {
-                if Task.isCancelled { throw error }
-                failure = error
-            }
+        guard let url = URL(string: "\(mirror)/archive/\(name).tar.xz") else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        try Task.checkCancellation()
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
+        if http.expectedContentLength > Int64(limit) { throw URLError(.dataLengthExceedsMaximum) }
+        var data = Data()
+        data.reserveCapacity(max(0, Int(min(http.expectedContentLength, Int64(limit)))))
+        for try await byte in bytes {
+            if data.count % 16384 == 0 { try Task.checkCancellation() }
+            data.append(byte)
+            if data.count > limit { throw URLError(.dataLengthExceedsMaximum) }
         }
-        throw failure
+        let reply = try JSONSerialization.data(withJSONObject: ["base64": data.base64EncodedString()])
+        return String(decoding: reply, as: UTF8.self)
     }
 }

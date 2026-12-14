@@ -59,8 +59,13 @@ async function runtimeFile(file: typeof WASM_RUNTIME.wasm | typeof WASM_RUNTIME.
 
 /** The iOS host downloads archives natively: TeX Live mirrors do not allow
  * cross-origin reads from the web view. Only the package name is sent. */
-const nativeTransport: ArchiveTransport = async (name, _mirrors, maxBytes) => {
-  const { base64 } = await call<{ base64: string }>("tex_archive_download", { name, maxBytes });
+const nativeTransport: ArchiveTransport = async (name, [mirror], maxBytes, signal) => {
+  signal?.throwIfAborted();
+  const requestId = crypto.randomUUID();
+  const cancel = () => { void call("tex_archive_cancel", { requestId }).catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  const { base64 } = await call<{ base64: string }>("tex_archive_download", { name, mirror, maxBytes, requestId })
+    .finally(() => signal?.removeEventListener("abort", cancel));
   const decode = (Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array }).fromBase64;
   if (decode) return decode(base64);
   const binary = atob(base64);
@@ -163,8 +168,14 @@ export class WasmLatexCompiler implements LatexCompiler, SourceNavigation {
       // keys while this project owns the serialized worker, including on abort.
       const key = compiler.runtimeKey;
       compiler.runtimeKey = `${key}_${this.documentId}`;
-      try { return await compiler.compile(text(main), { mainFile: project.mainFile, additionalFiles, useCache: false }); }
-      finally { compiler.runtimeKey = key; }
+      packages?.beginCompile(signal);
+      try {
+        const result = await compiler.compile(text(main), { mainFile: project.mainFile, additionalFiles, useCache: false });
+        return { result, failures: packages?.takeFailures() ?? [] };
+      } finally {
+        compiler.runtimeKey = key;
+        packages?.clearMountedFiles();
+      }
     });
     WasmLatexCompiler.queue = run;
     const aborted = new Promise<never>((_, reject) => {
@@ -172,10 +183,10 @@ export class WasmLatexCompiler implements LatexCompiler, SourceNavigation {
       if (signal.aborted) cancel(); else signal.addEventListener("abort", cancel, { once: true });
       void run.finally(() => signal.removeEventListener("abort", cancel)).catch(() => {});
     });
-    const result = await Promise.race([run, aborted]);
+    const { result, failures } = await Promise.race([run, aborted]);
     const names = files.map(([name]) => name);
     const diagnostics = parseTexLog(result.log ?? "", project.mainFile, names);
-    for (const failure of packages?.takeFailures() ?? []) diagnostics.push({ severity: "warning", file: project.mainFile, line: 0, message: `TeX package unavailable (${failure})` });
+    for (const failure of failures) diagnostics.push({ severity: "warning", file: project.mainFile, line: 0, message: `TeX package unavailable (${failure})` });
     if (!result.success && !diagnostics.some(diagnostic => diagnostic.severity === "error")) diagnostics.unshift({ severity: "error", file: project.mainFile, line: 0, message: result.error });
     const synctex = result.success && result.syncTexData ? new TextEncoder().encode(result.syncTexData) : undefined;
     if (result.success && result.pdf) this.sync = result.syncTexData ? { text: result.syncTexData, files: names } : undefined;

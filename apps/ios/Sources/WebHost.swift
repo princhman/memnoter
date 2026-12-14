@@ -312,6 +312,7 @@ private struct PdfViewStateRecord: Codable {
         return result
     }
     private var moduleId: String?
+    @ObservationIgnored private var archiveRequests: [UUID: Task<String, Error>] = [:]
     private(set) var generation = UUID()
     private var barrier: Task<Void, Error>?
     init(client: CoreClient, directory: URL, entry: String = BridgeProtocol.editorEntry, preferences: UserDefaults = .standard) {
@@ -821,9 +822,23 @@ private struct PdfViewStateRecord: Codable {
                               ["https", "http", "mailto"].contains(url.scheme ?? "") else { throw CocoaError(.validationMissingMandatoryProperty) }
                         await UIApplication.shared.open(url)
                         result = "null"
-                    } else if command == "tex_archive_download" {
-                        let args = body["args"] as? [String: Any]
-                        result = try await TexArchives.download(name: args?["name"] as? String, maxBytes: args?["maxBytes"] as? Int)
+                    } else if command == "tex_archive_download" || command == "tex_archive_cancel" {
+                        guard token == generation, ready, isLocalEditorFrame(message.frameInfo),
+                              let args = body["args"] as? [String: Any],
+                              let rawID = args["requestId"] as? String, let requestID = UUID(uuidString: rawID)
+                        else { throw CocoaError(.userCancelled) }
+                        if command == "tex_archive_cancel" {
+                            archiveRequests[requestID]?.cancel()
+                            result = "null"
+                        } else {
+                            let name = args["name"] as? String
+                            let limit = args["maxBytes"] as? Int
+                            let mirror = args["mirror"] as? String
+                            let request = Task { try await TexArchives.download(name: name, maxBytes: limit, mirror: mirror) }
+                            archiveRequests[requestID] = request
+                            defer { archiveRequests[requestID] = nil }
+                            result = try await request.value
+                        }
                     } else if command == BridgeProtocol.pdfChunkCommand {
                         let args = try JSONDecoder().decode(PdfChunkArgs.self, from: bytes)
                         let reply = try await client.readPdfChunk(args)
@@ -1045,6 +1060,7 @@ private struct PdfViewStateRecord: Codable {
         catch { self.error = String(describing: error) }
     }
     func dispose() {
+        for task in archiveRequests.values { task.cancel() }
         cancelExportDownload()
         Task { try? await worksheetDrawing.cancel() }
         ready = false
