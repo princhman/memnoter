@@ -1370,3 +1370,50 @@ test('iPad divider resizes a PDF beside a note and remembers the split through r
     }
   } finally { await server.close(); }
 });
+
+test('iPad note links open without focusing the editor and regular text still edits', async () => {
+  const note = new Y.Doc();
+  const paragraph = new Y.XmlElement('paragraph');
+  const text = new Y.XmlText();
+  text.insert(0, 'Read article', { link: { href: 'https://example.org/article' } });
+  const reference = new Y.XmlElement('mention');
+  reference.setAttribute('target', { kind: 'module', id: 'two', nodeId: null, locator: null });
+  reference.setAttribute('mentionId', 'ref1');
+  paragraph.insert(0, [text, reference]);
+  const next = new Y.XmlElement('paragraph');
+  const plain = new Y.XmlText();
+  plain.insert(0, 'Edit here');
+  next.insert(0, [plain]);
+  note.getXmlFragment('default').insert(0, [paragraph, next]);
+  const state = Array.from(Y.encodeStateAsUpdate(note));
+  note.destroy();
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ hasTouch: true, userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(`window.messages = []; (${installTestBridge.toString()})({ native(message) {
+      window.messages.push(message);
+      if (message.kind !== 'call') return;
+      const result = message.command === 'get_content' ? { state: ${JSON.stringify(state)}, updates: [], files: [] } :
+        message.command === 'modules' ? [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }] : [];
+      queueMicrotask(() => window.__memnoterBridge.resolve(message.id, result));
+    } });`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.memnoterEditor);
+    await page.evaluate(() => window.memnoterEditor.open('one'));
+    await page.locator('.tiptap a').evaluate(el => {
+      window.focusCount = 0;
+      el.closest('.tiptap').addEventListener('focus', () => window.focusCount++);
+    });
+    await page.locator('.tiptap a').tap();
+    await page.waitForFunction(() => window.messages.some(m => m.command === 'open_external_link' && m.args.href === 'https://example.org/article'));
+    await page.locator('.tiptap [data-mention]').tap();
+    await page.waitForFunction(() => window.messages.some(m => m.event === 'openModule'));
+    assert.equal(await page.evaluate(() => window.focusCount), 0);
+    await page.getByText('Edit here').tap();
+    await page.waitForFunction(() => document.activeElement.matches('.tiptap'));
+  } finally { await browser?.close(); await server.close(); }
+});

@@ -10,6 +10,8 @@ import { onRemote, onFileStored } from "@/lib/sync/apply-remote";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { sectionFocusKey } from "@/lib/section-focus";
+import { IS_IPAD } from "@/lib/platform";
+import { observeNoteLinks } from "./note-links";
 import { observeCardInfo } from "./card-info";
 import { observeScroll, traceScroll, hasSectionAnchor, revealCaret, sectionToTop } from "./scroll";
 import { useRouter, useRouterState } from "@tanstack/react-router";
@@ -284,6 +286,7 @@ export function Host() {
   useEffect(() => {
     if (!activeEditor?.isReady) return;
     const { editor, moduleId: id } = activeEditor;
+    const stopLinks = IS_IPAD ? observeNoteLinks(editor.view.dom, id) : undefined;
     let lastOutline = "";
     let lastCurrent: string | null | undefined;
     const publishCurrent = () => {
@@ -422,6 +425,7 @@ export function Host() {
     editor.on("update", reveal);
     editor.on("focus", reveal);
     return () => {
+      stopLinks?.();
       refreshSidebarSections.current = () => {};
       element?.removeEventListener("pointerdown", selecting, true);
       document.removeEventListener("selectionchange", selectionChanged);
