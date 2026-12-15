@@ -1,3 +1,4 @@
+import { fromBase64 } from "./base64";
 import { documentKinds, documentDownloadName, type DocumentKind } from "./document-kinds";
 import { invoke } from "@tauri-apps/api/core";
 import { call, isTauri } from "./backend";
@@ -35,6 +36,10 @@ export const deleteDocument = (args: { id: string }) =>
   call<void>("delete_document", args);
 export const documentPath = (args: { id: string }) =>
   call<string>("document_path", args);
+export async function revealDocument(id: string) {
+  const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+  await revealItemInDir(await documentPath({ id }));
+}
 export const moveDocument = (args: { id: string; targetId: string; after: boolean }) =>
   call<void>("move_document", args);
 
@@ -61,7 +66,7 @@ export async function downloadDocument({ id }: { id: string }) {
   const record = records.find(record => record.id === id);
   if (!record) throw new Error("Document not found");
   const content = await readDocumentContent({ id });
-  const bytes = Uint8Array.from(atob(content.base64), char => char.charCodeAt(0));
+  const bytes = fromBase64(content.base64);
   const url = URL.createObjectURL(new Blob([bytes], { type: documentKinds[record.kind].mime }));
   const anchor = document.createElement("a");
   anchor.href = url; anchor.download = record.kind === "latex" ? record.name.replace(/\.(tex|zip)$/i, "") + ".zip" : documentDownloadName(record.name, record.kind);

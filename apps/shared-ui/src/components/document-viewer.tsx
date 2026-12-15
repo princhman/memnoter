@@ -13,7 +13,15 @@ import type { PdfViewer } from "./pdf-viewer";
 export function DocumentViewer(props: ComponentProps<typeof PdfViewer>) {
   const kind = documentKinds[props.doc.kind ?? "pdf"];
   useEffect(() => {
-    if (props.doc.kind !== "pptx" || isNativeHost()) return;
+    if (isNativeHost()) return;
+    // Start the cold read alongside the lazy editor import. A mounted Word
+    // editor owns revision changes, conflict handling and retries.
+    if (props.doc.kind === "docx" && props.doc.available) {
+      const session = openWordDocument(props.doc);
+      if (!session.getSnapshot().bytes && !session.loading && !session.getSnapshot().error) void session.refresh(props.doc);
+      return () => session.release();
+    }
+    if (props.doc.kind !== "pptx") return;
     const session = openWordDocument(props.doc);
     void session.refresh(props.doc).then(() => { const bytes = session.getSnapshot().bytes; if (bytes) preloadPresentationBytes(bytes); });
     return () => session.release();

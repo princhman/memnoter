@@ -254,6 +254,7 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
       window.installTestBridge({tauri:{invoke:async(command,args)=>{
         if(command.startsWith('plugin:'))return 1;
         if(command==='modules')return [{id:'module',name:'Notes'}];
+        if(command==='get_content')return {state:[],updates:[],files:[]};
         if(command==='list_documents')return record ? [{...record}] : [];
         if(command==='add_document_bytes'){
           base64=btoa(String.fromCharCode(...args.bytes));
@@ -297,6 +298,26 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
     await page.getByRole('button',{name:'Open full screen',exact:true}).click();
     await page.getByRole('button',{name:'Rename document',exact:true}).getByTitle('Study notes',{exact:true}).waitFor();
     await page.screenshot({path:join(proof,'renamed-document-reopened.png')});
+
+    // Both create menus in the side pane must leave the main note in place.
+    for (const menu of ['toolbar', 'context']) {
+      await page.evaluate(() => localStorage.setItem('pdf-pane:module', JSON.stringify({ open: true, active: null, width: 620 })));
+      await page.goto(`http://localhost:${server.httpServer.address().port}/module`);
+      const note = page.locator('[data-pdf-note="module"]');
+      await note.locator('.tiptap[contenteditable=true]').waitFor();
+      if (menu === 'toolbar') await newDocument(page, 'New Word document');
+      else {
+        await note.locator('[data-file-browser]').click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'New Word document', exact: true }).click();
+      }
+      const editor = note.locator('.word-editor');
+      await editor.locator('.layout-page').first().waitFor();
+      await page.waitForFunction(() => document.activeElement?.closest('.word-editor [contenteditable=true]'));
+      await page.keyboard.type('Beside the note');
+      await editor.locator('.layout-page').getByText('Beside the note', { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).pathname.replace(/\/$/, ''), '/module');
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('pdf-pane:module')).active), 'new-word');
+    }
   } finally { await browser?.close(); await server.close(); }
 });
 

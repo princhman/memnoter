@@ -1,3 +1,4 @@
+import { fromBase64, toBase64 } from "./base64";
 import { createStore } from "@tanstack/react-store";
 import { toast } from "sonner";
 import { listDocuments, resolveDocumentConflict, publishDocument, readDocumentContent, saveDocumentContent, STALE_DOCUMENT_CONTENT, type DocumentRecord } from "./documents";
@@ -12,21 +13,6 @@ export const wordDocumentSaveStatusStore = createStore<{ pending: number; failin
 function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null, attemptStartedAt: [...sessions.values()].reduce<number | null>((first, session) => session.attemptStartedAt === null ? first : first === null ? session.attemptStartedAt : Math.min(first, session.attemptStartedAt), null) })); }
 export async function retryWordDocumentSaves() { await Promise.all([...sessions.values()].map(session => session.flush(true))); }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const base64Arrays: Uint8ArrayConstructor & { fromBase64?: (base64: string) => Uint8Array } = Uint8Array;
-function decodeWordBytes(base64: string) {
-  if (base64Arrays.fromBase64) return base64Arrays.fromBase64(base64);
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-function encode(bytes: ArrayBuffer) {
-  const view: Uint8Array & { toBase64?: () => string } = new Uint8Array(bytes);
-  if (view.toBase64) return view.toBase64();
-  let binary = "";
-  for (let i = 0; i < view.length; i += 16384) binary += String.fromCharCode(...view.subarray(i, i + 16384));
-  return btoa(binary);
-}
 let suspended = false;
 class WordDocumentSession {
   snapshot: Snapshot = { bytes: null, revision: 0, downloading: true, pending: false, error: null };
@@ -142,13 +128,14 @@ class WordDocumentSession {
         const unchanged = this.snapshot.bytes !== null && this.bytesContentId === content.contentId;
         this.record = { ...record, contentId: content.contentId };
         this.bytesContentId = content.contentId;
-        const bytes = unchanged ? null : decodeWordBytes(content.base64);
+        const bytes = unchanged ? null : fromBase64(content.base64);
         performance.mark("document:decode-end");
         this.update(unchanged ? { downloading: false, error: null } : { bytes, revision: this.snapshot.revision + 1, downloading: false, error: null });
       } catch (error) { if (epoch === this.epoch && record.id === this.record.id) this.update({ downloading: false, error: message(error) }); }
     })().finally(() => {
       if (epoch === this.epoch && record.id !== this.record.id) this.update({ downloading: false });
       this.loading = null;
+      this.release();
     });
     await this.loading;
   }
@@ -252,7 +239,7 @@ class WordDocumentSession {
         if (this.serialized && this.serialized.generation > this.savedGeneration) {
           const local = this.serialized;
           const target = this.conflict ?? this.record;
-          let bytesBase64 = encode(local.bytes);
+          let bytesBase64 = toBase64(new Uint8Array(local.bytes));
           let saved: DocumentRecord;
           try {
             saved = await persist(() => saveDocumentContent({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
@@ -295,7 +282,7 @@ class WordDocumentSession {
               this.adopt({ ...this.record, contentId: remote.contentId });
               this.conflict = null;
               this.deferredRecord = null;
-              this.update({ bytes: decodeWordBytes(remote.base64), revision: this.snapshot.revision + 1, downloading: false });
+              this.update({ bytes: fromBase64(remote.base64), revision: this.snapshot.revision + 1, downloading: false });
             }
           } catch (error) {
             if (message(error) !== "Document not found") throw error;

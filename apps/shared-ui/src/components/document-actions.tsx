@@ -1,10 +1,12 @@
 import { DocumentIcon, documentKinds, documentDownloadName } from "@/lib/document-kinds";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Ellipsis, FolderInput, FolderPlus, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
-import { deleteDocument, renameDocument, type DocumentRecord } from "@/lib/documents";
+import { Ellipsis, FolderInput, FolderOpen, FolderPlus, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { deleteDocument, renameDocument, revealDocument, type DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
-import { isNativeHost } from "@/lib/backend";
+import { isNativeHost, isTauri } from "@/lib/backend";
+import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { documentsKey } from "@/lib/use-documents";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "./ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -45,6 +47,13 @@ type RowMenuItems = (
   context: boolean,
 ) => ReactNode;
 
+// The menu portal mounts its children on demand. Avoid building both sets of
+// actions for every row each time the file browser opens.
+function RowActions({ items, context = false }: { items: RowMenuItems; context?: boolean }) {
+  return context ? items(ContextMenuItem, ContextMenuSeparator, true)
+    : items(DropdownMenuItem, DropdownMenuSeparator, false);
+}
+
 export function FileRowActions({ name, children, disabled, highlight, folderDrop, items }: {
   name: string; children: ReactNode; disabled: boolean; highlight?: string; folderDrop?: boolean; items: RowMenuItems;
 }) {
@@ -60,10 +69,10 @@ export function FileRowActions({ name, children, disabled, highlight, folderDrop
           className="text-muted-foreground transition-none hover:bg-transparent pointer-fine:opacity-0 group-data-[file-hovered]/file-actions:opacity-100 group-has-[:focus-visible]/file-actions:opacity-100 aria-expanded:opacity-100 any-pointer-coarse:opacity-100" />}>
           <Ellipsis />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">{items(DropdownMenuItem, DropdownMenuSeparator, false)}</DropdownMenuContent>
+        <DropdownMenuContent align="end"><RowActions items={items} /></DropdownMenuContent>
       </DropdownMenu>
     </RowTrigger>
-    <ContextMenuContent>{items(ContextMenuItem, ContextMenuSeparator, true)}</ContextMenuContent>
+    <ContextMenuContent><RowActions items={items} context /></ContextMenuContent>
   </ContextMenu>;
 }
 
@@ -79,6 +88,9 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
     <FileRowActions name={documentName(doc.name)} disabled={disabled} highlight={highlight} items={(Item, Separator, context) => <>
       {context && <Item onClick={onOpen}><DocumentIcon kind={doc.kind} />Open</Item>}
       {alternateOpen && <Item onClick={alternateOpen.run}>{alternateOpen.label === "Open full screen" ? <Maximize2 /> : <PanelRight />}{alternateOpen.label}</Item>}
+      {isTauri() && <Item disabled={!doc.available} onClick={() => {
+        void revealDocument(doc.id).catch(error => toast.error(String(error instanceof Error ? error.message : error)));
+      }}><FolderOpen />{IS_MAC ? "Show in Finder" : IS_WINDOWS ? "Show in File Explorer" : "Show in folder"}</Item>}
       <Item onClick={() => setAction("rename")}><Pencil />Rename</Item>
       {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
       {onNewFolder && <Item onClick={onNewFolder}><FolderPlus />New folder</Item>}
