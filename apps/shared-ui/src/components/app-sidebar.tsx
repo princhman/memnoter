@@ -2,6 +2,7 @@ import { useBankGate } from "@/lib/question-bank";
 import { SectionTooltip, useModuleSectionNavigation, useModuleSectionScope, type ModuleSection } from "./module-section-menu";
 import { MiddleTruncate } from "./middle-truncate";
 import { action, formatKeys } from "@/lib/shortcuts";
+import { prepareNoteContent } from "@/lib/content";
 import { useModules } from "@/lib/modules";
 import {
   Sidebar,
@@ -53,7 +54,7 @@ import { SidebarHelp, ShortcutsDialog, useReleaseNotice } from "./sidebar-help";
 import { useAppVersion } from "@/lib/app-version";
 import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
-import { useCallback, useEffect, useState, useRef, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
 import { CardCounts } from "@/components/card-counts";
 
@@ -134,7 +135,33 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
   );
 };
 
+// Wait for deliberate mouse intent so moving across the list does not
+// decode every note. A quick press bypasses the delay, including on touch.
+function useNotePreparation(moduleId: string, isActive: boolean) {
+  const timer = useRef<number | undefined>(undefined);
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+  }, []);
+  useEffect(() => cancel, [cancel, moduleId, isActive]);
+  return {
+    onPointerEnter(event: React.PointerEvent) {
+      if (isActive || event.pointerType !== "mouse" || event.buttons || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      cancel();
+      timer.current = window.setTimeout(() => { void prepareNoteContent(moduleId); }, 65);
+    },
+    onPointerLeave: cancel,
+    onPointerCancel: cancel,
+    onPointerDown(event: React.PointerEvent) {
+      cancel();
+      if (isActive || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      void prepareNoteContent(moduleId);
+    },
+  };
+}
+
 function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }) {
+  const prepare = useNotePreparation(module.id, isActive);
   const [expanded, setExpanded] = useState(isActive);
   const { sections, focusedKey, canReorder, loading, error } = useSidebarSections(module.id, expanded);
   const router = useRouter();
@@ -150,7 +177,7 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
       onClick={() => setExpanded(value => !value)}>
       <ChevronRight className={`size-3.5 ${expanded ? "rotate-90" : ""}`} />
     </button>
-    <SidebarMenuButton className="pl-7 pr-8" isActive={isActive && (!expanded || !focusedKey)}
+    <SidebarMenuButton {...prepare} className="pl-7 pr-8" isActive={isActive && (!expanded || !focusedKey)}
       render={<Link to="/$moduleId" params={{ moduleId: module.id }} />}
       onClick={event => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -175,6 +202,16 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
     </ul>}
   </ModuleMenu>;
 }
+
+// Only the old and new active rows change when switching notes.
+const PlainModule = memo(function PlainModule({ moduleId, name, isActive }: { moduleId: string; name: string; isActive: boolean }) {
+  const prepare = useNotePreparation(moduleId, isActive);
+  return <ModuleMenu moduleId={moduleId} name={name}>
+    <SidebarMenuButton {...prepare} className="peer/module-row" isActive={isActive} render={<Link to="/$moduleId" params={{ moduleId }} />}>
+      <MiddleTruncate text={name || "Untitled module"} />
+    </SidebarMenuButton>
+  </ModuleMenu>;
+});
 
 const AppSidebar = () => {
   const { isPending, error, data } = useModules();
@@ -248,11 +285,7 @@ const AppSidebar = () => {
                   const showSections = moduleNavigation[module.id]?.sidebarSections ?? sidebarSectionsDefault;
                   return showSections && !preview
                     ? <ModuleEntry key={module.id} module={module} isActive={isActive} />
-                    : <ModuleMenu key={module.id} moduleId={module.id} name={module.name}>
-                      <SidebarMenuButton className="peer/module-row" isActive={isActive} render={<Link to="/$moduleId" params={{ moduleId: module.id }} />}>
-                        <MiddleTruncate text={module.name || "Untitled module"} />
-                      </SidebarMenuButton>
-                    </ModuleMenu>;
+                    : <PlainModule key={module.id} moduleId={module.id} name={module.name} isActive={isActive} />;
                 }} />
             </SidebarGroupContent>
           )}

@@ -8,7 +8,8 @@ import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
 import { useModules } from "@/lib/modules";
 import { documentName } from "@/lib/pdf-state";
-import { DocumentIcon, documentLabel } from "@/lib/document-kinds";
+import { preparePdf } from "@/lib/pdf-open";
+import { DocumentIcon, documentLabel, prepareViewer } from "@/lib/document-kinds";
 import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions, FileRowActions } from "@/components/document-actions";
 import { FileCreateMenuItems } from "@/components/file-create-menu";
@@ -54,7 +55,7 @@ function FileLabel({ doc }: { doc: DocumentRecord }) {
   return <>
     <DocumentIcon kind={doc.kind} className="size-4 shrink-0 text-muted-foreground" />
     <span className="min-w-0 flex-1"><MiddleTruncate text={documentName(doc.name)} title={doc.name} /></span>
-    <span className="shrink-0 text-xs text-muted-foreground @max-[18rem]/file-row:sr-only">{documentLabel(doc)}</span>
+    <span className={doc.available && doc.kind === "pdf" ? "sr-only" : "shrink-0 text-xs text-muted-foreground @max-[18rem]/file-row:sr-only"}>{documentLabel(doc)}</span>
     {!doc.available && <span className="hidden shrink-0 text-muted-foreground @max-[18rem]/file-row:block" title={documentLabel(doc)}><CloudDownload aria-hidden className="size-4" /></span>}
   </>;
 }
@@ -131,7 +132,13 @@ const FileRowView = memo(function FileRowView({
         onMove={onMove} onNewFolder={onNewFolder}>
         <button ref={setNodeRef} type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
           className={`${rowClass} flex-1 select-none text-left ${rowFocus}`}
-          onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={event => {
+          onPointerEnter={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
+          onFocus={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
+          onPointerDown={event => {
+            listeners?.onPointerDown?.(event);
+            if (event.button === 0 && event.isPrimary && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
+                doc.available && doc.kind === "pdf" && !isNativeHost()) preparePdf(doc);
+          }} onClick={event => {
             onSelect(event);
             if (!event.defaultPrevented) onOpen(doc);
           }}><FileLabel doc={doc} /></button>
@@ -905,7 +912,7 @@ export function FileBrowser({
     </ListTrigger>
     {canCreate && <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
-      <FileCreateMenuItems item={ContextMenuItem} moduleId={moduleId} />
+      <FileCreateMenuItems item={ContextMenuItem} moduleId={moduleId} onWordCreated={compact ? onOpen : undefined} />
     </ContextMenuContent>}
     <NameDialog subject="folder" open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={renamingFolder}
       name={name} onNameChange={value => {

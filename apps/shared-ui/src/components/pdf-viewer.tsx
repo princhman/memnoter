@@ -23,7 +23,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal, flushSync } from "react-dom";
 import { setModulePage } from "@/lib/store";
 import { TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
-import { loadPdf } from "@/lib/pdf-loading";
+import { takePreparedPdf } from "@/lib/pdf-open";
+import { loadReaderPdf } from "@/lib/pdf-loading";
 import "pdfjs-dist/web/pdf_viewer.css";
 import { Check, Pen, Eraser, Type, Hand, Undo2, Redo2, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -92,18 +93,26 @@ const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, heig
     const nextText = document.createElement("div");
     const render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
     const textLayer = new TextLayer({ textContentSource: page.streamTextContent(), container: nextText, viewport });
-    void Promise.all([render.promise, textLayer.render()]).then(() => {
+    // Show the page as soon as the pixels are ready. Selection and highlights
+    // still wait for the matching text layer, including after zoom changes.
+    const paint = render.promise.then(() => {
       if (disposed) return;
       target.width = bitmap.width; target.height = bitmap.height;
       const context = target.getContext("2d");
       if (!context) throw new Error("PDF canvas is unavailable");
       context.drawImage(bitmap, 0, 0);
+      layer.replaceChildren();
+    }).finally(() => { bitmap.width = 0; bitmap.height = 0; });
+    void Promise.all([paint, textLayer.render()]).then(() => {
+      if (disposed) return;
       layer.style.cssText = nextText.style.cssText;
       layer.replaceChildren(...nextText.childNodes);
       setReady({ page, zoom });
-    }).catch(error => { if (!disposed) setError(String(error)); }).finally(() => { bitmap.width = 0; bitmap.height = 0; });
+    }).catch(error => { if (!disposed) setError(String(error)); });
     return () => { disposed = true; render.cancel(); textLayer.cancel(); };
   }, [page, zoom, live]);
+  const marks = canvasMarks.marks.filter(mark => mark.page === pageNumber);
+  const drawing = canvasMarks.tool !== "read" && canvasMarks.tool !== "pan";
   return <div data-pdf-page={pageNumber} className="relative shrink-0" style={{ width, height }}>
     <div className="pdf-page relative bg-white shadow-sm" style={{ width, height, "--scale-factor": zoom, "--total-scale-factor": zoom * (page?.userUnit ?? 1) } as React.CSSProperties}>
     {live && <><canvas ref={canvas} className="absolute inset-0 size-full" /><div ref={text} className="textLayer" /></>}
@@ -114,7 +123,7 @@ const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, heig
     {retryPage && <PdfPageFailure page={pageNumber} retry={retryPage} />}
     {error && <p role="alert" className="relative bg-background p-2 text-sm text-destructive">{error}</p>}
     </div>
-    <PdfCanvasLayer zoom={zoom} page={pageNumber} width={width} height={height} {...canvasMarks} disabled={canvasMarks.disabled || !page} marks={canvasMarks.marks.filter(mark => mark.page === pageNumber)} />
+    {(drawing || marks.length > 0) && <PdfCanvasLayer zoom={zoom} page={pageNumber} width={width} height={height} {...canvasMarks} disabled={canvasMarks.disabled || !page} marks={marks} />}
   </div>;
 });
 
@@ -301,9 +310,12 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     if (!doc.available) { requestSyncedFile(doc.id); return; }
     let disposed = false;
     const abort = new AbortController();
-    let loading: Awaited<ReturnType<typeof loadPdf>> | undefined;
+    let loading: Awaited<ReturnType<typeof loadReaderPdf>> | undefined;
     void (async () => {
-      loading = await loadPdf(doc.id, abort.signal);
+      // Let Strict Mode dispose its probe before claiming the one-shot read.
+      if (import.meta.env.DEV) await Promise.resolve();
+      if (disposed) return;
+      loading = await (takePreparedPdf(doc) ?? loadReaderPdf(doc.id, abort.signal));
       if (disposed) { void loading.destroy(); return; }
       const loaded = await loading.promise;
       const first = await loaded.getPage(1);

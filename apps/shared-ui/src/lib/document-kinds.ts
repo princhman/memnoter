@@ -1,13 +1,51 @@
 import { PresentationViewer } from "./presentation/preload";
-import { createElement, lazy, type ComponentType } from "react";
+import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
 import { FileText, Presentation, SquareSigma, TextInitial } from "lucide-react";
 import type { PdfViewer } from "@/components/pdf-viewer";
 import type { ComponentProps } from "react";
 
 type Viewer = ComponentType<ComponentProps<typeof PdfViewer>>;
+
+// React may hold a Suspense fallback for ~300 ms even after a cached import.
+// Mount the viewer as soon as its module resolves, including on the first open.
+function fileViewer(importViewer: () => Promise<Viewer>) {
+  let loaded: Viewer | undefined;
+  let pending: Promise<Viewer> | undefined;
+  function load() {
+    return pending ??= importViewer().then(viewer => loaded = viewer).catch(error => {
+      pending = undefined;
+      throw error;
+    });
+  }
+  function FileViewer(props: ComponentProps<typeof PdfViewer>) {
+    const [Component, setComponent] = useState(() => loaded);
+    useEffect(() => {
+      if (Component) return;
+      let active = true;
+      void load().then(viewer => {
+        if (active) setComponent(() => viewer);
+      }, error => {
+        if (active) setComponent(() => { throw error; });
+      });
+      return () => { active = false; };
+    }, [Component]);
+    return Component ? createElement(Component, props)
+      : createElement("p", { className: "p-8 text-center text-sm text-muted-foreground" }, "Loading document…");
+  }
+  return { load, FileViewer };
+}
+
+const pdf = fileViewer(() => import("@/components/pdf-viewer").then(m => m.PdfViewer));
+const word = fileViewer(() => import("@/components/word-editor").then(m => m.WordEditor));
+
+export function prepareViewer(kind: DocumentKind) {
+  if (kind === "pdf") void pdf.load().catch(() => {});
+  if (kind === "docx") void word.load().catch(() => {});
+}
+
 export const documentKinds = {
-  pdf: { kind: "pdf", label: "PDF", subject: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, viewer: lazy(() => import("@/components/pdf-viewer").then(m => ({ default: m.PdfViewer }))) },
-  docx: { kind: "docx", label: "Word", subject: "Word document", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: TextInitial, editable: true, viewer: lazy(() => import("@/components/word-editor").then(m => ({ default: m.WordEditor }))) },
+  pdf: { kind: "pdf", label: "PDF", subject: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, viewer: pdf.FileViewer },
+  docx: { kind: "docx", label: "Word", subject: "Word document", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: TextInitial, editable: true, viewer: word.FileViewer },
   latex: { kind: "latex", label: "LaTeX", subject: "LaTeX document", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: SquareSigma, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
   pptx: { kind: "pptx", label: "PowerPoint", subject: "PowerPoint presentation", extensions: ["pptx"], mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: Presentation, editable: true, viewer: PresentationViewer },
 } satisfies Record<string, { kind: string; label: string; subject: string; extensions: string[]; mime: string; icon: typeof FileText; editable: boolean; viewer: Viewer }>;

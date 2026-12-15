@@ -3,6 +3,44 @@ use crate::cards::{CardContent, ReviewLog, ReviewedCard};
 use crate::sync::RemoteEntry;
 use crate::{Core, CoreError, ImportImage};
 
+// Large Yjs snapshots are expensive to serialize as individual JSON numbers.
+// Readers that opt in get the same snapshot and ordered updates as base64.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ContentResponse {
+    Original(crate::GetContentResponse),
+    Encoded {
+        state: String,
+        updates: Vec<EncodedUpdate>,
+        files: Vec<crate::FileType>,
+    },
+}
+
+#[derive(serde::Serialize)]
+struct EncodedUpdate {
+    id: i64,
+    bytes: String,
+}
+
+fn content_response(content: crate::GetContentResponse, encode: bool) -> ContentResponse {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if !encode {
+        return ContentResponse::Original(content);
+    }
+    ContentResponse::Encoded {
+        state: STANDARD.encode(content.state),
+        updates: content
+            .updates
+            .into_iter()
+            .map(|update| EncodedUpdate {
+                id: update.id,
+                bytes: STANDARD.encode(update.bytes),
+            })
+            .collect(),
+        files: content.files,
+    }
+}
+
 macro_rules! commands {
     ($core:ident; $( $name:ident ( $( $arg:ident : $ty:ty ),* ) => $call:expr; )*) => {
         pub const DATA_COMMANDS: &[&str] = &[$(stringify!($name)),*];
@@ -32,6 +70,7 @@ commands! { core;
     worksheet_attempt_create(module_id: String, title: String, question_ids: Vec<String>) => crate::worksheets::attempts::create(core,module_id,title,question_ids);
     worksheet_canvas_save(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String, canvas_id: String, source_id: String, preview_id: String, expected_source_id: Option<String>, width: f64, height: f64, as_copy: bool) => crate::worksheets::attempts::save_canvas(core,module_id,attempt_id,revision_id,leaf_part_id,canvas_id,source_id,preview_id,expected_source_id,width,height,as_copy);
     worksheet_answer_document_load(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String) => crate::worksheets::attempts::load_answer_document(core,module_id,attempt_id,revision_id,leaf_part_id);
+    worksheet_answer_documents_load(module_id: String, attempt_id: String, revision_id: String, leaf_part_ids: Vec<String>) => crate::worksheets::attempts::load_answer_documents(core,module_id,attempt_id,revision_id,leaf_part_ids);
     worksheet_answer_document_save(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String, document: Vec<u8>, expected: String) => crate::worksheets::attempts::save_answer_document(core,module_id,attempt_id,revision_id,leaf_part_id,document,expected);
     worksheet_answer_save(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String, text: String) => crate::worksheets::attempts::save_answer(core,module_id,attempt_id,revision_id,leaf_part_id,text);
     load_annotations(document_id: String) => crate::pdf_annotations::load_annotations(&core.db, document_id);
@@ -48,7 +87,7 @@ commands! { core;
     modules() => crate::modules(&core.db);
     rename_module(module_id: String, name: String) => crate::rename_module(&core.db, module_id, name);
     delete_module(module_id: String) => crate::delete_module(core.data_dir(), &core.db, module_id);
-    get_content(module_id: String) => crate::get_content(&core.db, module_id);
+    get_content(module_id: String, base64: Option<bool>) => crate::get_content(&core.db, module_id).map(|content| content_response(content, base64.unwrap_or(false)));
     add_update(module_id: String, bytes: Vec<u8>) => crate::add_update(&core.db, module_id, bytes);
     save_compaction(module_id: String, new_state: Vec<u8>, update_id: i64) => crate::save_compaction(&core.db, module_id, new_state, update_id);
     add_document(module_id: Option<String>, path: String) => crate::add_document(core.data_dir(), &core.db, module_id, path);

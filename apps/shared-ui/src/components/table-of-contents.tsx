@@ -79,7 +79,7 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
     const view = editor.view.dom;
     const container = editorHost.scrollContainer(view);
     const scrollTarget = container ?? window;
-    const headingMargin = Number.parseFloat(getComputedStyle(items[0].dom).scrollMarginTop) || 0;
+    let headingMargin: number | undefined;
     let frame: number | null = null;
     let lastId: string | null = null;
     const update = () => {
@@ -94,6 +94,7 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
       } else if (scrollTop > 0) {
         // Compare both edges in viewport coordinates, including the margin
         // applied when a heading is reached by a TOC jump.
+        headingMargin ??= Number.parseFloat(getComputedStyle(items[0].dom).scrollMarginTop) || 0;
         const readingLine = (container?.getBoundingClientRect().top ?? 0) +
           (container?.clientTop ?? 0) + headingMargin + 1;
         let low = 0;
@@ -112,7 +113,7 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
       }
     };
     const schedule = () => { if (frame === null) frame = requestAnimationFrame(update); };
-    update();
+    schedule();
     scrollTarget.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     const observer = new ResizeObserver(schedule);
@@ -187,8 +188,7 @@ function DesktopTableOfContents({
   const numberMap = useMemo(() => numbered && doc ? headingNumbers(doc) : new Map<number, string>(), [doc, numbered]);
   const numberAt = (pos: number) => numberMap.has(pos) ? `${numberMap.get(pos)}\u00a0` : "";
   const sectionLabel = (item: TableOfContentDataItem) => numberAt(item.pos) + (outlineText(item.textContent) || UNTITLED_SECTION);
-  // TipTap republishes the same headings with different scroll flags. The
-  // rail measures its own scroll pane and only needs structural updates here.
+  // Editing the body can leave the heading nodes and their positions unchanged.
   const allItems = useSelector(store, (state) => state, { compare: sameHeadings });
   // Focus changes don't touch the document, so the TOC extension won't report them.
   const focusRange = useEditorState({

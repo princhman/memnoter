@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import * as Y from "yjs";
 import { isNoteFromNewerVersion } from "./editor-schema";
 import { useQueryClient } from "@tanstack/react-query";
-import { call } from "./backend";
+import { call, isTauri } from "./backend";
 import { bankKey, refreshBankIndex, type Bank } from "./question-bank";
 import { queryClient } from "./query-client";
 import { assertWritable, registerFlusher, writeOperation, type WritePermit } from "./write-lifecycle";
@@ -101,6 +101,31 @@ registerFlusher("worksheet-answers", async permit => {
   }
 }, flushWorksheetAnswers);
 
+// Coalesce editors mounted together, including repeated mounts in Strict Mode.
+// Drop the batch before reading so a reopen or sync refresh always gets fresh data.
+const opening = new Map<string, { leaves: Set<string>; result: Promise<Map<string, AnswerDocument>> }>();
+async function openAnswer(moduleId: string, attemptId: string, revisionId: string, leafPartId: string) {
+  const owner = { moduleId, attemptId, revisionId };
+  if (!isTauri()) return call<AnswerDocument>("worksheet_answer_document_load", { ...owner, leafPartId });
+  const key = JSON.stringify([moduleId, attemptId, revisionId]);
+  let batch = opening.get(key);
+  if (!batch) {
+    const leaves = new Set<string>();
+    const result = Promise.resolve().then(async () => {
+      opening.delete(key);
+      const leafPartIds = [...leaves];
+      const documents = await call<AnswerDocument[]>("worksheet_answer_documents_load", { ...owner, leafPartIds });
+      return new Map(leafPartIds.map((id, index) => [id, documents[index]] as const));
+    });
+    batch = { leaves, result };
+    opening.set(key, batch);
+  }
+  batch.leaves.add(leafPartId);
+  const loaded = (await batch.result).get(leafPartId);
+  if (!loaded) throw new Error("Missing worksheet answer.");
+  return loaded;
+}
+
 export function useWorksheetAnswers(moduleId: string, attemptId: string) {
   const session = sessionFor(moduleId, attemptId);
   const [, update] = useState(0);
@@ -113,7 +138,7 @@ export function useWorksheetAnswers(moduleId: string, attemptId: string) {
   return {
     ...session.snapshot,
     async loadDocument(revisionId: string, leafPartId: string): Promise<AnswerDocument & { legacyDraft?: string }> {
-      const loaded = await call<AnswerDocument>("worksheet_answer_document_load", { moduleId, attemptId, revisionId, leafPartId });
+      const loaded = await openAnswer(moduleId, attemptId, revisionId, leafPartId);
       const key = answerKey(attemptId, revisionId, leafPartId);
       const draft = session.snapshot.drafts[key];
       if (draft?.document) return { document: draft.document, expected: draft.expected!, plainText: null };

@@ -36,3 +36,21 @@ test('an acknowledgement during an outstanding QueryClient read survives publica
   assert.equal(afterCompaction.getText('text').toString(), 'saved during read');
   client.clear();
 });
+
+test('cache patches reuse a merged snapshot until a newer compaction arrives', () => {
+  const remote = new Y.Doc();
+  remote.getText('remote').insert(0, 'remote');
+  const local = new Y.Doc();
+  local.getText('local').insert(0, 'first');
+  const { structuralSharing } = contentQueryOptions('checkpoint-reuse');
+  acknowledgeCompaction('checkpoint-reuse', Y.encodeStateAsUpdate(local), []);
+  const merged = structuralSharing(undefined, { state: Y.encodeStateAsUpdate(remote), updates: [], files: [] });
+  const patched = structuralSharing(merged, { ...merged, files: [] });
+  assert.equal(patched.state, merged.state);
+  local.getText('local').insert(5, ' second');
+  acknowledgeCompaction('checkpoint-reuse', Y.encodeStateAsUpdate(local), []);
+  const reopened = new Y.Doc();
+  applySavedContent(reopened, structuralSharing(patched, { ...patched }));
+  assert.equal(reopened.getText('local').toString(), 'first second');
+  assert.equal(reopened.getText('remote').toString(), 'remote');
+});

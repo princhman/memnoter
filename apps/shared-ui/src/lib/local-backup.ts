@@ -4,7 +4,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { orderedNoteJSON } from "./section-order";
 import * as Y from "yjs";
 import { call, capabilities } from "./backend";
-import { applySavedContent, type GetContentResponse } from "./content";
+import { applySavedContent, readNoteContent } from "./content";
 import { listDocuments } from "./documents";
 import { isNoteFromNewerVersion } from "./editor-schema";
 import { backupDocument, documentBoundary, jsonToMarkdown, markdownLabel } from "./markdown-export";
@@ -91,7 +91,7 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
     if (!shouldContinue()) return;
     const doc = new Y.Doc();
     try {
-      const content = await call<GetContentResponse>("get_content", { moduleId: module.id });
+      const content = await readNoteContent(module.id);
       applySavedContent(doc, content);
       if (doc.store.pendingStructs || doc.store.pendingDs || isNoteFromNewerVersion(doc)) {
         throw new Error(`Cannot back up “${module.name}” until its content is supported and fully synced.`);

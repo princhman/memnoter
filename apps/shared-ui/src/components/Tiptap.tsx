@@ -33,7 +33,7 @@ import { useActiveEditor } from "@/lib/active-editor-context";
 import { usePersistedView } from "@/lib/view-persistence";
 import { useSearchIndexing } from "@/lib/search-index";
 import { FilesContext } from "@/components/saved-image";
-import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
+import { deferInitialBinding, startInitialBinding, isSchemaReadOnly } from "@/lib/guarded-collaboration";
 import { NEWER_VERSION_MESSAGE } from "@/lib/schema-compatibility";
 import { noteExtensions } from "@/lib/editor-schema";
 import { appStore, moduleNavigationPreference } from "@/lib/store";
@@ -76,6 +76,11 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   const editor = useEditor(
     {
       editable: isSuccess,
+      // A prepared document already has content. Rendering it before
+      // EditorContent installs React node views builds the whole tree twice.
+      onBeforeCreate: ({ editor }) => {
+        if (yDoc.getXmlFragment("default").length) deferInitialBinding(editor);
+      },
       shouldRerenderOnTransaction: false,
       extensions: noteExtensions({
         document: yDoc,
@@ -170,10 +175,16 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     [yDoc],
   );
 
+  useLayoutEffect(() => {
+    if (editor) startInitialBinding(editor);
+  }, [editor]);
+
   const newerVersion = useEditorState({ editor, selector: ({ editor }) => isSchemaReadOnly(editor) }) ?? false;
 
   useLayoutEffect(() => {
-    if (editor) editor.view.dispatch(editor.state.tr.setMeta(headingNumberingKey, numbered));
+    if (editor && headingNumberingKey.getState(editor.state) !== numbered) {
+      editor.view.dispatch(editor.state.tr.setMeta(headingNumberingKey, numbered));
+    }
   }, [editor, numbered]);
 
   useLayoutEffect(() => {
@@ -181,7 +192,8 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   }, [editor]);
 
   useLayoutEffect(() => watchWriteAdmission(blocked => {
-    if (editor && !editor.isDestroyed) editor.setEditable(isSuccess && !blocked, false);
+    const editable = isSuccess && !blocked;
+    if (editor && !editor.isDestroyed && editor.options.editable !== editable) editor.setEditable(editable, false);
   }), [editor, isSuccess]);
 
   useNativeHistory({
@@ -191,6 +203,13 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   }, editor);
 
   usePersistedView(editor, moduleId, isSuccess, beside);
+  // After saving the view, release focus before EditorContent tears down
+  // its node views. Otherwise ProseMirror reselects the outgoing document.
+  useLayoutEffect(() => () => {
+    if (!host.isNative && editor && !editor.isDestroyed && editor.view.hasFocus()) {
+      editor.view.dom.blur();
+    }
+  }, [editor, host.isNative]);
   useSearchIndexing(editor, moduleId, isSuccess && !newerVersion);
 
   useCardSync(editor, moduleId, isSuccess && !newerVersion);
@@ -210,13 +229,16 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     };
   }, [editor, moduleId, isSuccess, loadError, setActiveEditor, insertQuote, insertTextQuote]);
 
+  // Extension callbacks survive navigation. Capture only the comparison so
+  // opening another note cannot link its editor back to the previous one.
+  const isActive = activeEditor?.editor === editor;
   useEffect(() => {
-    if (!editor || activeEditor?.editor !== editor || !isSuccess || newerVersion || host.isNative) return;
+    if (!editor || !isActive || !isSuccess || newerVersion || host.isNative) return;
     const unregister = noteInsertCommands(editor, insertOptions)
       .filter(command => command.id !== "block.drawing" || capabilities.drawing)
       .map(command => registerCommand({ ...command, run: () => { command.run(); } }));
     return () => unregister.forEach(remove => remove());
-  }, [activeEditor, editor, host.isNative, insertOptions, isSuccess, newerVersion]);
+  }, [isActive, editor, host.isNative, insertOptions, isSuccess, newerVersion]);
 
   const drawingFilesContext = useMemo(() => ({ ...filesContext, ...(capabilities.drawing && editor ? {
     editDrawing: (imageId: string, sourceId: string | null) => { void launchDrawing(editor, { imageId, sourceId }); },
@@ -236,7 +258,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
       </> : <>
       <MentionedIn target={{ kind: "module", id: moduleId, nodeId: null, locator: null }} />
       <HeadingActionOverlay editor={editor} moduleId={moduleId}>
-        <EditorContent editor={editor} />
+        <EditorContent editor={editor} className="relative" />
       </HeadingActionOverlay>
       <TextBubbleMenu editor={editor} notesShortcuts />
       <LinkMenu editor={editor} />

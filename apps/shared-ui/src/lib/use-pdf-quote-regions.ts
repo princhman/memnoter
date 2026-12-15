@@ -3,8 +3,7 @@ import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
 import * as Y from "yjs";
 import { useActiveEditor } from "./active-editor-context";
-import { call } from "./backend";
-import { applySavedContent, contentQueryOptions, reconcileContent, type GetContentResponse } from "./content";
+import { applySavedContent, noteContentQuery, reconcileContent, type GetContentResponse } from "./content";
 import { pdfQuoteStore } from "./pending-pdf-quote";
 import { parsePdfSource, type PdfRegion, type PdfSource } from "./pdf-quote";
 import { applyPendingSaves, saveQueue, saveStatusStore } from "./saves";
@@ -28,15 +27,27 @@ function regionKey(region: PdfRegion) {
   return `${region.x},${region.y},${region.width},${region.height}`;
 }
 
+// Reopening a PDF or typing in its sibling editor should not rebuild every
+// closed Y.Doc. Keep only extracted links, for the lifetime of that query.
+const indexed = new WeakMap<GetContentResponse, { moduleId: string; saved: GetContentResponse; sources: QuoteSource[] }>();
+
 // A disposable reader only: never starts an editor, cleanup, or persistence.
 function savedSources(moduleId: string, content: GetContentResponse | undefined) {
   if (!content) return [];
-  const doc = new Y.Doc();
+  let doc: Y.Doc | undefined;
   const sources: QuoteSource[] = [];
   let section = "Note", occurrence = 0;
   try {
-    applySavedContent(doc, reconcileContent(moduleId, content));
-    applyPendingSaves(doc, saveQueue.pending(moduleId));
+    const pending = saveQueue.pending(moduleId);
+    const saved = reconcileContent(moduleId, content);
+    const cached = indexed.get(content);
+    if (!pending.length && cached?.moduleId === moduleId && cached.saved.state === saved.state &&
+        cached.saved.updates.length === saved.updates.length && saved.updates.every((update, i) => cached.saved.updates[i] === update)) {
+      return cached.sources;
+    }
+    doc = new Y.Doc();
+    applySavedContent(doc, saved);
+    applyPendingSaves(doc, pending);
     if (doc.store.pendingStructs || doc.store.pendingDs) return [];
     const visit = (node: unknown) => {
       if (!(node instanceof Y.XmlElement)) return;
@@ -52,12 +63,13 @@ function savedSources(moduleId: string, content: GetContentResponse | undefined)
         for (const descendant of block.createTreeWalker(() => true)) visit(descendant);
       }
     }
+    if (!pending.length) indexed.set(content, { moduleId, saved, sources });
     return sources;
   } catch {
     // A missing or damaged note must not prevent reading the PDF.
     return [];
   } finally {
-    doc.destroy();
+    doc?.destroy();
   }
 }
 
@@ -85,11 +97,7 @@ export function usePdfQuoteRegions(moduleId: string | null, documentId: string, 
     ...(crossModule ? modules?.map(module => module.id) ?? [] : []),
   ])].filter(id => id !== editorModule), [moduleId, paneModuleId, crossModule, modules, editorModule]);
   const notes = useQueries({
-    queries: noteIds.map(id => ({
-      ...contentQueryOptions(id),
-      queryFn: () => call<GetContentResponse>("get_content", { moduleId: id }),
-      staleTime: Infinity,
-    })),
+    queries: noteIds.map(noteContentQuery),
     combine: combineNotes,
   });
   const saveStatus = useSelector(saveStatusStore, state => state);

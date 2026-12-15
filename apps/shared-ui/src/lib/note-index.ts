@@ -1,7 +1,7 @@
 import { settled } from "@/lib/async-work";
 import * as Y from "yjs";
 import { call, isSecondaryWindow } from "@/lib/backend";
-import { applySavedContent, reconcileContent, type GetContentResponse } from "@/lib/content";
+import { applySavedContent, reconcileContent, readNoteContent } from "@/lib/content";
 import { applyPendingSaves, saveQueue } from "@/lib/saves";
 import { indexStoredNote } from "@/lib/search-index";
 import { EXTRACTOR_VERSION } from "@/lib/search-text";
@@ -9,7 +9,7 @@ import { assertWritable, isWriteAdmitted, registerFlusher, writeOperation, type 
 
 export async function loadStoredNote(moduleId: string) {
   const pending = saveQueue.pending(moduleId);
-  const content = await call<GetContentResponse>("get_content", { moduleId });
+  const content = await readNoteContent(moduleId);
   const doc = new Y.Doc();
   try {
     applySavedContent(doc, reconcileContent(moduleId, content));

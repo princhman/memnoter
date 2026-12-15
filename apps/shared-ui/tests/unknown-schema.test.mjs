@@ -36,7 +36,7 @@ function note(kind) {
   return doc;
 }
 
-async function open(t, state, native = false, backfill = false) {
+async function open(t, state, native = false, backfill = false, fromSidebar = false) {
   const page = await browser.newPage();
   t.after(() => page.close());
   page.on('pageerror', error => console.error(error.message));
@@ -59,13 +59,20 @@ async function open(t, state, native = false, backfill = false) {
       invoke(message.command, message.args).then(result => window.__memnoterBridge.resolve(message.id, result));
     } } : { tauri: { invoke } });
   }, { state, native, backfill });
-  await page.goto(`${url}${native ? '/editor.html' : backfill ? '/' : '/m1'}`);
+  await page.goto(`${url}${native ? '/editor.html' : backfill || fromSidebar ? '/' : '/m1'}`);
   if (native) {
     await page.waitForFunction(() => window.memnoterEditor);
     await page.evaluate(() => window.memnoterEditor.open('m1'));
   } else if (backfill) {
     await page.waitForFunction(() => window.calls.some(call => call.command === 'get_content'));
   } else {
+    if (fromSidebar) {
+      const row = page.locator('a[href="/m1"], a[href="/m1/"]').first();
+      await row.hover();
+      await page.waitForFunction(() => window.calls.some(c => c.command === 'get_content' && c.args.base64));
+      assert.equal(await page.evaluate(() => window.calls.some(c => ['cleanup_files', 'add_update'].includes(c.command))), false);
+      await row.click();
+    }
     try { await page.waitForSelector('.tiptap', { state: 'attached' }); }
     catch (error) { console.error(await page.locator('body').innerText(), await page.evaluate(() => window.calls)); throw error; }
   }
@@ -168,3 +175,27 @@ for (const native of [false, true]) {
     assert.match(result.getXmlFragment('default').toString(), /Updated/);
   });
 }
+
+test('opening a prepared note saves a generated heading ID and protects future content', async t => {
+  const doc = new Y.Doc();
+  const heading = new Y.XmlElement('heading');
+  heading.setAttribute('level', 1);
+  const title = new Y.XmlText();
+  title.insert(0, 'Heading');
+  heading.insert(0, [title]);
+  doc.getXmlFragment('default').insert(0, [heading]);
+  const page = await open(t, [...Y.encodeStateAsUpdate(doc)], false, false, true);
+  await page.waitForFunction(() => window.calls.some(c => c.command === 'add_update'));
+  const updates = await page.evaluate(() => window.calls.filter(c => c.command === 'add_update').map(c => c.args.bytes));
+  for (const bytes of updates) Y.applyUpdate(doc, Uint8Array.from(bytes));
+  assert.ok(heading.getAttribute('data-toc-id'));
+  doc.destroy();
+
+  const future = note('node');
+  const bytes = [...Y.encodeStateAsUpdate(future)];
+  const guarded = await open(t, bytes, false, false, true);
+  await guarded.getByRole('status').filter({ hasText: banner }).waitFor();
+  assert.deepEqual(await liveState(guarded), { bytes, editable: false });
+  assert.equal(await guarded.evaluate(() => window.calls.some(c => c.command === 'add_update')), false);
+  future.destroy();
+});

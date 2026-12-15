@@ -76,6 +76,18 @@ export default defineConfig(async ({ mode }) => ({
     }] : [react()]),
     pdfAssets(),
     tailwindcss(),
+    {
+      // Tailwind probes margin-trim:inline, which fails even on WebKit with
+      // @property. Avoid resetting ~80 variables on every editor descendant
+      // when the engine explicitly supports registered properties.
+      name: "tailwind-property-fallback",
+      enforce: "pre",
+      transform(css, id) {
+        if (!id.endsWith("/src/App.css")) return;
+        return css.replace(/not \(margin-trim:\s*inline\)/g,
+          "not ((margin-trim: inline) or at-rule(@property))");
+      },
+    },
   ],
   build: {
     ...(mode === "ios" ? { outDir: "dist/ios" } : {}),

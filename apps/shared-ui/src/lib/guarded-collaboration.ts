@@ -6,6 +6,18 @@ import type { Transaction } from "yjs";
 import { hasUnknownContent } from "./schema-compatibility";
 import { orderedBlocks, SECTION_ORDER_ROOT, writeOrderedBlocks } from "./section-order";
 
+// Only prepared React editors opt in. Unmounted/abandoned renders do not
+// retain a document or run a second binding for the same editor.
+const afterMount = new WeakMap<Editor, (() => void) | null>();
+export function deferInitialBinding(editor: Editor) {
+  afterMount.set(editor, null);
+}
+export function startInitialBinding(editor: Editor) {
+  const start = afterMount.get(editor);
+  afterMount.delete(editor);
+  if (!editor.isDestroyed) start?.();
+}
+
 const compatibilityKey = new PluginKey("schemaCompatibility");
 export function isSchemaReadOnly(editor: Editor) {
   return compatibilityKey.getState(editor.state) === true;
@@ -32,11 +44,25 @@ export const GuardedCollaboration = Collaboration.extend({
     // Neither first render nor subsequent PM transactions may enter the binding
     // after quarantine. editable:false alone does NOT stop y-tiptap write-back.
     sync.spec.view = view => {
-      if (!blocked) syncView = originalView(view);
-      else this.options.onFirstRender?.();
+      const start = () => {
+        if (!blocked) syncView = originalView(view);
+        else this.options.onFirstRender?.();
+      };
+      if (afterMount.has(editor)) afterMount.set(editor, () => {
+        const previous = view.state;
+        start();
+        // EditorContent normally updates the view after ySync has rendered.
+        // Preserve that write-back for appended repairs, e.g. missing TOC ids.
+        if (!blocked) syncView?.update?.(view, previous);
+      });
+      else start();
       return {
         update: (current, previous) => { if (!blocked) syncView?.update?.(current, previous); },
-        destroy: () => { syncView?.destroy?.(); syncView = undefined; },
+        destroy: () => {
+          if (afterMount.has(editor)) afterMount.set(editor, null);
+          syncView?.destroy?.();
+          syncView = undefined;
+        },
       };
     };
     const check = (transaction: Transaction) => {

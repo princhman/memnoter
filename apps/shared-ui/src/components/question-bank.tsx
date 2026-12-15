@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListChecks, ListOrdered, Pencil, Trash2 } from "lucide-react";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { call, isNativeHost, postNativeEvent } from "@/lib/backend";
-import { QuestionCropImage } from "./question-crop-image";
+import { QuestionCropImage, QuestionSheet } from "./question-crop-image";
 import { nextPartLabel, partStyleLabel, partStyleOf, PART_STYLES, type PartStyle, questionLabel, questionSource, setBankTarget, useBankTarget, useQuestionCropping, partOutline, useBank, useBankEdit, type BankEdit, type Bank } from "@/lib/question-bank";
 import { cn } from "@/lib/utils";
 import { CropDialog, type Crop as CropBox } from "./image-crop-dialog";
@@ -68,7 +68,7 @@ function BankCrop({ moduleId, crop, alt, seam, disabled, onTrim, children }: { m
     } finally { URL.revokeObjectURL(url); }
   };
   return <figure ref={figure} data-selected={selected || undefined} className="bank-crop relative w-fit max-w-full" onClick={event => { if (!(event.target as Element).closest("button")) setSelected(true); }}>
-    <QuestionCropImage assetId={crop.assetId} alt={alt} seam={seam} onLoad={setImage} />
+    <QuestionCropImage assetId={crop.assetId} pixelSize={crop.pixelSize} alt={alt} seam={seam} onLoad={setImage} />
     <div className="note-image-controls">
       <ImageActionsMenu label="Crop actions">
         <DropdownMenuItem disabled={!image} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>
@@ -555,7 +555,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
       dropBoundary.current = null;
       if (!saving.current && plan) void run(plan.edit);
     }}>
-  <section ref={section} aria-label="Question bank" className={cn(questionReadingWidth, "question-bank-page", reordering && "bank-reorder-outline")}
+  <QuestionSheet ref={section} moduleId={moduleId} aria-label="Question bank" className={cn(questionReadingWidth, "question-bank-page", reordering && "bank-reorder-outline")}
     onClickCapture={event => { if (performance.now() < suppressClickUntil.current) { event.preventDefault(); event.stopPropagation(); } }}
     onDoubleClickCapture={event => { if (performance.now() < suppressClickUntil.current) { event.preventDefault(); event.stopPropagation(); } }}>
     {toolbar && (toolbarSlot
@@ -709,7 +709,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
         })}
       </article></Fragment>;
     })}</div>
-  </section>
+  </QuestionSheet>
   {createPortal(<DragOverlay dropAnimation={null}>{dragging && <div className="bank-drag-preview w-fit max-w-72 rounded-md bg-popover px-3 py-2 text-sm font-semibold text-popover-foreground shadow-md" aria-hidden="true">{dragging.preview.slice(0, 4).map((part, index) => <div key={index} className="truncate leading-6" style={{ paddingLeft: part.depth * 16 }}>{part.label}</div>)}{dragging.preview.length > 4 && <div className="leading-6 font-normal text-muted-foreground">+{dragging.preview.length - 4} more parts</div>}</div>}</DragOverlay>, document.body)}
   </DndContext>;
 }

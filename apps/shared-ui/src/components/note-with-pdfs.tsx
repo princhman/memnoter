@@ -44,7 +44,7 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   useLayoutEffect(() => {
     const root = document.documentElement.style;
     const element = aside.current;
-    if (!open || !element) { root.setProperty("--pdf-pane-width", "0px"); return () => root.removeProperty("--pdf-pane-width"); }
+    if (!open || !element) return;
     const publish = () => root.setProperty("--pdf-pane-width", `${element.getBoundingClientRect().width}px`);
     publish();
     const observer = new ResizeObserver(publish);
@@ -67,14 +67,14 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
     return () => window.removeEventListener("keydown", toggle, true);
   }, [moduleId, pane.open, worksheetOpen]);
   return <div ref={root} onDragOverCapture={event => {
-    if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+    if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
   }} onDropCapture={event => {
     // Let the file list and an open LaTeX project handle their own drop targets.
     if (event.target instanceof Element && event.target.closest("[data-file-browser], [data-latex-editor]")) return;
-    if (!Array.from(event.dataTransfer.files).some(file => acceptsDocument(file.name))) return;
+    if (!event.dataTransfer || !Array.from(event.dataTransfer.files).some(file => acceptsDocument(file.name))) return;
     receiveDocumentDrop(event, moduleId);
   }} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} onOpenNote={showingQuestions ? openQuoteNote : undefined} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
-    <div className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
+    <div key={showingQuestions ? "questions" : "note"} className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
     {open && <ResizablePdfPane width={pane.width} onWidthChange={setPaneWidth} label="Files" paneRef={aside}>
       {active ? <div className="min-h-0 flex-1"><DocumentViewer key={active.id} doc={active} notePane={!showingQuestions} paneModuleId={moduleId}
         leading={<>

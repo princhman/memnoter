@@ -3,8 +3,8 @@ import type { RegisteredRouter } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { useActiveEditor } from "./active-editor-context";
-import { call, isTauri } from "./backend";
-import { contentQueryOptions, sidebarSectionsKey, type GetContentResponse } from "./content";
+import { isTauri } from "./backend";
+import { noteContentQuery, sidebarSectionsKey } from "./content";
 import { sectionFocusKey } from "./section-focus";
 import { getFoldedIds, getFoldedRanges } from "./heading-fold";
 import { beginHostNavigation, editorHost } from "./editor-host";
@@ -82,9 +82,8 @@ export function useSidebarSections(moduleId: string, expanded: boolean) {
   const fragment = liveState ? editorFragment(liveState) : null;
   const focusedKey = useMemo(() => liveState && focusedSidebarSection(liveState), [liveState]);
   const query = useQuery({
-    ...contentQueryOptions(moduleId),
+    ...noteContentQuery(moduleId),
     queryKey: sidebarSectionsKey(moduleId),
-    queryFn: () => call<GetContentResponse>("get_content", { moduleId }),
     enabled: expanded && !editor,
     staleTime: Infinity,
   });
