@@ -17,6 +17,7 @@ struct ReviewView: View {
     @State private var toolbarWidth: CGFloat = 0
     @State private var compactActionsWidth: CGFloat = 0
     @State private var controlsWidth: CGFloat = 0
+    @AppStorage("learnAhead") private var learnAhead = false
     @AppStorage("skipCardsCreatedToday") private var skipCardsCreatedToday = false
     @State private var session: WebSession?
     private var state: ReviewState { session?.reviewState ?? ReviewState() }
@@ -81,7 +82,8 @@ struct ReviewView: View {
             session?.requestedModule = nil
             openNote(destination)
         }
-        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await session?.updateCardPreference() } }
+        .onChange(of: learnAhead) { _, _ in Task { await session?.updatePreferences() } }
+        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await session?.updatePreferences() } }
         .onChange(of: moduleId) { _, _ in command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
         .onReceive(NotificationCenter.default.publisher(for: .reviewFileArrived)) { notification in
             guard let changedClient = notification.object as? CoreClient, changedClient === client else { return }

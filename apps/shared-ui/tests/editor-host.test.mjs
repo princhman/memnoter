@@ -688,6 +688,51 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
       }
       await numbered.close();
     });
+    await t.test('native Contents jumps to a foldable block and reveals its heading', async () => {
+      const page = await context.newPage();
+      try {
+        await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+        await page.waitForFunction(() => window.messages.some(m => m.event === 'ready'));
+        await page.evaluate(() => window.memnoterEditor.open('outline-blocks'));
+        await page.locator('.tiptap').evaluate(node => {
+          const text = text => [{ type: 'text', text }];
+          const heading = title => ({ type: 'heading', attrs: { level: 1, 'data-toc-id': title }, content: text(title) });
+          const block = (title, nested) => ({ type: 'details', content: [
+            { type: 'detailsSummary', content: text(title) },
+            { type: 'detailsContent', content: [{ type: 'paragraph' }, ...(nested ? [nested] : [])] },
+          ] });
+          node.editor.commands.setContent({ type: 'doc', content: [
+            block('Before headings'), heading('First'),
+            ...Array.from({ length: 30 }, () => ({ type: 'paragraph', content: text('Before target') })),
+            block('Target', block('Nested block')),
+            heading('Second'), block('Other block'),
+          ] });
+        });
+        const outline = () => page.evaluate(() => window.messages.findLast(m => m.event === 'outline').payload.allHeadings);
+        await page.waitForFunction(() => window.messages.findLast(m => m.event === 'outline')?.payload.allHeadings[1]?.blocks);
+        const headings = await outline();
+        assert.deepEqual(headings.map(h => h.blocks.map(block => block.text)), [['Target'], ['Other block']]);
+        const exec = (command, args) => page.evaluate(({ command, args }) => window.memnoterEditor.exec(command, args), { command, args });
+        const [first, second] = headings;
+        await exec('fold', { id: first.id });
+        await exec('fold', { id: second.id });
+        await exec('focusSection', { id: second.id });
+        assert.equal(await exec('scrollToOutlineBlock', { headingId: first.id, ...first.blocks[0] }), true);
+        const result = await page.locator('.tiptap').evaluate(node => ({
+          caret: node.editor.state.selection.$from.parent.textContent,
+          focus: window.messages.findLast(m => m.event === 'state').payload.focusedSectionId,
+        }));
+        assert.deepEqual(result, { caret: 'Target', focus: null });
+        assert.deepEqual((await outline()).map(h => h.folded), [false, true]);
+        await page.waitForFunction(() => {
+          const summary = [...document.querySelectorAll('.foldable-block summary')].find(node => node.textContent === 'Target');
+          const container = document.querySelector('.app-scroll-container');
+          if (!summary || !container) return false;
+          const top = container.getBoundingClientRect().top + container.clientTop + Number(container.dataset.topInset ?? 0);
+          return Math.abs(summary.closest('.foldable-block').getBoundingClientRect().top - top) < 2;
+        });
+      } finally { await page.close(); }
+    });
     await t.test('read-only Contents navigation works during an exclusive write while mutations stay blocked', async () => {
       const readOnly = await context.newPage();
       await readOnly.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
@@ -769,11 +814,14 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
     assert.deepEqual(await page.evaluate(async () => {
       const { appStore } = await import('/src/lib/store.ts');
       const initial = appStore.state.skipCardsCreatedToday;
+      window.__memnoterBridge.emit('editorPreferences', { learnAhead: true, autoCorrectPastedImages: true });
+      const prefs = [appStore.state.learnAhead, appStore.state.autoCorrectPastedImages];
+      window.__memnoterBridge.emit('editorPreferences', { learnAhead: false, autoCorrectPastedImages: false });
       window.__memnoterBridge.emit('skip-cards-created-today', true);
       const enabled = appStore.state.skipCardsCreatedToday;
       window.__memnoterBridge.emit('skip-cards-created-today', false);
-      return [initial, enabled, appStore.state.skipCardsCreatedToday];
-    }), [false, true, false], 'only the native event controls the review preference');
+      return [initial, enabled, appStore.state.skipCardsCreatedToday, ...prefs, appStore.state.learnAhead, appStore.state.autoCorrectPastedImages];
+    }), [false, true, false, true, true, false, false], 'native settings control review and pasted images');
     await page.evaluate(() => window.memnoterEditor.open('one'));
     await page.locator('.tiptap[contenteditable=true]').waitFor();
     assert.equal(await page.locator('header, aside, nav').count(), 0);

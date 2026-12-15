@@ -1,6 +1,8 @@
 import { alignTable, fullWidthTable, selectedTable } from "../lib/table-alignment";
-import { outline, headingId, UNTITLED_SECTION } from "../lib/outline.ts";
-import type { ExecCommand, EditorState } from "./protocol";
+import { outline, headingId, outlineBlocks, UNTITLED_SECTION } from "../lib/outline.ts";
+import { headingMathLabel } from "../lib/heading-label";
+import type { Node } from "@tiptap/pm/model";
+import type { EditorState, ExecCommand, OutlineBlock } from "./protocol";
 import { sectionOffset, sectionToTop } from "./scroll.ts";
 import { suppressesTextInput } from "../lib/editor-input.ts";
 import type { Editor } from "@tiptap/core";
@@ -39,6 +41,34 @@ export function editorOutlines(editor: Editor) {
 
 export function editorOutline(editor: Editor) {
   return editorOutlines(editor).headings;
+}
+
+const blocksByDocument = new WeakMap<Node, Map<number, OutlineBlock[]>>();
+
+export function outlineBlockGroups(doc: Node) {
+  const cached = blocksByDocument.get(doc);
+  if (cached) return cached;
+  const groups = new Map<number, OutlineBlock[]>();
+  for (const { pos, title, headingPos } of outlineBlocks(doc)) {
+    if (headingPos === null) continue;
+    let text = "";
+    title.forEach(child => { text += child.type.name === "inlineMath" ? headingMathLabel(child.textContent) : child.textContent; });
+    const group = groups.get(headingPos) ?? [];
+    group.push({ pos, text: text.trim() || "Untitled block" });
+    groups.set(headingPos, group);
+  }
+  blocksByDocument.set(doc, groups);
+  return groups;
+}
+
+function revealOutlineTarget(editor: Editor, pos: number, focusing = false) {
+  for (const range of getFoldedRanges(editor.state)) {
+    if ((pos >= range.from && pos < range.to) || (focusing && range.heading === pos)) {
+      editor.commands.toggleFold(range.heading);
+    }
+  }
+  const focus = getFocusedSectionRange(editor.state);
+  if (!focusing && focus && (pos < focus.from || pos >= focus.to)) editor.commands.showDocument();
 }
 
 export function editorState(editor: Editor, reduced = false): EditorState {
@@ -199,6 +229,16 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
     case "beginDrawing": return beginDrawing(editor, args.imageId);
     case "commitDrawing": return commitDrawing(editor, args);
     case "discardEmptyDrawing": return discardEmptyDrawing(editor, args.imageId);
+    case "scrollToOutlineBlock": {
+      const heading = allHeadings(editor).find(item => item.id === args.headingId);
+      const block = heading && outlineBlockGroups(editor.state.doc).get(heading.pos)?.find(item =>
+        item.pos === args.pos && item.text === args.text);
+      if (!block) return false;
+      revealOutlineTarget(editor, block.pos);
+      commands.setTextSelection(block.pos + 2); // Start of the details summary.
+      sectionToTop(editor, block.pos);
+      return true;
+    }
     case "fold":
     case "unfold":
     case "focusSection":
@@ -208,12 +248,7 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
       if (args.revealHidden === true && (command === "focusSection" || command === "scrollToHeading")) {
         // Contents browses the whole tree, including folded/focused-out nodes.
         // Reveal only the target's ancestors; leave unrelated folds untouched.
-        for (const range of getFoldedRanges(editor.state)) {
-          if ((heading.pos >= range.from && heading.pos < range.to) ||
-              (command === "focusSection" && range.heading === heading.pos)) commands.toggleFold(range.heading);
-        }
-        const focus = getFocusedSectionRange(editor.state);
-        if (command === "scrollToHeading" && focus && (heading.pos < focus.from || heading.pos >= focus.to)) commands.showDocument();
+        revealOutlineTarget(editor, heading.pos, command === "focusSection");
       }
       if (command === "focusSection") {
         // Outline/breadcrumb actions can target a section outside the selection.

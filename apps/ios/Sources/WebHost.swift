@@ -898,7 +898,7 @@ private struct PdfViewStateRecord: Codable {
                     reportBottomInset()
                     let token = generation
                     Task {
-                        await updateCardPreference()
+                        await updatePreferences()
                         guard token == generation else { return }
                         let callback = onReady
                         onReady = nil
@@ -1054,9 +1054,20 @@ private struct PdfViewStateRecord: Codable {
         error = "The editor stopped and is reloading. Unsaved changes may have been lost."
         webView.reload()
     }
-    func updateCardPreference() async {
+    func updatePreferences() async {
         guard ready else { return }
-        do { _ = try await run("window.__memnoterBridge.emit(event, enabled)", ["event": NativeEventName.skipCardsCreatedToday.rawValue, "enabled": preferences.bool(forKey: "skipCardsCreatedToday")]) }
+        do {
+            _ = try await run("""
+                window.__memnoterBridge.emit(skipEvent, skip)
+                window.__memnoterBridge.emit(settingsEvent, settings)
+                """, [
+                    "skipEvent": NativeEventName.skipCardsCreatedToday.rawValue,
+                    "skip": preferences.bool(forKey: "skipCardsCreatedToday"),
+                    "settingsEvent": NativeEventName.editorPreferences.rawValue,
+                    "settings": ["learnAhead": preferences.bool(forKey: "learnAhead"),
+                                 "autoCorrectPastedImages": preferences.bool(forKey: "autoCorrectPastedImages")]
+                ])
+        }
         catch { self.error = String(describing: error) }
     }
     func dispose() {

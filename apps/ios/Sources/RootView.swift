@@ -55,7 +55,13 @@ struct RootView: View {
     @State private var folder: SidebarItem?
     @State private var folderName = ""
     @State private var deletingFolder: SidebarItem?
-    @AppStorage("sidebarSectionsEnabled") private var sidebarSectionsEnabled = false
+    @AppStorage("sidebarSectionsEnabled") private var defaultSections = false
+    @AppStorage("foldableBlocksInOutline") private var defaultBlocks = false
+    @AppStorage("moduleNavigation") private var moduleNavigation = ModuleNavigation()
+    @AppStorage("learnAhead") private var learnAhead = false
+    @AppStorage("autoCorrectPastedImages") private var adaptImages = false
+    private func sectionsEnabled(_ id: String) -> Bool { moduleNavigation.sections[id] ?? defaultSections }
+    private var sidebarSectionsEnabled: Bool { store.modules.contains { sectionsEnabled($0.id) } }
     @State private var expandedSidebarModules: Set<String> = []
     @State private var savedSidebarSections: [String: SidebarSectionSnapshot] = [:]
     @State private var sidebarSectionRevisions: [String: Int] = [:]
@@ -210,7 +216,7 @@ struct RootView: View {
         // branches so it has a stable presenter across focus changes.
         .sheet(isPresented: Binding(get: { isPhone && showingContents }, set: { if isPhone { showingContents = $0 } })) {
             if let session {
-                ContentsSheet(session: session, moduleName: module?.name ?? "Note") { showingContents = false }
+                ContentsSheet(session: session, moduleName: module?.name ?? "Note", showBlocks: module.flatMap { moduleNavigation.blocks[$0.id] } ?? defaultBlocks) { showingContents = false }
             }
         }
         .rootViewBoundary()
@@ -253,7 +259,11 @@ struct RootView: View {
                 } catch { store.error = error.localizedDescription }
             }
         }
-        .sheet(isPresented: $showSettings) { if let client = store.client { SettingsView(sync: store.sync, client: client, modules: store.modules, setChapterNumbering: setChapterNumbering, flushEditor: { try await session?.flushForBackup() }, restored: { session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
+        .sheet(isPresented: $showSettings) { if let client = store.client { SettingsView(sync: store.sync, client: client, modules: store.modules, currentModule: module?.id, setChapterNumbering: setChapterNumbering,
+            adaptExistingImages: {
+                guard let session, session.ready else { throw URLError(.cannotConnectToHost) }
+                _ = try await session.callEditor(.adaptExistingImages)
+            }, flushEditor: { try await session?.flushForBackup() }, restored: { session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
         .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: DocumentImport.contentTypes, allowsMultipleSelection: true, onCompletion: importPdfs)
         .alert("Some presentation content could not be converted", isPresented: Binding(get: { importWarning != nil }, set: { if !$0 { importWarning = nil } })) {
             Button("OK") { importWarning = nil }
@@ -346,7 +356,9 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { updateKeyboard($0, hiding: true) }
         .onReceive(NotificationCenter.default.publisher(for: .cardsDidChange)) { _ in Task { await store.refresh() } }
         .onReceive(NotificationCenter.default.publisher(for: .coreDidWrite)) { _ in store.sync?.nudge() }
-        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await store.refresh(); await session?.updateCardPreference() } }
+        .onChange(of: learnAhead) { _, _ in Task { await session?.updatePreferences() } }
+        .onChange(of: adaptImages) { _, _ in Task { await session?.updatePreferences() } }
+        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await store.refresh(); await session?.updatePreferences() } }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 backgroundWork?.cancel()
@@ -495,8 +507,9 @@ struct RootView: View {
                         switch row {
                         case .folder(let item): folderRow(item)
                         case .module(let item, let module):
-                            moduleRow(module, inFolder: item.folder_id != nil, showsSections: true)
-                            if expandedSidebarModules.contains(module.id) {
+                            let enabled = sectionsEnabled(module.id)
+                            moduleRow(module, inFolder: item.folder_id != nil, showsSections: enabled)
+                            if enabled && expandedSidebarModules.contains(module.id) {
                                 sidebarSectionRows(module, inFolder: item.folder_id != nil)
                             }
                         }
@@ -887,7 +900,7 @@ struct RootView: View {
         TabletNoteTools(session: session,
                         showingContents: $showingContents,
                         actions: AnyView(noteActions(session)),
-                        contents: AnyView(ContentsPopover(session: session, moduleName: module?.name ?? "Note") { showingContents = false }),
+                        contents: AnyView(ContentsPopover(session: session, moduleName: module?.name ?? "Note", showBlocks: module.flatMap { moduleNavigation.blocks[$0.id] } ?? defaultBlocks) { showingContents = false }),
                         hasPdf: session.pdfReader != nil)
     }
 
@@ -1373,7 +1386,7 @@ struct RootView: View {
             guard request.expanded, request.ready, !request.live, let session else { return }
             let result = (try? await session.readSidebarSections(module.id)) ?? .readFailure
             guard !Task.isCancelled, session.generation == request.generation,
-                  sidebarSectionsEnabled, expandedSidebarModules.contains(module.id),
+                  sectionsEnabled(module.id), expandedSidebarModules.contains(module.id),
                   sidebarSectionRevisions[module.id, default: 0] == request.revision else { return }
             savedSidebarSections[module.id] = result
         }
@@ -1403,7 +1416,7 @@ struct RootView: View {
         }
     }
     @ViewBuilder func moduleActions(_ module: NoteModule) -> some View {
-        if sidebarSectionsEnabled {
+        if sectionsEnabled(module.id) {
             Button("Add section", systemImage: "text.badge.plus") { navigate(module.id, sidebarTarget: .add) }
                 .disabled(session?.ready != true)
         }
@@ -1527,7 +1540,7 @@ struct RootView: View {
                 try await session?.worksheetDrawing.cancel()
                 try await session?.flush()
                 if sidebarTarget != nil {
-                    guard sidebarSectionsEnabled, session?.ready == true, session?.generation == generation,
+                    guard sectionsEnabled(destination), session?.ready == true, session?.generation == generation,
                           store.modules.contains(where: { $0.id == destination }) else { return }
                 }
                 closeFind()
@@ -1561,7 +1574,7 @@ struct RootView: View {
                 }
                 let moduleExists = store.modules.contains { $0.id == destination }
                 if sidebarTarget != nil {
-                    guard moduleExists, sidebarSectionsEnabled, session?.ready == true,
+                    guard moduleExists, sectionsEnabled(destination), session?.ready == true,
                           session?.generation == generation else { return }
                 }
                 if moduleExists { store.recordOpenedModule(destination) }
@@ -1582,7 +1595,7 @@ struct RootView: View {
         // A sheet or compact split transition can leave the editor offscreen
         // even after the bridge opened the note. Commit while it can take focus.
         while clock.now < deadline {
-            guard sidebarSectionsEnabled, scenePhase == .active, selected == id, self.session === session,
+            guard sectionsEnabled(id), scenePhase == .active, selected == id, self.session === session,
                   session.ready, session.generation == generation,
                   !isPhone || phoneColumn == .detail else { return }
             if session.web.window != nil && (!isPhone || phoneSplitLayout || !sidebarOnScreen) {

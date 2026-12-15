@@ -6,6 +6,7 @@ enum NativeEventName: String, Codable {
     case cardsChanged = "cardsChanged"
     case reviewState = "reviewState"
     case skipCardsCreatedToday = "skip-cards-created-today"
+    case editorPreferences = "editorPreferences"
     case outline = "outline"
     case sidebarSections = "sidebarSections"
     case outlineCurrent = "outlineCurrent"
@@ -86,6 +87,7 @@ enum ExecCommand: String, Codable {
     case unfold = "unfold"
     case focusSection = "focusSection"
     case scrollToHeading = "scrollToHeading"
+    case scrollToOutlineBlock = "scrollToOutlineBlock"
     case find = "find"
 }
 enum PdfCommand: String, Codable {
@@ -112,6 +114,7 @@ enum PdfSelectionAction: String, Codable {
     case comment = "comment"
 }
 enum EditorApiMethod: String, Codable {
+    case adaptExistingImages = "adaptExistingImages"
     case applyRemote = "applyRemote"
     case fileStored = "fileStored"
     case setBottomInset = "setBottomInset"
@@ -144,6 +147,10 @@ enum ReviewApiMethod: String, Codable {
     case undo = "undo"
     case redo = "redo"
 }
+struct OutlineBlock: Codable {
+    var pos: Int = 0
+    var text: String = ""
+}
 struct Heading: Codable, Identifiable {
     var id: String = ""
     var level: Int = 0
@@ -151,6 +158,7 @@ struct Heading: Codable, Identifiable {
     var pos: Int = 0
     var folded: Bool = false
     var number: String? = nil
+    var blocks: [OutlineBlock]? = nil
 }
 struct SectionCrumb: Codable, Identifiable {
     var id: String = ""

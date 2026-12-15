@@ -32,7 +32,7 @@ import { imageStatusStore, flushAll } from "@/lib/write-lifecycle";
 import { flushPersistedViews } from "@/lib/view-persistence";
 import { headingMathLabel } from "@/lib/heading-label";
 import { headingNumbers, headingNumberingKey } from "@/lib/heading-numbering";
-import { editorOutline, editorOutlines, editorState, execEditor } from "./commands";
+import { editorOutline, editorOutlines, editorState, execEditor, outlineBlockGroups } from "./commands";
 
 import { editorFragment, focusedSidebarSection, liveSidebarSections } from "@/lib/sidebar-section-data";
 import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
@@ -151,6 +151,9 @@ export function Host() {
         return navigateSidebar(current.editor, target);
       },
       setOutlineTracking(enabled) { outlineTracking.current = enabled; refreshOutline.current(); },
+      async adaptExistingImages() {
+        await (await import("../lib/adapt-existing-images")).adaptExistingImages();
+      },
       async refreshModules() { await queryClient.invalidateQueries({ queryKey: ["modules"] }); },
       applyRemote: onRemote,
       fileStored: onFileStored,
@@ -333,10 +336,11 @@ export function Host() {
       if (editor.isDestroyed) return;
       if (!questionSurface.current.open) postNativeEvent("state", { moduleId: id, ...editorState(editor) });
       const numbers = headingNumberingKey.getState(editor.state) ? headingNumbers(editor.state.doc) : new Map<number, string>();
+      const blocks = outlineBlockGroups(editor.state.doc);
       const formatHeading = (item: ReturnType<typeof editorOutline>[number]) => {
         let text = "";
         editor.state.doc.nodeAt(item.pos)?.forEach(child => { text += child.type.name === "inlineMath" ? headingMathLabel(child.textContent) : child.textContent; });
-        return { ...item, text, number: numbers.get(item.pos) ?? null };
+        return { ...item, text, number: numbers.get(item.pos) ?? null, blocks: blocks.get(item.pos) ?? null };
       };
       const outline = editorOutlines(editor);
       const headings = outline.headings.map(formatHeading);

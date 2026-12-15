@@ -101,11 +101,8 @@ final class SidebarSectionsUITests: XCTestCase {
         XCTAssertTrue(toggle.existsOrWait(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
         enable(toggle)
-        if let numberedModule {
-            // On iPad the list can expose a clipped switch at the bottom of
-            // the sheet as hittable. Scroll the numbering section into view.
-            app.collectionViews.firstMatch.swipeUp()
-            let numbering = app.switches[numberedModule]
+        if numberedModule != nil {
+            let numbering = app.switches["Chapter numbering"]
             XCTAssertTrue(numbering.existsOrWait(timeout: 5))
             enable(numbering)
         }

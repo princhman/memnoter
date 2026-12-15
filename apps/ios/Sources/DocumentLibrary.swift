@@ -246,7 +246,7 @@ struct StandaloneDocumentReader: View {
         let name = "com.vladyslavnalyvaiko.memnoter.standalone-document"
         let defaults = UserDefaults(suiteName: name) ?? .standard
         defaults.removePersistentDomain(forName: name)
-        for key in ["editorViewState", "pdfViewState", "skipCardsCreatedToday"] {
+        for key in ["editorViewState", "pdfViewState", "skipCardsCreatedToday", "learnAhead", "autoCorrectPastedImages"] {
             if let value = source.object(forKey: key) { defaults.set(value, forKey: key) }
         }
         return defaults
