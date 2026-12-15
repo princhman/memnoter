@@ -162,7 +162,8 @@ struct SettingsView: View {
                         Link("Support", destination: URL(string: "https://memnoter.com/support")!)
                     }
                 }
-            }.disabled(busy).navigationTitle("Settings")
+            }.toggleStyle(SettingsSwitchStyle())
+                .disabled(busy).navigationTitle("Settings")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) }
@@ -195,5 +196,14 @@ struct SettingsView: View {
         guard !busy else { return }
         busy = true
         Task { defer { busy = false }; do { try await operation() } catch { self.error = String(describing: error) } }
+    }
+}
+
+/// Keep the white thumb distinct from the app's white dark-mode button tint.
+private struct SettingsSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration)
+            .toggleStyle(.switch)
+            .tint(Color(uiColor: .systemGreen))
     }
 }
