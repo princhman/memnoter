@@ -24,10 +24,17 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     var typeLabel: String {
         switch kind {
         case "pdf": "PDF"
-        case "docx": "Word"
-        case "pptx": "PowerPoint"
+        case "docx": "Document"
+        case "pptx": "Presentation"
         case "latex": "LaTeX"
         default: kind.uppercased()
+        }
+    }
+
+    var subject: String {
+        switch kind {
+        case "docx", "pptx": typeLabel.lowercased()
+        default: "\(typeLabel) file"
         }
     }
 

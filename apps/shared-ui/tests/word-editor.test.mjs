@@ -38,7 +38,7 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
       } } });
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor();
     const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last(); await line.click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100);
     await page.keyboard.type('First ', { delay: 15 }); await page.getByRole('button', { name: 'Bold', exact: true }).click();
     await page.keyboard.type('Bold ', { delay: 15 }); await page.keyboard.press('ControlOrMeta+b'); await page.keyboard.type('Plain ', { delay: 15 });

@@ -42,8 +42,8 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
       } } });
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
-    const toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
+    const toolbar = page.getByRole('toolbar', { name: 'Document formatting' });
     const geometry = await toolbar.evaluate(element => ({ width: element.clientWidth, content: element.scrollWidth }));
     assert.ok(geometry.content <= geometry.width, `toolbar fits: ${JSON.stringify(geometry)}`);
     const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last();
@@ -256,7 +256,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     const persisted = await savedXml();
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
     await page.getByRole('button', { name: 'Example Word', exact: true }).click();
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor();
     assert.equal(await savedXml(), persisted, 'formatting and table survive close and reopen');
     await page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last().waitFor();
     assert.deepEqual(errors, []);
@@ -297,7 +297,7 @@ test('Word opens at actual size on iPhone and keeps fit and formatting within re
     const dismiss = editor.getByRole('button', { name: 'Hide keyboard' });
     await paragraph.tap({ position: { x: 30, y: 10 } });
     await dismiss.waitFor({ timeout: 5000 });
-    const row = editor.getByRole('toolbar', { name: 'Word formatting' });
+    const row = editor.getByRole('toolbar', { name: 'Document formatting' });
     await row.evaluate(el => { el.scrollLeft = el.scrollWidth; });
     assert.ok(await row.evaluate(el => el.scrollLeft > 0));
     const button = await dismiss.boundingBox();
@@ -324,7 +324,7 @@ test('Word opens at actual size on iPhone and keeps fit and formatting within re
       return text && Math.abs(text.getBoundingClientRect().width - width) < 1;
     }, originalWidth);
 
-    const toolbar = editor.getByRole('toolbar', { name: 'Word formatting' });
+    const toolbar = editor.getByRole('toolbar', { name: 'Document formatting' });
     await toolbar.getByRole('button', { name: 'Insert', exact: true }).tap();
     await page.getByRole('menuitem', { name: /^Page break/ }).waitFor();
     assert.ok(await toolbar.evaluate(element => element.scrollLeft > 0), 'the action is reachable across the scrolling row');

@@ -140,7 +140,7 @@ final class PhoneNavigationUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars.staticTexts["Untitled presentation"].firstMatch.existsOrWait(timeout: 5))
         exit.tap()
         XCTAssertTrue(create.existsOrWait(timeout: 10))
-        XCTAssertTrue(app.buttons["Untitled presentation, PowerPoint"].firstMatch.existsOrWait(timeout: 5))
+        XCTAssertTrue(app.buttons["Untitled presentation, Presentation"].firstMatch.existsOrWait(timeout: 5))
     }
 
     @MainActor func testModuleMenuStaysInPlaceWithOneTrailingAction() throws {

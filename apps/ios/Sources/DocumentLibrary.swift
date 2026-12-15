@@ -26,13 +26,13 @@ enum DocumentImport {
             try await client.write("add_document", DocumentPathArgs(moduleId: moduleId, path: url.path))
             return Outcome()
         }
-        let label = kind == "doc" ? "Word" : "PowerPoint"
+        let label = ".\(kind)"
         guard let session, session.ready else {
-            throw ImportError("Converting \(label) 97-2003 files needs the editor. Wait until it has loaded, then import again.")
+            throw ImportError("Converting \(label) files needs the editor. Wait until it has loaded, then import again.")
         }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         guard size <= limit else {
-            throw ImportError("This file is larger than the \(limit / 1024 / 1024) MB limit for converting \(label) 97-2003 files. Save it as .\(kind)x first.")
+            throw ImportError("This file is larger than the \(limit / 1024 / 1024) MB limit for converting \(label) files. Save it as .\(kind)x first.")
         }
         let source = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
         guard source.count <= limit else { throw ImportError("This file is larger than the \(limit / 1024 / 1024) MB conversion limit.") }
@@ -163,9 +163,9 @@ struct StandaloneDocumentReader: View {
                         .opacity(opened ? 1 : 0)
                 }
                 if let message = error ?? session?.error {
-                    ContentUnavailableView("Can't open \(document.typeLabel) file", systemImage: document.symbol, description: Text(message))
+                    ContentUnavailableView("Can't open \(document.subject)", systemImage: document.symbol, description: Text(message))
                 } else if !opened {
-                    ProgressView("Loading \(document.typeLabel)…")
+                    ProgressView("Loading \(document.subject)…")
                 }
             }
             .ignoresSafeArea(.container, edges: session?.immersivePreviewOpen == true ? .all : [])
@@ -175,7 +175,7 @@ struct StandaloneDocumentReader: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close \(document.typeLabel) file", systemImage: "xmark") { close() }
+                    Button("Close \(document.subject)", systemImage: "xmark") { close() }
                         .labelStyle(.iconOnly)
                         .disabled(closing)
                 }

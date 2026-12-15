@@ -42,9 +42,9 @@ test('cold Files opens a converted .doc and a .docx without replacing React', as
         await newDocument(page, 'Add files…');
         await page.getByText('word97-sample', { exact: true }).click();
       } else {
-        await newDocument(page, 'New Word document');
+        await newDocument(page, 'New document');
       }
-      await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
+      await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor();
       await page.waitForFunction(() => !!document.querySelector('.word-editor .layout-page') && !document.querySelector('.word-loading'));
       assert.deepEqual(errors, []);
     } finally { await browser?.close(); await server.close(); await rm(cacheDir, { recursive: true, force: true }); }

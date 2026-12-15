@@ -247,8 +247,8 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
     editAction("footnote", "Footnote", () => insertWordNote(editor, run, "footnote")),
     editAction("endnote", "Endnote", () => insertWordNote(editor, run, "endnote")),
     editAction("comment", "Comment", onComment),
-    { id: "find", title: "Find in Word document", keys: wordKeys.find, readOnly: true, run: () => editor.current?.openFind() },
-    editAction("replace", "Find and replace in Word document", () => editor.current?.openReplace()),
+    { id: "find", title: "Find in document", keys: wordKeys.find, readOnly: true, run: () => editor.current?.openFind() },
+    editAction("replace", "Find and replace in document", () => editor.current?.openReplace()),
     { id: "nextMatch", title: "Next match", keys: wordKeys.nextMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.next },
     { id: "previousMatch", title: "Previous match", keys: wordKeys.previousMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.previous },
     ...wordStyleKeys.map((keys, level) => ({
@@ -373,7 +373,7 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
           <div
             ref={row}
             role="toolbar"
-            aria-label="Word formatting"
+            aria-label="Document formatting"
             className="word-formatting-toolbar flex flex-nowrap items-center bg-background px-2 py-1"
             onMouseDown={(event) => {
               if (!(event.target instanceof HTMLInputElement)) event.preventDefault();

@@ -1266,7 +1266,7 @@ test('native Files opens a module Word document and a standalone presentation in
       await api.openDocument('docx');
     });
     await page.locator('.word-editor .layout-page').first().waitFor();
-    const row = page.getByRole('toolbar', { name: 'Word formatting' });
+    const row = page.getByRole('toolbar', { name: 'Document formatting' });
     const editing = row.getByRole('button', { name: 'Editing', exact: true });
     const bold = row.getByRole('button', { name: 'Bold', exact: true });
     await editing.waitFor();

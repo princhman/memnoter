@@ -270,7 +270,7 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
     });
     await page.route('**/src/assets/blank.docx', route => route.abort('failed'));
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
-    await newDocument(page, 'New Word document');
+    await newDocument(page, 'New document');
     await page.waitForFunction(()=>!document.querySelector('.word-loading') && !!document.querySelector('.word-editor .layout-page'));
     await page.getByRole('button',{name:'Rename document',exact:true}).getByText('Untitled document',{exact:true}).waitFor();
     assert.match(await page.getByRole('button',{name:'Paragraph style',exact:true}).innerText(),/Normal text/);
@@ -305,10 +305,10 @@ test('Files creates a Normal 11pt document, focuses its caret and persists a bre
       await page.goto(`http://localhost:${server.httpServer.address().port}/module`);
       const note = page.locator('[data-pdf-note="module"]');
       await note.locator('.tiptap[contenteditable=true]').waitFor();
-      if (menu === 'toolbar') await newDocument(page, 'New Word document');
+      if (menu === 'toolbar') await newDocument(page, 'New document');
       else {
         await note.locator('[data-file-browser]').click({ button: 'right' });
-        await page.getByRole('menuitem', { name: 'New Word document', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'New document', exact: true }).click();
       }
       const editor = note.locator('.word-editor');
       await editor.locator('.layout-page').first().waitFor();

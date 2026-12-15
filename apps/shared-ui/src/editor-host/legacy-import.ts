@@ -15,5 +15,5 @@ export async function convertLegacyDocument(name: string, base64: string): Promi
     const converted = await convertPptToPptx(bytes);
     return { name: name.replace(/\.ppt$/i, ".pptx"), base64: toBase64(converted.bytes), warnings: converted.warnings };
   }
-  throw new Error("Only Word .doc and PowerPoint .ppt files need conversion");
+  throw new Error("Only .doc and .ppt files need conversion");
 }
