@@ -310,7 +310,7 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
       if (name === 'setDrawingTool') await page.waitForFunction(async value => (await import('/src/lib/pdf-reader-controls.ts')).pdfReaderControls.get().state.drawingTool === value, value);
     };
     const waitForInkSave = () => page.waitForFunction(async () =>
-      (await import('/src/lib/pdf-annotation-store.ts')).pdfAnnotationSaveStatusStore.getState().pending === 0);
+      (await import('/src/lib/pdf-annotation-store.ts')).pdfAnnotationSaveStatusStore.state.pending === 0);
     await command('setDrawingTool', 'pen');
     await command('setDrawingColor', '#2455DA');
     await command('setDrawingWidth', 13);
