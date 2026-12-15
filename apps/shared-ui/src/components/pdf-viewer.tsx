@@ -1,7 +1,9 @@
 import { DocumentZoom } from "./document-zoom";
 import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
 import { PDF_CANVAS_MARGIN, PdfCanvasLayer, desktopWritingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
-import { pdfInkColor, INK_COLORS, type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
+import { Popover } from "@base-ui/react/popover";
+import { COLORS, InkChoices, InkDot } from "./ink-choices";
+import { type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
 import { toast } from "sonner";
 import { registerQuestionCrop, useBankGate, type CropDraft } from "@/lib/question-bank";
 import { QuestionCropDialog } from "./question-crop-dialog";
@@ -26,7 +28,7 @@ import { TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist"
 import { takePreparedPdf } from "@/lib/pdf-open";
 import { loadReaderPdf } from "@/lib/pdf-loading";
 import "pdfjs-dist/web/pdf_viewer.css";
-import { Check, Pen, Eraser, Type, Hand, Undo2, Redo2, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
+import { Pen, Eraser, Type, Hand, Undo2, Redo2, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { setDocumentPageCount, type DocumentRecord } from "@/lib/documents";
@@ -72,7 +74,7 @@ type Size = { width: number; height: number };
 
 // Memoized: scrolling re-renders the viewer, but a page only redraws when it
 // arrives, the zoom changes, or it enters or leaves the render window.
-const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, height, zoom, active, selecting, annotations, onAnnotationOpen, quoteRegions, quoteNavigationDisabled, onQuoteNavigate, onSelect, onCancel, find, canvasMarks }: { retryPage?: (index: number) => void; canvasMarks: { tool: PdfCanvasTool; color: string; marks: PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }; find: ReturnType<typeof usePdfFind>; page?: PDFPageProxy; pageNumber: number; width: number; height: number; zoom: number; active: boolean; selecting: boolean; annotations: readonly PdfAnnotation[]; onAnnotationOpen: (id: string, bounds: DOMRect, page: number) => void; quoteRegions?: readonly PdfQuoteRegion[]; quoteNavigationDisabled: boolean; onQuoteNavigate: (quoteId: string, sourceModuleId?: string) => void; onSelect: (canvas: HTMLCanvasElement, region: PdfRegion, pageNumber: number, rotation: number) => void; onCancel: () => void }) {
+const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, height, zoom, active, selecting, annotations, onAnnotationOpen, quoteRegions, quoteNavigationDisabled, onQuoteNavigate, onSelect, onCancel, find, canvasMarks }: { retryPage?: (index: number) => void; canvasMarks: { tool: PdfCanvasTool; color: string; inkWidth: number; marks: PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }; find: ReturnType<typeof usePdfFind>; page?: PDFPageProxy; pageNumber: number; width: number; height: number; zoom: number; active: boolean; selecting: boolean; annotations: readonly PdfAnnotation[]; onAnnotationOpen: (id: string, bounds: DOMRect, page: number) => void; quoteRegions?: readonly PdfQuoteRegion[]; quoteNavigationDisabled: boolean; onQuoteNavigate: (quoteId: string, sourceModuleId?: string) => void; onSelect: (canvas: HTMLCanvasElement, region: PdfRegion, pageNumber: number, rotation: number) => void; onCancel: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
@@ -173,7 +175,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const showAnnotationSaving = annotations.saving && canvasTool !== "text";
   const ipadDrawing = useRef(false);
   ipadDrawing.current = IS_IPAD && (canvasTool === "pen" || canvasTool === "eraser");
-  const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]);
+  const [inkColor, setInkColor] = useState(COLORS[0].value);
+  const [inkWidth, setInkWidth] = useState(2.5);
   type CanvasEdit = { id: string; input: PdfCanvasMarkInput; kind: "create" | "remove" }
     | { id: string; kind: "move"; before: InkPoint; after: InkPoint };
   const undo = useRef<CanvasEdit[]>([]);
@@ -1090,8 +1093,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const activeSet = useMemo(() => new Set(active), [active]);
   const canvasOptions = useMemo(() => ({
     tool: selecting || pinching ? "read" as const : canvasTool,
-    color: inkColor, marks: annotations.marks, actions: canvasActions, disabled: !annotations.ready || writeBlocked,
-  }), [selecting, pinching, canvasTool, inkColor, annotations.marks, canvasActions, annotations.ready, writeBlocked]);
+    color: inkColor, inkWidth, marks: annotations.marks, actions: canvasActions, disabled: !annotations.ready || writeBlocked,
+  }), [selecting, pinching, canvasTool, inkColor, inkWidth, annotations.marks, canvasActions, annotations.ready, writeBlocked]);
 
   // The backdrop matches the app header, so the page sits on one surface.
   const nativeActions = useRef<PdfReaderActions | null>(null);
@@ -1104,7 +1107,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       if (!IS_IPAD || !annotations.ready || writeBlocked || !pdf || pending || cropping) return;
       setSelecting(false); setAnnotationArea(false); setQuestionCropping(false); setAnnotationEditor(null); setCanvasTool(tool);
     },
-    setDrawingColor: color => { if (IS_IPAD && INK_COLORS.some(value => value === color)) setInkColor(color); },
+    setDrawingColor: color => { if (IS_IPAD && COLORS.some(option => option.value === color)) setInkColor(color); },
+    setDrawingWidth: halfPoints => {
+      if (IS_IPAD && Number.isInteger(halfPoints) && halfPoints >= 2 && halfPoints <= 20) setInkWidth(halfPoints / 2);
+    },
     undo: () => { if (IS_IPAD && annotations.ready && !writeBlocked) history(true); }, redo: () => { if (IS_IPAD && annotations.ready && !writeBlocked) history(false); },
     toggleQuestionCrop,
     toggleFind: find.toggle,
@@ -1117,7 +1123,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     page: current, pageCount, zoom: Math.round(zoom * 100),
     selecting: selecting && !annotationArea && !questionCropping, annotating: annotationArea,
     questionCropping, canCropQuestion: bankEnabled && canSelect && !questionDraft && !writeBlocked,
-    drawingTool: canvasTool, drawingColor: inkColor, canDraw: IS_IPAD && canSelect && annotations.ready && !writeBlocked,
+    drawingTool: canvasTool, drawingColor: inkColor, drawingWidthHalfPoints: inkWidth * 2, canDraw: IS_IPAD && canSelect && annotations.ready && !writeBlocked,
     canUndo: !!undo.current.length && !writeBlocked, canRedo: !!redo.current.length && !writeBlocked,
     canSelect: !!moduleId && canSelect, canAnnotate: canSelect && annotations.ready && !writeBlocked, canZoomIn: zoom < 3, canZoomOut: zoom > minimumZoom,
   }) : null;
@@ -1127,6 +1133,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       zoomIn: () => nativeActions.current?.zoomIn(), zoomOut: () => nativeActions.current?.zoomOut(),
       toggleSelect: () => nativeActions.current?.toggleSelect(), toggleAnnotate: () => nativeActions.current?.toggleAnnotate(),
       setDrawingTool: tool => nativeActions.current?.setDrawingTool(tool), setDrawingColor: color => nativeActions.current?.setDrawingColor(color),
+      setDrawingWidth: width => nativeActions.current?.setDrawingWidth(width),
       undo: () => nativeActions.current?.undo(), redo: () => nativeActions.current?.redo(),
       toggleQuestionCrop: () => nativeActions.current?.toggleQuestionCrop(),
       toggleFind: () => nativeActions.current?.toggleFind?.(),
@@ -1209,7 +1216,20 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       <div role="group" aria-label="PDF drawing tools" className="absolute right-2 top-2 z-30 flex max-w-[calc(100%-1rem)] items-center gap-1 overflow-x-auto rounded-lg floating-surface p-1 shadow-md">
         {canvasTool !== "text" && <><ToolButton label="Pen" hint={pdfShortcutHint(pdfToolActions.pen)} pressed={canvasTool === "pen"} onClick={() => chooseCanvasTool("pen")}><Pen /></ToolButton>
         <ToolButton label="Eraser" hint={pdfShortcutHint(pdfToolActions.eraser)} pressed={canvasTool === "eraser"} onClick={() => chooseCanvasTool("eraser")}><Eraser /></ToolButton>
-        {INK_COLORS.map((color, index) => <ToolButton key={color} label={["Purple ink", "Red ink", "Green ink", "Blue ink"][index]} pressed={inkColor === color} onClick={() => { setInkColor(color); setCanvasTool("pen"); }}><span className="grid size-4 place-items-center rounded-full" style={{ background: pdfInkColor(color) }}>{inkColor === color && <Check className={color === "primary" ? "size-3 text-primary-foreground" : "size-3 text-white"} strokeWidth={3} />}</span></ToolButton>)}</>}
+        <Popover.Root>
+          <Popover.Trigger render={<Button variant="ghost" size="icon-sm" />} aria-label="Colour and thickness" title="Colour and thickness">
+            <InkDot color={inkColor} diameter={Math.max(7, inkWidth * 1.5)} />
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner side="bottom" align="end" sideOffset={8} className="z-50">
+              <Popover.Popup className={`${surfaceClass} max-h-(--available-height) max-w-(--available-width) space-y-2 overflow-auto p-3 outline-none`}>
+                <InkChoices color={inkColor} width={inkWidth} min={1} max={10}
+                  onColor={color => { setInkColor(color); setCanvasTool("pen"); }}
+                  onWidth={width => { setInkWidth(width); setCanvasTool("pen"); }} />
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root></>}
         <ToolButton label="Undo" hint={formatKeys(action("history.undo").keys)} disabled={!undo.current.length || writeBlocked} onClick={() => history(true)}><Undo2 /></ToolButton>
         <ToolButton label="Redo" hint={formatKeys(action("history.redo").keys)} disabled={!redo.current.length || writeBlocked} onClick={() => history(false)}><Redo2 /></ToolButton>
       </div>

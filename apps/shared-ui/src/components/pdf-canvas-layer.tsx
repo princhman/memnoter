@@ -38,7 +38,7 @@ function PdfTextBox({ body, zoom, tool, available, ...props }: React.ComponentPr
     style={{ padding: 8 * zoom, minHeight: limitHeight(Math.max(controls ? 32 : 0, 80 * zoom)), maxHeight: limitHeight(Math.max(0, available)) }} />;
 }
 
-export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
+export function PdfCanvasLayer({ page, width, height, zoom, tool, color, inkWidth, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; inkWidth: number; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
   const clipId = useId();
   const gutter = IS_IOS
     ? (IS_IPAD ? PDF_CANVAS_MARGIN * zoom : 0)
@@ -137,7 +137,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
       if (!current || current.pointer !== event.pointerId) return;
       delete event.currentTarget.dataset.pdfPencilActive;
       gesture.current = null;
-      if (tool === "pen" && !disabled) actions.create({ kind: "ink", page, color, width: 2.5 / width, points: simplifyInk([...current.points, position(event)]) });
+      if (tool === "pen" && !disabled) actions.create({ kind: "ink", page, color, width: Math.min(.1, inkWidth / width), points: simplifyInk([...current.points, position(event)]) });
       setDraft([]);
     }} onPointerCancel={event => {
       if (textTap.current?.pointer === event.pointerId) textTap.current = null;
@@ -146,7 +146,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     }}>
     <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
       <defs><clipPath id={clipId}><rect x={gutter} y={0} width={width} height={height} /></clipPath></defs>
-      {[...marks.filter(mark => mark.kind === "ink").map(mark => ({ id: mark.id, points: mark.points, color: mark.color, width: mark.width * width })), ...(draft.length ? [{ id: "draft", points: draft, color, width: 2.5 }] : [])].map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={mark.width}>
+      {[...marks.filter(mark => mark.kind === "ink").map(mark => ({ id: mark.id, points: mark.points, color: mark.color, width: mark.width * width })), ...(draft.length ? [{ id: "draft", points: draft, color, width: inkWidth }] : [])].map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={mark.width}>
         <path d={path(mark.points)} className="pdf-off-page-ink" style={{ color: pdfInkColor(mark.color) }} />
         <path d={path(mark.points)} clipPath={`url(#${clipId})`} stroke={pdfInkColor(mark.color)} />
       </g>)}

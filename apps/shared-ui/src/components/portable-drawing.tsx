@@ -1,3 +1,4 @@
+import { COLORS, InkDot, InkChoices, toolButtonClass } from "./ink-choices";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { call } from "@/lib/backend";
@@ -16,25 +17,6 @@ import { menuRowClass, surfaceClass } from "./ui/surface";
 
 const PENS = { pen: { label: "Pen", Icon: PenLine }, pencil: { label: "Pencil", Icon: Pencil }, marker: { label: "Marker", Icon: Highlighter } } as const;
 const PAPER_STYLES = { blank: "Blank", lined: "Lined", grid: "Grid" } as const;
-const COLORS = [
-  { label: "Black", value: "#000000" },
-  { label: "Blue", value: "#2455DA" },
-  { label: "Red", value: "#D32F40" },
-  { label: "Green", value: "#14804A" },
-  { label: "Purple", value: "#713AC7" },
-  { label: "Orange", value: "#DA7817" },
-];
-const toolButtonClass = "transition-none text-foreground active:bg-(--ghost-hover) active:opacity-75 aria-pressed:bg-control-accent/20 aria-expanded:aria-pressed:bg-control-accent/20";
-
-function InkDot({ color, diameter, checked }: { color: string; diameter: number; checked?: boolean }) {
-  // Paper is white in both themes. Keep black ink black and separate the
-  // swatch from the dark toolbar without changing the colour it represents.
-  return <span aria-hidden="true" className="inline-flex items-center justify-center rounded-full text-white dark:shadow-[inset_0_0_0_1px_rgb(255_255_255/35%)]"
-    style={{ width: diameter, height: diameter, backgroundColor: color }}>
-    {checked && <Check className="size-3.5" />}
-  </span>;
-}
-
 type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string };
 export type DrawingResult = { draftId?: string | null; status: "save" | "cancel" | "discarded"; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId: string | null; asCopy: boolean; hasChanges: boolean };
 // Like the Mac editor: keep the page width, crop the height to the ink plus a
@@ -442,22 +424,10 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
                   Eraser size
                   <input type="range" min={4} max={72} value={eraserSize} onChange={e => setEraserSize(e.currentTarget.valueAsNumber)} className="w-full accent-control-accent" />
                 </label>
-              ) : <>
-                <Popover.Title className="text-sm font-medium">Ink colour</Popover.Title>
-                <div className="flex flex-wrap gap-0.5">
-                  {COLORS.map(option => <Button key={option.value} variant="ghost" size="icon-lg" className={toolButtonClass}
-                    aria-label={option.label} title={option.label} aria-pressed={color === option.value} onClick={() => {
-                      setColor(option.value);
-                      if (tool !== pen) chooseTool(pen);
-                    }}>
-                    <InkDot color={option.value} diameter={26} checked={color === option.value} />
-                  </Button>)}
-                </div>
-                <label className="flex flex-col gap-1 text-sm font-medium">
-                  Stroke width
-                  <input type="range" min={2} max={14} step={0.5} value={width} onChange={e => setWidth(e.currentTarget.valueAsNumber)} className="w-full accent-control-accent" />
-                </label>
-              </>}
+              ) : <InkChoices color={color} width={width} min={2} max={14} onWidth={setWidth} onColor={value => {
+                setColor(value);
+                if (tool !== pen) chooseTool(pen);
+              }} />}
             </Popover.Popup>
           </Popover.Positioner>
         </Popover.Portal>

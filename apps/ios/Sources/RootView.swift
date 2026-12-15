@@ -1814,6 +1814,33 @@ private struct SidebarPresenceProbe: View {
 }
 
 
+private struct PdfInkChoices: View {
+    @State var ink: DrawingInk
+    @State var width: CGFloat
+    let change: (PdfCommand, Any) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            InkColourChoices(selected: ink) { selected in
+                ink = selected
+                change(.setDrawingColor, selected.hex)
+            }
+            HStack {
+                Text("Stroke width").font(.headline)
+                Spacer()
+                Capsule().frame(width: 36, height: width)
+                Text("\(width.formatted()) pt").monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: $width, in: 1...10, step: 0.5)
+                .tint(.primary)
+                .accessibilityLabel("Stroke width")
+                .accessibilityValue("\(width.formatted()) points")
+                .onChange(of: width) { _, value in change(.setDrawingWidth, Int(value * 2)) }
+        }
+        .padding(16).frame(width: 320).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// One native row for the workspace, Files and full-screen readers.
 private struct TabletPdfTools: View {
     let session: WebSession
@@ -1852,11 +1879,10 @@ private struct TabletPdfTools: View {
         .buttonStyle(.plain)
     }
 
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var showingInk = false
     private var drawing: Bool { reader.drawingTool == "pen" || reader.drawingTool == "eraser" }
-    // Match the PDF ink palette independently of the control tint.
-    private var primaryInk: Color {
-        colorScheme == .dark ? Color(red: 55/255, green: 42/255, blue: 172/255) : Color(red: 67/255, green: 45/255, blue: 215/255)
+    private var selectedInk: DrawingInk {
+        DrawingInk.allCases.first { $0.hex == reader.drawingColor } ?? .black
     }
     private var toolDivider: some View {
         Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 1, height: 22).padding(.horizontal, 4)
@@ -1870,18 +1896,26 @@ private struct TabletPdfTools: View {
                 .accessibilityValue(reader.canRedo ? "Available" : "Unavailable")
         }
     }
-    private func inkButton(_ title: String, value: String, color: Color) -> some View {
-        Button {
-            session.pdfCommand(.setDrawingColor, value)
-            session.pdfCommand(.setDrawingTool, "pen")
-        } label: {
-            Circle().fill(color).frame(width: 14, height: 14)
-                .frame(width: 32, height: 32)
-                .background(reader.drawingColor == value ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                .frame(minWidth: 36, minHeight: 44)
+    private var inkButton: some View {
+        let width = CGFloat(max(2, reader.drawingWidthHalfPoints)) / 2
+        return Button { showingInk = true } label: {
+            HStack(spacing: 4) {
+                Circle().fill(Color(uiColor: selectedInk.color))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().stroke(.primary.opacity(0.4), lineWidth: 1))
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel(title)
-        .accessibilityValue(reader.drawingColor == value ? "Selected" : "Not selected")
+        .accessibilityLabel("Colour and thickness")
+        .accessibilityValue("\(selectedInk.title), \(width.formatted()) points")
+        .popover(isPresented: $showingInk) {
+            PdfInkChoices(ink: selectedInk, width: width) { command, value in
+                session.pdfCommand(command, value)
+                if reader.drawingTool != "pen" { session.pdfCommand(.setDrawingTool, "pen") }
+            }
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
     private var controls: some View {
@@ -1908,10 +1942,7 @@ private struct TabletPdfTools: View {
                         session.pdfCommand(.setDrawingTool, reader.drawingTool == "eraser" ? "pen" : "eraser")
                     }
                     toolDivider
-                    inkButton("Purple ink", value: "primary", color: primaryInk)
-                    inkButton("Red ink", value: "#dc2626", color: Color(red: 220/255, green: 38/255, blue: 38/255))
-                    inkButton("Green ink", value: "#16834b", color: Color(red: 22/255, green: 131/255, blue: 75/255))
-                    inkButton("Blue ink", value: "#2563eb", color: Color(red: 37/255, green: 99/255, blue: 235/255))
+                    inkButton
                     historyButtons
                     toolDivider
                 }

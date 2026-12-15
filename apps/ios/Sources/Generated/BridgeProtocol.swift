@@ -99,6 +99,7 @@ enum PdfCommand: String, Codable {
     case toggleAnnotate = "toggleAnnotate"
     case setDrawingTool = "setDrawingTool"
     case setDrawingColor = "setDrawingColor"
+    case setDrawingWidth = "setDrawingWidth"
     case undo = "undo"
     case redo = "redo"
     case toggleQuestionCrop = "toggleQuestionCrop"
@@ -264,6 +265,7 @@ struct PdfReaderState: Codable, Equatable {
     var canAnnotate: Bool = false
     var drawingTool: String = ""
     var drawingColor: String = ""
+    var drawingWidthHalfPoints: Int = 0
     var canDraw: Bool = false
     var canUndo: Bool = false
     var canRedo: Bool = false

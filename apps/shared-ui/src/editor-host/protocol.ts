@@ -88,6 +88,7 @@ export const PDF_COMMANDS = {
   toggleAnnotate: true,
   setDrawingTool: true,
   setDrawingColor: true,
+  setDrawingWidth: true,
   undo: true,
   redo: true,
   toggleQuestionCrop: true,
@@ -128,6 +129,7 @@ export interface PdfReaderState {
   canAnnotate: boolean;
   drawingTool: string;
   drawingColor: string;
+  drawingWidthHalfPoints: number;
   canDraw: boolean;
   canUndo: boolean;
   canRedo: boolean;

@@ -113,7 +113,8 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
     page: view?.page ?? 0, pageCount: view?.pageCount ?? 0, zoom: view?.zoom ?? 100,
     selecting: view?.selecting ?? false, annotating: view?.annotating ?? false, canSelect: view?.canSelect ?? false,
     questionCropping: view?.questionCropping ?? false, canCropQuestion: view?.canCropQuestion ?? false,
-    drawingTool: view?.drawingTool ?? "read", drawingColor: view?.drawingColor ?? "primary",
+    drawingTool: view?.drawingTool ?? "read", drawingColor: view?.drawingColor ?? "#000000",
+    drawingWidthHalfPoints: view?.drawingWidthHalfPoints ?? 5,
     canDraw: view?.canDraw ?? false, canUndo: view?.canUndo ?? false, canRedo: view?.canRedo ?? false,
     canAnnotate: view?.canAnnotate ?? false, canZoomIn: view?.canZoomIn ?? false, canZoomOut: view?.canZoomOut ?? false,
   } : null;
@@ -128,6 +129,7 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
       case "zoomOut": reader?.zoomOut(); break;
       case "toggleSelect": reader?.toggleSelect(); break;
       case "setDrawingTool": if (value === "read" || value === "pen" || value === "eraser" || value === "text") reader?.setDrawingTool(value); break;
+      case "setDrawingWidth": if (typeof value === "number") reader?.setDrawingWidth(value); break;
       case "setDrawingColor": if (typeof value === "string") reader?.setDrawingColor(value); break;
       case "undo": reader?.undo(); break;
       case "redo": reader?.redo(); break;

@@ -35,6 +35,12 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await page.locator('[data-pdf-page="1"] .textLayer span').first().waitFor();
     const button = name => page.getByRole('button', { name, exact: true });
     await button('Draw on PDF').click();
+    await button('Colour and thickness').click();
+    await button('Red').click();
+    const slider = page.getByRole('slider', { name: 'Stroke width' });
+    assert.equal(await slider.inputValue(), '2.5');
+    await slider.press('ArrowRight');
+    await slider.press('Escape');
     const box = await page.locator('[data-pdf-page="1"]').boundingBox();
     await page.mouse.move(box.x + box.width - 50, box.y + 190); await page.mouse.down();
     await page.mouse.move(box.x + box.width * 1.55, box.y + 280, { steps: 25 });
@@ -44,6 +50,8 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     assert.equal(saves, 1, 'one update per finished stroke');
     const ink = readPdfCanvasMarks(disk)[0];
     assert.equal(ink.kind, 'ink');
+    assert.equal(ink.color, '#D32F40');
+    assert.ok(Math.abs(ink.width * box.width - 3) < 0.02);
     assert.ok(ink.points[0].x < 1);
     assert.equal(ink.points.at(-1).x, 1.5);
     await button('Eraser').click();
@@ -302,6 +310,9 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
       if (name === 'setDrawingTool') await page.waitForFunction(async value => (await import('/src/lib/pdf-reader-controls.ts')).pdfReaderControls.get().state.drawingTool === value, value);
     };
     await command('setDrawingTool', 'pen');
+    await command('setDrawingColor', '#2455DA');
+    await command('setDrawingWidth', 13);
+    await command('setDrawingWidth', -1);
     assert.deepEqual(await page.locator('.pdf-viewport').evaluate(el => {
       const target = el.querySelector('[data-pdf-page="1"] > .absolute');
       const contact = { identifier: 9, target, clientX: 100, clientY: 150 };
@@ -355,6 +366,11 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] svg path').length >= 2);
     await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
     assert.equal(readPdfCanvasMarks(disk).length, 1, 'touch cancellation and palm gestures leave the Pencil stroke intact');
+    await command('setDrawingWidth', 2);
+    await command('setDrawingColor', '#000000');
+    const stroke = readPdfCanvasMarks(disk)[0];
+    assert.equal(stroke.color, '#2455DA');
+    assert.ok(Math.abs(stroke.width * point.width - 6.5) < 0.02);
     assert.ok(readPdfCanvasMarks(disk)[0].points.at(-1).x > 1, 'Pencil draws into the blank margin');
     await command('setDrawingTool', 'eraser');
     await pointer('pointerdown', 'touch', 5, x + 20, y); await pointer('pointerup', 'touch', 5, x + 20, y);
