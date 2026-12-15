@@ -9,16 +9,8 @@ final class TitleLayoutUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
         app.launch()
-        let add = app.buttons["New module"].firstMatch
-        if !add.existsOrWait(timeout: 3) {
-            let sidebar = app.buttons["Show Sidebar"]
-            if sidebar.exists { sidebar.tap() }
-            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Home")).firstMatch.tap()
-        }
-        XCTAssertTrue(add.existsOrWait(timeout: 15))
-        add.tap()
-        let field = app.textFields.firstMatch
-        XCTAssertTrue(field.existsOrWait(timeout: 5))
+        app.openNewModuleForm()
+        let field = app.textFields["Name"]
         field.tap()
         field.typeText(name)
         app.buttons["Save"].tap()
@@ -45,7 +37,7 @@ final class TitleLayoutUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: fits, object: title)], timeout: 5), .completed,
                            "A title that fits an iPad must keep its natural width")
         } else {
-            let back = app.navigationBars.buttons["Memnoter"]
+            let back = app.navigationBars.buttons["Show Sidebar"]
             XCTAssertTrue(back.isHittable)
             XCTAssertTrue(app.windows.firstMatch.frame.contains(back.frame))
             XCTAssertFalse(title.frame.intersects(back.frame))

@@ -12,7 +12,7 @@ final class SidebarSectionsUITests: XCTestCase {
 
         createModule(module, in: app)
         let editor = app.webViews.textViews.firstMatch
-        editor.tap()
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.05)).tap()
         for (typed, displayed) in [
             ("# First", "First"), ("First body", "First body"),
             ("# Second", "Second"), ("Second body", "Second body")
@@ -135,7 +135,7 @@ final class SidebarSectionsUITests: XCTestCase {
     }
 
     @MainActor private func showSidebar(in app: XCUIApplication, phone: Bool) {
-        let reveal = phone ? app.navigationBars.buttons["Memnoter"] : app.buttons["Toggle Sidebar"]
+        let reveal = phone ? app.navigationBars.buttons["Show Sidebar"] : app.buttons["Toggle Sidebar"]
         if reveal.exists && reveal.isHittable { reveal.tap() }
         if phone {
             // The compact sidebar is an unlabeled list on iOS 26.

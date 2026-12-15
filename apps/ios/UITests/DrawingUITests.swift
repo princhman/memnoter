@@ -6,11 +6,8 @@ final class DrawingUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
         app.launch()
-        let create = app.buttons["New module"]
-        XCTAssertTrue(create.existsOrWait(timeout: 15))
-        create.tap()
-        let field = app.textFields.firstMatch
-        XCTAssertTrue(field.existsOrWait(timeout: 5))
+        app.openNewModuleForm()
+        let field = app.textFields["Name"]
         field.tap(); field.typeText("Drawing save regression")
         app.buttons["Save"].tap()
         XCTAssertTrue(app.webViews.textViews.firstMatch.existsOrWait(timeout: 15))

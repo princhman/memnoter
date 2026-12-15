@@ -6,16 +6,8 @@ final class SectionFocusUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
         app.launch()
-        let home = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Home")).firstMatch
-        if !app.buttons["New module"].firstMatch.existsOrWait(timeout: 2) {
-            if app.buttons["Show Sidebar"].exists { app.buttons["Show Sidebar"].tap() }
-            XCTAssertTrue(home.existsOrWait(timeout: 15))
-            home.tap()
-        }
-        XCTAssertTrue(app.buttons["New module"].firstMatch.existsOrWait(timeout: 15))
-        app.buttons["New module"].firstMatch.tap()
-        let field = app.textFields.firstMatch
-        XCTAssertTrue(field.existsOrWait(timeout: 5))
+        app.openNewModuleForm()
+        let field = app.textFields["Name"]
         field.tap()
         field.typeText("Contents navigation")
         app.buttons["Save"].tap()

@@ -171,11 +171,8 @@ final class PhoneNavigationUITests: XCTestCase {
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
         if landscape { app.launchArguments.append("--ui-testing-landscape") }
         app.launch()
-        let add = app.buttons["New module"]
-        XCTAssertTrue(add.existsOrWait(timeout: 15))
-        add.tap()
-        let field = app.textFields.firstMatch
-        XCTAssertTrue(field.existsOrWait(timeout: 5))
+        app.openNewModuleForm()
+        let field = app.textFields["Name"]
         field.tap()
         field.typeText(name)
         app.buttons["Save"].tap()
@@ -185,8 +182,8 @@ final class PhoneNavigationUITests: XCTestCase {
     }
 
     @MainActor private func back(in app: XCUIApplication) {
-        let back = app.navigationBars.buttons["Memnoter"]
-        XCTAssertTrue(back.existsOrWait(timeout: 5), "Native Back must remain accessible")
+        let back = app.navigationBars.buttons["Show Sidebar"]
+        XCTAssertTrue(back.existsOrWait(timeout: 5), "The sidebar must remain accessible")
         back.tap()
     }
 }
