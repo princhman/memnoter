@@ -303,3 +303,47 @@ test("native Files opens a same-module PDF while a worksheet is hidden in Questi
     await server.close();
   }
 });
+
+test("phone LaTeX commands use the space above the keyboard and stay tappable in a worksheet", async () => {
+  const { createServer, webkit } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 414, height: 896 }, hasTouch: true, colorScheme: "dark" });
+    page.setDefaultTimeout(10000);
+    await openNativeBank(page, server, algebraBank());
+    await page.evaluate(async () => {
+      document.documentElement.classList.add("native-phone");
+      await window.memnoterEditor.open("algebra");
+      await window.memnoterEditor.openQuestions("algebra");
+    });
+    await page.getByRole("button", { name: "Resume Algebra practice" }).tap();
+    const answer = page.locator(".worksheet-answer-input");
+    await answer.tap();
+    await page.evaluate(() => {
+      // WKWebView reports the keyboard twice: the visual viewport shrinks,
+      // and the native overlap also includes the 76pt formatting bar.
+      Object.defineProperty(visualViewport, "height", { value: 550, configurable: true });
+      window.memnoterEditor.setTopInset(96);
+      window.memnoterEditor.setBottomInset(422);
+    });
+    await page.keyboard.type("$\\t");
+    const list = page.getByRole("listbox", { name: "LaTeX commands" });
+    await list.waitFor();
+    const option = list.getByRole("option").first();
+    const command = await option.locator(".font-mono").innerText();
+    const menu = page.locator(".note-latex-menu");
+    const rect = await menu.boundingBox();
+    assert.ok(rect.height >= 132, JSON.stringify(rect));
+    assert.ok(rect.y >= 96 && rect.y + rect.height <= 474, JSON.stringify(rect));
+    assert.ok((await option.boundingBox()).height >= 44);
+    await option.tap();
+    await menu.waitFor({ state: "hidden" });
+    assert.ok((await answer.textContent()).includes(command));
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});

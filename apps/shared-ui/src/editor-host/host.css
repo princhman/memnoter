@@ -365,3 +365,15 @@ html .image-preview-dialog [data-slot="dialog-close"] {
   width: 44px;
   height: 44px;
 }
+
+/* Give commands the full height on a phone. The example follows the list
+   in the same scroll area instead of taking half of the keyboard gap. */
+.native-phone .note-latex-menu {
+  display: block;
+  width: min(20rem, 100vw - 1rem);
+  max-height: min(18rem, var(--suggestion-max-height, 18rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.native-phone .note-latex-menu > div { max-height: none; overflow: visible; }
+.native-phone .note-latex-menu [role="option"] { min-height: 44px; font-size: 1rem; }
