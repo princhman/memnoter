@@ -143,6 +143,29 @@ final class PhoneNavigationUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Untitled presentation, PowerPoint"].firstMatch.existsOrWait(timeout: 5))
     }
 
+    @MainActor func testModuleMenuStaysInPlaceWithOneTrailingAction() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone navigation scenario")
+        continueAfterFailure = false
+        let app = launchNote("Logic")
+        let bar = app.navigationBars
+        let separate = bar.buttons["Select module section"]
+        let combined = bar.buttons["Logic, module and view"]
+        XCTAssertTrue(bar.buttons["Note actions"].existsOrWait(timeout: 5))
+        let selector = separate.exists ? separate : combined
+        XCTAssertTrue(selector.isHittable)
+        let initial = selector.frame
+        for (view, action) in [("Files", "Create or add files"), ("Questions", "Show files"), ("Notes", "Note actions")] {
+            selector.tap()
+            let next = app.buttons[view].firstMatch
+            XCTAssertTrue(next.existsOrWait(timeout: 5))
+            next.tap()
+            XCTAssertTrue(bar.buttons[action].existsOrWait(timeout: 10))
+            XCTAssertTrue(selector.isHittable)
+            XCTAssertEqual(selector.frame.minX, initial.minX, accuracy: 2, view)
+            XCTAssertEqual(selector.frame.width, initial.width, accuracy: 2, view)
+        }
+    }
+
     @MainActor private func launchNote(_ name: String, landscape: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]

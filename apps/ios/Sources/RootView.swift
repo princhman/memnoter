@@ -965,14 +965,16 @@ struct RootView: View {
                              item: breadcrumbItem,
                              questionsEnabled: session != nil,
                              maximumWidth: tabletBreadcrumbWidth, wrapsTitles: session?.pdfReader == nil,
-                             changeScope: changeSectionScope, changeSection: selectSection)
+                             changeScope: changeSectionScope, changeSection: selectSection,
+                             showWholeNote: showWholeNoteFromBreadcrumb)
                 .disabled(busy)
         }
     }
     /// Room the trailing bar item needs, so the breadcrumb truncates instead of evicting it.
     private var phoneBarTrailingWidth: CGFloat {
         if selected == "review" { return 230 }
-        return selected == "files" || (module != nil && selected != "questions") ? 165 : 120
+        // Notes, Files and Questions each have one trailing action.
+        return 165
     }
     private var showWholeNoteFromBreadcrumb: (() -> Void)? {
         guard currentSection == "notes", let session, session.state.focusedSectionId != nil else { return nil }
@@ -994,7 +996,7 @@ struct RootView: View {
         TabletBreadcrumb(modules: store.modules, scope: sectionScope, section: "review",
                          item: nil, questionsEnabled: session != nil, maximumWidth: width,
                          changeScope: changeSectionScope, changeSection: selectSection,
-                         compact: true, forceCombinedMenu: true)
+                         compact: true)
             .disabled(busy)
     }
     private var sectionNavigation: some View {
