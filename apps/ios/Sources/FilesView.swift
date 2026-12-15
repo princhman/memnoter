@@ -97,6 +97,8 @@ struct FilesView: View {
     let open: (LibraryDocument) -> Void
     let addFiles: (String) -> Void
     let create: (NewDocumentKind, String) -> Void
+    var previewId: String? = nil
+    var previewChanged: ((LibraryDocument?) -> Void)? = nil
     @State private var documents: [LibraryDocument] = []
     @State private var items: [FileFolderRecord] = []
     @State private var canChangeOwner = false
@@ -258,6 +260,16 @@ struct FilesView: View {
             }
             .contentShape(Rectangle())
         }
+        .background {
+            if previewId == document.id {
+                Capsule(style: .continuous)
+                    .fill(Color(uiColor: .systemFill))
+                    .padding(.horizontal, -10)
+                    .padding(.vertical, -6)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityAddTraits(previewId == document.id ? .isSelected : [])
         .contextMenu {
             Button("Open", systemImage: document.symbol) { open(document) }
             Button("Rename", systemImage: "pencil") { beginRename(document) }
@@ -394,6 +406,7 @@ struct FilesView: View {
             try Task.checkCancellation()
             items = folders
             documents = result
+            if let previewId { previewChanged?(result.first { $0.id == previewId }) }
             canChangeOwner = ownership
             error = nil
         } catch is CancellationError { return }
@@ -496,5 +509,51 @@ private final class StandalonePageView: PDFView {
         autoScales = false
         scaleFactor = saved.isFinite && saved > 0 ? CGFloat(saved) : bounds.width / width
         go(to: page)
+    }
+}
+
+/// Keep both views mounted when expanding the preview so the list retains its
+/// position and the document keeps its editor, zoom and current page.
+struct LibrarySplit<Preview: View>: View {
+    let expanded: Bool
+    let hasPreview: Bool
+    let list: FilesView
+    @ViewBuilder let preview: () -> Preview
+    @AppStorage("files.listFraction") private var fraction = 0.35
+    @GestureState private var drag: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width)
+            let hidden = expanded || (hasPreview && width < 520)
+            let minimum = min(240, width * 0.4)
+            let maximum = max(minimum, width - 320)
+            let initial = min(maximum, max(minimum, width * fraction))
+            let left = min(maximum, max(minimum, initial + drag))
+            HStack(spacing: 0) {
+                list.frame(width: hidden ? 0 : hasPreview ? left : width)
+                    .clipped().accessibilityHidden(hidden)
+                if hasPreview {
+                    if !hidden {
+                        Divider()
+                            .overlay {
+                                Capsule().fill(.secondary).frame(width: 4, height: 36)
+                                    .frame(width: 32, height: geometry.size.height)
+                                    .contentShape(Rectangle())
+                                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                                        .updating($drag) { value, state, _ in state = value.translation.width }
+                                        .onEnded { value in
+                                            fraction = min(maximum, max(minimum, initial + value.translation.width)) / width
+                                        })
+                                    .accessibilityLabel("Resize file preview")
+                                    .accessibilityAdjustableAction { direction in
+                                        fraction = min(maximum, max(minimum, initial + (direction == .increment ? -40 : 40))) / width
+                                    }
+                            }.zIndex(1)
+                    }
+                    preview()
+                }
+            }
+        }
     }
 }

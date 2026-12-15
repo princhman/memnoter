@@ -111,7 +111,7 @@ struct DrawingToolBar: View {
             Image(systemName: symbol).font(.system(size: 18, weight: .medium))
                 .foregroundStyle(selected ? DrawingStyle.accent : .primary.opacity(enabled ? 0.75 : 0.2))
                 .frame(width: 40, height: 40)
-                .background(selected ? DrawingStyle.accent.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .background(selected ? DrawingStyle.accent.opacity(0.1) : .clear, in: selectionShape(compactRadius: 12))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!enabled).accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -138,7 +138,7 @@ private struct WorksheetPaletteButtonStyle: ButtonStyle {
             .opacity(isEnabled ? 1 : 0.3)
             .background(
                 Color.primary.opacity(isEnabled && configuration.isPressed ? 0.2 : 0),
-                in: RoundedRectangle(cornerRadius: 10)
+                in: selectionShape(compactRadius: 10)
             )
             // Quick fade so the press reads clearly without lingering.
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
@@ -295,7 +295,7 @@ struct WorksheetToolPalette: View {
             Image(systemName: tool.symbol)
                 .foregroundStyle(Color.primary)
                 .frame(width: 36, height: 36)
-                .background(selected ? Color("BrandAccent").opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .background(selected ? Color("BrandAccent").opacity(0.22) : .clear, in: selectionShape(compactRadius: 10))
                 .contentShape(Rectangle())
                 .transaction { $0.animation = nil }
         }
@@ -367,7 +367,7 @@ private struct WorksheetInkChoices: View {
 }
 
 struct InkColourChoices: View {
-    let selected: DrawingInk
+    let selected: DrawingInk?
     let select: (DrawingInk) -> Void
     var body: some View {
         Group {

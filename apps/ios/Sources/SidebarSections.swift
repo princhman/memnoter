@@ -146,6 +146,14 @@ struct SidebarSectionRows: View {
     }
 }
 
+// Match the native iPad sidebar selection at every row height, including
+// wrapped module names. Compact grouped lists keep their existing shapes.
+@MainActor
+func selectionShape(compactRadius: CGFloat) -> AnyShape {
+    if UIDevice.current.userInterfaceIdiom == .pad { return AnyShape(Capsule(style: .continuous)) }
+    return AnyShape(RoundedRectangle(cornerRadius: compactRadius, style: .continuous))
+}
+
 private struct SidebarSectionRowStyle: ViewModifier {
     let selected: Bool
 
@@ -162,6 +170,6 @@ private struct SidebarSectionRowStyle: ViewModifier {
             // Compact lists supply a continuous grouped background. Replacing one
             // row with a capsule cuts holes in the group at its corners.
             .listRowBackground(selected && UIDevice.current.userInterfaceIdiom == .pad
-                ? RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .systemFill)) : nil)
+                ? Capsule(style: .continuous).fill(Color(uiColor: .systemFill)).padding(.vertical, 2) : nil)
     }
 }

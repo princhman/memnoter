@@ -268,7 +268,7 @@ private extension View {
         listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                selectionShape(compactRadius: 14)
                     .fill(highlighted ? Color("BrandAccent").opacity(0.13) : .clear)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 2)

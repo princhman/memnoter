@@ -262,6 +262,7 @@ private struct PdfViewStateRecord: Codable {
     var pdfFocused = false
     /// The open PDF reader, drawn as native toolbar items; nil while the pane is closed.
     var pdfReader: PdfReaderState?
+    var libraryPreviewId: String?
     var requestedPdfImport: String?
     var requestedModule: String?
     var ready = false
@@ -535,7 +536,7 @@ private struct PdfViewStateRecord: Codable {
         }
     }
     func pdfCommand(_ command: PdfCommand, _ value: Any? = nil) {
-        guard ready, moduleId != nil || questionsOpen else { return }
+        guard ready, moduleId != nil || questionsOpen || libraryPreviewId != nil else { return }
         Task {
             do { _ = try await callEditor(.pdfCommand, ["command": command.rawValue, "value": value ?? NSNull()], parameters: ["command", "value"]) }
             catch { self.error = String(describing: error) }
@@ -961,7 +962,7 @@ private struct PdfViewStateRecord: Codable {
                     guard ready else { return }
                     if payload.isEmpty { pdfReader = nil; return }
                     let reader = try JSONDecoder().decode(PdfReaderState.self, from: JSONSerialization.data(withJSONObject: payload))
-                    guard reader.moduleId == moduleId || questionsOpen && (questionsModuleId == nil || reader.moduleId == questionsModuleId) else { return }
+                    guard (libraryPreviewId != nil && reader.activeId == libraryPreviewId) || reader.moduleId == moduleId || questionsOpen && (questionsModuleId == nil || reader.moduleId == questionsModuleId) else { return }
                     if reader != pdfReader { pdfReader = reader }
                 case .outlineCurrent:
                     guard payload["moduleId"] as? String == moduleId else { return }

@@ -177,25 +177,6 @@ struct TabletBreadcrumb: View {
     }
 }
 
-struct TabletBackControls: View {
-    let showSidebar: Bool
-    let back: (() -> Void)?
-    let backLabel: String
-    let toggleSidebar: () -> Void
-    var body: some View {
-        HStack(spacing: 12) {
-            if showSidebar {
-                Button(action: toggleSidebar) { Image(systemName: "sidebar.left") }
-                    .accessibilityLabel("Toggle Sidebar")
-            }
-            if let back {
-                Button(action: back) { Image(systemName: "chevron.left") }
-                    .accessibilityLabel(backLabel)
-            }
-        }
-    }
-}
-
 /// Worksheets keep their own name without module navigation menus.
 struct TabletWorksheetTitle: View {
     let title: String
@@ -215,17 +196,19 @@ struct TabletWorksheetTitle: View {
 struct TabletFilesToggle: View {
     @Bindable var session: WebSession
     let busy: Bool
+    var closePreview: (() -> Void)? = nil
+    private var open: Bool { closePreview != nil || session.filesOpen }
 
     var body: some View {
-        Button { session.toggleFiles() } label: {
+        Button(action: closePreview ?? session.toggleFiles) {
             Image(systemName: "sidebar.right")
                 .frame(width: 32, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(session.filesOpen ? "Hide files" : "Show files")
-        .accessibilityValue(session.filesOpen ? "Open" : "Closed")
+        .accessibilityLabel(open ? "Hide files" : "Show files")
+        .accessibilityValue(open ? "Open" : "Closed")
         .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(busy || !session.ready)
+        .disabled(busy || (closePreview == nil && !session.ready))
     }
 }
 
@@ -273,17 +256,18 @@ struct TabletTrailingControls: View {
     let busy: Bool
     let noteTools: AnyView
     let pdfTools: AnyView
+    var closePreview: (() -> Void)? = nil
 
     var body: some View {
         TabletGlassRow {
-            if !session.questionsOpen || session.bankControls?.visible == true {
+            if closePreview == nil && (!session.questionsOpen || session.bankControls?.visible == true) {
                 noteTools.modifier(TabletGlassPill())
             }
             if session.pdfReader != nil {
                 pdfTools.modifier(TabletGlassPill())
             }
             if !session.questionsOpen || session.questionsModuleId != nil {
-                TabletFilesToggle(session: session, busy: busy)
+                TabletFilesToggle(session: session, busy: busy, closePreview: closePreview)
                     .buttonStyle(.plain)
                     .padding(.horizontal, 6)
                     .modifier(TabletGlassPill())

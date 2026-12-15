@@ -33,7 +33,8 @@ function FullscreenPdf({ documentId, noteModuleId }: { documentId: string; noteM
   const doc = docs?.find(doc => doc.id === documentId);
   const page = useRouterState({ select: state => state.location.search.page });
   const initialPage = typeof page === "number" && Number.isSafeInteger(page) && page > 0 ? page : undefined;
-  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen nativeTools={!!doc.moduleId} quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
+  const libraryPreview = IS_IPAD && noteModuleId === null && doc?.kind === "pdf";
+  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen filesPreview={libraryPreview} nativeTools={!!doc.moduleId || libraryPreview} quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
     : <p role={error ? "alert" : "status"} className="p-4 text-sm text-muted-foreground">{error?.message ?? (docs ? "Source PDF is no longer available. Your saved quote is still available." : "Loading document…")}</p>;
 }
 
@@ -106,8 +107,9 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
   const readerModuleId = activeDoc?.moduleId ?? moduleId;
   const files = allDocs.filter(doc => doc.moduleId === readerModuleId);
   const view = controls && controls.documentId === activeId ? controls.state : null;
-  const reader: PdfReaderState | null = open && readerModuleId ? {
-    moduleId: readerModuleId, activeId: activeDoc ? activeDoc.id : null, title: activeDoc ? documentName(activeDoc.name) : "Files", fullscreen: !!documentId,
+  const libraryPdf = IS_IPAD && !!routedDocumentId && !moduleId && activeDoc?.kind === "pdf";
+  const reader: PdfReaderState | null = open && (readerModuleId || libraryPdf) ? {
+    moduleId: readerModuleId ?? "", activeId: activeDoc ? activeDoc.id : null, title: activeDoc ? documentName(activeDoc.name) : "Files", fullscreen: !!documentId,
     files: files.map(doc => ({ id: doc.id, name: documentName(doc.name) })),
     supportsReaderTools: view !== null,
     page: view?.page ?? 0, pageCount: view?.pageCount ?? 0, zoom: view?.zoom ?? 100,
@@ -143,6 +145,9 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
           updatePdfPane(readerModuleId, { open: true, active: activeId });
           onCloseSource?.();
           void router.navigate({ to: "/" });
+        } else if (IS_IPAD && !reader && activeId && moduleId && moduleId === readerModuleId) {
+          updatePdfPane(moduleId, { open: true, active: activeId });
+          void router.navigate({ to: "/$moduleId", params: { moduleId } });
         } else reader?.openBeside();
         break;
       case "backToNote": showNote(); break;

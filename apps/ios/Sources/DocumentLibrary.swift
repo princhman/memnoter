@@ -242,12 +242,17 @@ struct StandaloneDocumentReader: View {
 
     /// The main editor's saved view and PDF positions seed this session, but its
     /// own changes stay here so they never overwrite the note editor's state.
-    private static func isolatedPreferences(from source: UserDefaults) -> UserDefaults {
-        let name = "com.vladyslavnalyvaiko.memnoter.standalone-document"
+    static func isolatedPreferences(from source: UserDefaults, library: Bool = false) -> UserDefaults {
+        let name = library ? "com.vladyslavnalyvaiko.memnoter.files-preview" : "com.vladyslavnalyvaiko.memnoter.standalone-document"
         let defaults = UserDefaults(suiteName: name) ?? .standard
+        let savedViews = library ? defaults.dictionary(forKey: "pdfViewState") : nil
         defaults.removePersistentDomain(forName: name)
         for key in ["editorViewState", "pdfViewState", "skipCardsCreatedToday", "learnAhead", "autoCorrectPastedImages"] {
             if let value = source.object(forKey: key) { defaults.set(value, forKey: key) }
+        }
+        if let savedViews {
+            let initial = source.dictionary(forKey: "pdfViewState") ?? [:]
+            defaults.set(initial.merging(savedViews) { _, preview in preview }, forKey: "pdfViewState")
         }
         return defaults
     }
