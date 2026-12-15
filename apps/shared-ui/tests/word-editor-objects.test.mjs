@@ -160,7 +160,7 @@ test('Word objects save and undo through table and image controls', async () => 
     assert.match(await savedXml(), /cell one previous/);
     assert.match(await change(() => clickTool('Bullets')), /<w:numPr>/);
     await change(() => clickTool('Undo'));
-    await page.locator('.layout-table-cell').last().click({ position: { x: 15, y: 10 } });
+    await page.locator('.layout-table-cell').last().click();
     const rowsBeforeTab = (await savedXml()).match(/<w:tr>/g).length;
     await change(() => page.keyboard.press('Tab'));
     assert.equal((await savedXml()).match(/<w:tr>/g).length, rowsBeforeTab + 1);
@@ -171,7 +171,7 @@ test('Word objects save and undo through table and image controls', async () => 
     await page.getByText('Example', { exact: true }).click();
     await page.locator('.layout-table-cell').first().waitFor();
     assert.equal(await savedXml(), tablePersisted, 'table contents and properties survive close and reopen');
-    await page.locator('.layout-table-cell').first().click({position:{x:15,y:10}});
+    await page.locator('.layout-table-cell').first().click();
     await change(() => tableTools.getByRole('button', { name: 'Delete table', exact: true }).click());
     const png = Buffer.from(await page.evaluate(() => {
       const canvas = document.createElement('canvas'); canvas.width = 4000; canvas.height = 2000;
