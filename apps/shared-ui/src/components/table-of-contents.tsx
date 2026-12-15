@@ -71,8 +71,10 @@ function sameHeadings(previous: TableOfContentData, next: TableOfContentData) {
 
 function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
   const [activeId, setActiveId] = useState<string | null>(null);
+  const lastId = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed || !items.length) {
+      lastId.current = null;
       setActiveId(null);
       return;
     }
@@ -81,7 +83,6 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
     const scrollTarget = container ?? window;
     let headingMargin: number | undefined;
     let frame: number | null = null;
-    let lastId: string | null = null;
     const update = () => {
       frame = null;
       const scrollTop = container?.scrollTop ?? window.scrollY;
@@ -106,9 +107,11 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
         }
         index = Math.max(0, low - 1);
       }
-      const id = items[index].id;
-      if (id !== lastId) {
-        lastId = id;
+      // The first heading is already current on mount. Keep it implicit so
+      // the first measurement doesn't rerender the entire rail at the top.
+      const id = index === 0 ? null : items[index].id;
+      if (id !== lastId.current) {
+        lastId.current = id;
         setActiveId(id);
       }
     };
@@ -126,7 +129,7 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
       scrollTarget.removeEventListener("scroll", schedule);
     };
   }, [editor, items]);
-  return activeId;
+  return activeId ?? items[0]?.id;
 }
 
 // Headings keep inline math as raw LaTeX, so render it like the editor does.
@@ -275,9 +278,9 @@ function DesktopTableOfContents({
   const activeId = useReadingHeading(editor, items);
   const readingPath = useMemo(() => {
     const path = new Set<string>();
-    for (let id: string | undefined = activeId ?? items[0]?.id; id; id = parents.get(id)) path.add(id);
+    for (let id: string | undefined = activeId; id; id = parents.get(id)) path.add(id);
     return path;
-  }, [activeId, items, parents]);
+  }, [activeId, parents]);
 
   const [openPath, setOpenPath] = useState<string[]>([]);
   const [pinned, setPinned] = useState(false);
@@ -354,7 +357,7 @@ function DesktopTableOfContents({
     triggerPoint.current = null;
     focusRequest.current = null;
     setAnchorId(null);
-    setOpenPath([]);
+    setOpenPath(path => path.length ? [] : path);
     setPinned(false);
   }
   function openOutline(id: string) {
