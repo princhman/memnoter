@@ -1,8 +1,9 @@
 //! Thin IPC adapter. Resource IO and every process wait run on the blocking pool.
 use memnoter_latex::{CompileOutput, Compiler, Project, SourceLocation, Status, SyncPoint};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tauri::{
     ipc::{Channel, InvokeBody, Request, Response},
@@ -12,7 +13,53 @@ type Service<'a> = tauri::State<'a, Arc<Compiler>>;
 
 // Each editor window can fetch independent dependencies concurrently.
 #[derive(Default)]
-pub(crate) struct ArchiveRequests(Mutex<BTreeMap<(String, String), memnoter_latex::Cancellation>>);
+pub(crate) struct ArchiveRequests(Mutex<Archives>);
+type ArchiveId = (String, String);
+#[derive(Default)]
+struct Archives {
+    active: BTreeMap<ArchiveId, memnoter_latex::Cancellation>,
+    aborted: VecDeque<(ArchiveId, Instant)>,
+}
+impl Archives {
+    fn begin(&mut self, key: &ArchiveId) -> Result<memnoter_latex::Cancellation, String> {
+        if key.1.is_empty() || key.1.len() > 128 || self.active.contains_key(key) {
+            return Err("Invalid TeX archive request".into());
+        }
+        if let Some(i) = self.aborted.iter().position(|(id, _)| id == key) {
+            self.aborted.remove(i);
+            return Err("TeX archive request cancelled".into());
+        }
+        let cancel = memnoter_latex::Cancellation::default();
+        self.active.insert(key.clone(), cancel.clone());
+        Ok(cancel)
+    }
+    fn abort(&mut self, key: ArchiveId) {
+        if let Some(cancel) = self.active.get(&key) {
+            cancel.cancel();
+        } else if !key.1.is_empty() && key.1.len() <= 128 {
+            // A synchronous abort may arrive before the async command starts.
+            self.aborted
+                .retain(|(id, time)| id != &key && time.elapsed() < Duration::from_secs(30));
+            if self.aborted.len() == 1024 {
+                self.aborted.pop_front();
+            }
+            self.aborted.push_back((key, Instant::now()));
+        }
+    }
+}
+
+#[test]
+fn archive_abort_before_or_after_registration_is_window_scoped() {
+    let mut archives = Archives::default();
+    let key = ("main".into(), "r".into());
+    archives.abort(key.clone());
+    let other = archives.begin(&("other".into(), "r".into())).unwrap();
+    assert!(archives.begin(&key).is_err());
+    let active = archives.begin(&key).unwrap();
+    archives.abort(key);
+    assert!(active.check().is_err());
+    assert!(other.check().is_ok());
+}
 
 #[tauri::command]
 pub(crate) async fn latex_fetch_archive(
@@ -23,19 +70,12 @@ pub(crate) async fn latex_fetch_archive(
 ) -> Result<Response, String> {
     let requests = window.state::<ArchiveRequests>();
     let key = (window.label().to_owned(), request_id);
-    let cancel = memnoter_latex::Cancellation::default();
-    {
-        let mut active = requests.0.lock().unwrap();
-        if active.contains_key(&key) || key.1.len() > 128 {
-            return Err("Invalid TeX archive request".into());
-        }
-        active.insert(key.clone(), cancel.clone());
-    }
+    let cancel = requests.0.lock().unwrap().begin(&key)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         memnoter_latex::wasm_archive(&name, &mirror, &cancel)
     })
     .await;
-    requests.0.lock().unwrap().remove(&key);
+    requests.0.lock().unwrap().active.remove(&key);
     result
         .map_err(|e| e.to_string())?
         .map(Response::new)
@@ -44,15 +84,12 @@ pub(crate) async fn latex_fetch_archive(
 
 #[tauri::command]
 pub(crate) fn latex_abort_archive(window: tauri::WebviewWindow, request_id: String) {
-    if let Some(cancel) = window
+    window
         .state::<ArchiveRequests>()
         .0
         .lock()
         .unwrap()
-        .get(&(window.label().to_owned(), request_id))
-    {
-        cancel.cancel();
-    }
+        .abort((window.label().to_owned(), request_id));
 }
 
 /// The renderer cannot send a final IPC message after its webview is destroyed.
@@ -65,6 +102,7 @@ pub(crate) fn close_window<R: tauri::Runtime>(window: &tauri::Window<R>) {
         .0
         .lock()
         .unwrap()
+        .active
         .retain(|(label, _), cancel| {
             if label == window.label() {
                 cancel.cancel();
