@@ -319,6 +319,7 @@ struct RootView: View {
         .overlay {
             if let session = librarySession ?? session {
                 PdfInkOverlay(session: session, anchor: $inkAnchor)
+                    .disabled(librarySession != nil && (busy || !previewLoaded))
             }
         }
         .tint(Color("BrandAccent"))
@@ -954,6 +955,7 @@ struct RootView: View {
                     .padding(.horizontal, 4)
                 }
             }), closePreview: preview?.close)
+            .disabled(preview != nil && (busy || !previewLoaded))
     }
 
     private func tabletNoteTools(_ session: WebSession) -> some View {

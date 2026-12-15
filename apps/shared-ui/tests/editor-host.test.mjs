@@ -23,9 +23,12 @@ test('Files transfers text and image quotes without overwriting an unfinished no
     store.setState(() => draft);
     const payload = await exportPdfDraft('math');
     assert.throws(() => importPdfDraft('other', payload), /destination/);
-    assert.throws(() => importPdfDraft('math', payload), /previous quote/);
-    store.setState(() => null);
+    store.setState(() => ({ ...draft, id: 'previous' }));
     importPdfDraft('math', payload);
+    assert.equal(store.state.id, 'previous');
+    store.setState(() => null);
+    await Promise.resolve();
+    assert.equal(store.state.id, 'draft');
     if (content.kind === 'image') {
       assert.equal(store.state.file.name, 'Book.png');
       assert.deepEqual(await store.state.file.arrayBuffer(), await content.file.arrayBuffer());

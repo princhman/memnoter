@@ -538,6 +538,7 @@ private struct PdfViewStateRecord: Codable {
     func pdfCommand(_ command: PdfCommand, _ value: Any? = nil) {
         guard ready, moduleId != nil || questionsOpen || libraryPreviewId != nil else { return }
         Task {
+            guard libraryPreviewId == nil || web.isUserInteractionEnabled else { return }
             do { _ = try await callEditor(.pdfCommand, ["command": command.rawValue, "value": value ?? NSNull()], parameters: ["command", "value"]) }
             catch { self.error = String(describing: error) }
         }

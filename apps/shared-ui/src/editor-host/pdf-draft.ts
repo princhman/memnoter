@@ -14,11 +14,21 @@ export function importPdfDraft(moduleId: string, payload: string) {
   const draft = JSON.parse(payload) as QuoteDraft & { name: string; bytes: string };
   if (draft.moduleId !== moduleId || draft.status !== "draft") throw new Error("Wrong quote destination.");
   const store = pdfQuoteStore(moduleId);
-  if (store.state) throw new Error("Finish the previous quote in this note first.");
-  if (draft.kind === "text") store.setState(() => draft);
-  else {
+  let incoming: QuoteDraft = draft;
+  if (draft.kind === "image") {
     const { name, bytes, ...rest } = draft;
     const file = new File([new Uint8Array(fromBase64(bytes))], name, { type: "image/png" });
-    store.setState(() => ({ ...rest, file }));
+    incoming = { ...rest, file };
   }
+  if (!store.state) { store.setState(() => incoming); return; }
+
+  // Keep the incoming quote in the note session until its previous quote
+  // is inserted or discarded. Multiple arrivals are offered in order.
+  const subscription = store.subscribe(() => {
+    if (!store.state) queueMicrotask(() => {
+      if (store.state) return;
+      subscription.unsubscribe();
+      store.setState(() => incoming);
+    });
+  });
 }
