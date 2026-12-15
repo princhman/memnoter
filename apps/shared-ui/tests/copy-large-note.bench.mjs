@@ -22,7 +22,9 @@ test('massive note select-all and copy remain responsive; TOC ignores in-section
     await page.waitForFunction(() => !!window.openLargeNote);
     const text = Array.from({length: 1000}, (_, i) => `# Section ${i}\n\n## Topic ${i}\n\n${'Some editable paragraph text. '.repeat(10)}\n\n### Details ${i}\n\nA formula $x^2$ here.\n\n${i % 10 === 0 ? '| A | B |\n| --- | --- |\n| cell | value |\n\n$$\nx^2 + y^2\n$$\n\n![image](image.png)\n' : ''}`).join('\n');
     const stats = await page.evaluate(text => window.openLargeNote({name: 'Massive', entries: [{path:'Massive.md', text}, {path:'image.png'}]}), text);
-    await page.waitForTimeout(400);
+    // The reading heading is resolved on the first layout frame. Count
+    // selection updates only once the initial outline has committed.
+    await page.locator('.toc-dash[aria-current="location"][aria-label="Section 0"]').waitFor();
     let session;
     if (process.env.COPY_PROFILE) { session = await page.context().newCDPSession(page); await session.send('Profiler.enable'); await session.send('Profiler.start'); }
     const inSectionCommits = await page.evaluate(async () => {
