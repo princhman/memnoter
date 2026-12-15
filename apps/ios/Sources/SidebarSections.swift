@@ -150,9 +150,14 @@ private struct SidebarSectionRowStyle: ViewModifier {
     let selected: Bool
 
     func body(content: Content) -> some View {
-        content
-            // Keep space for a 44-point control inside the native 52-point row.
-            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+        // Keep the native horizontal margins, which vary with the sidebar width.
+        Group {
+            if #available(iOS 26.0, *) {
+                content.listRowInsets(.vertical, 4)
+            } else {
+                content.listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            }
+        }
             .selectionDisabled()
             // Compact lists supply a continuous grouped background. Replacing one
             // row with a capsule cuts holes in the group at its corners.
