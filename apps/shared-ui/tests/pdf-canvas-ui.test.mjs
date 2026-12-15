@@ -309,6 +309,8 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     }, { name, value });
       if (name === 'setDrawingTool') await page.waitForFunction(async value => (await import('/src/lib/pdf-reader-controls.ts')).pdfReaderControls.get().state.drawingTool === value, value);
     };
+    const waitForInkSave = () => page.waitForFunction(async () =>
+      (await import('/src/lib/pdf-annotation-store.ts')).pdfAnnotationSaveStatusStore.getState().pending === 0);
     await command('setDrawingTool', 'pen');
     await command('setDrawingColor', '#2455DA');
     await command('setDrawingWidth', 13);
@@ -363,8 +365,8 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     });
     await pointer('pointermove', 'pen', 1, x + 40, y);
     await pointer('pointerup', 'pen', 1, x + 60, y);
-    await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] svg path').length >= 2);
-    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] svg path').length === 1);
+    await waitForInkSave();
     assert.equal(readPdfCanvasMarks(disk).length, 1, 'touch cancellation and palm gestures leave the Pencil stroke intact');
     await command('setDrawingWidth', 2);
     await command('setDrawingColor', '#000000');
@@ -376,13 +378,13 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     await pointer('pointerdown', 'touch', 5, x + 20, y); await pointer('pointerup', 'touch', 5, x + 20, y);
     assert.equal(readPdfCanvasMarks(disk).length, 1, 'a finger does not erase');
     await pointer('pointerdown', 'pen', 6, x + 20, y); await pointer('pointerup', 'pen', 6, x + 20, y);
-    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    await waitForInkSave();
     assert.equal(readPdfCanvasMarks(disk).length, 0);
     await command('undo');
-    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    await waitForInkSave();
     assert.equal(readPdfCanvasMarks(disk).length, 1);
     await command('redo');
-    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    await waitForInkSave();
     assert.equal(readPdfCanvasMarks(disk).length, 0);
     await command('setDrawingTool', 'text');
     await pointer('pointerdown', 'touch', 3, x, y); await pointer('pointermove', 'touch', 3, x, y + 40); await pointer('pointerup', 'touch', 3, x, y + 40);
@@ -417,8 +419,9 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
       const paper = viewport.querySelector('[data-pdf-page="1"]');
       return viewport.clientWidth === 900 && Math.abs(paper.getBoundingClientRect().width - viewport.clientWidth) < 2;
     }, null, { timeout: 4000 });
+    const beforePan = await page.evaluate(() => localStorage.getItem('pdf-view:text-pdf'));
     await page.locator('.pdf-viewport').evaluate(el => { el.scrollLeft = 730; el.scrollTop = 150; });
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:text-pdf'))?.horizontal === 730);
+    await page.waitForFunction(before => localStorage.getItem('pdf-view:text-pdf') !== before, beforePan);
     await page.reload();
     await page.waitForFunction(() => { const el = document.querySelector('.pdf-viewport'); return el && Math.abs(el.scrollLeft - 730) < 2 && Math.abs(el.scrollTop - 150) < 2; });
     assert.equal(await page.getByRole('group', { name: 'PDF drawing tools' }).count(), 0);

@@ -1,6 +1,6 @@
 import { DocumentZoom } from "./document-zoom";
 import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
-import { PDF_CANVAS_MARGIN, PdfCanvasLayer, desktopWritingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
+import { PDF_CANVAS_MARGIN, PdfCanvasLayer, writingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
 import { Popover } from "@base-ui/react/popover";
 import { COLORS, InkChoices, InkDot } from "./ink-choices";
 import { type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
@@ -67,15 +67,18 @@ function pdfShortcutOverlayOpen() {
   return Array.from(document.querySelectorAll(pdfShortcutOverlays)).some(element => element.getClientRects().length > 0);
 }
 type ZoomAnchor = { page: number; x: number; y: number; clientX: number; clientY: number };
-const minimumPdfZoom = (viewportWidth: number, pageWidth: number) => IS_IOS ? 0.25
-  : Math.max(0.25, Math.min(3, viewportWidth / (pageWidth + 2 * desktopWritingMargin(pageWidth))));
+const minimumPdfZoom = (viewportWidth: number, pageWidth: number) => IS_IOS && !IS_IPAD ? 0.25
+  : Math.max(0.25, Math.min(3, viewportWidth / (pageWidth + 2 * writingMargin(pageWidth))));
 const clampZoom = (value: number, minimum: number) => Math.max(minimum, Math.min(3, Math.round(value * 1e6) / 1e6));
 type Size = { width: number; height: number };
+
+const pinchRenderers = new WeakMap<HTMLCanvasElement, (scale: number) => void>();
 
 // Memoized: scrolling re-renders the viewer, but a page only redraws when it
 // arrives, the zoom changes, or it enters or leaves the render window.
 const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, height, zoom, active, selecting, annotations, onAnnotationOpen, quoteRegions, quoteNavigationDisabled, onQuoteNavigate, onSelect, onCancel, find, canvasMarks }: { retryPage?: (index: number) => void; canvasMarks: { tool: PdfCanvasTool; color: string; inkWidth: number; marks: PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }; find: ReturnType<typeof usePdfFind>; page?: PDFPageProxy; pageNumber: number; width: number; height: number; zoom: number; active: boolean; selecting: boolean; annotations: readonly PdfAnnotation[]; onAnnotationOpen: (id: string, bounds: DOMRect, page: number) => void; quoteRegions?: readonly PdfQuoteRegion[]; quoteNavigationDisabled: boolean; onQuoteNavigate: (quoteId: string, sourceModuleId?: string) => void; onSelect: (canvas: HTMLCanvasElement, region: PdfRegion, pageNumber: number, rotation: number) => void; onCancel: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const renderScale = useRef<((scale: number) => Promise<void>) | undefined>(undefined);
   const text = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [ready, setReady] = useState<{ page: PDFPageProxy; zoom: number } | null>(null);
@@ -83,37 +86,86 @@ const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, heig
   const findMatches = useMemo(() => find.matches.filter(match => match.page === pageNumber), [find.matches, pageNumber]);
   useLayoutEffect(() => {
     const target = canvas.current;
+    if (!live || !page || !target) return;
+    let disposed = false;
+    const density = window.devicePixelRatio || 1;
+    let pending: { width: number; promise: Promise<void> } | undefined;
+    let cancelPaint: (() => void) | undefined;
+    let painted = false;
+    const paint = async (viewport: ReturnType<PDFPageProxy["getViewport"]>, ratio: number) => {
+      // Keep the displayed bitmap while PDF.js draws the new resolution.
+      const bitmap = document.createElement("canvas");
+      bitmap.width = Math.ceil(viewport.width * ratio);
+      bitmap.height = Math.ceil(viewport.height * ratio);
+      try {
+        const render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
+        cancelPaint = () => render.cancel();
+        await render.promise;
+        if (disposed) return;
+        target.width = bitmap.width; target.height = bitmap.height;
+        const context = target.getContext("2d");
+        if (!context) throw new Error("PDF canvas is unavailable");
+        context.drawImage(bitmap, 0, 0);
+        painted = true;
+      } finally { bitmap.width = 0; bitmap.height = 0; }
+    };
+    const start = (viewport: ReturnType<PDFPageProxy["getViewport"]>, ratio: number) => {
+      cancelPaint?.();
+      const promise = paint(viewport, ratio).finally(() => {
+        if (pending?.promise === promise) pending = undefined;
+      });
+      pending = { width: Math.ceil(viewport.width * ratio), promise };
+      return promise;
+    };
+    renderScale.current = scale => {
+      const viewport = page.getViewport({ scale });
+      const required = Math.ceil(viewport.width * density);
+      const fits = (width: number) => IS_IPAD && width >= required && width <= required * 2;
+      if (pending && fits(pending.width)) return pending.promise;
+      if (painted && fits(target.width)) {
+        cancelPaint?.();
+        pending = undefined;
+        return Promise.resolve();
+      }
+      const ratio = IS_IPAD ? Math.max(density, Math.min(1.5 * density, Math.sqrt(5_000_000 / (viewport.width * viewport.height)))) : density;
+      return start(viewport, ratio);
+    };
+    // Only the sheet under the fingers gets speculative work. Keep its job
+    // through pinch-end when it already covers the committed resolution.
+    let latest = 0;
+    const sharpen = (scale: number) => {
+      latest = scale;
+      if (disposed || pending || !painted) return;
+      const viewport = page.getViewport({ scale: Math.min(3, scale * 1.35) });
+      const ratio = Math.min(density, Math.sqrt(9_000_000 / (viewport.width * viewport.height)));
+      if (target.width >= viewport.width * ratio * .98 || target.width >= page.getViewport({ scale }).width * density * 1.05) return;
+      void start(viewport, ratio).then(() => {
+        if (latest > scale) sharpen(latest);
+      }).catch(() => { /* The committed render handles failures. */ });
+    };
+    if (IS_IPAD) pinchRenderers.set(target, sharpen);
+    return () => {
+      disposed = true;
+      cancelPaint?.();
+      pinchRenderers.delete(target);
+      renderScale.current = undefined;
+    };
+  }, [page, live]);
+  useLayoutEffect(() => {
     const layer = text.current;
-    if (!live || !page || !target || !layer) return;
+    if (!live || !page || !layer || !renderScale.current) return;
     let disposed = false;
     setReady(null); setError("");
-    const ratio = window.devicePixelRatio || 1;
     const viewport = page.getViewport({ scale: zoom });
-    // Keep the displayed bitmap while PDF.js draws the new resolution. Resizing
-    // the visible canvas here would clear it for one or more animation frames.
-    const bitmap = document.createElement("canvas");
-    bitmap.width = Math.ceil(viewport.width * ratio);
-    bitmap.height = Math.ceil(viewport.height * ratio);
     const nextText = document.createElement("div");
-    const render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
     const textLayer = new TextLayer({ textContentSource: page.streamTextContent(), container: nextText, viewport });
-    // Show the page as soon as the pixels are ready. Selection and highlights
-    // still wait for the matching text layer, including after zoom changes.
-    const paint = render.promise.then(() => {
-      if (disposed) return;
-      target.width = bitmap.width; target.height = bitmap.height;
-      const context = target.getContext("2d");
-      if (!context) throw new Error("PDF canvas is unavailable");
-      context.drawImage(bitmap, 0, 0);
-      layer.replaceChildren();
-    }).finally(() => { bitmap.width = 0; bitmap.height = 0; });
-    void Promise.all([paint, textLayer.render()]).then(() => {
+    void Promise.all([renderScale.current(zoom), textLayer.render()]).then(() => {
       if (disposed) return;
       layer.style.cssText = nextText.style.cssText;
       layer.replaceChildren(...nextText.childNodes);
       setReady({ page, zoom });
     }).catch(error => { if (!disposed) setError(String(error)); });
-    return () => { disposed = true; render.cancel(); textLayer.cancel(); };
+    return () => { disposed = true; textLayer.cancel(); };
   }, [page, zoom, live]);
   const marks = canvasMarks.marks.filter(mark => mark.page === pageNumber);
   const drawing = canvasMarks.tool !== "read" && canvasMarks.tool !== "pan";
@@ -172,7 +224,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const [selecting, setSelecting] = useState(false);
   const annotations = usePdfAnnotations(doc.id);
   const [canvasTool, setCanvasTool] = useState<PdfCanvasTool>("read");
-  const showAnnotationSaving = annotations.saving && canvasTool !== "text";
+  const showAnnotationSaving = !IS_IPAD && annotations.saving && canvasTool !== "text";
   const ipadDrawing = useRef(false);
   ipadDrawing.current = IS_IPAD && (canvasTool === "pen" || canvasTool === "eraser");
   const [inkColor, setInkColor] = useState(COLORS[0].value);
@@ -288,7 +340,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const navigate = useNavigate();
   const [saved] = useState(() => readPdfView(doc.id));
   const [zoom, setZoom] = useState(saved.zoom);
-  const followPane = useRef(IS_IPAD && nativeTools && !fullscreen && !saved.hasZoom);
+  const followPane = useRef(IS_IPAD && nativeTools && (!fullscreen || filesPreview) && !saved.hasZoom);
   const [visibleWidth, setVisibleWidth] = useState(0);
   const [minimumZoom, setMinimumZoom] = useState(0.25);
   const zoomFloor = useRef(minimumZoom);
@@ -356,12 +408,11 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   // All pages share one scroll range. Size it to the widest page plus
   // writing space on both sides, expanding for marks beyond that space.
   const sheetStyle = useMemo(() => {
-    if (IS_IPAD) return { paddingInline: PDF_CANVAS_MARGIN * zoom, minWidth: `calc(100% + ${PDF_CANVAS_MARGIN * 2 * zoom}px)` };
-    if (IS_IOS) return {};
+    if (IS_IOS && !IS_IPAD) return {};
     const widest = sizes.reduce((max, size) => Math.max(max, size.width), 0);
     // Grow only the side containing a mark so a right-side box never
     // pushes the paper (and the box itself) farther to the right.
-    let left = widest / 2 + desktopWritingMargin(widest);
+    let left = widest / 2 + writingMargin(widest);
     let right = left;
     for (const mark of annotations.marks) {
       const width = sizes[mark.page - 1]?.width;
@@ -409,8 +460,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     const page = shownPage.current;
     const top = latestHeights.current.slice(0, page - 1).reduce((sum, height) => sum + height, 0);
     const height = latestHeights.current[page - 1] - PAGE_GAP;
-    // Keep saved offsets compatible with the previous padded desktop canvas.
-    const horizontal = viewport.scrollLeft + (IS_IOS ? 0 : PDF_CANVAS_MARGIN * zoomValue.current);
+    // Older iPad views stored scrollLeft with 600 points of padding on each side.
+    const horizontal = viewport.scrollLeft + (IS_IOS && !IS_IPAD ? 0 : PDF_CANVAS_MARGIN * zoomValue.current)
+      - (IS_IPAD ? (content.current?.firstElementChild as HTMLElement | null)?.offsetLeft ?? 0 : 0);
     writePdfView(doc.id, { page, zoom: zoomValue.current, horizontal, ...((!IS_IOS || IS_IPAD) && height > 0 ? { vertical: Math.min(1, Math.max(0, (viewport.scrollTop - top) / height)) } : {}) });
   }, [doc.id]);
   function scheduleMeasure() {
@@ -446,9 +498,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       restored.current = true;
       if (container.current && (!IS_IOS || IS_IPAD)) {
         const margin = PDF_CANVAS_MARGIN * zoom;
-        element.scrollLeft = !saved.hasZoom && !IS_IOS
-          ? desktopWritingMargin(base.width * zoom)
-          : (saved.horizontal ?? margin) - (IS_IOS ? 0 : margin);
+        const paperLeft = (content.current?.firstElementChild as HTMLElement | null)?.offsetLeft ?? 0;
+        element.scrollLeft = IS_IPAD
+          ? paperLeft + (saved.horizontal ?? margin) - margin
+          : !saved.hasZoom ? writingMargin(base.width * zoom) : (saved.horizontal ?? margin) - margin;
       }
       if (initialPage !== undefined) jumpToReference(initialPage);
       else jump(Math.min(saved.page, pages.length), !IS_IOS || IS_IPAD ? saved.vertical ?? 0 : 0);
@@ -469,7 +522,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
           return;
         }
       }
-      if (!IS_IOS && pages.length) {
+      if ((!IS_IOS || IS_IPAD) && pages.length) {
         const minimum = minimumPdfZoom(element.clientWidth, base.width);
         if (minimum !== zoomFloor.current) {
           setMinimumZoom(minimum);
@@ -614,6 +667,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         const scale = preview / zoomValue.current;
         // Scale page content around the gesture anchor while keeping each gap in CSS pixels.
         for (const { element, gapOffset } of previewPages.current) {
+          if (IS_IPAD && gapOffset === 0) {
+            const canvas = element.querySelector("canvas");
+            if (canvas) pinchRenderers.get(canvas)?.(preview);
+          }
           element.style.transform = `translate3d(${panX}px, ${panY + gapOffset * (1 - scale)}px, 0) scale(${scale})`;
         }
       });
@@ -1107,7 +1164,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       if (!IS_IPAD || !annotations.ready || writeBlocked || !pdf || pending || cropping) return;
       setSelecting(false); setAnnotationArea(false); setQuestionCropping(false); setAnnotationEditor(null); setCanvasTool(tool);
     },
-    setDrawingColor: color => { if (IS_IPAD && COLORS.some(option => option.value === color)) setInkColor(color); },
+    setDrawingColor: color => { if (IS_IPAD && /^#[0-9a-f]{6}$/i.test(color)) setInkColor(color); },
     setDrawingWidth: halfPoints => {
       if (IS_IPAD && Number.isInteger(halfPoints) && halfPoints >= 2 && halfPoints <= 20) setInkWidth(halfPoints / 2);
     },
@@ -1256,7 +1313,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     } : undefined} onScroll={scheduleMeasure}>
       {!pages.length && <p className="p-8 text-center text-sm text-muted-foreground">Loading PDF</p>}
       <div ref={scrollingContent} className="relative">
-        <div ref={content} className={cn("grid min-w-full w-max justify-items-center", !IS_IOS && "overflow-x-clip")} style={{
+        <div ref={content} className={cn("grid min-w-full w-max justify-items-center", (!IS_IOS || IS_IPAD) && "overflow-x-clip")} style={{
           rowGap: PAGE_GAP, paddingBottom: PAGE_GAP,
           ...sheetStyle,
         }}>{sizes.map((size, index) => <PdfPage retryPage={failed.has(index) ? retry : undefined} canvasMarks={canvasOptions} find={find} key={index} page={pages[index]} pageNumber={index + 1} width={size.width} height={size.height} zoom={zoom} active={activeSet.has(index)} annotations={annotations.annotations} onAnnotationOpen={openAnnotation} quoteRegions={worksheetReference ? undefined : quoteRegions.get(index + 1)} onQuoteNavigate={navigateToQuote} quoteNavigationDisabled={selecting || cropping || pinching} selecting={selecting && !pending && !cropping && !pinching} onCancel={cancelSelection} onSelect={selectRegion} />)}</div>

@@ -4,7 +4,7 @@ import { Move, Trash2 } from "lucide-react";
 import { ToolButton } from "./ui/tool-button";
 import { pdfInkColor, simplifyInk, type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
 export const PDF_CANVAS_MARGIN = 600;
-export const desktopWritingMargin = (width: number) => width * 0.5;
+export const writingMargin = (width: number) => width * 0.5;
 const textControlSize = IS_IPAD ? 44 : 24;
 
 export function pdfTextBoxWidth(zoom: number, editing: boolean) {
@@ -40,10 +40,10 @@ function PdfTextBox({ body, zoom, tool, available, ...props }: React.ComponentPr
 
 export function PdfCanvasLayer({ page, width, height, zoom, tool, color, inkWidth, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; inkWidth: number; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
   const clipId = useId();
-  const gutter = IS_IOS
-    ? (IS_IPAD ? PDF_CANVAS_MARGIN * zoom : 0)
+  const gutter = IS_IOS && !IS_IPAD
+    ? 0
     // Keep older strokes outside the writing area erasable.
-    : tool === "eraser" ? Math.max(PDF_CANVAS_MARGIN * zoom, desktopWritingMargin(width)) : desktopWritingMargin(width);
+    : tool === "eraser" ? Math.max(PDF_CANVAS_MARGIN * zoom, writingMargin(width)) : writingMargin(width);
   const host = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ pointer: number; points: InkPoint[]; erased: Set<string> } | null>(null);
   const textTap = useRef<{ pointer: number; x: number; y: number } | null>(null);
@@ -85,7 +85,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, inkWidt
     const bounds = host.current!.getBoundingClientRect();
     const x = event.clientX - bounds.left - gutter;
     // Pointer capture keeps delivering moves beyond the writing surface.
-    const localX = !IS_IOS && tool === "pen" ? Math.max(-gutter, Math.min(width + gutter, x)) : x;
+    const localX = tool === "pen" ? Math.max(-gutter, Math.min(width + gutter, x)) : x;
     return { x: localX / width, y: (event.clientY - bounds.top) / height };
   }
   function erase(p: InkPoint) {
@@ -147,8 +147,10 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, inkWidt
     <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
       <defs><clipPath id={clipId}><rect x={gutter} y={0} width={width} height={height} /></clipPath></defs>
       {[...marks.filter(mark => mark.kind === "ink").map(mark => ({ id: mark.id, points: mark.points, color: mark.color, width: mark.width * width })), ...(draft.length ? [{ id: "draft", points: draft, color, width: inkWidth }] : [])].map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={mark.width}>
-        <path d={path(mark.points)} className="pdf-off-page-ink" style={{ color: pdfInkColor(mark.color) }} />
-        <path d={path(mark.points)} clipPath={`url(#${clipId})`} stroke={pdfInkColor(mark.color)} />
+        {IS_IPAD ? <path d={path(mark.points)} stroke={pdfInkColor(mark.color)} /> : <>
+          <path d={path(mark.points)} className="pdf-off-page-ink" style={{ color: pdfInkColor(mark.color) }} />
+          <path d={path(mark.points)} clipPath={`url(#${clipId})`} stroke={pdfInkColor(mark.color)} />
+        </>}
       </g>)}
     </svg>
     {/* Text inputs need an edge against the off-page workspace in both themes. */}
