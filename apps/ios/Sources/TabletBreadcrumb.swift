@@ -13,6 +13,8 @@ struct TabletBreadcrumb: View {
     let changeSection: (String) -> Void
     var compact: Bool = false
     var showWholeNote: (() -> Void)?
+    @State private var showingModules = false
+    @State private var showingSections = false
 
     private var moduleTitle: String { modules.first { $0.id == scope }?.name ?? "All modules" }
     private var separateMenuChrome: CGFloat { compact ? 114 : 78 }
@@ -56,23 +58,24 @@ struct TabletBreadcrumb: View {
     var body: some View {
         let widths = labelWidths
         HStack(spacing: 8) {
-            Menu {
-                if combinesMenus {
-                    Section("Modules") { moduleActions }
-                    Section("Sections") { sectionActions }
-                } else {
-                    moduleActions
-                }
-            } label: {
+            Button { showingModules = true } label: {
                 breadcrumbLabel(moduleTitle, width: widths.module)
-            }.accessibilityLabel(combinesMenus ? "\(moduleTitle), module and view" : "Module scope")
-                .accessibilityValue(combinesMenus ? section.capitalized : "")
+            }
+            .accessibilityLabel(combinesMenus ? "\(moduleTitle), module and view" : "Module scope")
+            .accessibilityValue(combinesMenus ? section.capitalized : "")
+            .popover(isPresented: $showingModules) {
+                choices(includeModules: true, includeSections: combinesMenus)
+            }
             if !combinesMenus {
                 Text("/").foregroundStyle(.secondary)
                     .fixedSize(horizontal: compact, vertical: false)
-                Menu { sectionActions } label: {
+                Button { showingSections = true } label: {
                     breadcrumbLabel(section.capitalized, width: widths.section)
-                }.accessibilityLabel("Select module section")
+                }
+                .accessibilityLabel("Select module section")
+                .popover(isPresented: $showingSections) {
+                    choices(includeModules: false, includeSections: true)
+                }
             }
             if widths.item > 0, let item = distinctTitle {
                 Text("›").foregroundStyle(.secondary)
@@ -86,32 +89,70 @@ struct TabletBreadcrumb: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    @ViewBuilder private var moduleActions: some View {
-        Picker("Module", selection: Binding(get: { scope }, set: { changeScope($0) })) {
-            Text("All modules").tag(nil as String?).disabled(section == "notes")
-            ForEach(modules) { module in
-                Text(module.name).lineLimit(1).tag(Optional(module.id))
+    // Native Menu puts a picker checkmark in the leading icon column.
+    // A popover lets both selectors share a separate trailing indicator.
+    private func choices(includeModules: Bool, includeSections: Bool) -> some View {
+        let moduleCount = includeModules ? modules.count + 1 : 0
+        let sectionCount = includeSections ? (questionsEnabled ? 4 : 3) : 0
+        let combined = includeModules && includeSections
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if includeModules {
+                    choice("All modules", selected: scope == nil) { changeScope(nil) }
+                        .disabled(section == "notes")
+                    ForEach(modules) { module in
+                        choice(module.name, selected: scope == module.id) { changeScope(module.id) }
+                    }
+                }
+                if combined {
+                    Divider().padding(.vertical, 6)
+                    Text("Sections").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                        .frame(minHeight: 24).accessibilityAddTraits(.isHeader)
+                }
+                if includeSections {
+                    if let showWholeNote {
+                        choice("Whole Note", icon: "arrow.up.left.and.arrow.down.right", selected: false, action: showWholeNote)
+                    } else {
+                        sectionButton("notes", icon: "note.text")
+                    }
+                    sectionButton("files", icon: "doc.text")
+                    if questionsEnabled { sectionButton("questions", icon: "questionmark.circle") }
+                    sectionButton("review", icon: "rectangle.stack")
+                }
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
         }
-        .pickerStyle(.inline)
-    }
-
-    @ViewBuilder private var sectionActions: some View {
-        if let showWholeNote {
-            Button("Whole Note", systemImage: "arrow.up.left.and.arrow.down.right", action: showWholeNote)
-        } else {
-            sectionButton("notes", icon: "note.text")
-        }
-        sectionButton("files", icon: "doc.text")
-        if questionsEnabled { sectionButton("questions", icon: "questionmark.circle") }
-        sectionButton("review", icon: "rectangle.stack")
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 268)
+        .frame(idealHeight: min(540, CGFloat(moduleCount + sectionCount) * 44 + (combined ? 53 : 16)))
+        .font(.body)
+        .buttonStyle(.plain)
+        .presentationCompactAdaptation(.popover)
     }
 
     private func sectionButton(_ destination: String, icon: String) -> some View {
-        let selected = combinesMenus && section == destination
-        return Button(destination.capitalized, systemImage: selected ? "checkmark" : icon) {
+        choice(destination.capitalized, icon: icon, selected: section == destination) {
             changeSection(destination)
         }
+    }
+
+    private func choice(_ title: String, icon: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            showingModules = false
+            showingSections = false
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                if let icon { Image(systemName: icon).frame(width: 22) }
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)) }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
