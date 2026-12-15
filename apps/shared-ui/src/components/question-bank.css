@@ -56,7 +56,7 @@
   grid-template-columns: var(--question-sheet-gutter) minmax(0, 1fr);
   align-items: start;
 }
-.question-part-folded:not(.bank-reorder-outline *) > :is(.bank-drag-row, .worksheet-question-heading)::before {
+.question-part-folded:not(.bank-reorder-outline *, .native-questions *) > :is(.bank-drag-row, .worksheet-question-heading)::before {
   content: "";
   position: absolute;
   inset-block: 0;
@@ -65,7 +65,7 @@
   box-shadow: inset 0 1px var(--question-paper-seam);
   pointer-events: none;
 }
-.question-part-folded:not(.bank-reorder-outline *) :is(.bank-part-count, .worksheet-answered) {
+.question-part-folded:not(.bank-reorder-outline *, .native-questions *) :is(.bank-part-count, .worksheet-answered) {
   position: relative;
   color: var(--question-paper-text, #555);
 }
@@ -177,26 +177,36 @@
   .question-bank-page:not(.bank-reorder-outline, .native-questions *) :is(.bank-drag-row, .worksheet-question-heading):is(:hover, :focus-within) .bank-disclosure { opacity: 1; }
 }
 
-/* Native touch actions stay in the gutter with their existing hit targets. */
-.native-questions .question-bank-page { --question-sheet-gutter: 5rem; }
-.native-questions .worksheet-answered { padding-block: 8px; }
-.native-questions .question-sheet-row > .bank-drag-row {
+/* Folded native headings stay on the app surface so the paper never covers a label. */
+.native-questions .worksheet-answered { margin-inline-start: auto; padding-block: 8px; }
+.native-questions .question-part-folded > :is(.bank-drag-row, .worksheet-question-heading) {
+  flex-wrap: wrap;
+}
+.native-tablet .native-questions .question-bank-page { --question-sheet-gutter: 5rem; }
+.native-tablet .native-questions .question-sheet-row > .bank-drag-row {
   display: grid;
   grid-template-columns: 1rem minmax(0, 1fr);
 }
-.native-questions .question-sheet-row > .bank-drag-row > .bank-row-menu {
+.native-tablet .native-questions .question-sheet-row > .bank-drag-row > .bank-row-menu {
   grid-column: 2;
   margin: 0;
 }
-.native-questions .question-sheet-row > .bank-drag-row > input[type="checkbox"] {
+.native-tablet .native-questions .question-sheet-row > .bank-drag-row > input[type="checkbox"] {
   grid-column: 2;
   grid-row: 3;
 }
-.native-phone .native-questions .question-bank-page { --question-sheet-gutter: 3.5rem; }
+
+/* The phone uses the whole reading width for both the question and its answer. */
+.native-phone .native-questions .question-sheet-row:not([hidden]) { display: block; }
 .native-phone .native-questions .question-sheet-row > :is(.bank-drag-row, .worksheet-question-heading) {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+  padding-inline-end: 0;
+}
+.native-phone .native-questions .question-sheet-row > .question-sheet-body {
+  padding: 6px;
+  border-radius: 6px;
+  border-block-start: none;
+  --sheet-top: 1px;
+  --sheet-bottom: -1px;
 }
 
 /* Feedback is out of flow so choosing an intent never moves the hit target. */
