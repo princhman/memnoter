@@ -11,10 +11,10 @@ final class SectionFocusUITests: XCTestCase {
         field.tap()
         field.typeText("Contents navigation")
         app.buttons["Save"].tap()
-        app.revealEditorIfCovered()
         let editor = app.webViews.textViews.firstMatch
         let ready = NSPredicate(format: "exists == true AND enabled == true")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: editor)], timeout: 20), .completed)
+        app.revealEditorIfCovered()
         editor.tap()
         // XCTest can finish injecting a long string before WebKit consumes its
         // keyboard events on CI. Let each paragraph render before sending more.

@@ -10,10 +10,10 @@ final class DrawingUITests: XCTestCase {
         let field = app.textFields["Name"]
         field.tap(); field.typeText("Drawing save regression")
         app.buttons["Save"].tap()
-        app.revealEditorIfCovered()
         XCTAssertTrue(app.webViews.textViews.firstMatch.existsOrWait(timeout: 15))
-        let actions = app.buttons["Note actions"]
-        XCTAssertTrue(actions.existsOrWait(timeout: 5))
+        app.revealEditorIfCovered()
+        let actions = app.navigationBars.buttons["Note actions"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: actions)], timeout: 8), .completed)
         actions.tap()
         let insert = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Insert drawing")).firstMatch
         XCTAssertTrue(insert.existsOrWait(timeout: 5)); insert.tap()
