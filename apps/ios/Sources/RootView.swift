@@ -718,13 +718,7 @@ struct RootView: View {
         .toolbar {
             if showCompactSidebarButton {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        withAnimation {
-                            phoneColumn = .sidebar
-                            columnVisibility = .all
-                        }
-                    } label: { Image(systemName: "sidebar.left") }
-                    .accessibilityLabel("Show Sidebar")
+                    CompactSidebarButton()
                 }
                 if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
             }
@@ -2286,5 +2280,16 @@ private struct PdfModeButton: View {
             .accessibilityValue(active ? "On" : "Off")
             .opacity(enabled ? 1 : 0.35)
             .disabled(!enabled)
+    }
+}
+
+// Read dismiss inside the collapsed detail column, where it pops back to
+// the sidebar without clearing the current module selection.
+private struct CompactSidebarButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button { dismiss() } label: { Image(systemName: "sidebar.left") }
+            .accessibilityLabel("Show Sidebar")
     }
 }
