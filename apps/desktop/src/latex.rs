@@ -26,8 +26,11 @@ impl Archives {
             return Err("Invalid TeX archive request".into());
         }
         if let Some(i) = self.aborted.iter().position(|(id, _)| id == key) {
-            self.aborted.remove(i);
-            return Err("TeX archive request cancelled".into());
+            if let Some((_, time)) = self.aborted.remove(i) {
+                if time.elapsed() < Duration::from_secs(30) {
+                    return Err("TeX archive request cancelled".into());
+                }
+            }
         }
         let cancel = memnoter_latex::Cancellation::default();
         self.active.insert(key.clone(), cancel.clone());
@@ -59,6 +62,11 @@ fn archive_abort_before_or_after_registration_is_window_scoped() {
     archives.abort(key);
     assert!(active.check().is_err());
     assert!(other.check().is_ok());
+    let expired = ("main".into(), "expired".into());
+    archives
+        .aborted
+        .push_back((expired.clone(), Instant::now() - Duration::from_secs(31)));
+    assert!(archives.begin(&expired).is_ok());
 }
 
 #[tauri::command]
