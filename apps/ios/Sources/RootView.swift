@@ -953,9 +953,9 @@ struct RootView: View {
                     TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 },
                                    addPdf: { beginPdfImport(reader.moduleId) }, library: preview)
                     .padding(.horizontal, 4)
+                    .disabled(preview != nil && (busy || !previewLoaded))
                 }
             }), closePreview: preview?.close)
-            .disabled(preview != nil && (busy || !previewLoaded))
     }
 
     private func tabletNoteTools(_ session: WebSession) -> some View {
