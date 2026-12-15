@@ -331,6 +331,7 @@ test('insert and follow image, PDF page, question and worksheet mentions', async
           questions: Object.entries(bank.questions).map(([id, { title, order }]) => ({ id, title, order })),
           worksheets: Object.entries(bank.attempts).map(([id, { title }]) => ({ id, title })),
         } : null;
+        if (command === 'worksheet_answer_documents_load') return args.leafPartIds.map(() => ({ document: [0, 0], expected: 'empty', plainText: null }));
         if (command === 'worksheet_answer_document_load') return { document: [0, 0], expected: 'empty', plainText: null };
         return [];
       } } });

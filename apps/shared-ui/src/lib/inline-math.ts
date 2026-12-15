@@ -360,6 +360,16 @@ export const InlineMath = Node.create<InlineMathOptions>({
     const name = this.name;
     const type = this.type;
     const collect = createMathIndex(name);
+    // A zero-width replaced element gives Chromium a caret stop without
+    // inserting characters into the source. WebKit needs side 1 to draw
+    // the caret before a formula, including an empty one.
+    const anchor = () => {
+      const image = document.createElement("img");
+      image.style.cssText = "width: 0; height: 1em; display: inline;";
+      image.alt = "";
+      image.setAttribute("aria-hidden", "true");
+      return image;
+    };
     const pluginKey = new PluginKey<{ nodes: ReturnType<typeof collect> }>("inlineMath");
     const editor = this.editor;
     const renderActions = this.options.renderPreviewActions;
@@ -467,8 +477,21 @@ export const InlineMath = Node.create<InlineMathOptions>({
             if (!pluginState || !pluginState.nodes.length)
               return DecorationSet.empty;
 
-            const { from, to, empty } = state.selection;
+            const { from, to, empty, $from, $to } = state.selection;
             const decos: Decoration[] = [];
+            // Only a selection endpoint can display a caret. Text already
+            // provides a native stop; keep inert widgets out of other rows.
+            for (const edge of empty ? [$from] : [$from, $to]) {
+              if (edge.textOffset || edge.parent.type === type) continue;
+              if (edge.nodeAfter?.type === type && !edge.nodeBefore?.isText) {
+                decos.push(Decoration.widget(edge.pos, anchor, { side: 1, key: "math-before", raw: true }));
+              } else if (edge.nodeBefore?.type === type && !edge.nodeAfter) {
+                decos.push(Decoration.widget(edge.pos, anchor, { side: 1, key: "math-after", raw: true }));
+              }
+            }
+            if (empty && $from.parent.type !== type) {
+              return decos.length ? DecorationSet.create(state.doc, decos) : DecorationSet.empty;
+            }
 
             for (const { pos, size, tex } of pluginState.nodes) {
               const end = pos + size;
@@ -492,30 +515,11 @@ export const InlineMath = Node.create<InlineMathOptions>({
                   );
                 }
               } else {
-                // Give a formula-only paragraph real line-height caret stops on
-                // both sides without adding characters to the saved document.
-                const anchor = () => {
-                  const image = document.createElement("img");
-                  // An editable replaced element gives Chromium a caret stop
-                  // without text that could swallow input in an ignored widget.
-                  image.style.cssText = "width: 0; height: 1em; display: inline;";
-                  image.alt = "";
-                  image.setAttribute("aria-hidden", "true");
-                  return image;
-                };
-                decos.push(
-                  // side 1 keeps a caret before the formula in front of this
-                  // anchor. Between them, WebKit draws it after an empty one.
-                  Decoration.widget(pos, anchor, { side: 1, key: "math-before", raw: true }),
-                  ...(state.doc.resolve(end).nodeAfter ? [] : [
-                    Decoration.widget(end, anchor, { side: 1, key: "math-after", raw: true }),
-                  ]),
-                );
                 const selected = !empty && from <= pos && to >= end;
                 if (selected) {
                   decos.push(
                     Decoration.node(
-                      pos, end, { class: "is-selected" }, { mathSelected: true },
+                      pos, end, { class: "is-selected" },
                     ),
                   );
                 }

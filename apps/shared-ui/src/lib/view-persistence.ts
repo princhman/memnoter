@@ -5,7 +5,7 @@ import { onHostNavigation } from "./editor-host";
 import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { sectionFocusKey } from "./section-focus";
-import { getFoldedIds } from "./heading-fold";
+import { getFoldedIds, headingFoldKey } from "./heading-fold";
 import {
   appStore,
   clearModuleView,
@@ -78,7 +78,7 @@ function restoreSelection(editor: Editor, view: ModuleView) {
       doc.resolve(clamp(view.head)),
     ),
   );
-  editor.view.dispatch(tr.setMeta("addToHistory", false));
+  if (!tr.selection.eq(editor.state.selection)) editor.view.dispatch(tr.setMeta("addToHistory", false));
 }
 
 let stopActiveRestore: (() => void) | undefined;
@@ -156,7 +156,7 @@ const restoredViews = new WeakMap<Editor, (() => void) | undefined>();
 // Puts back the module's saved scroll position, cursor and focused and folded
 // sections, once per editor. Call it in the task that fills the editor, so the
 // note is first painted the way it was left.
-export function restoreView(editor: Editor, moduleId: string) {
+export function restoreView(editor: Editor, moduleId: string, freshContainer = false) {
   if (editor.isDestroyed || restoredViews.has(editor)) return;
 
   const container = editorHost.scrollContainer(editor.view.dom);
@@ -188,13 +188,17 @@ export function restoreView(editor: Editor, moduleId: string) {
       } else {
         if (saved.focusedSection != null) editor.commands.showSection(saved.focusedSection);
         restoreSelection(editor, saved);
-        editor.commands.setFolds(saved.foldedSections ?? []);
+        if (saved.foldedSections?.length || headingFoldKey.getState(editor.state)?.folded.length) {
+          editor.commands.setFolds(saved.foldedSections ?? []);
+        }
         // A restored caret must not summon the keyboard on launch. Tapping the
         // editor is the user's decision to begin editing.
-        if (editorHost.restoreFocus) editor.commands.focus(undefined, { scrollIntoView: false });
+        // ProseMirror restores the selection without scrolling. The Tiptap
+        // command also queues a second focus and an extra transaction.
+        if (editorHost.restoreFocus && editor.isEditable) editor.view.focus();
         stopRestoring = restoreScroll(editor, container, saved, discard);
       }
-    } else {
+    } else if (!freshContainer) {
       container.scrollTop = 0;
     }
   } catch (error) {
@@ -223,7 +227,9 @@ export function usePersistedView(
     const container = editorHost.scrollContainer(editor.view.dom);
     if (!container) return;
 
-    restoreView(editor, moduleId);
+    // The desktop note route keys the whole scroll container by module.
+    // Avoid forcing synchronous layout to reset a newly mounted pane.
+    restoreView(editor, moduleId, !editorHost.isNative && !beside);
 
     let saveTimeout: number | undefined;
 
@@ -255,7 +261,19 @@ export function usePersistedView(
       }
     };
 
-    editor.on("transaction", scheduleSave);
+    // Metadata-only updates (e.g. card schedules) need no geometry read
+    // while React is taking the previous note out of the layout.
+    let previous = editor.state;
+    const onTransaction = () => {
+      const next = editor.state;
+      if (previous.doc !== next.doc || !previous.selection.eq(next.selection) ||
+          sectionFocusKey.getState(previous) !== sectionFocusKey.getState(next) ||
+          headingFoldKey.getState(previous)?.folded !== headingFoldKey.getState(next)?.folded) {
+        scheduleSave();
+      }
+      previous = next;
+    };
+    editor.on("transaction", onTransaction);
     container.addEventListener("scroll", scheduleSave, { passive: true });
 
     return () => {
@@ -267,8 +285,8 @@ export function usePersistedView(
         window.clearTimeout(saveTimeout);
         save();
       }
-      editor.off("transaction", scheduleSave);
+      editor.off("transaction", onTransaction);
       container.removeEventListener("scroll", scheduleSave);
     };
-  }, [editor, isReady, moduleId]);
+  }, [editor, isReady, moduleId, beside]);
 }

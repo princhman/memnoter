@@ -2,7 +2,7 @@ import { commitViewportLayout } from "./reader-scroll";
 import { editorHost } from "./editor-host";
 // Share one observer and one mount frame across an editor's formula views.
 // Keep rendered views mounted: scrolling back should not repeat their work.
-export function createViewportRenderer() {
+export function createViewportRenderer(overscan = 800) {
   const pending = new Map<HTMLElement, () => void>();
   let observer: IntersectionObserver | undefined;
   let frame: number | undefined;
@@ -47,7 +47,7 @@ export function createViewportRenderer() {
           },
           {
             root: first ? editorHost.scrollContainer(first) : null,
-            rootMargin: "800px 0px",
+            rootMargin: `${overscan}px 0px`,
           },
         );
         for (const target of pending.keys()) observer.observe(target);

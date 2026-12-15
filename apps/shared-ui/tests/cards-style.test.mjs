@@ -29,7 +29,7 @@ test("real card decorations hide braces and tint prose and rendered math in eith
           const s = getComputedStyle(el); const r = el.getBoundingClientRect();
           return { text: el.textContent, size: parseFloat(s.fontSize), display: s.display, background: s.backgroundColor, shadow: s.boxShadow, width: r.width, height: r.height };
         });
-        return { braces: read(".cloze-brace"), text: read(".cloze-text"), math: read(".cloze-math .inline-math-widget") };
+        return { braces: read(".cloze-brace"), text: read(".cloze-text"), math: read(".cloze-math.inline-math-widget") };
       });
       assert.ok(styles.braces.length >= 2);
       assert.ok(styles.braces.every(s => s.size === 0 && s.display !== "none"));
@@ -107,7 +107,7 @@ test("group editing, hover and dot focus preserve geometry while exposing syntax
         assert.equal(hovered.answers[answerIndex].shadow, clozeShadow);
         assert.notEqual(clozeShadow, "none");
         if (groupIndex === 1) {
-          for (const selector of ['.card-group-answer-math .inline-math-widget', '.card-group-answer-formula .katex-display']) {
+          for (const selector of ['.card-group-answer-math.inline-math-widget', '.card-group-answer-formula .katex-display']) {
             assert.equal(await page.locator(selector).evaluate(el => getComputedStyle(el).boxShadow), clozeShadow, "rendered math shares the answer underline");
           }
         }

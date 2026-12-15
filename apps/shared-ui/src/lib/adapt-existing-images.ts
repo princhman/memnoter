@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { call } from "./backend";
-import { appendSavedUpdate, applySavedContent, reconcileContent, type ContentUpdate, type GetContentResponse } from "./content";
+import { appendSavedUpdate, applySavedContent, reconcileContent, type ContentUpdate, readNoteContent } from "./content";
 import { isNoteFromNewerVersion } from "./editor-schema";
 import { isStaticRaster } from "./image-correction";
 import { flushSaves } from "./saves";
@@ -13,7 +13,7 @@ export function adaptExistingImages() {
     const modules = await call<Module[]>("modules");
 
     for (const { id: moduleId } of modules) {
-      const saved = await call<GetContentResponse>("get_content", { moduleId });
+      const saved = await readNoteContent(moduleId);
       const content = reconcileContent(moduleId, saved);
       const files = new Map(content.files.map(file => [file.id, file.file_type]));
       const doc = new Y.Doc();
