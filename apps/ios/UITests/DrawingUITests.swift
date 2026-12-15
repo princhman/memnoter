@@ -60,6 +60,7 @@ final class DrawingUITests: XCTestCase {
         XCTAssertFalse(imageActions.exists, "Close must also return without an image selection")
         app.terminate(); app.launch()
         XCTAssertTrue(drawing.existsOrWait(timeout: 15))
+        app.revealEditorIfCovered()
         XCTAssertTrue(canvas.waitForNonExistence(timeout: 5), "Wait for the drawing sheet to finish dismissing")
         drawing.tap()
         XCTAssertTrue(imageActions.existsOrWait(timeout: 5)); imageActions.tap()
