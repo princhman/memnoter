@@ -124,6 +124,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .manage(latex::WindowProjects::default())
+        .manage(latex::ArchiveRequests::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 latex::close_window(window);
@@ -216,6 +217,8 @@ pub fn run() {
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,
             pdf_picker::print_document,
+            latex::latex_fetch_archive,
+            latex::latex_abort_archive,
             latex::latex_status,
             latex::latex_install,
             latex::latex_put_blob,

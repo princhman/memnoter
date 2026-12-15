@@ -10,11 +10,68 @@ use tauri::{
 };
 type Service<'a> = tauri::State<'a, Arc<Compiler>>;
 
+// Each editor window can fetch independent dependencies concurrently.
+#[derive(Default)]
+pub(crate) struct ArchiveRequests(Mutex<BTreeMap<(String, String), memnoter_latex::Cancellation>>);
+
+#[tauri::command]
+pub(crate) async fn latex_fetch_archive(
+    window: tauri::WebviewWindow,
+    request_id: String,
+    name: String,
+    mirror: String,
+) -> Result<Response, String> {
+    let requests = window.state::<ArchiveRequests>();
+    let key = (window.label().to_owned(), request_id);
+    let cancel = memnoter_latex::Cancellation::default();
+    {
+        let mut active = requests.0.lock().unwrap();
+        if active.contains_key(&key) || key.1.len() > 128 {
+            return Err("Invalid TeX archive request".into());
+        }
+        active.insert(key.clone(), cancel.clone());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        memnoter_latex::wasm_archive(&name, &mirror, &cancel)
+    })
+    .await;
+    requests.0.lock().unwrap().remove(&key);
+    result
+        .map_err(|e| e.to_string())?
+        .map(Response::new)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn latex_abort_archive(window: tauri::WebviewWindow, request_id: String) {
+    if let Some(cancel) = window
+        .state::<ArchiveRequests>()
+        .0
+        .lock()
+        .unwrap()
+        .get(&(window.label().to_owned(), request_id))
+    {
+        cancel.cancel();
+    }
+}
+
 /// The renderer cannot send a final IPC message after its webview is destroyed.
 #[derive(Default)]
 pub(crate) struct WindowProjects(Mutex<BTreeMap<String, BTreeMap<String, String>>>);
 
 pub(crate) fn close_window<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    window
+        .state::<ArchiveRequests>()
+        .0
+        .lock()
+        .unwrap()
+        .retain(|(label, _), cancel| {
+            if label == window.label() {
+                cancel.cancel();
+                return false;
+            }
+            true
+        });
     let projects = window
         .state::<WindowProjects>()
         .0

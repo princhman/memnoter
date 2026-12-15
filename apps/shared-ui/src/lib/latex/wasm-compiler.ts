@@ -1,6 +1,7 @@
 import type { SiglumCompiler } from "@siglum/engine";
 import workerUrl from "@siglum/engine/worker?url";
-import { call, isNativeHost } from "../backend";
+import { invoke } from "@tauri-apps/api/core";
+import { call, isNativeHost, isTauri } from "../backend";
 import type { CompileResult, LatexCompiler, LatexProject } from "./project";
 import type { LatexInstallProgress } from "./tauri-compiler";
 import { parseTexLog } from "./tex-log";
@@ -74,6 +75,20 @@ const nativeTransport: ArchiveTransport = async (name, [mirror], maxBytes, signa
   return bytes;
 };
 
+// The desktop host validates the package and mirror against its own manifest.
+// Use a binary IPC response so large archives do not expand into JSON arrays.
+const desktopTransport: ArchiveTransport = async (name, [mirror], _maxBytes, signal) => {
+  signal?.throwIfAborted();
+  const requestId = crypto.randomUUID();
+  const cancel = () => { void invoke("latex_abort_archive", { requestId }).catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const bytes = await invoke<ArrayBuffer>("latex_fetch_archive", { name, mirror, requestId });
+    signal?.throwIfAborted();
+    return new Uint8Array(bytes);
+  } finally { signal?.removeEventListener("abort", cancel); }
+};
+
 function packageFetcher(compiler: SiglumCompiler, transport: ArchiveTransport) {
   const manifest = compiler.bundleManager.fileManifest as Record<string, unknown> | null;
   const bundledFiles = new Set(Object.keys(manifest ?? {}).map(path => path.slice(path.lastIndexOf("/") + 1)));
@@ -99,7 +114,7 @@ let packages: TexPackageFetcher | undefined;
 const installListeners = new Set<(progress: LatexInstallProgress) => void>();
 
 /** One engine per page: Siglum keeps a single worker and one compile at a time. */
-export function prepareWasmEngine(onProgress?: (progress: LatexInstallProgress) => void, transport: ArchiveTransport = isNativeHost() ? nativeTransport : directTransport): Promise<SiglumCompiler> {
+export function prepareWasmEngine(onProgress?: (progress: LatexInstallProgress) => void, transport: ArchiveTransport = isTauri() ? desktopTransport : isNativeHost() ? nativeTransport : directTransport): Promise<SiglumCompiler> {
   if (onProgress) installListeners.add(onProgress);
   engine ??= (async () => {
     const report = (bytes: number, total: number) => { for (const listener of installListeners) listener({ phase: "engine", bytes, total }); };

@@ -7,9 +7,9 @@ import type { SourceNavigation } from "./synctex";
 type Availability = { kind: "ready" } | { kind: "checking" } | { kind: "installing"; progress: LatexInstallProgress | null } | { kind: "failed"; message: string } | { kind: "unavailable"; message: string };
 export function useLatexCompiler(supplied: LatexCompiler | undefined, documentId?: string) {
   const desktop = !supplied && isTauri() && !IS_IOS && !IS_WINDOWS;
-  // iPhone and iPad compile in the web view with TeX Live in WebAssembly.
-  const device = !supplied && IS_IOS;
-  const [availability, setAvailability] = useState<Availability>(() => supplied ? { kind: "ready" } : desktop || device ? { kind: "checking" } : { kind: "unavailable", message: "PDF compilation is available on Mac and Linux. You can edit and download the source here." });
+  // WebView2 and WKWebView compile locally without spawning TeX executables.
+  const device = !supplied && (IS_IOS || (IS_WINDOWS && isTauri()));
+  const [availability, setAvailability] = useState<Availability>(() => supplied ? { kind: "ready" } : desktop || device ? { kind: "checking" } : { kind: "unavailable", message: "PDF compilation is available in the Memnoter app. You can edit and download the source here." });
   const [attempt, retry] = useState(0);
   const [packageProgress, setPackageProgress] = useState<LatexInstallProgress | null>(null);
   const native = useMemo(() => desktop ? new TauriLatexCompiler(undefined, progress => setAvailability({ kind: "installing", progress }), setPackageProgress, documentId) : null, [desktop, documentId]);
