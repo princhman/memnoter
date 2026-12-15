@@ -36,16 +36,17 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await button('Draw on PDF').click();
     const box = await page.locator('[data-pdf-page="1"]').boundingBox();
     await page.mouse.move(box.x + box.width - 50, box.y + 190); await page.mouse.down();
-    await page.mouse.move(box.x + box.width + 90, box.y + 230, { steps: 25 });
+    await page.mouse.move(box.x + box.width * 1.55, box.y + 280, { steps: 25 });
     assert.equal(saves, 0, 'pointer moves must not persist partial strokes');
     await page.mouse.up();
     await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
     assert.equal(saves, 1, 'one update per finished stroke');
     const ink = readPdfCanvasMarks(disk)[0];
     assert.equal(ink.kind, 'ink');
-    assert.ok(ink.points[0].x < 1 && ink.points.at(-1).x > 1);
+    assert.ok(ink.points[0].x < 1);
+    assert.equal(ink.points.at(-1).x, 1.5);
     await button('Eraser').click();
-    await page.mouse.click(box.x + box.width - 20, box.y + 199);
+    await page.mouse.click(box.x + box.width - 50, box.y + 190);
     const count = async expected => {
       await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
       assert.equal(readPdfCanvasMarks(disk).length, expected);
@@ -78,11 +79,12 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await button('Redo').click();
     await text.waitFor();
     assert.equal(await text.inputValue(), 'Outside the page');
+    await button('Delete text box').scrollIntoViewIfNeeded();
     const handle = await button('Move text box').boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await page.mouse.down();
     await page.mouse.move(handle.x + handle.width / 2 + 30, handle.y + handle.height / 2 + 10, { steps: 5 }); await page.mouse.up();
     const moved = await button('Move text box').boundingBox();
-    assert.ok(Math.abs(moved.x - handle.x - 30) < 1);
+    assert.ok(Math.abs(moved.x - handle.x - 30) < 1, JSON.stringify({ box, handle, moved }));
     await button('Undo').click();
     const restored = await button('Move text box').boundingBox();
     assert.ok(Math.abs(restored.x - handle.x) < 1 && Math.abs(restored.y - handle.y) < 1);
@@ -104,8 +106,9 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     assert.equal(await text.inputValue(), 'Outside the page');
     assert.deepEqual(readPdfCanvasMarks(disk), expected);
     assert.ok(Math.abs(left - await page.locator('[data-pdf-page="1"]').evaluate(el => el.getBoundingClientRect().left)) < 1);
+    const percent = parseInt(await page.getByLabel('Zoom level').textContent(), 10);
     await button('Zoom in').click();
-    await page.getByLabel('Zoom level').filter({ hasText: '110%' }).waitFor();
+    await page.getByLabel('Zoom level').filter({ hasText: `${percent + 10}%` }).waitFor();
     assert.deepEqual(readPdfCanvasMarks(disk), expected);
     await button('Text box').click();
     await button('Delete text box').click();
@@ -160,6 +163,51 @@ async function regression(run, ios = false, engine = chromium) {
     await run({ page, disk, url, remote: body => { remoteBody = body; } });
   } finally { await browser?.close(); await server.close(); disk.destroy(); }
 }
+for (const engineName of ['webkit', 'chromium']) test(`Desktop PDF stops at half-page margins and keeps wider annotations reachable (${engineName})`, async () => {
+  const engine = engineName === 'webkit' ? browserHarness(import.meta.url).webkit : chromium;
+  await regression(async ({ page, disk }) => {
+    const viewport = page.locator('.pdf-viewport');
+    const bounds = () => viewport.evaluate(el => {
+      const sheet = el.querySelector('[data-pdf-page="1"]');
+      el.scrollLeft = 0;
+      const left = sheet.getBoundingClientRect().left - el.getBoundingClientRect().left;
+      el.scrollLeft = 10000;
+      const paper = sheet.getBoundingClientRect();
+      return { pan: el.scrollLeft, width: paper.width, left, right: el.getBoundingClientRect().left + el.clientWidth - paper.right };
+    });
+    const out = page.getByRole('button', { name: 'Zoom out', exact: true });
+    const assertFit = async () => {
+      await page.waitForFunction(() => {
+        const el = document.querySelector('.pdf-viewport');
+        return Math.abs(el.clientWidth - 2 * el.querySelector('[data-pdf-page]').getBoundingClientRect().width) < 1;
+      }, null, { timeout: 5000 });
+      const fit = await bounds();
+      assert.equal(fit.pan, 0);
+      assert.ok(Math.abs(fit.left - fit.width / 2) <= 1 && Math.abs(fit.right - fit.width / 2) <= 1, JSON.stringify(fit));
+      assert.ok(await out.isDisabled());
+    };
+    await assertFit();
+    await page.setViewportSize({ width: 540, height: 800 });
+    await page.waitForFunction(() => !document.querySelector('button[aria-label="Zoom out"]').disabled);
+    for (let i = 0; i < 15 && await out.isEnabled(); i++) {
+      const narrow = await bounds();
+      assert.ok(narrow.pan > 0 && Math.abs(narrow.left - narrow.width / 2) <= 1 && Math.abs(narrow.right - narrow.width / 2) <= 1, JSON.stringify(narrow));
+      await out.click();
+    }
+    await assertFit();
+    await viewport.evaluate(el => el.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: 500, bubbles: true, cancelable: true })));
+    await page.waitForTimeout(350);
+    await assertFit();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await assertFit();
+    createPdfCanvasMark(disk, { kind: 'text', page: 1, color: '#9333ea', x: 1.1, y: .2, body: 'Outside' });
+    await page.reload();
+    const text = page.getByRole('textbox', { name: 'PDF text box' });
+    await text.waitFor();
+    assert.ok((await bounds()).pan > 0);
+    assert.ok(await text.evaluate(el => el.getBoundingClientRect().right <= el.closest('.pdf-viewport').getBoundingClientRect().right));
+  }, false, engine);
+});
 test('iPhone marks do not enlarge the PDF scroll width', async () => {
   await regression(async ({ page, disk }) => {
     const width = () => page.locator('.pdf-viewport').evaluate(el => el.scrollWidth);
@@ -173,7 +221,7 @@ test('iPhone marks do not enlarge the PDF scroll width', async () => {
 });
 test('PDF reopen restores a vertical fraction across zoom and viewport changes', async () => {
   await regression(async ({ page, url }) => {
-    await page.locator('.pdf-viewport').evaluate(el => { el.scrollTop = 500; });
+    await page.locator('.pdf-viewport').evaluate(el => { el.scrollTop = el.querySelector('[data-pdf-page="2"]').offsetTop + 80; });
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:workspace')).vertical > 0, null, { timeout: 3000 });
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('pdf-view:workspace')));
     // Unmount the viewer before editing its saved state so a resize cannot

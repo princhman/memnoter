@@ -108,7 +108,10 @@ test('region pointer lifecycle and ready PDF canvas crops', async () => {
     await page.waitForFunction(() => document.querySelector('#crop').textContent !== 'null');
     await assertStablePage();
     const crop = JSON.parse(await page.locator('#crop').textContent());
-    assert.deepEqual({ width: crop.width, height: crop.height, pixel: crop.pixel }, { width: 400, height: 400, pixel: [0, 255, 0, 255] });
+    // The 1000px reader fits a 500px page between two half-page margins.
+    // A half-page crop at 2x device scale therefore contains 500px per side.
+    assert.equal(contentBounds.width, 500);
+    assert.deepEqual({ width: crop.width, height: crop.height, pixel: crop.pixel }, { width: 500, height: 500, pixel: [0, 255, 0, 255] });
     assert.deepEqual(crop.source, { documentId: 'selection-pdf', name: 'Selection.pdf', page: 1, region: { x: .25, y: .25, width: .5, height: .5 } });
     const marker = viewer.locator('.pdf-page > .pointer-events-none > div');
     await marker.first().waitFor();
