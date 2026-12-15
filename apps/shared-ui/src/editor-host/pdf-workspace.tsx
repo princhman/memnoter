@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import { beginHostNavigation, editorHost } from "@/lib/editor-host";
 import { revealCaret } from "./scroll";
-import { useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { postNativeEvent } from "@/lib/backend";
@@ -11,6 +11,8 @@ import { documentsKey, useDocuments } from "@/lib/use-documents";
 import { queryClient } from "@/lib/query-client";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { PdfQuoteControls } from "@/components/pdf-quote-controls";
+import { IS_IPAD } from "@/lib/platform";
+import { PdfPaneDivider } from "@/components/resizable-pdf-pane";
 import { PdfFileList } from "@/components/pdf-file-list";
 import { DocumentViewer } from "@/components/document-viewer";
 import { pdfReaderControls } from "@/lib/pdf-reader-controls";
@@ -48,7 +50,16 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
   const { activeEditor } = useActiveEditor();
   const host = useRef<HTMLDivElement>(null);
   const [insertedEditor, setInsertedEditor] = useState<Editor | null>(null);
-  const [wide, setWide] = useState(false);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const wide = workspaceWidth >= (IS_IPAD ? 700 : 900);
+  const maxWidth = Math.max(320, workspaceWidth - 360);
+  const fileWidth = Math.min(maxWidth, Math.max(320, Math.round(pane.splitRatio !== undefined
+    ? workspaceWidth * pane.splitRatio : Math.min(560, workspaceWidth * .42))));
+  const resizeFiles = useCallback((width: number) => {
+    if (moduleId && workspaceWidth && width !== fileWidth) {
+      updatePdfPane(moduleId, { splitRatio: Math.min(width, maxWidth) / workspaceWidth });
+    }
+  }, [moduleId, workspaceWidth, maxWidth, fileWidth]);
   const [focused, setFocused] = useState(false);
   const open = !!documentId || !!moduleId && pane.open;
   const coveringNote = open && (!!documentId || !wide);
@@ -65,7 +76,7 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
   useEffect(() => {
     const element = host.current;
     if (!element) return;
-    const measure = () => setWide(element.clientWidth >= 900);
+    const measure = () => setWorkspaceWidth(element.clientWidth);
     measure();
     const observer = new ResizeObserver(measure); observer.observe(element);
     return () => observer.disconnect();
@@ -156,7 +167,8 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
       setInsertedEditor(editor ?? null);
       if (coveringNote && router.state.location === location && current.current.moduleId === moduleId && current.current.pdf === (documentId ?? pane.active)) showNote();
     }} /></>}
-    {open && <aside aria-label="Files" className={`native-pdf-pane ${coveringNote ? "native-pdf-cover" : "native-pdf-beside"}`}>
+    {open && !coveringNote && <PdfPaneDivider width={fileWidth} touchMax={maxWidth} onWidthChange={resizeFiles} />}
+    {open && <aside aria-label="Files" style={coveringNote ? undefined : { width: fileWidth }} className={`native-pdf-pane ${coveringNote ? "native-pdf-cover" : "native-pdf-beside"}`}>
       {documentId ? <FullscreenPdf documentId={documentId} noteModuleId={moduleId} /> : moduleId && <PdfPanel moduleId={moduleId} />}
     </aside>}
   </div>;

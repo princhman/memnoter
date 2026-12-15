@@ -285,6 +285,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const navigate = useNavigate();
   const [saved] = useState(() => readPdfView(doc.id));
   const [zoom, setZoom] = useState(saved.zoom);
+  const followPane = useRef(IS_IPAD && nativeTools && !fullscreen && !saved.hasZoom);
   const [visibleWidth, setVisibleWidth] = useState(0);
   const [minimumZoom, setMinimumZoom] = useState(0.25);
   const zoomFloor = useRef(minimumZoom);
@@ -456,6 +457,15 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         setVisibleWidth(element.clientWidth);
         return;
       }
+      if (followPane.current && pages.length && element.clientWidth && !pinchActive.current) {
+        const fit = clampZoom(element.clientWidth / base.width, zoomFloor.current);
+        if (fit !== zoomValue.current) {
+          const anchor = anchorAt();
+          zoomAnchor.current = anchor && { ...anchor, x: .5 };
+          setZoom(fit);
+          return;
+        }
+      }
       if (!IS_IOS && pages.length) {
         const minimum = minimumPdfZoom(element.clientWidth, base.width);
         if (minimum !== zoomFloor.current) {
@@ -523,6 +533,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   function changeZoom(next: number) {
     const value = clampZoom(next, zoomFloor.current);
     if (value === zoomValue.current) return;
+    followPane.current = false;
     clearPreview();
     zoomAnchor.current = anchorAt();
     setZoom(value);
@@ -562,6 +573,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       }
       preview = Math.max(preview, zoomFloor.current);
       if (preview !== zoomValue.current) {
+        followPane.current = false;
         zoomAnchor.current = anchor;
         setZoom(preview);
       } else { clearPreview(); restoreZoomAnchor(anchor); }

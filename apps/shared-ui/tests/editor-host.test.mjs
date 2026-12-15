@@ -1,4 +1,4 @@
-import { browserHarness } from "./support/browser.mjs";
+import { browserHarness, installTestBridge } from "./support/browser.mjs";
 import { execFileSync } from "node:child_process";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -1292,4 +1292,81 @@ test('native Files opens a module Word document and a standalone presentation in
     await browser?.close();
     await server.close();
   }
+});
+
+test('iPad divider resizes a PDF beside a note and remembers the split through rotation and reopening', async () => {
+  const { chromium } = await import('playwright');
+  const { pdfBytes } = await import('./browser/pdf-region-selection-pdf.mjs');
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  try {
+    await server.listen();
+    for (const engine of [webkit, chromium]) {
+      const browser = await engine.launch();
+      try {
+        const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true, userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
+        page.setDefaultTimeout(10000);
+        await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (chunk => {
+          window.installTestBridge({ native(message) {
+            if (message.kind !== 'call') return;
+            const { command, id } = message;
+            let result = [];
+            if (command === 'modules') result = [{ id: 'math', name: 'Math' }];
+            if (command === 'get_content') result = { state: [], updates: [], files: [] };
+            if (command === 'list_documents') result = [{ id: 'book', moduleId: 'math', kind: 'pdf', name: 'Book.pdf', available: true, pageCount: 1 }];
+            if (command === 'read_pdf_chunk') result = chunk;
+            if (command === 'load_annotations') result = { state: null, revision: 0, generation: 'resize' };
+            queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+          } });
+        })(${JSON.stringify({ total: pdfBytes(1).length, data: pdfBytes(1).toString('base64'), offset: 0 })});`);
+        await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+        const open = async () => {
+          await page.waitForFunction(() => window.memnoterEditor);
+          await page.evaluate(() => window.memnoterEditor.open('math'));
+          await page.locator('[data-pdf-note="math"]').waitFor();
+          await page.evaluate(() => window.memnoterEditor.pdfCommand('openFile', 'book'));
+          await page.locator('.native-pdf-beside .pdf-page canvas').first().waitFor();
+        };
+        await open();
+        const divider = page.getByRole('separator', { name: 'Resize files panel' });
+        const pane = page.locator('.native-pdf-beside');
+        const start = (await pane.boundingBox()).width;
+        const grip = await divider.boundingBox();
+        const x = grip.x + 14, y = grip.y + grip.height / 2;
+        if (engine === chromium) {
+          const touch = await page.context().newCDPSession(page);
+          await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{x,y}] });
+          await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{x:x-220,y}] });
+          await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        } else {
+          await page.mouse.move(x,y); await page.mouse.down();
+          await page.mouse.move(x-220,y,{steps:8}); await page.mouse.up();
+        }
+        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth >= width - 1, start + 220);
+        const expanded = (await pane.boundingBox()).width;
+        await page.waitForFunction(width => {
+          const sheet = document.querySelector('.native-pdf-beside .pdf-page').getBoundingClientRect();
+          return Math.abs(sheet.width - width) < 1 && Math.abs(sheet.right - window.innerWidth) < 1;
+        }, expanded);
+        assert.ok(Math.abs(expanded - start - 220) <= 1);
+        await page.setViewportSize({ width: 820, height: 1180 });
+        await page.waitForFunction(() => document.querySelector('.native-pdf-beside')?.clientWidth === 460);
+        await page.setViewportSize({ width: 620, height: 820 });
+        await page.locator('.native-pdf-cover').waitFor();
+        assert.equal(await divider.count(), 0);
+        await page.setViewportSize({ width: 1180, height: 820 });
+        await pane.waitFor();
+        assert.equal((await pane.boundingBox()).width, expanded);
+        await page.evaluate(() => window.memnoterEditor.pdfCommand('zoomIn'));
+        await page.waitForFunction(width => document.querySelector('.pdf-page').clientWidth > width, expanded);
+        const manual = (await page.locator('.pdf-page').first().boundingBox()).width;
+        await page.reload(); await open();
+        await page.setViewportSize({ width: 1000, height: 800 });
+        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth < width, expanded);
+        assert.equal((await page.locator('.pdf-page').first().boundingBox()).width, manual);
+        await page.setViewportSize({ width: 1180, height: 820 });
+        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth === width, expanded);
+        assert.equal((await pane.boundingBox()).width, expanded);
+      } finally { await browser.close(); }
+    }
+  } finally { await server.close(); }
 });

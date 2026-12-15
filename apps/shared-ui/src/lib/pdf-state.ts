@@ -47,10 +47,11 @@ export function writePdfView(id: string, view: { page: number; zoom: number; hor
   }
 }
 
-export type PdfPaneState = { open: boolean; width: number; active: string | null };
+export type PdfPaneState = { open: boolean; width: number; splitRatio?: number; active: string | null };
 export function parsePdfPane(value: unknown): PdfPaneState {
   if (typeof value !== "object" || value === null) return { open: false, width: 420, active: null };
   return {
+    ...("splitRatio" in value && typeof value.splitRatio === "number" && value.splitRatio > 0 && value.splitRatio < 1 ? { splitRatio: value.splitRatio } : {}),
     open: "open" in value && value.open === true,
     width: "width" in value && typeof value.width === "number" && Number.isFinite(value.width) ? Math.max(320, Math.min(4000, value.width)) : 420,
     active: "active" in value && typeof value.active === "string" ? value.active : null,
