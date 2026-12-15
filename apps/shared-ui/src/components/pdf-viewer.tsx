@@ -1,6 +1,6 @@
 import { DocumentZoom } from "./document-zoom";
 import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
-import { PDF_CANVAS_MARGIN, PdfCanvasLayer, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
+import { PDF_CANVAS_MARGIN, PdfCanvasLayer, desktopWritingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
 import { pdfInkColor, INK_COLORS, type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
 import { toast } from "sonner";
 import { registerQuestionCrop, useBankGate, type CropDraft } from "@/lib/question-bank";
@@ -23,7 +23,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal, flushSync } from "react-dom";
 import { setModulePage } from "@/lib/store";
 import { TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
-import { loadPdf } from "@/lib/pdf-loading";
+import { takePreparedPdf } from "@/lib/pdf-open";
+import { loadReaderPdf } from "@/lib/pdf-loading";
 import "pdfjs-dist/web/pdf_viewer.css";
 import { Check, Pen, Eraser, Type, Hand, Undo2, Redo2, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -64,7 +65,9 @@ function pdfShortcutOverlayOpen() {
   return Array.from(document.querySelectorAll(pdfShortcutOverlays)).some(element => element.getClientRects().length > 0);
 }
 type ZoomAnchor = { page: number; x: number; y: number; clientX: number; clientY: number };
-const clampZoom = (value: number) => Math.max(0.25, Math.min(3, Math.round(value * 1e6) / 1e6));
+const minimumPdfZoom = (viewportWidth: number, pageWidth: number) => IS_IOS ? 0.25
+  : Math.max(0.25, Math.min(3, viewportWidth / (pageWidth + 2 * desktopWritingMargin(pageWidth))));
+const clampZoom = (value: number, minimum: number) => Math.max(minimum, Math.min(3, Math.round(value * 1e6) / 1e6));
 type Size = { width: number; height: number };
 
 // Memoized: scrolling re-renders the viewer, but a page only redraws when it
@@ -92,18 +95,26 @@ const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, heig
     const nextText = document.createElement("div");
     const render = page.render({ canvas: bitmap, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
     const textLayer = new TextLayer({ textContentSource: page.streamTextContent(), container: nextText, viewport });
-    void Promise.all([render.promise, textLayer.render()]).then(() => {
+    // Show the page as soon as the pixels are ready. Selection and highlights
+    // still wait for the matching text layer, including after zoom changes.
+    const paint = render.promise.then(() => {
       if (disposed) return;
       target.width = bitmap.width; target.height = bitmap.height;
       const context = target.getContext("2d");
       if (!context) throw new Error("PDF canvas is unavailable");
       context.drawImage(bitmap, 0, 0);
+      layer.replaceChildren();
+    }).finally(() => { bitmap.width = 0; bitmap.height = 0; });
+    void Promise.all([paint, textLayer.render()]).then(() => {
+      if (disposed) return;
       layer.style.cssText = nextText.style.cssText;
       layer.replaceChildren(...nextText.childNodes);
       setReady({ page, zoom });
-    }).catch(error => { if (!disposed) setError(String(error)); }).finally(() => { bitmap.width = 0; bitmap.height = 0; });
+    }).catch(error => { if (!disposed) setError(String(error)); });
     return () => { disposed = true; render.cancel(); textLayer.cancel(); };
   }, [page, zoom, live]);
+  const marks = canvasMarks.marks.filter(mark => mark.page === pageNumber);
+  const drawing = canvasMarks.tool !== "read" && canvasMarks.tool !== "pan";
   return <div data-pdf-page={pageNumber} className="relative shrink-0" style={{ width, height }}>
     <div className="pdf-page relative bg-white shadow-sm" style={{ width, height, "--scale-factor": zoom, "--total-scale-factor": zoom * (page?.userUnit ?? 1) } as React.CSSProperties}>
     {live && <><canvas ref={canvas} className="absolute inset-0 size-full" /><div ref={text} className="textLayer" /></>}
@@ -114,7 +125,7 @@ const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, heig
     {retryPage && <PdfPageFailure page={pageNumber} retry={retryPage} />}
     {error && <p role="alert" className="relative bg-background p-2 text-sm text-destructive">{error}</p>}
     </div>
-    <PdfCanvasLayer zoom={zoom} page={pageNumber} width={width} height={height} {...canvasMarks} disabled={canvasMarks.disabled || !page} marks={canvasMarks.marks.filter(mark => mark.page === pageNumber)} />
+    {(drawing || marks.length > 0) && <PdfCanvasLayer zoom={zoom} page={pageNumber} width={width} height={height} {...canvasMarks} disabled={canvasMarks.disabled || !page} marks={marks} />}
   </div>;
 });
 
@@ -274,6 +285,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const navigate = useNavigate();
   const [saved] = useState(() => readPdfView(doc.id));
   const [zoom, setZoom] = useState(saved.zoom);
+  const [minimumZoom, setMinimumZoom] = useState(0.25);
+  const zoomFloor = useRef(minimumZoom);
+  zoomFloor.current = minimumZoom;
   const [pinching, setPinching] = useState(false);
   const zoomValue = useRef(zoom);
   zoomValue.current = zoom;
@@ -301,14 +315,20 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     if (!doc.available) { requestSyncedFile(doc.id); return; }
     let disposed = false;
     const abort = new AbortController();
-    let loading: Awaited<ReturnType<typeof loadPdf>> | undefined;
+    let loading: Awaited<ReturnType<typeof loadReaderPdf>> | undefined;
     void (async () => {
-      loading = await loadPdf(doc.id, abort.signal);
+      // Let Strict Mode dispose its probe before claiming the one-shot read.
+      if (import.meta.env.DEV) await Promise.resolve();
+      if (disposed) return;
+      loading = await (takePreparedPdf(doc) ?? loadReaderPdf(doc.id, abort.signal));
       if (disposed) { void loading.destroy(); return; }
       const loaded = await loading.promise;
       const first = await loaded.getPage(1);
       if (disposed) return;
       const viewport = first.getViewport({ scale: 1 });
+      const minimum = minimumPdfZoom(container.current?.clientWidth ?? 0, viewport.width);
+      setMinimumZoom(minimum);
+      setZoom(value => Math.max(value, minimum));
       setBase({ width: viewport.width, height: viewport.height });
       resetPages(first, loaded.numPages, 0);
       setPdf(loaded);
@@ -328,6 +348,32 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     const viewport = page.getViewport({ scale: zoom });
     return { width: viewport.width, height: viewport.height };
   }), [pages, zoom, base]);
+  // All pages share one scroll range. Size it to the widest page plus
+  // writing space on both sides, expanding for marks beyond that space.
+  const sheetStyle = useMemo(() => {
+    if (IS_IPAD) return { paddingInline: PDF_CANVAS_MARGIN * zoom, minWidth: `calc(100% + ${PDF_CANVAS_MARGIN * 2 * zoom}px)` };
+    if (IS_IOS) return {};
+    const widest = sizes.reduce((max, size) => Math.max(max, size.width), 0);
+    // Grow only the side containing a mark so a right-side box never
+    // pushes the paper (and the box itself) farther to the right.
+    let left = widest / 2 + desktopWritingMargin(widest);
+    let right = left;
+    for (const mark of annotations.marks) {
+      const width = sizes[mark.page - 1]?.width;
+      if (!width) continue;
+      if (mark.kind === "text") {
+        const x = (mark.x - 0.5) * width;
+        left = Math.max(left, -x);
+        right = Math.max(right, x + pdfTextBoxWidth(zoom, canvasTool === "text"));
+      } else {
+        for (const point of mark.points) {
+          left = Math.max(left, (0.5 - point.x + mark.width / 2) * width);
+          right = Math.max(right, (point.x - 0.5 + mark.width / 2) * width);
+        }
+      }
+    }
+    return { paddingLeft: left - widest / 2, paddingRight: right - widest / 2 };
+  }, [annotations.marks, sizes, zoom, canvasTool]);
   const heights = useMemo(() => sizes.map(size => size.height + PAGE_GAP), [sizes]);
   const latestHeights = useRef(heights);
   latestHeights.current = heights;
@@ -358,7 +404,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     const page = shownPage.current;
     const top = latestHeights.current.slice(0, page - 1).reduce((sum, height) => sum + height, 0);
     const height = latestHeights.current[page - 1] - PAGE_GAP;
-    writePdfView(doc.id, { page, zoom: zoomValue.current, horizontal: viewport.scrollLeft, ...((!IS_IOS || IS_IPAD) && height > 0 ? { vertical: Math.min(1, Math.max(0, (viewport.scrollTop - top) / height)) } : {}) });
+    // Keep saved offsets compatible with the previous padded desktop canvas.
+    const horizontal = viewport.scrollLeft + (IS_IOS ? 0 : PDF_CANVAS_MARGIN * zoomValue.current);
+    writePdfView(doc.id, { page, zoom: zoomValue.current, horizontal, ...((!IS_IOS || IS_IPAD) && height > 0 ? { vertical: Math.min(1, Math.max(0, (viewport.scrollTop - top) / height)) } : {}) });
   }, [doc.id]);
   function scheduleMeasure() {
     if (frame.current) return;
@@ -385,17 +433,33 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   useLayoutEffect(() => {
     if (pages.length && !restored.current) {
       restored.current = true;
-      if (container.current && (!IS_IOS || IS_IPAD)) container.current.scrollLeft = saved.horizontal ?? PDF_CANVAS_MARGIN * zoom;
+      if (container.current && (!IS_IOS || IS_IPAD)) {
+        const margin = PDF_CANVAS_MARGIN * zoom;
+        container.current.scrollLeft = (saved.horizontal ?? margin) - (IS_IOS ? 0 : margin);
+      }
       if (initialPage !== undefined) jumpToReference(initialPage);
       else jump(Math.min(saved.page, pages.length), !IS_IOS || IS_IPAD ? saved.vertical ?? 0 : 0);
     }
     const element = container.current;
     if (!element) return;
     measure();
-    const observer = new ResizeObserver(scheduleMeasure); observer.observe(element);
+    const observer = new ResizeObserver(() => {
+      if (!IS_IOS && pages.length) {
+        const minimum = minimumPdfZoom(element.clientWidth, base.width);
+        if (minimum !== zoomFloor.current) {
+          setMinimumZoom(minimum);
+          if (zoomValue.current < minimum) {
+            zoomAnchor.current = anchorAt();
+            setZoom(minimum);
+          }
+        }
+      }
+      scheduleMeasure();
+    });
+    observer.observe(element);
     return () => observer.disconnect();
     // Re-measure when the layout changes size, not on every page arrival.
-  }, [pages.length, zoom]);
+  }, [pages.length, zoom, base.width]);
   useLayoutEffect(() => {
     // Lazy page loads can replace estimated sizes above the destination.
     // Realign the jump while the reader is still at its last scroll position.
@@ -445,7 +509,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     zoomAnchor.current = null;
   }, [zoom]);
   function changeZoom(next: number) {
-    const value = clampZoom(next);
+    const value = clampZoom(next, zoomFloor.current);
     if (value === zoomValue.current) return;
     clearPreview();
     zoomAnchor.current = anchorAt();
@@ -484,6 +548,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         touch = null; touchBlocked = true;
         ignoreNativeUntil = ignoreWheelUntil = performance.now() + 250;
       }
+      preview = Math.max(preview, zoomFloor.current);
       if (preview !== zoomValue.current) {
         zoomAnchor.current = anchor;
         setZoom(preview);
@@ -516,7 +581,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         // a scrollbar (and a narrower viewport) before the zoom commits.
         if (!touch) grid.style.overflow = "clip";
       }
-      preview = clampZoom(value);
+      preview = clampZoom(value, zoomFloor.current);
       if (!previewFrame) previewFrame = requestAnimationFrame(() => {
         previewFrame = 0;
         const scale = preview / zoomValue.current;
@@ -1030,7 +1095,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     questionCropping, canCropQuestion: bankEnabled && canSelect && !questionDraft && !writeBlocked,
     drawingTool: canvasTool, drawingColor: inkColor, canDraw: IS_IPAD && canSelect && annotations.ready && !writeBlocked,
     canUndo: !!undo.current.length && !writeBlocked, canRedo: !!redo.current.length && !writeBlocked,
-    canSelect: !!moduleId && canSelect, canAnnotate: canSelect && annotations.ready && !writeBlocked, canZoomIn: zoom < 3, canZoomOut: zoom > 0.25,
+    canSelect: !!moduleId && canSelect, canAnnotate: canSelect && annotations.ready && !writeBlocked, canZoomIn: zoom < 3, canZoomOut: zoom > minimumZoom,
   }) : null;
   useEffect(() => {
     if (!nativeState) return;
@@ -1088,7 +1153,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       </PdfToolGroup>
       <span aria-hidden="true" className="pdf-tool-divider hidden" />
       <PdfToolGroup divided>
-        <DocumentZoom percent={Math.round(zoom * 100)} canDecrease={!!pdf && zoom > 0.25} canIncrease={!!pdf && zoom < 3}
+        <DocumentZoom percent={Math.round(zoom * 100)} canDecrease={!!pdf && zoom > minimumZoom} canIncrease={!!pdf && zoom < 3}
           outHint={formatKeys(action("pdf.zoom-out").keys)} inHint={formatKeys(action("pdf.zoom-in").keys)}
           decrease={() => changeZoom((finishPinch.current?.() ?? zoom) - 0.1)}
           increase={() => changeZoom((finishPinch.current?.() ?? zoom) + 0.1)} />
@@ -1147,7 +1212,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     } : undefined} onScroll={scheduleMeasure}>
       {!pages.length && <p className="p-8 text-center text-sm text-muted-foreground">Loading PDF</p>}
       <div ref={scrollingContent} className="relative">
-        <div ref={content} className="grid min-w-full w-max justify-items-center" style={{ rowGap: PAGE_GAP, paddingBottom: PAGE_GAP, paddingInline: IS_IOS && !IS_IPAD ? undefined : PDF_CANVAS_MARGIN * zoom, minWidth: IS_IOS && !IS_IPAD ? undefined : `calc(100% + ${PDF_CANVAS_MARGIN * 2 * zoom}px)` }}>{sizes.map((size, index) => <PdfPage retryPage={failed.has(index) ? retry : undefined} canvasMarks={canvasOptions} find={find} key={index} page={pages[index]} pageNumber={index + 1} width={size.width} height={size.height} zoom={zoom} active={activeSet.has(index)} annotations={annotations.annotations} onAnnotationOpen={openAnnotation} quoteRegions={worksheetReference ? undefined : quoteRegions.get(index + 1)} onQuoteNavigate={navigateToQuote} quoteNavigationDisabled={selecting || cropping || pinching} selecting={selecting && !pending && !cropping && !pinching} onCancel={cancelSelection} onSelect={selectRegion} />)}</div>
+        <div ref={content} className={cn("grid min-w-full w-max justify-items-center", !IS_IOS && "overflow-x-clip")} style={{
+          rowGap: PAGE_GAP, paddingBottom: PAGE_GAP,
+          ...sheetStyle,
+        }}>{sizes.map((size, index) => <PdfPage retryPage={failed.has(index) ? retry : undefined} canvasMarks={canvasOptions} find={find} key={index} page={pages[index]} pageNumber={index + 1} width={size.width} height={size.height} zoom={zoom} active={activeSet.has(index)} annotations={annotations.annotations} onAnnotationOpen={openAnnotation} quoteRegions={worksheetReference ? undefined : quoteRegions.get(index + 1)} onQuoteNavigate={navigateToQuote} quoteNavigationDisabled={selecting || cropping || pinching} selecting={selecting && !pending && !cropping && !pinching} onCancel={cancelSelection} onSelect={selectRegion} />)}</div>
         {!nativeSelectionMenu && textAction && !annotationEditor && !pending && !selecting && !cropping && !pinching && <div ref={textMenu} role="group" aria-label="PDF text actions" className={`${surfaceClass} pdf-floating-menu absolute z-30 w-max max-w-[calc(100%-1rem)] overflow-y-auto p-1`}>
           <div className="flex flex-wrap items-center justify-center gap-0.5">
             {canQuoteText && <IconTooltip label="Quote text" hint={pdfShortcutHint("pdf.quote.text")}><button type="button" className={cn(menuRowClass, "w-auto shrink-0")} aria-label="Quote text" onPointerDown={event => event.preventDefault()} onClick={quoteText}><Quote className="@max-[23rem]/pdf:hidden" aria-hidden="true" />Quote</button></IconTooltip>}
