@@ -30,7 +30,14 @@ import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
 import { WordHistory } from "./toolbar/document-controls";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
 const engineMessages = await loadFolioMessages("en");
-const messages = { ...engineMessages, folio: { ...engineMessages.folio, comments: { ...(typeof engineMessages.folio.comments === "object" ? engineMessages.folio.comments : {}), replyPlaceholder: "Reply" } } };
+const messages = {
+  ...engineMessages,
+  folio: {
+    ...engineMessages.folio,
+    unsupportedDocxEditDescription: "Editing this file could damage its contents. Download a copy and open it in another editor.",
+    comments: { ...(typeof engineMessages.folio.comments === "object" ? engineMessages.folio.comments : {}), replyPlaceholder: "Reply" },
+  },
+};
 const wordAuthor = "You";
 const scrollPositions = new Map<string, number>();
 const opensAtActualSize = IS_IOS && !IS_IPAD;
