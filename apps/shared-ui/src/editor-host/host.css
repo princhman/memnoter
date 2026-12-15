@@ -260,6 +260,15 @@ html .image-preview-dialog [data-slot="dialog-close"] {
 .native-tablet [data-slot="dropdown-menu-content"] { width: max-content; min-width: 200px; max-width: calc(100vw - 24px); }
 .native-tablet [data-slot="dropdown-menu-content"] [role="menuitem"],
 .native-tablet [data-slot="dropdown-menu-content"] [role="menuitemradio"] { min-height: 44px; white-space: nowrap; padding-inline: 12px; }
+.native-tablet .bank-row-menu { border-radius: 50%; }
+.native-tablet .bank-actions[data-slot="dropdown-menu-content"] {
+  min-width: min(228px, calc(100vw - 24px));
+  padding: 6px;
+  border-radius: 20px;
+}
+.native-tablet .bank-actions [role="menuitem"] { gap: 12px; border-radius: 14px; font-size: 16px; }
+.native-tablet .bank-actions [role="menuitemradio"] { padding-inline: 0; font-size: 16px; }
+.native-tablet .bank-actions [data-slot="dropdown-menu-separator"] { margin: 3px 10px; }
 .native-tablet :is(.note-image-actions-menu, .note-image-actions-submenu)[data-slot="dropdown-menu-content"] {
   min-width: min(176px, calc(100vw - 24px));
 }
