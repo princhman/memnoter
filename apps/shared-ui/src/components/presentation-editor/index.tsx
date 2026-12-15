@@ -1,3 +1,4 @@
+import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { DocumentOpenState } from "../word-editor/document-open-state";
 import { toast } from "sonner";
 import { IS_IOS } from "@/lib/platform";
@@ -45,7 +46,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     };
   }, [session]);
   const state = useSyncExternalStore(session.subscribe, read);
-  const editor = useMemo(() => createPptxEditor({ ...installPresentationEngine(), zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key === "canvas.inputAriaLabel" ? "Slide text" : key }), []);
+  const editor = useMemo(() => createPptxEditor({ ...installPresentationEngine(), zoom: readDocumentZoom(doc.id) ?? "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key === "canvas.inputAriaLabel" ? "Slide text" : key }), []);
   const lifetime = useRef(0);
   const attached = useRef(false);
   const host = useRef<HTMLDivElement>(null);
@@ -120,8 +121,14 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   useEffect(() => {
     let revision = editor.snapshot().revision;
     let slide = editor.snapshot().currentSlide;
+    let zoom = editor.snapshot().fitZoom ? null : editor.snapshot().zoom;
     return editor.subscribe(() => {
       const next = editor.snapshot();
+      const manualZoom = next.fitZoom ? null : next.zoom;
+      if (next.status === "ready" && manualZoom !== zoom) {
+        zoom = manualZoom;
+        saveDocumentZoom(doc.id, zoom);
+      }
       if (next.status === "ready" && next.currentSlide !== slide) { slide = next.currentSlide; localStorage.setItem(`presentation-slide-${doc.id}`, String(slide)); }
       if (next.status === "ready" && next.revision !== revision) {
         revision = next.revision; activity.current = performance.now();

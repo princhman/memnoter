@@ -263,7 +263,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
   } finally { await browser?.close(); await server.close(); await rm(proof, { recursive: true, force: true }); }
 });
 
-test('Word opens at actual size on iPhone and keeps fit and formatting within reach', async () => {
+test('Word fits the page on iPhone and keeps fit and formatting within reach', async () => {
   const harness = browserHarness(import.meta.url);
   const server = await harness.createServer({ logLevel: 'error' });
   try {
@@ -290,12 +290,12 @@ test('Word opens at actual size on iPhone and keeps fit and formatting within re
     await page.waitForFunction(() => document.querySelector('.word-engine')?.inert === false);
     const paintedWidth = () => paragraph.evaluate(element => element.getBoundingClientRect().width);
     const originalWidth = await paintedWidth();
-    const paragraphLeft = await paragraph.evaluate(element => element.getBoundingClientRect().left);
-    const editorLeft = await editor.evaluate(element => element.getBoundingClientRect().left);
-    assert.ok(paragraphLeft >= editorLeft && paragraphLeft - editorLeft <= 24, 'the opening text is aligned inside the viewport');
+    const sheet = editor.locator('.layout-page').first();
+    const bounds = await sheet.boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 375 && bounds.width > 320, JSON.stringify(bounds));
 
     const dismiss = editor.getByRole('button', { name: 'Hide keyboard' });
-    await paragraph.tap({ position: { x: 30, y: 10 } });
+    await paragraph.tap();
     await dismiss.waitFor({ timeout: 5000 });
     const row = editor.getByRole('toolbar', { name: 'Document formatting' });
     await row.evaluate(el => { el.scrollLeft = el.scrollWidth; });
@@ -305,24 +305,23 @@ test('Word opens at actual size on iPhone and keeps fit and formatting within re
     await dismiss.tap();
     await dismiss.waitFor({ state: 'hidden', timeout: 3000 });
     assert.equal(await page.evaluate(() => document.activeElement.isContentEditable), false);
-    await paragraph.tap({ position: { x: 30, y: 10 } });
+    await paragraph.tap();
     await dismiss.waitFor({ timeout: 5000 });
     await dismiss.tap();
     await row.evaluate(el => { el.scrollLeft = 0; });
     const zoom = editor.getByRole('button', { name: 'Zoom', exact: true });
     await zoom.tap();
+    await page.getByRole('menuitem', { name: /^Actual size/ }).tap();
+    await page.waitForFunction(width => document.querySelector('.layout-page .layout-paragraph').getBoundingClientRect().width > width, originalWidth);
+    await page.reload();
+    await paragraph.waitFor();
+    await page.waitForFunction(() => document.querySelector('.word-engine')?.inert === false);
+    assert.ok(await paintedWidth() > originalWidth);
+    await zoom.tap();
     assert.equal(await page.getByLabel('Zoom level').textContent(), '100%');
     await page.getByRole('menuitem', { name: 'Fit width', exact: true }).tap();
-    await page.waitForFunction(width => {
-      const text = document.querySelector('.layout-page .layout-paragraph');
-      return text && text.getBoundingClientRect().left >= 0 && window.innerWidth >= text.getBoundingClientRect().right && width > text.getBoundingClientRect().width;
-    }, originalWidth);
-    await zoom.tap();
-    await page.getByRole('menuitem', { name: /^Actual size/ }).tap();
-    await page.waitForFunction(width => {
-      const text = document.querySelector('.layout-page .layout-paragraph');
-      return text && Math.abs(text.getBoundingClientRect().width - width) < 1;
-    }, originalWidth);
+    await page.waitForFunction(() => document.querySelector('.layout-page').getBoundingClientRect().width <= 375);
+    assert.ok((await sheet.boundingBox()).width > 320);
 
     const toolbar = editor.getByRole('toolbar', { name: 'Document formatting' });
     await toolbar.getByRole('button', { name: 'Insert', exact: true }).tap();

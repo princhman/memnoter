@@ -423,7 +423,7 @@ struct StandalonePdfReader: View {
         NavigationStack {
             Group {
                 if let pdf {
-                    StandalonePdfSurface(document: pdf)
+                    StandalonePdfSurface(document: pdf, documentID: document.id)
                 } else if let error {
                     ContentUnavailableView("Can't open PDF", systemImage: "doc.text", description: Text(error))
                 } else {
@@ -459,16 +459,42 @@ struct StandalonePdfReader: View {
 
 private struct StandalonePdfSurface: UIViewRepresentable {
     let document: PDFDocument
+    let documentID: String
 
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+    func makeUIView(context: Context) -> StandalonePageView {
+        let view = StandalonePageView()
+        view.zoomKey = "standalonePdfZoom." + documentID
         view.displayMode = .singlePageContinuous
         view.document = document
         view.autoScales = true
         return view
     }
 
-    func updateUIView(_ view: PDFView, context: Context) {
+    func updateUIView(_ view: StandalonePageView, context: Context) {
         if view.document !== document { view.document = document }
+    }
+
+    static func dismantleUIView(_ view: StandalonePageView, coordinator: ()) {
+        if view.didOpen && view.scaleFactor.isFinite && view.scaleFactor > 0 {
+            UserDefaults.standard.set(Double(view.scaleFactor), forKey: view.zoomKey)
+        }
+    }
+}
+
+private final class StandalonePageView: PDFView {
+    var zoomKey = ""
+    private(set) var didOpen = false
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !didOpen, bounds.width > 0, let page = document?.page(at: 0) else { return }
+        let rect = page.bounds(for: displayBox)
+        let width = page.rotation % 180 == 0 ? rect.width : rect.height
+        guard width > 0 else { return }
+        didOpen = true
+        let saved = UserDefaults.standard.double(forKey: zoomKey)
+        autoScales = false
+        scaleFactor = saved.isFinite && saved > 0 ? CGFloat(saved) : bounds.width / width
+        go(to: page)
     }
 }

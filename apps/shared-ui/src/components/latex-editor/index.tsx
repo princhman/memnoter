@@ -1,3 +1,4 @@
+import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { isNativeHost } from "@/lib/backend";
 import { DocumentZoom } from "../document-zoom";
 import { createPortal } from "react-dom";
@@ -56,7 +57,11 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
   useLayoutEffect(() => setName(initialName.replace(/\.tex$/i, "")), [initialName]);
-  const [manualZoom, setManualZoom] = useState<number | null>(null);
+  const [manualZoom, updateZoom] = useState(() => readDocumentZoom(documentId));
+  const setManualZoom = useCallback((value: number | null) => {
+    saveDocumentZoom(documentId, value);
+    updateZoom(value);
+  }, [documentId]);
   const [pageWidth, setPageWidth] = useState<number>();
   const [previewWidth, setPreviewWidth] = useState(0);
   const zoom = manualZoom ?? (pageWidth && previewWidth ? Math.max(0.25, Math.min(3, (previewWidth - 32) / pageWidth)) : 1);

@@ -33,8 +33,9 @@ function PdfTextBox({ body, zoom, tool, available, ...props }: React.ComponentPr
     // just that box when its text cannot fit in the remaining page height.
     element.style.pointerEvents = tool === "read" && element.scrollHeight > element.clientHeight + 1 ? "auto" : "";
   }, [body, zoom, tool, available]);
+  const limitHeight = (height: number) => `min(${height}px, var(--pdf-edit-height, ${height}px))`;
   return <textarea {...props} ref={input} value={body} className="block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent outline-none"
-    style={{ padding: 8 * zoom, minHeight: Math.max(controls ? 32 : 0, 80 * zoom), maxHeight: Math.max(0, available) }} />;
+    style={{ padding: 8 * zoom, minHeight: limitHeight(Math.max(controls ? 32 : 0, 80 * zoom)), maxHeight: limitHeight(Math.max(0, available)) }} />;
 }
 
 export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
@@ -56,13 +57,18 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     const viewport = host.current?.closest<HTMLElement>(".pdf-viewport");
     if (!viewport) return;
     let frame = 0;
+    let focused: HTMLTextAreaElement | null = null;
     const reveal = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const input = host.current?.querySelector<HTMLTextAreaElement>('textarea:focus');
         if (!input) return;
-        const bounds = input.getBoundingClientRect(), visible = viewport.getBoundingClientRect();
+        focused = input;
+        const visible = viewport.getBoundingClientRect();
         const bottom = Math.min(visible.bottom, window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : visible.bottom);
+        // At high zoom the keyboard can leave less room than the box minimum.
+        input.style.setProperty("--pdf-edit-height", `${Math.max(32, bottom - visible.top - 16)}px`);
+        const bounds = input.getBoundingClientRect();
         if (bounds.bottom > bottom - 8) viewport.scrollTop += bounds.bottom - bottom + 8;
         else if (bounds.top < visible.top + 8) viewport.scrollTop += bounds.top - visible.top - 8;
         if (bounds.right > visible.right - 8) viewport.scrollLeft += bounds.right - visible.right + 8;
@@ -73,7 +79,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     observer.observe(viewport);
     window.visualViewport?.addEventListener("resize", reveal);
     reveal();
-    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.visualViewport?.removeEventListener("resize", reveal); };
+    return () => { focused?.style.removeProperty("--pdf-edit-height"); cancelAnimationFrame(frame); observer.disconnect(); window.visualViewport?.removeEventListener("resize", reveal); };
   }, [editing]);
   function position(event: PointerEvent): InkPoint {
     const bounds = host.current!.getBoundingClientRect();

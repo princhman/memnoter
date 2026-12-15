@@ -28,9 +28,14 @@ declare global {
   interface Window { __memnoterPdfViewState?: Record<string, unknown>; }
 }
 export function readPdfView(id: string) {
-  if (isNativeHost() && window.__memnoterPdfViewState?.[id] !== undefined) return parsePdfView(window.__memnoterPdfViewState[id]);
-  try { return parsePdfView(JSON.parse(localStorage.getItem(`pdf-view:${id}`) ?? "null")); }
-  catch { return parsePdfView(null); }
+  let raw: unknown = isNativeHost() ? window.__memnoterPdfViewState?.[id] : undefined;
+  if (raw === undefined) {
+    try { raw = JSON.parse(localStorage.getItem(`pdf-view:${id}`) ?? "null"); }
+    catch { raw = null; }
+  }
+  const hasZoom = !!raw && typeof raw === "object" && "zoom" in raw &&
+    typeof raw.zoom === "number" && Number.isFinite(raw.zoom) && raw.zoom > 0;
+  return { ...parsePdfView(raw), hasZoom };
 }
 
 export function writePdfView(id: string, view: { page: number; zoom: number; horizontal?: number; vertical?: number }) {

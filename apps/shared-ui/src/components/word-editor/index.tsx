@@ -1,8 +1,10 @@
+import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { previewMetafiles, preparePrintImages } from "./metafiles";
 import { wordKeys, matchesWordShortcut } from "./shortcuts";
 import { useWordFind } from "./find-bar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DocxEditor, loadFolioMessages, type DocxEditorProps, type EditorMode, type DocxEditorRef } from "@stll/folio-react";
+import { computePanelLayout, PANEL_METRICS } from "@stll/folio-core/panel-layout";
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
 import { IntlProvider } from "use-intl";
 import { downloadDocument, printDocument, printSheets, type DocumentRecord, type PrintLayout } from "@/lib/documents";
@@ -26,7 +28,7 @@ import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
-import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
+import { IS_IOS, IS_MAC } from "@/lib/platform";
 import { WordHistory } from "./toolbar/document-controls";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
 const engineMessages = await loadFolioMessages("en");
@@ -40,19 +42,6 @@ const messages = {
 };
 const wordAuthor = "You";
 const scrollPositions = new Map<string, number>();
-const opensAtActualSize = IS_IOS && !IS_IPAD;
-
-function positionTextColumn(instance: DocxEditorRef, alignStart = false) {
-  const root = instance.getScrollRoot();
-  const page = root?.querySelector<HTMLElement>(".layout-page");
-  const geometry = instance.getEditor()?.getLayout()?.pages[0];
-  if (!root || !page || !geometry) return;
-  const pageLeft = page.getBoundingClientRect().left - root.getBoundingClientRect().left + root.scrollLeft;
-  const textWidth = geometry.size.w - geometry.margins.left - geometry.margins.right;
-  const zoom = instance.getZoom();
-  const inset = alignStart && textWidth * zoom > root.clientWidth ? 12 : (root.clientWidth - textWidth * zoom) / 2;
-  root.scrollLeft = Math.max(0, pageLeft + geometry.margins.left * zoom - inset);
-}
 type Selection = Parameters<NonNullable<DocxEditorProps["onSelectionChange"]>>[0];
 function selectionStore() {
   let snapshot = { selection: null as Selection, canUndo: false, canRedo: false };
@@ -121,9 +110,10 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     store.updateHistory(folio?.canUndo() ?? false, folio?.canRedo() ?? false);
   }, [store]);
   useEffect(() => () => { if (historyTimer.current !== null) clearTimeout(historyTimer.current); }, []);
-  const [zoom, setZoom] = useState(100);
-  const [fitWidth, setFitWidth] = useState(!opensAtActualSize);
-  const fit = useRef(!opensAtActualSize);
+  const [initialZoom] = useState(() => readDocumentZoom(doc.id));
+  const [zoom, setZoom] = useState(() => Math.round((initialZoom ?? 1) * 100));
+  const [fitWidth, setFitWidth] = useState(initialZoom === null);
+  const fit = useRef(initialZoom === null);
   const [ready, setReady] = useState(false);
   const [firstPage, setFirstPage] = useState(false);
   useEffect(() => {
@@ -154,24 +144,27 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   }, []);
   const isComposing = useCallback(() => !!editor.current?.getEditorRef()?.getActiveView()?.composing, []);
   const hasPendingChanges = useCallback(() => isComposing() || (editor.current?.hasPendingChanges() ?? false), [isComposing]);
-  const fitTextColumn = IS_IOS || !fullscreen;
+  const [comments, setComments] = useState(false);
+  const commentsVisible = useRef(false);
+  commentsVisible.current = comments;
   const fitPages = useCallback(() => {
     const instance = editor.current;
     const host = instance?.getScrollRoot();
     if (!host || !instance) return;
     if (fit.current) {
       const pageWidth = Math.max(0, ...Array.from(host.querySelectorAll<HTMLElement>(".layout-page"), page => page.offsetWidth));
-      if (pageWidth) {
-        const layout = instance.getEditor()?.getLayout();
-        const textWidth = Math.max(0, ...(layout?.pages ?? []).map(page => page.size.w - page.margins.left - page.margins.right));
-        const width = fitTextColumn && textWidth ? textWidth : pageWidth;
-        const value = Math.min(1, Math.max(.1, Math.floor((host.clientWidth - (fitTextColumn ? 24 : 32)) / width * 100) / 100));
+      if (pageWidth && host.clientWidth > 32) {
+        // Leave room for a side column when comments fit beside a full-size
+        // page. A phone drawer overlays the page and should not resize it.
+        const gutter = commentsVisible.current
+          ? computePanelLayout({ availableWidth: host.clientWidth, pageWidth, comments: "open", outline: "absent" }).commentsGutter : 0;
+        const available = host.clientWidth - gutter - 2 * PANEL_METRICS.pageMargin;
+        const value = Math.max(.1, Math.floor(available / pageWidth * 100) / 100);
         if (Math.abs(value - instance.getZoom()) > .005) instance.setZoom(value);
-        if (fitTextColumn) requestAnimationFrame(() => requestAnimationFrame(() => positionTextColumn(instance)));
       }
     }
     setZoom(Math.round(instance.getZoom() * 100));
-  }, [fitTextColumn]);
+  }, []);
   const scroll = useRef(scrollPositions.get(doc.id) ?? 0);
   const buffer = useMemo(() => state.bytes, [session, state.revision]);
   // A new source remounts only DocxEditor; its partial page must stay inert.
@@ -199,14 +192,13 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     const observer = new ResizeObserver(fitPages); observer.observe(host);
     fitPages();
     return () => observer.disconnect();
-  }, [fitPages, ready]);
+  }, [fitPages, ready, comments]);
   useLayoutEffect(() => {
     if (!ready) return;
     if (!IS_IOS) editor.current?.getEditorRef()?.getActiveView()?.focus();
     const root = editor.current?.getScrollRoot();
     if (root) root.scrollTop = scroll.current;
-    if (fitTextColumn && fit.current && editor.current) positionTextColumn(editor.current);
-  }, [ready, fitTextColumn]);
+  }, [ready]);
   const fontsLoaded = useCallback(() => {
     requestAnimationFrame(fitPages);
   }, [fitPages]);
@@ -233,9 +225,6 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
           if (view.isDestroyed) return;
           const root = editor.current?.getScrollRoot();
           if (root) root.scrollTop = scroll.current;
-          if (fitTextColumn && editor.current && (fit.current || opensAtActualSize)) {
-            positionTextColumn(editor.current, opensAtActualSize && !fit.current);
-          }
           readyRef.current = true;
           setReady(true);
         });
@@ -249,8 +238,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
         if (!view.isDestroyed) show();
       });
     }));
-  }, [fitPages, fitTextColumn, buffer, password, refreshHistory]);
-  const [comments, setComments] = useState(false);
+  }, [fitPages, buffer, password, refreshHistory]);
   useEffect(() => {
     const host = viewport.current; if (!host) return;
     let visible = false;
@@ -313,8 +301,8 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     filename: doc.name, ready, findNavigation, editor, mode, setMode, disabled: blocked || !owned || state.downloading,
     outline, setOutline, ruler, setRuler, comments,
     setComments: value => { setComments(value); editor.current?.setCommentsOpen(value); }, zoom, fitWidth,
-    onZoom: value => { fit.current = false; setFitWidth(false); editor.current?.setZoom(value); setZoom(Math.round(value * 100)); },
-    onFitWidth: () => { fit.current = true; setFitWidth(true); fitPages(); },
+    onZoom: value => { saveDocumentZoom(doc.id, value); fit.current = false; setFitWidth(false); editor.current?.setZoom(value); setZoom(Math.round(value * 100)); },
+    onFitWidth: () => { saveDocumentZoom(doc.id, null); fit.current = true; setFitWidth(true); fitPages(); },
     onComment: () => { editor.current?.addComment(); setComments(true); },
     onDownload: async () => { await downloadDocument({ id: await session.flushForDownload() }); },
     onPrint: () => { void printPages(editor.current); },
@@ -350,12 +338,17 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     }} onWheelCapture={event => {
       if (!event.ctrlKey && !event.metaKey) return;
       fit.current = false; setFitWidth(false);
-      requestAnimationFrame(() => { if (editor.current) setZoom(Math.round(editor.current.getZoom() * 100)); });
+      requestAnimationFrame(() => {
+        if (!editor.current || fit.current) return;
+        const value = editor.current.getZoom();
+        saveDocumentZoom(doc.id, value);
+        setZoom(Math.round(value * 100));
+      });
     }} className="word-viewport relative flex min-h-0 min-w-0 flex-1">
       {ready && comments && <ReviewTools editor={editor} source={session} author={wordAuthor} onChange={changed} disabled={blocked || !owned || state.downloading || mode === "viewing"} />}
       {!ready && !firstPage && !loadError && !readError && !waiting && placeholder}
       {findBar}
-      {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready && !firstPage ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={!fitTextColumn && fitWidth ? "fit-width" : zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
+      {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready && !firstPage ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
     </div>
   </div></IntlProvider>;

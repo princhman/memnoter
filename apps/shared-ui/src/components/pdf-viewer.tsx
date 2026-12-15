@@ -285,6 +285,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const navigate = useNavigate();
   const [saved] = useState(() => readPdfView(doc.id));
   const [zoom, setZoom] = useState(saved.zoom);
+  const [visibleWidth, setVisibleWidth] = useState(0);
   const [minimumZoom, setMinimumZoom] = useState(0.25);
   const zoomFloor = useRef(minimumZoom);
   zoomFloor.current = minimumZoom;
@@ -431,19 +432,30 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   }
   const find = usePdfFind(pdf, root, fullscreen, jump);
   useLayoutEffect(() => {
-    if (pages.length && !restored.current) {
+    const element = container.current;
+    if (!element) return;
+    if (pages.length && !restored.current && element.clientWidth) {
+      if (!saved.hasZoom) {
+        const fit = clampZoom(element.clientWidth / base.width, minimumZoom);
+        if (zoom !== fit) { setZoom(fit); return; }
+      }
       restored.current = true;
       if (container.current && (!IS_IOS || IS_IPAD)) {
         const margin = PDF_CANVAS_MARGIN * zoom;
-        container.current.scrollLeft = (saved.horizontal ?? margin) - (IS_IOS ? 0 : margin);
+        element.scrollLeft = !saved.hasZoom && !IS_IOS
+          ? desktopWritingMargin(base.width * zoom)
+          : (saved.horizontal ?? margin) - (IS_IOS ? 0 : margin);
       }
       if (initialPage !== undefined) jumpToReference(initialPage);
       else jump(Math.min(saved.page, pages.length), !IS_IOS || IS_IPAD ? saved.vertical ?? 0 : 0);
     }
-    const element = container.current;
-    if (!element) return;
     measure();
     const observer = new ResizeObserver(() => {
+      if (!restored.current && pages.length && element.clientWidth) {
+        // A preloaded, hidden pane can first become measurable after mounting.
+        setVisibleWidth(element.clientWidth);
+        return;
+      }
       if (!IS_IOS && pages.length) {
         const minimum = minimumPdfZoom(element.clientWidth, base.width);
         if (minimum !== zoomFloor.current) {
@@ -459,7 +471,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     observer.observe(element);
     return () => observer.disconnect();
     // Re-measure when the layout changes size, not on every page arrival.
-  }, [pages.length, zoom, base.width]);
+  }, [pages.length, zoom, base.width, visibleWidth]);
   useLayoutEffect(() => {
     // Lazy page loads can replace estimated sizes above the destination.
     // Realign the jump while the reader is still at its last scroll position.

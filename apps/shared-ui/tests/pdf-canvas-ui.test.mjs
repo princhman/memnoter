@@ -19,6 +19,7 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
       if (command === 'save_annotation_update') { Y.applyUpdate(disk, new Uint8Array(args.bytes)); saves++; }
       return { state: Array.from(Y.encodeStateAsUpdate(disk)), revision: saves, generation: 'test' };
     });
+    await page.addInitScript(() => { if (!localStorage.getItem('pdf-view:workspace')) localStorage.setItem('pdf-view:workspace', JSON.stringify({ zoom: 1 })); });
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async (command, args) => {
       if (command === 'modules') return [{ id: 'note', name: 'Research' }];
       if (command === 'add_update') return { id: 1, bytes: args.bytes };
@@ -186,6 +187,7 @@ for (const engineName of ['webkit', 'chromium']) test(`Desktop PDF stops at half
       assert.ok(Math.abs(fit.left - fit.width / 2) <= 1 && Math.abs(fit.right - fit.width / 2) <= 1, JSON.stringify(fit));
       assert.ok(await out.isDisabled());
     };
+    for (let i = 0; i < 20 && await out.isEnabled(); i++) await out.click();
     await assertFit();
     await page.setViewportSize({ width: 540, height: 800 });
     await page.waitForFunction(() => !document.querySelector('button[aria-label="Zoom out"]').disabled);
@@ -208,6 +210,28 @@ for (const engineName of ['webkit', 'chromium']) test(`Desktop PDF stops at half
     assert.ok(await text.evaluate(el => el.getBoundingClientRect().right <= el.closest('.pdf-viewport').getBoundingClientRect().right));
   }, false, engine);
 });
+for (const [platform, ios] of [['desktop', false], ['iPad', true], ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)']]) {
+  test(`PDF fits the pane only without saved zoom (${platform})`, async () => {
+    await regression(async ({page, url}) => {
+      await page.goto(new URL('/files', url).href);
+      await page.setViewportSize({ width: 560, height: 800 });
+      await page.evaluate(() => localStorage.setItem('pdf-view:workspace', JSON.stringify({page: 2})));
+      await page.goto(url);
+      const sheet = page.locator('[data-pdf-page="2"]');
+      await sheet.waitFor();
+      const edges = await sheet.evaluate(el => {
+        const host = el.closest('.pdf-viewport');
+        return [el.getBoundingClientRect().left - host.getBoundingClientRect().left, el.getBoundingClientRect().width - host.clientWidth];
+      });
+      assert.ok(edges.every(value => Math.abs(value) < 1), JSON.stringify(edges));
+      await page.goto(new URL('/files', url).href);
+      await page.evaluate(() => localStorage.setItem('pdf-view:workspace', JSON.stringify({page: 2, zoom: 1})));
+      await page.goto(url);
+      await sheet.waitFor();
+      assert.equal((await sheet.boundingBox()).width, 400);
+    }, ios, browserHarness(import.meta.url).webkit);
+  });
+}
 test('iPhone marks do not enlarge the PDF scroll width', async () => {
   await regression(async ({ page, disk }) => {
     const width = () => page.locator('.pdf-viewport').evaluate(el => el.scrollWidth);
