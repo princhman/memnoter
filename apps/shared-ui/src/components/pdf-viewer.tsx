@@ -1019,9 +1019,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   });
   const openQuoteNote = useCallback(() => {
     if (!moduleId) return;
+    if (nativeTools && filesPreview) { postNativeEvent("openModule", { moduleId }); return; }
     setModulePage(moduleId, "notes");
     void navigate({ to: "/$moduleId", params: { moduleId } }).catch(error => setQuoteError(String(error)));
-  }, [moduleId, navigate]);
+  }, [moduleId, navigate, nativeTools, filesPreview]);
   useEffect(() => {
     if (!moduleId || worksheetReference || !pdf || pending || cropping) return;
     return registerCommand({ ...action("pdf.select-region"), keywords: ["pdf", "quote"], run: toggleSelection });

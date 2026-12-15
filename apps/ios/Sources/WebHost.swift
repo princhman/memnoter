@@ -948,7 +948,7 @@ private struct PdfViewStateRecord: Codable {
                     guard ready, let destination = payload["moduleId"] as? String, destination == moduleId else { return }
                     requestedPdfImport = destination
                 case .openModule:
-                    guard ready, moduleId != nil || questionsOpen || isReviewHost, let destination = payload["moduleId"] as? String, !destination.isEmpty else { return }
+                    guard ready, moduleId != nil || questionsOpen || isReviewHost || libraryPreviewId != nil, let destination = payload["moduleId"] as? String, !destination.isEmpty else { return }
                     requestedModule = destination
                 case .pdfState:
                     guard ready, let currentModule = questionsOpen ? questionsModuleId : moduleId, payload["moduleId"] as? String == currentModule else { return }

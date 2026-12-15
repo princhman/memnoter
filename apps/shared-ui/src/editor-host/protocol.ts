@@ -224,6 +224,8 @@ export interface EditorApi {
   toggleFiles(): void;
   refreshDocuments(moduleId: string): Promise<void>;
   /** Shows one document fullscreen by id, with or without a module; never reassigns it. */
+  exportPdfDraft(moduleId: string): Promise<string>;
+  importPdfDraft(moduleId: string, payload: string): void;
   openDocument(documentId: string): Promise<void>;
   /** Converts a legacy .doc or .ppt to .docx or .pptx before native stores it; bytes travel as base64. */
   convertLegacyDocument(name: string, base64: string): Promise<{ name: string; base64: string; warnings: string[] }>;

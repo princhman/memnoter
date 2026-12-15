@@ -23,6 +23,7 @@ import { useModules } from "@/lib/modules";
 import { updatePdfPane, useAnyWorksheetOpen } from "@/lib/pdf-pane";
 import SaveStatus from "@/components/save-status";
 import { useActiveEditor } from "@/lib/active-editor-context";
+import { exportPdfDraft, importPdfDraft } from "./pdf-draft";
 import { postNativeEvent } from "@/lib/backend";
 import { AddPdf } from "@/components/add-pdf";
 import { listDocuments } from "@/lib/documents";
@@ -134,6 +135,7 @@ export function Host() {
         queue = settled(operation);
         return operation;
       },
+      exportPdfDraft, importPdfDraft,
       convertLegacyDocument,
       async refreshDocuments(id) { await pdfActions.current?.refreshDocuments(id); },
       pdfSelectionAction(action, color) { pdfSelectionControls.run(action, color); },

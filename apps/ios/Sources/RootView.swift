@@ -298,6 +298,12 @@ struct RootView: View {
         .onChange(of: session?.questionsOpen) { _, _ in synchronizeQuestions() }
         .onChange(of: session?.questionsModuleId) { _, _ in synchronizeQuestions() }
         .onChange(of: session?.requestedModule) { _, _ in handleModuleRequest() }
+        .onChange(of: librarySession?.requestedModule) { _, destination in
+            guard let destination, let viewer = librarySession else { return }
+            viewer.requestedModule = nil
+            guard !busy, destination == previewFile?.moduleId, previewLoaded else { return }
+            navigate(destination, transferringQuote: true)
+        }
         .onChange(of: session?.requestedPdfImport) { _, _ in handlePdfImportRequest() }
         .onChange(of: showingPdfImporter) { _, shown in
             if !shown { handleModuleRequest(); handlePdfImportRequest() }
@@ -1538,7 +1544,16 @@ struct RootView: View {
                              busy: busy, open: openLibraryDocument, addFiles: beginPdfImport,
                              create: createLibraryDocument, previewId: previewFile?.id,
                              previewChanged: { file in
-            if let file { previewFile = file }
+            if let file {
+                let changed = file.moduleId != previewFile?.moduleId || file.name != previewFile?.name
+                previewFile = file
+                if changed, let viewer = librarySession, viewer.ready {
+                    Task {
+                        do { _ = try await viewer.callEditor(.refreshDocuments, ["moduleId": file.moduleId], parameters: ["moduleId"]) }
+                        catch { store.error = error.localizedDescription }
+                    }
+                }
+            }
             else { discardLibraryPreview() }
         })
         return Group {
@@ -1597,7 +1612,7 @@ struct RootView: View {
             guard viewer.ready else { previewLoaded = false; return }
             do {
                 _ = try await viewer.callEditor(.openDocument, ["documentId": file.id], parameters: ["documentId"])
-                if !Task.isCancelled { previewLoaded = true }
+                if !Task.isCancelled { viewer.web.isUserInteractionEnabled = true; previewLoaded = true }
             } catch { if !Task.isCancelled { viewer.error = error.localizedDescription } }
         }
     }
@@ -1611,13 +1626,23 @@ struct RootView: View {
         librarySession = nil
     }
 
+    // Freeze the outgoing editor through the last save and the synchronous
+    // transition. A failed save leaves the same editor available for retry.
+    private func flushLibraryPreview() async throws {
+        guard previewLoaded, let viewer = librarySession else { return }
+        viewer.web.isUserInteractionEnabled = false
+        viewer.web.endEditing(true)
+        do { try await viewer.flushForBackup() }
+        catch { viewer.web.isUserInteractionEnabled = true; throw error }
+    }
+
     private func closeLibraryPreview() {
         guard !busy else { return }
         busy = true
         Task {
             defer { busy = false }
             do {
-                if previewLoaded { try await librarySession?.flushForBackup() }
+                try await flushLibraryPreview()
                 discardLibraryPreview()
             } catch { store.error = error.localizedDescription }
         }
@@ -1631,7 +1656,7 @@ struct RootView: View {
             Task {
                 defer { busy = false }
                 do {
-                    if previewLoaded { try await librarySession?.flushForBackup() }
+                    try await flushLibraryPreview()
                     let viewer = librarySession ?? WebSession(client: client, directory: store.directory,
                         preferences: StandaloneDocumentReader.isolatedPreferences(from: store.preferences, library: true))
                     viewer.libraryPreviewId = document.id
@@ -1693,7 +1718,7 @@ struct RootView: View {
         try await session.open(document.moduleId)
         _ = try await session.callEditor(.openDocument, ["documentId": document.id], parameters: ["documentId"])
     }
-    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil) {
+    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false) {
         guard !busy else { return }
         if sidebarTarget != nil && session?.ready != true { return }
         let generation = session?.generation
@@ -1701,10 +1726,29 @@ struct RootView: View {
         Task {
             defer { busy = false }
             do {
-                if destination != "files", librarySession != nil {
-                    if previewLoaded { try await librarySession?.flushForBackup() }
+                let preview = destination == "files" ? nil : librarySession
+                preview?.web.isUserInteractionEnabled = false
+                preview?.web.endEditing(true)
+                defer { if let preview, preview === librarySession { preview.web.isUserInteractionEnabled = true } }
+                if previewLoaded { try await preview?.flushForBackup() }
+                if transferringQuote {
+                    guard let preview, let session, session.ready, destination == previewFile?.moduleId,
+                          store.modules.contains(where: { $0.id == destination }),
+                          let payload = try await preview.callEditor(.exportPdfDraft, ["moduleId": destination],
+                                                                     parameters: ["moduleId"]) as? String else {
+                        throw CocoaError(.fileReadUnknown)
+                    }
+                    try await session.flush()
+                    try await session.open(destination)
+                    _ = try await session.callEditor(.importPdfDraft, ["moduleId": destination, "payload": payload],
+                                                     parameters: ["moduleId", "payload"])
                     discardLibraryPreview()
+                    store.recordOpenedModule(destination)
+                    selected = destination
+                    await store.refresh()
+                    return
                 }
+                if preview != nil { discardLibraryPreview() }
                 try await session?.worksheetDrawing.cancel()
                 try await session?.flush()
                 if sidebarTarget != nil {

@@ -10,6 +10,31 @@ test('checked-in Swift bridge matches the web protocol', () => {
   execFileSync(process.execPath, [new URL('../../../scripts/generate-bridge-protocol.mjs', import.meta.url).pathname, '--check']);
 });
 
+test('Files transfers text and image quotes without overwriting an unfinished note draft', async () => {
+  const { exportPdfDraft, importPdfDraft } = await import('../src/editor-host/pdf-draft.ts');
+  const { pdfQuoteStore } = await import('../src/lib/pending-pdf-quote.ts');
+  const store = pdfQuoteStore('math');
+  const source = { documentId: 'book', name: 'Book', page: 2 };
+  for (const content of [
+    { kind: 'image', file: new File([new Uint8Array([0, 128, 255])], 'Book.png', { type: 'image/png' }), source },
+    { kind: 'text', parts: [{ text: 'Theorem', source }] },
+  ]) {
+    const draft = { id: 'draft', status: 'draft', moduleId: 'math', ...content };
+    store.setState(() => draft);
+    const payload = await exportPdfDraft('math');
+    assert.throws(() => importPdfDraft('other', payload), /destination/);
+    assert.throws(() => importPdfDraft('math', payload), /previous quote/);
+    store.setState(() => null);
+    importPdfDraft('math', payload);
+    if (content.kind === 'image') {
+      assert.equal(store.state.file.name, 'Book.png');
+      assert.deepEqual(await store.state.file.arrayBuffer(), await content.file.arrayBuffer());
+      assert.deepEqual(store.state.source, source);
+    } else assert.deepEqual(store.state, draft);
+    store.setState(() => null);
+  }
+});
+
 test('native entry installs its API and ready signal before initialization returns', async () => {
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
