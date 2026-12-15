@@ -411,6 +411,12 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     await text.blur();
     await page.setViewportSize({ width: 500, height: 750 });
     await page.setViewportSize({ width: 900, height: 600 });
+    // Let the fit-width resize observer finish centring the page before panning.
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector('.pdf-viewport');
+      const paper = viewport.querySelector('[data-pdf-page="1"]');
+      return viewport.clientWidth === 900 && Math.abs(paper.getBoundingClientRect().width - viewport.clientWidth) < 2;
+    }, null, { timeout: 4000 });
     await page.locator('.pdf-viewport').evaluate(el => { el.scrollLeft = 730; el.scrollTop = 150; });
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('pdf-view:text-pdf'))?.horizontal === 730);
     await page.reload();
