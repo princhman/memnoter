@@ -68,6 +68,7 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
         if (command === "modules") return [{ id: "algebra", name: "Algebra" }, { id: "equations", name: "Equation rules" }];
         if (command === "question_bank_enabled") return true;
         if (command === "question_bank_get") return bank;
+        if (command === "worksheet_answer_documents_load") return args.leafPartIds.map(() => ({ document: window.answerUpdates.at(-1) ?? [0, 0], expected: "base", plainText: null }));
         if (command === "worksheet_answer_document_load") return { document: window.answerUpdates.at(-1) ?? [0, 0], expected: "base", plainText: null };
         if (command === "worksheet_answer_document_save") {
           window.answerUpdates.push(args.document);

@@ -38,6 +38,11 @@
   --question-paper: #fff;
   --question-paper-seam: rgb(0 0 0 / 9%);
 }
+.question-bank-page[data-adaptive] {
+  --question-paper: var(--background);
+  --question-paper-seam: color-mix(in oklch, var(--foreground) 14%, transparent);
+  --question-paper-text: var(--muted-foreground);
+}
 .bank-question-list:not(.native-phone *) > .bank-file-heading:has(+ .bank-file-heading) {
   margin-block-end: 0;
 }
@@ -56,18 +61,18 @@
   position: absolute;
   inset-block: 0;
   inset-inline: var(--question-sheet-gutter) 0;
-  border-radius: 6px;
-  background: color-mix(in oklch, var(--foreground) 3%, transparent);
+  background: var(--question-paper);
+  box-shadow: inset 0 1px var(--question-paper-seam);
   pointer-events: none;
 }
-.question-part-folded:not(.bank-reorder-outline *) > :is(.bank-drag-row, .worksheet-question-heading):is(:hover, :focus-within)::before {
-  background: var(--muted);
+.question-part-folded:not(.bank-reorder-outline *) :is(.bank-part-count, .worksheet-answered) {
+  position: relative;
+  color: var(--question-paper-text, #555);
 }
 .question-part-folded:not(.native-questions *) :is([data-bank-drag-label], .worksheet-question-label) {
   box-sizing: content-box;
   flex-basis: calc(var(--question-sheet-gutter) - 1.5rem);
 }
-.question-part-folded:not(.bank-reorder-outline *) .bank-part-count { position: relative; }
 .question-sheet-row[hidden] { display: none; }
 .question-sheet-row > :is(.bank-drag-row, .worksheet-question-heading) { padding-inline-end: 6px; }
 /* Keep the selection box in the gutter without squeezing the question number. */
@@ -90,29 +95,55 @@
   border-radius: 6px;
   background: var(--question-paper);
 }
-.question-sheet-row:not(:has(> .question-sheet-answer)):has(+ .question-sheet-row:not([hidden])) > .question-sheet-body {
+/* Join open and folded parts, leaving room only for visible answers.
+   A folded worksheet subtree keeps its hidden editors mounted. */
+.question-sheet-row:not(:has(> .question-sheet-answer)):has(+ :is(.question-sheet-row, .question-part-folded):not([hidden])) > .question-sheet-body {
   padding-block-end: 0;
   border-end-start-radius: 0;
   border-end-end-radius: 0;
 }
-/* A folded part starts where its sheet would, so its toggle stays put. */
-.question-sheet-row:not(:has(> .question-sheet-answer)):has(+ .question-part-folded:not(.bank-reorder-outline *)) > .question-sheet-body {
-  padding-block-end: 0;
+.question-part-folded:nth-last-child(1 of :not([hidden])) > :is(.bank-drag-row, .worksheet-question-heading)::before {
+  border-end-start-radius: 6px;
+  border-end-end-radius: 6px;
 }
-.question-sheet-row:not([hidden], :has(> .question-sheet-answer)) + .question-sheet-row > .question-sheet-body {
+.question-sheet-row:has(> .question-sheet-answer:not([hidden])) + .question-part-folded > .worksheet-question-heading::before {
+  border-start-start-radius: 6px;
+  border-start-end-radius: 6px;
+}
+:is(.question-sheet-row:not(:has(> .question-sheet-answer)), .question-part-folded, .question-sheet-row[hidden]) + .question-sheet-row > .question-sheet-body {
   padding-block-start: 0;
   border-start-start-radius: 0;
   border-start-end-radius: 0;
   border-block-start: 1px solid var(--question-paper-seam);
 }
 .question-sheet-body > figure + figure { border-block-start: 1px solid var(--question-paper-seam); }
+/* Join the outer edges without changing the width or alignment of the crops. */
+.question-bank-page[data-adaptive]:not(.bank-reorder-outline) {
+  .question-sheet-body,
+  .question-part-folded > :is(.bank-drag-row, .worksheet-question-heading)::before {
+    box-shadow:
+      inset 1px 0 var(--question-paper-seam),
+      inset -1px 0 var(--question-paper-seam),
+      inset 0 var(--sheet-top, 0px) var(--question-paper-seam),
+      inset 0 var(--sheet-bottom, 0px) var(--question-paper-seam);
+  }
+  .question-sheet-row:first-child > .question-sheet-body,
+  .question-part-folded > :is(.bank-drag-row, .worksheet-question-heading)::before,
+  .question-sheet-row:not([hidden]):has(> .question-sheet-answer) + .question-sheet-row > .question-sheet-body {
+    --sheet-top: 1px;
+  }
+  .question-sheet-row:is(:last-child, :has(> .question-sheet-answer)) > .question-sheet-body,
+  .question-part-folded:nth-last-child(1 of :not([hidden])) > :is(.bank-drag-row, .worksheet-question-heading)::before {
+    --sheet-bottom: -1px;
+  }
+}
 .question-sheet-crop {
   display: flow-root;
   overflow: clip;
 }
 .question-sheet-note {
   padding-block: 5px;
-  color: #555;
+  color: var(--question-paper-text, #555);
   font-size: 0.875rem;
 }
 .question-sheet-answer {
@@ -121,8 +152,28 @@
   margin-block: 8px 12px;
 }
 
+/* Use the full row height and spare space to the left of the chevron.
+   Keep the label and any selection checkbox independently clickable. */
+.question-bank-page:not(.native-questions *) .bank-disclosure > button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 100%;
+  margin-inline-start: -12px;
+  padding-inline-start: 12px;
+}
+.question-bank-page:not(.native-questions *) .bank-disclosure > button > svg {
+  width: 16px;
+  height: 16px;
+}
+.question-bank-page:not(.native-questions *) .bank-drag-row > input + .bank-disclosure > button {
+  width: 100%;
+  margin-inline-start: 0;
+  padding-inline-start: 0;
+}
 @media (hover: hover) and (pointer: fine) {
-  .question-bank-page:not(.bank-reorder-outline, .native-questions *) .bank-disclosure { opacity: 0; }
+  .question-bank-page:not(.bank-reorder-outline, .native-questions *) .bank-disclosure:has(> button[aria-expanded="true"]) { opacity: 0; }
   .question-bank-page:not(.bank-reorder-outline, .native-questions *) :is(.bank-drag-row, .worksheet-question-heading):is(:hover, :focus-within) .bank-disclosure { opacity: 1; }
 }
 
