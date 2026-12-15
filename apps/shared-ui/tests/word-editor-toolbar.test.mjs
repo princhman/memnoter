@@ -255,7 +255,7 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.match(xml, /w:w="11520"/);
     const persisted = await savedXml();
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Example Word', exact: true }).click();
+    await page.getByRole('button', { name: 'Example Document', exact: true }).click();
     await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor();
     assert.equal(await savedXml(), persisted, 'formatting and table survive close and reopen');
     await page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last().waitFor();

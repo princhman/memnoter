@@ -56,12 +56,12 @@ final class TitleLayoutUITests: XCTestCase {
         XCTAssertTrue(actions.isHittable)
 
         if !tablet {
-            app.navigationBars.buttons["Memnoter"].tap()
+            app.navigationBars.buttons["Show Sidebar"].tap()
             app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Files")).firstMatch.tap()
             let bar = app.navigationBars
             let separate = bar.buttons["Module scope"]
             let combined = bar.buttons["All modules, module and view"]
-            let scope = app.frame.width < 400 ? combined : separate
+            let scope = combined.existsOrWait(timeout: 2) ? combined : separate
             XCTAssertTrue(scope.existsOrWait(timeout: 5))
             scope.tap()
             app.buttons[name].firstMatch.tap()

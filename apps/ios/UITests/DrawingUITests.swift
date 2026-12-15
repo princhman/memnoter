@@ -10,6 +10,7 @@ final class DrawingUITests: XCTestCase {
         let field = app.textFields["Name"]
         field.tap(); field.typeText("Drawing save regression")
         app.buttons["Save"].tap()
+        app.revealEditorIfCovered()
         XCTAssertTrue(app.webViews.textViews.firstMatch.existsOrWait(timeout: 15))
         let actions = app.buttons["Note actions"]
         XCTAssertTrue(actions.existsOrWait(timeout: 5))

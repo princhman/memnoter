@@ -11,8 +11,9 @@ final class SidebarSectionsUITests: XCTestCase {
         let disclosure = sidebar.buttons["Sections in \(module)"]
 
         createModule(module, in: app)
+        app.revealEditorIfCovered()
         let editor = app.webViews.textViews.firstMatch
-        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.05)).tap()
+        editor.tap()
         for (typed, displayed) in [
             ("# First", "First"), ("First body", "First body"),
             ("# Second", "Second"), ("Second body", "Second body")
