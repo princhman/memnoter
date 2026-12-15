@@ -9,6 +9,8 @@ import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditor
 import * as commands from "@stll/folio-core/prosemirror";
 import { TextSelection, type Command } from "@tiptap/pm/state";
 import {
+  Keyboard,
+  ChevronDown,
   AArrowDown,
   AArrowUp,
   ArrowDownToLine,
@@ -422,6 +424,19 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
               <WordZoom zoom={props.zoom} onZoom={props.onZoom} />
             </div>}
           </div>
+          {IS_IOS && <button
+            type="button"
+            aria-label="Hide keyboard"
+            className="word-hide-keyboard"
+            onMouseDown={event => event.preventDefault()}
+            onClick={event => {
+              const field = document.activeElement;
+              if (field instanceof HTMLElement && event.currentTarget.closest(".word-editor")?.contains(field)) field.blur();
+            }}
+          >
+            <Keyboard size={20} />
+            <ChevronDown size={14} />
+          </button>}
           <WordContextMenu applyStyle={applyStyle} onCaption={openCaption} editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
           <WordLinkMenu editor={editor} selection={selection} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
           <ContextTools

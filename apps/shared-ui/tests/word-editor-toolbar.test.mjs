@@ -294,6 +294,21 @@ test('Word opens at actual size on iPhone and keeps fit and formatting within re
     const editorLeft = await editor.evaluate(element => element.getBoundingClientRect().left);
     assert.ok(paragraphLeft >= editorLeft && paragraphLeft - editorLeft <= 24, 'the opening text is aligned inside the viewport');
 
+    const dismiss = editor.getByRole('button', { name: 'Hide keyboard' });
+    await paragraph.tap({ position: { x: 30, y: 10 } });
+    await dismiss.waitFor({ timeout: 5000 });
+    const row = editor.getByRole('toolbar', { name: 'Word formatting' });
+    await row.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+    assert.ok(await row.evaluate(el => el.scrollLeft > 0));
+    const button = await dismiss.boundingBox();
+    assert.ok(button.width >= 44 && button.x + button.width <= 375);
+    await dismiss.tap();
+    await dismiss.waitFor({ state: 'hidden', timeout: 3000 });
+    assert.equal(await page.evaluate(() => document.activeElement.isContentEditable), false);
+    await paragraph.tap({ position: { x: 30, y: 10 } });
+    await dismiss.waitFor({ timeout: 5000 });
+    await dismiss.tap();
+    await row.evaluate(el => { el.scrollLeft = 0; });
     const zoom = editor.getByRole('button', { name: 'Zoom', exact: true });
     await zoom.tap();
     assert.equal(await page.getByLabel('Zoom level').textContent(), '100%');

@@ -1222,9 +1222,16 @@ test('native Files opens a module Word document and a standalone presentation in
     const editing = row.getByRole('button', { name: 'Editing', exact: true });
     const bold = row.getByRole('button', { name: 'Bold', exact: true });
     await editing.waitFor();
+    const paragraph = page.locator('.word-editor .layout-page .layout-paragraph').first();
+    await paragraph.tap({ position: { x: 10, y: 8 } });
+    const dismiss = page.getByRole('button', { name: 'Hide keyboard' });
+    await dismiss.waitFor({ timeout: 5000 });
     await bold.scrollIntoViewIfNeeded();
     assert.ok(await row.evaluate(element => element.scrollLeft > 0), 'formatting scrolls into reach on the phone');
     assert.equal((await editing.boundingBox()).y, (await bold.boundingBox()).y);
+    await dismiss.tap();
+    await dismiss.waitFor({ state: 'hidden', timeout: 3000 });
+    assert.equal(await page.evaluate(() => document.activeElement.isContentEditable), false);
     await editing.tap();
     await page.getByRole('menuitem', { name: 'Viewing' }).waitFor();
     await page.keyboard.press('Escape');

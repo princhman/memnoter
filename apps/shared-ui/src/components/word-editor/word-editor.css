@@ -228,6 +228,26 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
+/* Keep dismissal outside the horizontal scroller without covering its last tool. */
+.word-hide-keyboard {
+  display: none;
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 3rem;
+  height: 52px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--background);
+  color: var(--foreground);
+}
+.word-hide-keyboard:active { background: var(--accent); }
+.word-hide-keyboard svg + svg { margin-top: -4px; }
+.word-editor[data-word-ios]:has(:is([contenteditable="true"], textarea, input):focus) {
+  .word-formatting-toolbar { margin-inline-end: 3rem; }
+  .word-hide-keyboard { display: flex; }
+}
 .word-editor[data-word-ios] .word-formatting-toolbar button {
   min-height: 44px;
   min-width: 44px;
