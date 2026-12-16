@@ -37,18 +37,38 @@ async function withApp(name, offline, run) {
   const log = [];
   let browser, page;
   try {
+    const endpoint = `http://127.0.0.1:${port}`;
+    const origin = 'http://tauri.localhost';
     const deadline = Date.now() + 60000;
-    while (!page) {
+    // Wait for WebView2 to expose the app before Playwright attaches. Only
+    // retry discovery so a protocol error doesn't turn into a window timeout.
+    let status = 'waiting for WebView2';
+    for (;;) {
       if (exit !== undefined) throw new Error(`The app exited with ${exit} on launch`);
-      if (Date.now() > deadline) throw new Error('The app window never became available');
-      browser ??= await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => undefined);
-      page = browser?.contexts().flatMap(context => context.pages()).find(page => page.url().startsWith('http://tauri.localhost'));
-      if (!page) await sleep(500);
+      if (Date.now() > deadline) throw new Error(`The app window never became available: ${status}`);
+      try {
+        const response = await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(3000) });
+        if (!response.ok) throw new Error(`WebView2 returned HTTP ${response.status}`);
+        const targets = await response.json();
+        if (targets.some(target => target.url.startsWith(`${origin}/`))) break;
+        status = JSON.stringify(targets.map(({ type, url }) => ({ type, url })));
+      } catch (error) {
+        status = String(error.cause ?? error);
+      }
+      await sleep(500);
     }
+    const version = await fetch(`${endpoint}/json/version`, { signal: AbortSignal.timeout(3000) });
+    if (!version.ok) throw new Error(`WebView2 /json/version returned HTTP ${version.status}`);
+    const { webSocketDebuggerUrl } = await version.json();
+    if (!webSocketDebuggerUrl) throw new Error('WebView2 did not advertise a browser WebSocket');
+    browser = await chromium.connectOverCDP(webSocketDebuggerUrl, { noDefaults: true, timeout: 15000 });
+    const pages = browser.contexts().flatMap(context => context.pages());
+    page = pages.find(page => page.url().startsWith(`${origin}/`));
+    if (!page) throw new Error(`WebView2 attached without the app page: ${pages.map(page => page.url())}`);
     page.on('console', message => log.push(`${message.type()} ${message.text()}`));
     page.on('pageerror', error => log.push(`pageerror ${error.stack ?? error.message}`));
     await page.waitForLoadState();
-    const result = await run(page, { origin: 'http://tauri.localhost', screenshot: shot => page.screenshot({ path: join(output, `${shot}.png`) }) });
+    const result = await run(page, { origin, screenshot: shot => page.screenshot({ path: join(output, `${shot}.png`) }) });
     // Close like the title bar does, so pending saves are written first.
     execFileSync('taskkill', ['/PID', String(app.pid)]);
     await Promise.race([exited, sleep(30000)]);
