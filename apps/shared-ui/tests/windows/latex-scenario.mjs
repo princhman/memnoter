@@ -50,6 +50,12 @@ const activeLine = page => page.evaluate(() => {
 });
 
 async function checkNavigation(page) {
+  // Narrow windows start with only the source visible, even after compilation.
+  if (!await page.locator('.latex-preview').isVisible()) {
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.getByRole('menuitemradio', { name: 'PDF', exact: true }).click();
+    await page.keyboard.press('Escape');
+  }
   // PDF to source: double-click the last page's text.
   await page.locator('.latex-preview .pdf-viewport').hover();
   await page.mouse.wheel(0, 5000);
