@@ -284,6 +284,14 @@ test('live reflow after Enter and Backspace matches a full layout on reopen', as
     for (let i = 0; i < 64; i++) await page.keyboard.press('Enter');
     assert.ok(await page.locator('.layout-page').count() > initialPageCount);
     await caretVisible();
+    // The caret can be visible while the last Enter is still scrolling it
+    // into place. Measure the wheel movement from a settled viewport.
+    await page.waitForFunction(() => {
+      const top = window.flowScrollRoot.scrollTop;
+      window.flowStableFrames = top === window.flowLastTop ? window.flowStableFrames + 1 : 0;
+      window.flowLastTop = top;
+      return top > 100 && window.flowStableFrames >= 3;
+    });
     const beforeScroll = await page.evaluate(() => window.flowScrollRoot.scrollTop);
     const scrollBounds = await page.evaluate(() => { const r = window.flowScrollRoot.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
     await page.mouse.move(scrollBounds.x, scrollBounds.y); await page.mouse.wheel(0, -200);
