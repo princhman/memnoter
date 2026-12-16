@@ -36,7 +36,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
       # A release build with its own name and data folder.
-      - run: pnpm tauri build --bundles nsis --config apps/shared-ui/tests/windows/latex-smoke.conf.json
+      - run: pnpm tauri build --bundles nsis --features windows-smoke --config apps/shared-ui/tests/windows/latex-smoke.conf.json
       - name: Install
         shell: pwsh
         run: |

@@ -108,6 +108,17 @@ async fn core(
 
 pub fn run() {
     let context = tauri::generate_context!();
+    // Elevated Windows runners ignore WebView2 environment overrides. Pass
+    // the harness arguments through the native options in the test build only.
+    #[cfg(feature = "windows-smoke")]
+    let context = {
+        let mut context = context;
+        if context.config().identifier == "com.vladyslavnalyvaiko.memnoter.smoke" {
+            context.config_mut().app.windows[0].additional_browser_args =
+                std::env::var("MEMNOTER_SMOKE_BROWSER_ARGS").ok();
+        }
+        context
+    };
     spelling::apply_saved_language(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]

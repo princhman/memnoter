@@ -28,7 +28,7 @@ async function withApp(name, offline, run) {
   const browserArguments = ['--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection', `--remote-debugging-port=${port}`,
     ...(offline ? ['--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE *.localhost , EXCLUDE 127.0.0.1"'] : [])].join(' ');
   const app = spawn(resolve(executable), [], { stdio: 'inherit', env: {
-    ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: browserArguments,
+    ...process.env, MEMNOTER_SMOKE_BROWSER_ARGS: browserArguments,
     // Nothing listens here, so the app's own downloads fail too.
     ...(offline ? { HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', NO_PROXY: '' } : {}),
   } });
