@@ -6,6 +6,7 @@ import type { CompileResult, LatexCompiler, LatexProject } from "./project";
 import type { LatexInstallProgress } from "./tauri-compiler";
 import { parseTexLog } from "./tex-log";
 import { SyncTexMap, type SourceLocation, type SourceNavigation, type SyncPoint } from "./synctex";
+import { runRecoverably } from "./wasm-recovery";
 import { cacheArchiveStore, directTransport, TexPackageFetcher, type ArchiveTransport, type PinnedIndex } from "./tex-packages";
 
 /** Siglum's TeX Live 2026 runtime (BusyTeX), pinned to engine 0.2.2.
@@ -77,7 +78,7 @@ const nativeTransport: ArchiveTransport = async (name, [mirror], maxBytes, signa
 
 // The desktop host validates the package and mirror against its own manifest.
 // Use a binary IPC response so large archives do not expand into JSON arrays.
-const desktopTransport: ArchiveTransport = async (name, [mirror], _maxBytes, signal) => {
+export const desktopTransport: ArchiveTransport = async (name, [mirror], _maxBytes, signal) => {
   signal?.throwIfAborted();
   const requestId = crypto.randomUUID();
   const cancel = () => { void invoke("latex_abort_archive", { requestId }).catch(() => {}); };
@@ -183,10 +184,12 @@ export class WasmLatexCompiler implements LatexCompiler, SourceNavigation {
       // keys while this project owns the serialized worker, including on abort.
       const key = compiler.runtimeKey;
       compiler.runtimeKey = `${key}_${this.documentId}`;
-      packages?.beginCompile(signal);
       try {
-        const result = await compiler.compile(text(main), { mainFile: project.mainFile, additionalFiles, useCache: false });
-        return { result, failures: packages?.takeFailures() ?? [] };
+        return await runRecoverably(compiler, signal, async signal => {
+          packages?.beginCompile(signal);
+          const result = await compiler.compile(text(main), { mainFile: project.mainFile, additionalFiles, useCache: false });
+          return { result, failures: packages?.takeFailures() ?? [] };
+        });
       } finally {
         compiler.runtimeKey = key;
         packages?.clearMountedFiles();
