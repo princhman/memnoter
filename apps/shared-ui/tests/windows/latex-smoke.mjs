@@ -62,9 +62,16 @@ async function withApp(name, offline, run) {
     const { webSocketDebuggerUrl } = await version.json();
     if (!webSocketDebuggerUrl) throw new Error('WebView2 did not advertise a browser WebSocket');
     browser = await chromium.connectOverCDP(webSocketDebuggerUrl, { noDefaults: true, timeout: 15000 });
-    const pages = browser.contexts().flatMap(context => context.pages());
-    page = pages.find(page => page.url().startsWith(`${origin}/`));
-    if (!page) throw new Error(`WebView2 attached without the app page: ${pages.map(page => page.url())}`);
+    // WebView2 can advertise the navigation before Playwright sees it commit.
+    // Re-read the pages in case startup replaces the initial about:blank tab.
+    while (!page) {
+      if (exit !== undefined || !browser.isConnected()) throw new Error('WebView2 disconnected during launch');
+      const pages = browser.contexts().flatMap(context => context.pages());
+      page = pages.find(page => page.url().startsWith(`${origin}/`));
+      if (page) break;
+      if (Date.now() > deadline) throw new Error(`WebView2 attached without the app page: ${pages.map(page => page.url())}`);
+      await sleep(100);
+    }
     page.on('console', message => log.push(`${message.type()} ${message.text()}`));
     page.on('pageerror', error => log.push(`pageerror ${error.stack ?? error.message}`));
     await page.waitForLoadState();
