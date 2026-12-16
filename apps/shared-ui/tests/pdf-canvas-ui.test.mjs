@@ -313,8 +313,9 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     }, { name, value });
       if (name === 'setDrawingTool') await page.waitForFunction(async value => (await import('/src/lib/pdf-reader-controls.ts')).pdfReaderControls.get().state.drawingTool === value, value);
     };
-    const waitForInkSave = () => page.waitForFunction(async () =>
-      (await import('/src/lib/pdf-annotation-store.ts')).pdfAnnotationSaveStatusStore.state.pending === 0);
+    const waitForInkSave = count => page.waitForFunction(async count =>
+      document.querySelectorAll('[data-pdf-page="1"] svg path').length === count &&
+      (await import('/src/lib/pdf-annotation-store.ts')).pdfAnnotationSaveStatusStore.state.pending === 0, count);
     await command('setDrawingTool', 'pen');
     await command('setDrawingColor', '#2455DA');
     await command('setDrawingWidth', 13);
@@ -369,8 +370,7 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     });
     await pointer('pointermove', 'pen', 1, x + 40, y);
     await pointer('pointerup', 'pen', 1, x + 60, y);
-    await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] svg path').length === 1);
-    await waitForInkSave();
+    await waitForInkSave(1);
     assert.equal(readPdfCanvasMarks(disk).length, 1, 'touch cancellation and palm gestures leave the Pencil stroke intact');
     await command('setDrawingWidth', 2);
     await command('setDrawingColor', '#000000');
@@ -379,16 +379,20 @@ for (const engineName of ['webkit', 'chromium']) test(`iPad Pencil isolation, te
     assert.ok(Math.abs(stroke.width * point.width - 6.5) < 0.02);
     assert.ok(readPdfCanvasMarks(disk)[0].points.at(-1).x > 1, 'Pencil draws into the blank margin');
     await command('setDrawingTool', 'eraser');
-    await pointer('pointerdown', 'touch', 5, x + 20, y); await pointer('pointerup', 'touch', 5, x + 20, y);
+    // Aim both inputs at the rendered stroke, even if the page moved since drawing.
+    const ink = await page.locator('[data-pdf-page="1"] svg path').boundingBox();
+    const eraseX = ink.x + ink.width / 2, eraseY = ink.y + ink.height / 2;
+    await pointer('pointerdown', 'touch', 5, eraseX, eraseY); await pointer('pointerup', 'touch', 5, eraseX, eraseY);
+    await waitForInkSave(1);
     assert.equal(readPdfCanvasMarks(disk).length, 1, 'a finger does not erase');
-    await pointer('pointerdown', 'pen', 6, x + 20, y); await pointer('pointerup', 'pen', 6, x + 20, y);
-    await waitForInkSave();
+    await pointer('pointerdown', 'pen', 6, eraseX, eraseY); await pointer('pointerup', 'pen', 6, eraseX, eraseY);
+    await waitForInkSave(0);
     assert.equal(readPdfCanvasMarks(disk).length, 0);
     await command('undo');
-    await waitForInkSave();
+    await waitForInkSave(1);
     assert.equal(readPdfCanvasMarks(disk).length, 1);
     await command('redo');
-    await waitForInkSave();
+    await waitForInkSave(0);
     assert.equal(readPdfCanvasMarks(disk).length, 0);
     await command('setDrawingTool', 'text');
     await pointer('pointerdown', 'touch', 3, x, y); await pointer('pointermove', 'touch', 3, x, y + 40); await pointer('pointerup', 'touch', 3, x, y + 40);
