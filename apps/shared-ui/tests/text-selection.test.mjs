@@ -107,7 +107,13 @@ test("WebKit selection hugs text and keeps image actions exclusive", async () =>
         editor.commands.setContent({ type: "doc", content: [text("paragraph", "heh"), text("heading", "hello 2"), img, text("paragraph", "hello, how are you doing?"), text("heading", "This is pretty cool"), { type: "paragraph" }, { type: "paragraph" }, img, text("paragraph", "AV office affinity tail"), { type: "paragraph", content: [{ type: "text", text: "Formula " }, { type: "inlineMath", content: [{ type: "text", text: "x^2" }] }, { type: "text", text: " end" }] }, text("mathBlock", "x^2 + y^2"), text("paragraph", "Q :: A"), text("codeBlock", "const value = 42"), { type: "paragraph", content: [{ type: "text", text: "hard first" }, { type: "hardBreak" }, { type: "text", text: "hard second" }] }, text("paragraph", "last line ending here")] });
         editor.commands.setTextSelection(1); editor.view.focus();
       }, dark);
-      await page.waitForFunction(() => [...document.images].every(img => img.complete));
+      // The image views mount asynchronously. Capture both decoded images
+      // in the baseline so their first paint can't look like selection tint.
+      await page.waitForFunction(() => {
+        const images = [...editor.view.dom.querySelectorAll("img.note-image")];
+        return images.length === 2 && images.every(img => img.complete && img.naturalWidth > 0);
+      });
+      await page.locator(".tiptap img.note-image").evaluateAll(images => Promise.all(images.map(img => img.decode())));
       // Math mounts lazily and can request fonts after the editor's initial
       // font load. Compare settled rendering rather than an arbitrary delay.
       await page.waitForFunction(() =>
