@@ -39,6 +39,11 @@ test('a TeX run that never ends is stopped, and the next compile gets its own PD
       const stuck = compile('loop', closing.signal, 100);
       setTimer(() => closing.abort(), 100);
       results.push(await stuck, await compile('third'));
+      // The engine times out at 400ms, before the abort grace period ends.
+      const late = new AbortController();
+      const timedOut = compile('loop', late.signal, 2000);
+      setTimer(() => late.abort(), 100);
+      results.push(await timedOut, await compile('fourth'));
       compiler.terminate();
       return results;
     });
@@ -48,6 +53,8 @@ test('a TeX run that never ends is stopped, and the next compile gets its own PD
       'second',
       result[3],
       'third',
+      result[1],
+      'fourth',
     ]);
     assert.match(result[3], /^AbortError:/);
   } finally { await close(); }

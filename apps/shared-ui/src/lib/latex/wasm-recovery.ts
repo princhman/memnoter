@@ -31,9 +31,10 @@ export async function runRecoverably<T>(compiler: SiglumCompiler, signal: AbortS
   } catch (error) {
     run.abort(error);
     // TeX errors are ordinary results, so a rejection means the engine failed.
-    // A superseded run only rejects before TeX starts or after the replacement above.
-    if (!signal.aborted) replaceWorker(compiler, error);
-    if (error instanceof Error && error.message === "Compilation timeout") {
+    // The engine timeout can beat the replacement timer after a late abort.
+    const timedOut = error instanceof Error && error.message === "Compilation timeout";
+    if (timedOut || !signal.aborted) replaceWorker(compiler, error);
+    if (timedOut) {
       throw new Error("LaTeX did not finish within 2 minutes. Check the source for a command that repeats without end, then recompile.");
     }
     throw error;

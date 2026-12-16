@@ -75,9 +75,33 @@ async function assertPlatform(page, origin) {
   assert.deepEqual(platform, { origin, secure: true, windows: true, storage: 'function', caches: 'object' });
 }
 
+// Exercise identical, known-good requests on both launches. Neither probe
+// reads from the editor's Cache Storage or accepts an arbitrary IPC error.
+async function checkNetwork(page, offline) {
+  const runtime = 'https://packages.siglum.org/releases/tl2026-0cc2592f50103429/wasm/busytex.js';
+  const mirror = 'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final';
+  const web = () => page.evaluate(async url => {
+    const response = await fetch(url, { cache: 'no-store', credentials: 'omit' });
+    if (!response.ok) throw new Error('Runtime HTTP ' + response.status);
+    return (await response.arrayBuffer()).byteLength;
+  }, runtime);
+  const host = () => page.evaluate(async mirror => {
+    const archive = await window.__TAURI_INTERNALS__.invoke('latex_fetch_archive', { name: 'xcolor', mirror, requestId: 'network-check' });
+    return archive.byteLength;
+  }, mirror);
+  if (offline) {
+    await assert.rejects(web, /TypeError: Failed to fetch/);
+    await assert.rejects(host, /error sending request for url.*archive\/xcolor\.tar\.xz/);
+  } else {
+    assert.equal(await web(), 299658);
+    assert.equal(await host(), 18296);
+  }
+}
+
 /** Creates a document, downloads the engine and a package, compiles and navigates. */
 export async function firstLaunch(page, { origin, screenshot }) {
   await assertPlatform(page, origin);
+  await checkNetwork(page, false);
   const module = await invoke(page, 'core', { command: 'create_module', args: { name: 'LaTeX smoke' } });
   await openFiles(page, module);
   await page.getByRole('button', { name: 'Create or add files', exact: true }).click();
@@ -95,11 +119,7 @@ export async function firstLaunch(page, { origin, screenshot }) {
 /** Reopens the document without a network, edits it and compiles again. */
 export async function offlineLaunch(page, { origin, module, screenshot }) {
   await assertPlatform(page, origin);
-  const web = await page.evaluate(() => fetch('https://packages.siglum.org/', { cache: 'no-store' }).then(() => 'online', () => 'offline'));
-  assert.equal(web, 'offline', 'the web view has no network');
-  const mirror = 'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final';
-  const host = await invoke(page, 'latex_fetch_archive', { name: 'xcolor', mirror, requestId: 'offline-check' }).then(() => 'online', () => 'offline');
-  assert.equal(host, 'offline', 'the app has no network');
+  await checkNetwork(page, true);
   await openFiles(page, module);
   await page.getByText('Untitled article', { exact: true }).last().click();
   await waitForPdf(page, 'Compiled on Windows', 60000);
