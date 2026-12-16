@@ -37,6 +37,10 @@ test('source contents jumps to section lines, tracks caret and scroll, and refre
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Analysis');
     await page.locator('.cm-scroller').hover();
     await page.mouse.wheel(0, -10000);
+    // Introduction becomes active before the wheel reaches the top. Let
+    // CodeMirror finish measuring that scroll before moving the caret.
+    await page.waitForFunction(() => tocView.scrollDOM.scrollTop === 0);
+    await page.evaluate(() => new Promise(resolve => tocView.requestMeasure({ read: () => {}, write: () => resolve() })));
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Introduction');
     await page.evaluate(() => { tocView.dispatch({ selection: { anchor: tocView.state.doc.toString().indexOf('Participants') } }); tocView.focus(); });
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Participants');
