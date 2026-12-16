@@ -221,7 +221,11 @@ for (const engineName of ['webkit', 'chromium']) test(`Desktop PDF stops at half
 for (const [platform, ios] of [['desktop', false], ['iPad', true], ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)']]) {
   test(`PDF fits the pane only without saved zoom (${platform})`, async () => {
     await regression(async ({page, url}) => {
-      await page.goto(new URL('/files', url).href);
+      // Unmount the viewer without starting a second Files router while
+      // seeding localStorage for the next open.
+      const setup = new URL('/pdf-view-setup', url).href;
+      await page.route(setup, route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }));
+      await page.goto(setup);
       await page.setViewportSize({ width: 560, height: 800 });
       await page.evaluate(() => localStorage.setItem('pdf-view:workspace', JSON.stringify({page: 2})));
       await page.goto(url);
@@ -232,7 +236,7 @@ for (const [platform, ios] of [['desktop', false], ['iPad', true], ['iPhone', 'M
         return [el.getBoundingClientRect().left - host.getBoundingClientRect().left, el.getBoundingClientRect().width - host.clientWidth];
       });
       assert.ok(edges.every(value => Math.abs(value) < 1), JSON.stringify(edges));
-      await page.goto(new URL('/files', url).href);
+      await page.goto(setup);
       await page.evaluate(() => localStorage.setItem('pdf-view:workspace', JSON.stringify({page: 2, zoom: 1})));
       await page.goto(url);
       await sheet.waitFor();

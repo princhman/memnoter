@@ -1323,14 +1323,13 @@ for (const sections of [true, false]) {
       }
       const focused = page.locator(".tiptap > h1.section-focus-start").filter({ hasText: "Middle" });
       await focused.click();
-      await waitForEditorSelection(page);
-      // macOS Chromium scrolls on Home; Cmd+Left moves to the start of the line.
-      await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
-      await page.waitForFunction(() => {
-        const node = document.querySelector(".tiptap > h1.section-focus-start");
-        const selection = node?.parentElement.editor.state.selection;
-        return selection?.empty && selection.$from.parentOffset === 0 && selection.$from.parent.textContent === "Middle";
+      // The paste needs the first position in the heading, independent
+      // of line wrapping and the platform's Home shortcut.
+      await focused.evaluate(node => {
+        const editor = node.parentElement.editor;
+        editor.commands.setTextSelection(editor.view.posAtDOM(node, 0));
       });
+      await waitForEditorSelection(page);
       assert.equal(await focused.evaluate(node => {
         const { selection } = node.parentElement.editor.state;
         return selection.empty && selection.$from.parentOffset === 0;
