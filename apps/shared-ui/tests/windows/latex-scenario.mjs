@@ -18,13 +18,26 @@ const invoke = (page, command, args) => page.evaluate(([command, args]) => windo
 
 const openFiles = (page, module) => page.evaluate(module => location.assign(`/files?module=${encodeURIComponent(module)}`), module);
 
+// Narrow windows show only one pane. Make it visible before editing or checking pixels.
+async function showPane(page, name) {
+  const pane = page.locator(name === 'PDF' ? '.latex-preview' : '.latex-source');
+  await pane.waitFor({ state: 'attached' });
+  if (await pane.isVisible()) return;
+  await page.getByRole('button', { name: 'View', exact: true }).click();
+  await page.getByRole('menuitemradio', { name, exact: true }).click();
+  await page.keyboard.press('Escape');
+  await pane.waitFor({ state: 'visible' });
+}
+
 async function replaceSource(page, text) {
+  await showPane(page, 'Source');
   await page.locator('.cm-content').click();
   await page.keyboard.press('Control+a');
   await page.keyboard.insertText(source(text));
 }
 
 async function waitForPdf(page, text, timeout) {
+  await showPane(page, 'PDF');
   const layer = page.locator('.latex-preview [data-pdf-page="1"] .textLayer');
   const deadline = Date.now() + timeout;
   for (;;) {
@@ -44,12 +57,6 @@ async function waitForPdf(page, text, timeout) {
 }
 
 async function checkNavigation(page) {
-  // Narrow windows start with only the source visible, even after compilation.
-  if (!await page.locator('.latex-preview').isVisible()) {
-    await page.getByRole('button', { name: 'View', exact: true }).click();
-    await page.getByRole('menuitemradio', { name: 'PDF', exact: true }).click();
-    await page.keyboard.press('Escape');
-  }
   // PDF to source: double-click the last page's text.
   await page.locator('.latex-preview .pdf-viewport').hover();
   await page.mouse.wheel(0, 5000);
