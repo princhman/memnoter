@@ -1,5 +1,7 @@
 //! Filesystem reconciliation for the desktop Markdown export.
-use crate::{db_err, files::assets, CommandResult, Db};
+use crate::{
+    content::add_update_if_current, db_err, files::assets, CommandResult, ContentUpdate, Core, Db,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,6 +16,7 @@ use uuid::Uuid;
 const UNASSIGNED_DOCUMENTS: &str = "unassigned-pdfs/";
 const MANIFEST: &str = ".memnoter-manifest.json";
 pub const FOLDER: &str = "Memnoter Backup";
+const MISSING_HASH: &str = "missing";
 
 #[derive(Deserialize)]
 pub struct Snapshot {
@@ -74,6 +77,7 @@ struct Section {
     markdown: String,
     section: Option<usize>,
     heading_id: Option<String>,
+    outline_revision: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -92,6 +96,8 @@ struct OwnedFile {
     note_revision_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reset_fallback: Option<Box<OwnedFile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outline_hash: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +339,7 @@ struct ExportFile {
     bytes: Vec<u8>,
     section: Option<usize>,
     heading_id: Option<String>,
+    outline_revision: Option<String>,
 }
 
 fn read_module_files(
@@ -364,6 +371,7 @@ fn attachment_exports(
             path: format!("attachments/{name}"),
             section: None,
             heading_id: None,
+            outline_revision: None,
         });
     }
     Ok(files)
@@ -394,6 +402,7 @@ fn note_exports(
                 bytes: section.markdown.as_bytes().to_vec(),
                 section: section.section,
                 heading_id: section.heading_id.clone(),
+                outline_revision: section.outline_revision.clone(),
             });
         }
     } else {
@@ -402,6 +411,7 @@ fn note_exports(
             bytes: markdown.as_bytes().to_vec(),
             section: None,
             heading_id: None,
+            outline_revision: None,
         });
     }
     Ok(files)
@@ -481,9 +491,23 @@ pub struct EditedFile {
     baseline_hash: Option<String>,
     heading_id: Option<String>,
     note_revision_hash: Option<String>,
+    outline_hash: Option<String>,
+    missing: bool,
 }
 
 pub fn edited_files(data_dir: &Path, selected: &Path) -> CommandResult<Vec<EditedFile>> {
+    read_edits(data_dir, selected, false)
+}
+
+pub fn edited_markdown(data_dir: &Path, selected: &Path) -> CommandResult<Vec<EditedFile>> {
+    read_edits(data_dir, selected, true)
+}
+
+fn read_edits(
+    data_dir: &Path,
+    selected: &Path,
+    markdown_only: bool,
+) -> CommandResult<Vec<EditedFile>> {
     let root = backup_root(data_dir, selected)?;
     match fs::symlink_metadata(&root) {
         Ok(info) if info.is_dir() => {}
@@ -499,13 +523,22 @@ pub fn edited_files(data_dir: &Path, selected: &Path) -> CommandResult<Vec<Edite
             continue;
         }
         let target = root.join(&path);
-        if !regular_file(&target)? {
+        let is_note = markdown_path(&path);
+        if markdown_only && !is_note {
             continue;
         }
-        let is_note = markdown_path(&path);
-        let (hash, markdown) = if is_note {
+        let missing = !regular_file(&target)?;
+        let (hash, markdown) = if missing && is_note {
+            (MISSING_HASH.to_owned(), None)
+        } else if missing {
+            continue;
+        } else if is_note {
             let bytes = fs::read(&target).map_err(db_err)?;
-            (content_hash(&bytes), String::from_utf8(bytes).ok())
+            let hash = content_hash(&bytes);
+            if !file.external && file.hash.as_ref() == Some(&hash) {
+                continue;
+            }
+            (hash, String::from_utf8(bytes).ok())
         } else {
             let mut hasher = Sha256::new();
             io::copy(&mut fs::File::open(&target).map_err(db_err)?, &mut hasher).map_err(db_err)?;
@@ -529,6 +562,8 @@ pub fn edited_files(data_dir: &Path, selected: &Path) -> CommandResult<Vec<Edite
             baseline_hash: file.hash,
             heading_id: file.heading_id,
             note_revision_hash: file.note_revision_hash,
+            outline_hash: file.outline_hash,
+            missing,
         });
     }
     Ok(edits)
@@ -580,6 +615,39 @@ pub fn write(
 pub struct ReviewedFile {
     path: String,
     hash: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyRequest {
+    pub folder: std::path::PathBuf,
+    pub split_by_heading: bool,
+    module_id: String,
+    expected_snapshot: Vec<u8>,
+    bytes: Vec<u8>,
+    reviewed: Vec<ReviewedFile>,
+}
+
+pub fn apply(core: &Core, request: ApplyRequest) -> CommandResult<ContentUpdate> {
+    let edits = edited_markdown(core.data_dir(), &request.folder)?;
+    if request.reviewed.is_empty()
+        || request.reviewed.iter().any(|reviewed| {
+            !edits.iter().any(|file| {
+                !file.missing
+                    && file.path == reviewed.path
+                    && file.hash == reviewed.hash
+                    && file.module_id.as_deref() == Some(request.module_id.as_str())
+            })
+        })
+    {
+        return Err("The backup file changed after review. Check for edits again.".into());
+    }
+    add_update_if_current(
+        &core.db,
+        request.module_id,
+        request.bytes,
+        &request.expected_snapshot,
+    )
 }
 
 #[derive(Serialize)]
@@ -704,9 +772,8 @@ fn resolve_file(
                     note_name: Some(name.clone()),
                     section: export.section,
                     heading_id: export.heading_id,
-                    note_revision_hash: export
-                        .section
-                        .and_then(|_| note_revision.as_deref().map(markdown_hash)),
+                    note_revision_hash: note_revision.as_deref().map(markdown_hash),
+                    outline_hash: export.outline_revision.as_deref().map(markdown_hash),
                     ..OwnedFile::default()
                 };
                 replacement = Some((export.bytes, file));
@@ -725,10 +792,13 @@ fn resolve_file(
     let already_restored = replacement
         .as_ref()
         .is_some_and(|(bytes, _)| existing.as_deref() == Some(bytes));
-    if !already_restored
-        && (replacement.is_some() || observed.is_some())
-        && (observed.as_deref() != Some(reviewed_hash) || (!old.external && old.hash == observed))
-    {
+    let reviewed_missing = reviewed_hash == MISSING_HASH && markdown_path(path);
+    let matches_review = if reviewed_missing {
+        observed.is_none()
+    } else {
+        observed.as_deref() == Some(reviewed_hash) && (old.external || old.hash != observed)
+    };
+    if !already_restored && !matches_review && (replacement.is_some() || observed.is_some()) {
         return Err(changed());
     }
 
@@ -742,6 +812,11 @@ fn resolve_file(
             save_manifest(root, &staged)?;
         }
         check_export_folder(root, folder)?;
+        if reviewed_missing {
+            if let Some(folder) = folder {
+                directory(&root.join(folder))?;
+            }
+        }
         write_unless_changed_since(&target, &bytes, Some(observed.as_deref()))?;
         staged.insert(path.to_owned(), file);
     } else {
@@ -845,6 +920,20 @@ fn reconcile(
             }
         }
     }
+    // Keep the original manifest entry for a missing Markdown file. A rename
+    // has the same shape as a deletion; neither should recreate the old file
+    // or export the note under another name before the user reviews it.
+    let mut missing_by_module = BTreeMap::new();
+    for (path, file) in &previous {
+        if markdown_path(path)
+            && (file.hash.is_some() || file.external)
+            && matches!(fs::symlink_metadata(root.join(path)), Err(err) if err.kind() == io::ErrorKind::NotFound)
+        {
+            for id in &file.modules {
+                missing_by_module.entry(id.clone()).or_insert(path.clone());
+            }
+        }
+    }
     for (id, entry) in modules {
         let (name, note_revision, files) = match entry {
             Module::Ready {
@@ -882,6 +971,10 @@ fn reconcile(
         let note_revision_hash = note_revision.as_deref().map(markdown_hash);
         let mut reviewable = false;
         let result = (|| -> CommandResult<()> {
+            if let Some(path) = missing_by_module.get(&id) {
+                reviewable = true;
+                return Err(format!("Backup file is missing: {path}"));
+            }
             let files = files?;
             let folders: BTreeSet<_> = files
                 .iter()
@@ -898,9 +991,16 @@ fn reconcile(
                 bytes,
                 section,
                 heading_id,
+                outline_revision,
             } in &files
             {
                 let Some(existing) = existing_bytes(&root.join(path))? else {
+                    if markdown_path(path)
+                        && previous.get(path).is_some_and(|file| file.hash.is_some())
+                    {
+                        reviewable = true;
+                        return Err(format!("Backup file is missing: {path}"));
+                    }
                     seen.insert(path.clone(), None);
                     continue;
                 };
@@ -930,7 +1030,8 @@ fn reconcile(
                         file.note_name = Some(name.clone());
                         file.section = *section;
                         file.heading_id.clone_from(heading_id);
-                        file.note_revision_hash = section.and(note_revision_hash.clone());
+                        file.note_revision_hash.clone_from(&note_revision_hash);
+                        file.outline_hash = outline_revision.as_deref().map(markdown_hash);
                     }
                     continue;
                 }
@@ -953,6 +1054,7 @@ fn reconcile(
                 bytes,
                 section,
                 heading_id,
+                outline_revision,
             } in files
             {
                 let checked = seen.get(&path).map(|hash: &Option<String>| hash.as_deref());
@@ -964,7 +1066,8 @@ fn reconcile(
                     file.note_name = Some(name.clone());
                     file.section = section;
                     file.heading_id = heading_id;
-                    file.note_revision_hash = section.and(note_revision_hash.clone());
+                    file.note_revision_hash.clone_from(&note_revision_hash);
+                    file.outline_hash = outline_revision.as_deref().map(markdown_hash);
                 }
                 file.modules.insert(id.clone());
             }
@@ -1200,6 +1303,168 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_moved_markdown_file_stays_missing_until_explicitly_restored() {
+        let backup = Backup::new();
+        let snapshot = || with_modules([("note", ready("Note", "Export", BTreeMap::new()))]);
+        fs::write(
+            backup.destination.join("Existing vault note.md"),
+            "Vault content",
+        )
+        .unwrap();
+        assert!(backup.run(snapshot()).is_empty());
+        let original = backup.root.join("Note.md");
+        fs::rename(&original, backup.root.join("Moved.md")).unwrap();
+        fs::write(backup.root.join("Unmanaged.md"), "A separate note").unwrap();
+        assert_eq!(backup.run(snapshot()).len(), 1);
+        assert!(!original.exists());
+        let edits = edited_markdown(&backup.source, &backup.destination).unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].path, "Note.md");
+        assert!(edits[0].missing);
+
+        let result = resolve(
+            &backup.source,
+            &backup.destination,
+            snapshot(),
+            vec![ReviewedFile {
+                path: "Note.md".into(),
+                hash: MISSING_HASH.into(),
+            }],
+        )
+        .unwrap();
+        assert!(result[0].error.is_none());
+        assert_eq!(fs::read_to_string(original).unwrap(), "Export");
+        assert_eq!(
+            fs::read_to_string(backup.root.join("Moved.md")).unwrap(),
+            "Export"
+        );
+        assert_eq!(
+            fs::read_to_string(backup.root.join("Unmanaged.md")).unwrap(),
+            "A separate note"
+        );
+        assert_eq!(
+            fs::read_to_string(backup.destination.join("Existing vault note.md")).unwrap(),
+            "Vault content"
+        );
+        assert!(edited_markdown(&backup.source, &backup.destination)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn applying_a_markdown_edit_retains_the_existing_card_and_review() {
+        use crate::{add_update, create_module, dispatch};
+        use serde_json::{json, Value};
+        use yrs::{
+            updates::encoder::Encode, GetString, ReadTxn, StateVector, Text, Transact, Xml,
+            XmlElementPrelim, XmlFragment, XmlTextPrelim,
+        };
+
+        let backup = Backup::new();
+        let core = Core::open(&backup.source).unwrap();
+        let module = create_module(&core.db, "Note".into()).unwrap();
+        let doc = yrs::Doc::new();
+        let root = doc.get_or_insert_xml_fragment("default");
+        let mut tx = doc.transact_mut();
+        let prose = root.insert(&mut tx, 0, XmlElementPrelim::empty("paragraph"));
+        let text = prose.insert(&mut tx, 0, XmlTextPrelim::new("Before"));
+        let card = root.insert(&mut tx, 1, XmlElementPrelim::empty("paragraph"));
+        card.insert_attribute(&mut tx, "cardId", "reviewed-card");
+        card.insert(&mut tx, 0, XmlTextPrelim::new("Question :: Answer"));
+        let baseline = tx.encode_state_as_update_v1(&StateVector::default());
+        let vector = tx.state_vector();
+        let expected = tx.snapshot().encode_v1();
+        drop(tx);
+        add_update(&core.db, module.clone(), baseline).unwrap();
+
+        let call = |command, args: Value| -> Value {
+            serde_json::from_str(&dispatch(&core, command, &args.to_string()).unwrap()).unwrap()
+        };
+        let index = || {
+            call(
+                "sync_cards",
+                json!({"moduleId": module, "cards": [
+                    {"id":"reviewed-card","kind":"basic","front":[],"back":[]}
+                ]}),
+            )
+        };
+        index();
+        let state = json!({
+            "dueAt": 1000, "stability": 2.0, "stabilityFast": 2.0, "difficulty": 4.0,
+            "scheduledDays": 1.0, "learningStep": 0, "state": 2, "scheduleStatus": "review",
+            "lastReviewAt": 100, "reps": 1, "lapses": 0
+        });
+        let mut log = state.clone();
+        log["rating"] = json!(3);
+        log["reviewTime"] = json!(100);
+        log["fsrsModel"] = json!("fsrs-7");
+        call(
+            "review_card",
+            json!({"cardId": "reviewed-card", "expectedReps": 0, "card": state, "log": log}),
+        );
+        let schedule = call("card_schedules", json!({"moduleId": module}));
+        assert_eq!(schedule[0]["lastReviewAt"], 100);
+
+        backup.run(with_modules([(
+            module.as_str(),
+            ready("Note", "Before\n\nQuestion :: Answer\n", BTreeMap::new()),
+        )]));
+        let edited = "After\n\nQuestion :: Answer\n";
+        fs::write(backup.root.join("Note.md"), edited).unwrap();
+        let mut tx = doc.transact_mut();
+        text.remove_range(&mut tx, 0, 6);
+        text.insert(&mut tx, 0, "After");
+        let patch = tx.encode_state_as_update_v1(&vector);
+        drop(tx);
+
+        let request = |hash: String, expected_snapshot| ApplyRequest {
+            folder: backup.destination.clone(),
+            split_by_heading: false,
+            module_id: module.clone(),
+            bytes: patch.clone(),
+            expected_snapshot,
+            reviewed: vec![ReviewedFile {
+                path: "Note.md".into(),
+                hash,
+            }],
+        };
+        assert!(apply(&core, request(markdown_hash("stale file"), expected.clone())).is_err());
+        let old = yrs::Doc::new().transact().snapshot().encode_v1();
+        assert!(apply(&core, request(markdown_hash(edited), old)).is_err());
+        apply(&core, request(markdown_hash(edited), expected)).unwrap();
+
+        let saved = crate::worksheets::load(&core.db.lock().unwrap(), &module).unwrap();
+        let root = saved.get_or_insert_xml_fragment("default");
+        let tx = saved.transact();
+        assert_eq!(
+            root.get(&tx, 0).unwrap().into_xml_element().unwrap().get_string(&tx),
+            "<paragraph>After</paragraph>"
+        );
+        let saved_card = root.get(&tx, 1).unwrap().into_xml_element().unwrap();
+        let card_id = saved_card
+            .get_attribute(&tx, "cardId")
+            .unwrap()
+            .to_string(&tx);
+        assert_eq!(card_id, "reviewed-card");
+        index();
+        assert_eq!(
+            call("card_schedules", json!({"moduleId": module})),
+            schedule
+        );
+        let history = core
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "select rating, review_time from review_log where card_id = ?1",
+                [card_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(history, (3, 100));
+    }
+
     fn split_note(sections: &[(&str, &str, &str)]) -> Snapshot {
         split_note_for("m1", sections)
     }
@@ -1220,6 +1485,7 @@ mod tests {
                             markdown: markdown.into(),
                             section: Some(index + 1),
                             heading_id: Some(heading_id.into()),
+                            outline_revision: None,
                         })
                         .collect(),
                 ),
@@ -1512,6 +1778,7 @@ mod tests {
                         markdown: format!("# {title}\n"),
                         section: Some(1),
                         heading_id: Some("heading".into()),
+                        outline_revision: None,
                     }]),
                     attachments: BTreeMap::new(),
                 },
@@ -1561,6 +1828,7 @@ mod tests {
                         markdown: markdown.into(),
                         section: Some(index + 1),
                         heading_id: Some(format!("heading-{index}")),
+                        outline_revision: None,
                     })
                     .collect(),
             );
@@ -1702,12 +1970,14 @@ mod tests {
                     markdown: section.clone(),
                     section: Some(1),
                     heading_id: None,
+                    outline_revision: None,
                 },
                 Section {
                     filename: "0002 - Maps.md".into(),
                     markdown: "## Maps\n".into(),
                     section: Some(2),
                     heading_id: None,
+                    outline_revision: None,
                 },
             ]),
             attachments: BTreeMap::from([(attachment.clone(), image.into())]),
@@ -2166,6 +2436,7 @@ mod tests {
                 markdown: section.clone(),
                 section: Some(1),
                 heading_id: None,
+                outline_revision: None,
             }]),
             attachments: attachments(),
         };

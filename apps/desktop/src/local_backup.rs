@@ -108,7 +108,7 @@ pub(crate) fn dispatch(
                 settings.split_by_heading = split_by_heading
             })?)
         }
-        "read_local_backup_edits" => {
+        "read_local_backup_edits" | "poll_local_backup_edits" => {
             let _guard = gate.0.lock().map_err(|error| error.to_string())?;
             let settings = read(core)?;
             let Some(folder) = settings.folder else {
@@ -117,7 +117,28 @@ pub(crate) fn dispatch(
             if args["folder"].as_str().map(PathBuf::from).as_ref() != Some(&folder) {
                 return Err("The backup folder changed. Check for edits again.".into());
             }
-            serde_json::to_value(markdown_backup::edited_files(core.data_dir(), &folder)?)
+            let edited = if command == "poll_local_backup_edits" {
+                if !settings.enabled {
+                    return Ok(serde_json::json!([]));
+                }
+                markdown_backup::edited_markdown(core.data_dir(), &folder)?
+            } else {
+                markdown_backup::edited_files(core.data_dir(), &folder)?
+            };
+            serde_json::to_value(edited).map_err(|error| error.to_string())
+        }
+        "apply_local_backup_edits" => {
+            let request: markdown_backup::ApplyRequest =
+                serde_json::from_value(args).map_err(|error| error.to_string())?;
+            let _guard = gate.0.lock().map_err(|error| error.to_string())?;
+            let settings = read(core)?;
+            if !settings.enabled
+                || settings.folder.as_ref() != Some(&request.folder)
+                || settings.split_by_heading != request.split_by_heading
+            {
+                return Err("The backup folder or layout changed. Check for edits again.".into());
+            }
+            serde_json::to_value(markdown_backup::apply(core, request)?)
                 .map_err(|error| error.to_string())
         }
         "resolve_local_backup_edits" => {
