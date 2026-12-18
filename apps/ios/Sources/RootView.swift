@@ -1261,8 +1261,10 @@ struct RootView: View {
     }
 
     private func handleModuleRequest() {
-        guard !busy, !showingPdfImporter, let destination = session?.requestedModule else { return }
-        session?.requestedModule = nil
+        guard !busy, !showingPdfImporter, let session, let destination = session.requestedModule else { return }
+        let reference = session.requestedModuleReference
+        session.requestedModule = nil
+        session.requestedModuleReference = nil
         // A request from a web surface that is no longer displayed must not
         // navigate away from Home or Review after an asynchronous source lookup.
         guard module != nil || selected == "questions" else { return }
@@ -1270,7 +1272,11 @@ struct RootView: View {
             store.error = "This note is no longer available."
             return
         }
-        navigate(destination)
+        if reference?.kind == .question || reference?.kind == .worksheet {
+            navigate("questions", questionScope: destination, mentionReference: reference)
+        } else {
+            navigate(destination, mentionReference: reference)
+        }
     }
     private func handlePdfImportRequest() {
         guard !busy, !showingPdfImporter, let destination = session?.requestedPdfImport else { return }
@@ -1714,9 +1720,9 @@ struct RootView: View {
         try await session.open(document.moduleId)
         _ = try await session.callEditor(.openDocument, ["documentId": document.id], parameters: ["documentId"])
     }
-    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false) {
+    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false, mentionReference: NoteMentionReference? = nil) {
         guard !busy else { return }
-        if sidebarTarget != nil && session?.ready != true { return }
+        if (sidebarTarget != nil || mentionReference != nil) && session?.ready != true { return }
         let generation = session?.generation
         busy = true
         Task {
@@ -1751,6 +1757,7 @@ struct RootView: View {
                     guard sectionsEnabled(destination), session?.ready == true, session?.generation == generation,
                           store.modules.contains(where: { $0.id == destination }) else { return }
                 }
+                if mentionReference != nil, session?.generation != generation { return }
                 closeFind()
                 showingContents = false
                 if destination == "files", returnToFiles {
@@ -1758,7 +1765,7 @@ struct RootView: View {
                 }
                 primaryLibraryDocumentId = nil
                 if destination == "questions", let session {
-                    if session.ready { try await session.openQuestions(questionScope) }
+                    if session.ready { try await session.openQuestions(questionScope, reference: mentionReference) }
                     else {
                         session.onReady = { [weak session] in
                             guard let session else { return }
@@ -1791,6 +1798,10 @@ struct RootView: View {
                 if let sidebarTarget, let session, session.generation == generation {
                     try await applySidebarDestination(sidebarTarget, to: destination, in: session)
                 }
+                if destination != "questions", let mentionReference, let session, session.generation == generation {
+                    let applied = try await session.navigateMention(destination, to: mentionReference)
+                    if !applied { store.error = "This reference is no longer available." }
+                }
                 await store.refresh()
             } catch { store.error = String(describing: error) }
         }
@@ -1818,6 +1829,21 @@ struct RootView: View {
         }
         store.error = "The editor isn't ready."
     }
+}
+
+struct NoteMentionReference {
+    enum Kind: String { case heading, image, question, worksheet }
+    let kind: Kind
+    let nodeId: String
+
+    init?(_ payload: [String: Any]?) {
+        guard let rawKind = payload?["kind"] as? String, let kind = Kind(rawValue: rawKind),
+              let nodeId = payload?["nodeId"] as? String, !nodeId.isEmpty else { return nil }
+        self.kind = kind
+        self.nodeId = nodeId
+    }
+
+    var arguments: [String: Any] { ["kind": kind.rawValue, "nodeId": nodeId] }
 }
 
 private struct SidebarTrackingRequest: Equatable {

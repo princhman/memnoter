@@ -1,6 +1,7 @@
 import { MentionView, MentionSuggest, MentionNavigation, MentionedIn } from "./mentions";
 import { MermaidView } from "@/lib/editor-schema/mermaid-view";
 import { useEditorHost } from "@/lib/editor-host-context";
+import { IS_IPAD } from "@/lib/platform";
 import { CardNavigationGuard } from "./card-navigation-guard";
 import { MathBlockView } from "@/lib/editor-schema/math-block-view";
 import { useNoteDocument } from "@/lib/note-document";
@@ -54,6 +55,7 @@ type TipTapProps = {
 
 const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => moduleNavigationPreference(appStore.state, moduleId, "sidebarSections") }: TipTapProps) => {
   const host = useEditorHost();
+  const mentionsEnabled = !host.isNative || (IS_IPAD && !beside);
   const element = useRef<HTMLDivElement>(null);
   const { data: modules } = useModules();
   const numbered = modules?.find(module => module.id === moduleId)?.heading_numbering ?? false;
@@ -88,14 +90,14 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
         withCardTransfers,
         scrollContainer: () => element.current ? host.scrollContainer(element.current) : null,
         ui: {
-          ...(!host.isNative ? { mention: MentionView } : {}),
+          ...(mentionsEnabled ? { mention: MentionView } : {}),
           pdfTextQuote: PdfTextQuote,
           savedImage: ImageWithView,
           inlineImage: InlineImageWithView,
           inlineMath: InlineMathView,
           mathBlock: MathBlockView,
           mermaidView: MermaidView,
-          menus: [...(!host.isNative ? [MentionSuggest] : []), SlashCommand.configure(insertOptions), LatexSuggest],
+          menus: [...(mentionsEnabled ? [MentionSuggest.configure({ moduleId })] : []), SlashCommand.configure(insertOptions), LatexSuggest],
         },
         insertImages: (currentEditor, files, position, transfer) => {
           void insertImages(currentEditor, files, position, transfer);

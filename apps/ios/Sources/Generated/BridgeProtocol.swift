@@ -138,6 +138,7 @@ enum EditorApiMethod: String, Codable {
     case readSidebarSections = "readSidebarSections"
     case setSidebarSectionsTracking = "setSidebarSectionsTracking"
     case navigateSidebar = "navigateSidebar"
+    case navigateMention = "navigateMention"
     case setOutlineTracking = "setOutlineTracking"
     case focus = "focus"
 }

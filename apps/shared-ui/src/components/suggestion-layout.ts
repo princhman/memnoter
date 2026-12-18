@@ -1,6 +1,12 @@
 import { flip, shift, size } from "@floating-ui/dom";
 import type { Editor } from "@tiptap/core";
 
+export function refreshSuggestionLayout(container: HTMLElement) {
+  // A native overlay can shrink the usable space without resizing the
+  // scroll container. Notify Floating UI's overflow-ancestor listener.
+  container.dispatchEvent(new Event("resize"));
+}
+
 // Native toolbars cover the WebView without necessarily resizing it.
 // Use one flip decision with those insets for slash, mention and LaTeX menus.
 export function suggestionLayout(editor: Editor, verticalPadding = 8) {

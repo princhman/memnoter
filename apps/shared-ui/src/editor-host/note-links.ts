@@ -1,10 +1,33 @@
 import { openExternalLink, postNativeEvent } from "@/lib/backend";
 import { mentionPage, mentionPageRange, mentionTarget } from "@/lib/mention";
-import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
+import { stopScrollRestore } from "@/lib/view-persistence";
+import { headingId } from "@/lib/outline";
+import type { Editor } from "@tiptap/core";
+import { NodeSelection } from "@tiptap/pm/state";
+import { revealOutlineTarget } from "./commands";
+import type { MentionReference } from "./protocol";
+import { sectionToTop } from "./scroll";
+
+export function navigateMention(editor: Editor, { kind, nodeId }: MentionReference) {
+  if (!nodeId || (kind !== "heading" && kind !== "image")) return false;
+  let destination: number | undefined;
+  editor.state.doc.descendants((node, pos) => {
+    if (destination !== undefined) return false;
+    if (kind === "heading" ? node.type.name === "heading" && headingId(node) === nodeId
+      : (node.type.name === "image" || node.type.name === "inlineImage") && node.attrs.imageId === nodeId) destination = pos;
+  });
+  if (destination === undefined) return false;
+  stopScrollRestore();
+  revealOutlineTarget(editor, destination);
+  if (kind === "heading") editor.commands.setTextSelection(destination + 1);
+  else editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, destination)));
+  sectionToTop(editor, destination);
+  return true;
+}
 
 // Keep WebKit and ProseMirror from placing a caret before a link's click.
 // Let WebKit distinguish taps from scrolling and long presses.
-export function observeNoteLinks(root: HTMLElement, moduleId: string) {
+export function observeNoteLinks(root: HTMLElement, openFile: (id: string, page?: number) => void) {
   const handle = (event: MouseEvent) => {
     if (event.button !== 0 || !(event.target instanceof Element)) return;
     const link = event.target.closest<HTMLElement>("a[href], [data-mention], [data-pdf-destination]");
@@ -24,9 +47,10 @@ export function observeNoteLinks(root: HTMLElement, moduleId: string) {
     try { target = mentionTarget(JSON.parse(link.dataset.target ?? "null")); } catch { return; }
     if (!target) return;
     if (target.kind === "file" || target.kind === "pdf-page") {
-      const page = mentionPage(target.locator) ?? mentionPageRange(target.locator)?.start;
-      if (page) requestPdfPage(target.id, page, moduleId);
-      openPdfPane(moduleId, target.id);
+      openFile(target.id, mentionPage(target.locator) ?? mentionPageRange(target.locator)?.start);
+    } else if (target.nodeId && (target.kind === "heading" || target.kind === "image" ||
+        target.kind === "question" || target.kind === "worksheet")) {
+      postNativeEvent("openModule", { moduleId: target.id, reference: { kind: target.kind, nodeId: target.nodeId } });
     } else if (target.kind === "module" || target.kind === "heading" || target.kind === "image") {
       postNativeEvent("openModule", { moduleId: target.id });
     }

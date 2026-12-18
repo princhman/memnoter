@@ -61,7 +61,7 @@ export function outlineBlockGroups(doc: Node) {
   return groups;
 }
 
-function revealOutlineTarget(editor: Editor, pos: number, focusing = false) {
+export function revealOutlineTarget(editor: Editor, pos: number, focusing = false) {
   for (const range of getFoldedRanges(editor.state)) {
     if ((pos >= range.from && pos < range.to) || (focusing && range.heading === pos)) {
       editor.commands.toggleFold(range.heading);
