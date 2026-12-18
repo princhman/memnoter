@@ -184,6 +184,10 @@ Other agents often have uncommitted work in the same checkout.
 
 ## Report
 
+Every PR without a linked issue must include screenshots in the PR description.
+For web changes, show both desktop and mobile. For nonvisual work, show the
+relevant check or command result with secrets and private data removed.
+
 Push your branch. Delegates send the branch, checks and proof to the
 orchestrator and stop. The orchestrator opens a draft PR or updates the
 existing PR. Group related changes from the same round when ready together.

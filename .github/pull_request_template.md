@@ -11,4 +11,10 @@ Evidence: <!-- L1 tests/browser, L2 real app on the named platform (build stamp 
 
 ## What changed
 
+## Screenshots
+
+<!-- Required when no issue is linked. Remove the empty Fixes line above.
+     Show desktop and mobile for web changes. For nonvisual changes, show
+     relevant check output with secrets and private data removed. -->
+
 ## Not verified
