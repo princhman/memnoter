@@ -1,15 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { createStore, useSelector } from "@tanstack/react-store";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { toast } from "sonner";
+import * as Y from "yjs";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { applyAutomaticBackupEdits, applyBackupHunks, buildBackupReview, readBackupEdits, recheckBackupFiles, type BackupReviewFile, type NoteFile } from "@/lib/backup-edit-review";
-import { localBackupSettings, resolveBackupFiles, runBackupTask } from "@/lib/local-backup";
+import { backupNoteRevision, localBackupSettings, resolveBackupFiles, runBackupTask } from "@/lib/local-backup";
 import { queryClient } from "@/lib/query-client";
 import { isSecondaryWindow } from "@/lib/backend";
+import { lastNoteEditAt, saveQueue } from "@/lib/saves";
 
 const backupReview = createStore<{ folder: string; files: BackupReviewFile[] } | null>(null);
 const toastId = "local-backup-edits";
@@ -72,10 +75,18 @@ export async function notifyOfBackupEdits(folder: string, isActive: () => boolea
   });
 }
 
-export function useAutomaticBackupEdits() {
+function useAutomaticBackupEdits() {
   const { data } = useQuery(localBackupSettings);
   const folder = data?.enabled ? data.folder : null;
   const splitByHeading = data?.splitByHeading ?? false;
+  const { activeEditor } = useActiveEditor();
+  const hasLocalChanges = useEffectEvent(({ moduleId, revision }: NoteFile) => {
+    if (saveQueue.pending(moduleId).length) return true;
+    if (activeEditor?.moduleId !== moduleId) return false;
+    const doc: unknown = ySyncPluginKey.getState(activeEditor.editor.state)?.doc;
+    return !(doc instanceof Y.Doc) || backupNoteRevision(doc) !== revision ||
+      Date.now() - (lastNoteEditAt(doc) ?? -Infinity) < 5_000;
+  });
 
   useEffect(() => {
     if (!folder || isSecondaryWindow()) return;
@@ -110,10 +121,17 @@ export function useAutomaticBackupEdits() {
           group.push(file);
           groups.set(file.moduleId, group);
         }
+        const editing = new Set<string>();
         for (const files of groups.values()) {
           if (!isActive()) return;
+          const canCommit = () => {
+            if (!isActive()) return false;
+            if (!hasLocalChanges(files[0])) return true;
+            editing.add(files[0].moduleId);
+            return false;
+          };
           try {
-            if (await runBackupTask(async () => isActive() && applyAutomaticBackupEdits(folder, splitByHeading, files, isActive))) {
+            if (await runBackupTask(async () => isActive() && applyAutomaticBackupEdits(folder, splitByHeading, files, canCommit))) {
               await resolveBackupFiles(folder, files, true);
             }
           } catch (error) {
@@ -123,7 +141,8 @@ export function useAutomaticBackupEdits() {
         if (!isActive()) return;
         const remaining = (await readBackupEdits(folder, true)).filter(file => ready.some(candidate =>
           candidate.path === file.path && candidate.hash === file.hash));
-        const files = await buildBackupReview(remaining);
+        const files = (await buildBackupReview(remaining)).map(file =>
+          file.kind === "note" && editing.has(file.moduleId) ? { ...file, conflict: true } : file);
         if (files.length && isActive()) {
           for (const file of files) offered.set(file.path, file.hash);
           backupReview.setState(() => ({ folder, files }));
@@ -143,6 +162,7 @@ export function useAutomaticBackupEdits() {
 }
 
 export function BackupEditsDialog() {
+  useAutomaticBackupEdits();
   const review = useSelector(backupReview, state => state);
   return review && <Review {...review} />;
 }

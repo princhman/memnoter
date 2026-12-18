@@ -1,7 +1,7 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { orderedNoteJSON } from "./section-order";
 import { ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
-import { Editor } from "@tiptap/core";
+import { Editor, type JSONContent } from "@tiptap/core";
 import * as Y from "yjs";
 import { call } from "./backend";
 import { backupChangeTransaction, diffBackupNote, protectBackupHunks, type BackupHunk } from "./backup-edit-diff";
@@ -9,7 +9,7 @@ import { applySavedContent, readNoteContent, type ContentUpdate } from "./conten
 import { listDocuments } from "./documents";
 import { isNoteFromNewerVersion, noteExtensions, noteSchema } from "./editor-schema";
 import { isSchemaReadOnly } from "./guarded-collaboration";
-import { backupOutlineRevision, backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
+import { backupOutlineRevision, backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionFilename, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
 import { jsonToMarkdown } from "./markdown-export";
 import { onRemote } from "./sync/apply-remote";
 import { applyPendingSaves, saveQueue } from "./saves";
@@ -224,7 +224,7 @@ export function applyBackupHunks(editor: Editor, notes: readonly NoteFile[], per
 }
 
 export async function applyAutomaticBackupEdits(
-  folder: string, splitByHeading: boolean, notes: readonly NoteFile[], isActive: () => boolean,
+  folder: string, splitByHeading: boolean, notes: readonly NoteFile[], canCommit: () => boolean,
 ) {
   const moduleId = notes[0].moduleId;
   return writeOperation(async permit => {
@@ -234,7 +234,7 @@ export async function applyAutomaticBackupEdits(
       const content = await readNoteContent(moduleId);
       applySavedContent(doc, content);
       const revision = backupNoteRevision(doc);
-      if (!isActive() || saveQueue.pending(moduleId).length || notes.some(note => note.revision !== revision)) return false;
+      if (!canCommit() || notes.some(note => note.revision !== revision)) return false;
       const before = Y.encodeStateVector(doc);
       const expectedSnapshot = Array.from(Y.encodeSnapshot(Y.snapshot(doc)));
       await new Promise<void>(resolve => {
@@ -243,22 +243,35 @@ export async function applyAutomaticBackupEdits(
           extensions: noteExtensions({ document: doc, onFirstRender: resolve }),
         });
       });
-      if (!editor || !isActive() || revision !== backupNoteRevision(doc)) return false;
+      if (!editor || revision !== backupNoteRevision(doc)) return false;
+      const original = editor.getJSON();
       applyBackupHunks(editor, notes, permit);
       const current = editor.getJSON();
-      for (const { input } of notes) {
-        // Leave edits that would lose Markdown on export for explicit review.
-        const updated = input.section
-          ? findSection(editor.state.doc, input.section, input.section.layout)?.content
-          : current.content;
-        if (!updated) return false;
-        const markdown = [jsonToMarkdown({ type: "doc", content: updated }, input.imagePath), input.pdfAppendix]
-          .filter(Boolean).join("\n\n");
+      for (const { path, input } of notes) {
+        if (!!input.section !== splitByHeading) return false;
+        let updated: JSONContent[] | undefined = current.content;
+        if (input.section) {
+          const sections = backupSections(current);
+          const section = findSection(editor.state.doc, input.section, "h1");
+          if (!section) return false;
+          const index = input.section.index === 0 ? 0 : sections.findIndex(candidate => candidate.headingId === section.headingId);
+          if (backupSectionFilename(index, sections.length, section.content[0]) !== path.split("/").pop()) return false;
+          updated = section.content;
+        }
+        const prose = jsonToMarkdown({ type: "doc", content: updated }, input.imagePath);
+        const originalMarkdown = input.section?.original ?? jsonToMarkdown(original, input.imagePath);
+        // A paused in-place write can look stable. Review deletions of half
+        // the exported content or more, even if the remaining Markdown is valid.
+        if (!input.edited.trim() || prose.trim().length <= originalMarkdown.trim().length / 2) return false;
+        const markdown = [prose, input.pdfAppendix].filter(Boolean).join("\n\n");
         if (markdown !== input.edited.replace(/\r\n?/g, "\n").replace(/\n+$/, "")) return false;
       }
-      if (!isActive() || saveQueue.pending(moduleId).length) return false;
+      const bytes = Array.from(Y.encodeStateAsUpdate(doc, before));
+      // Check the live editor immediately before IPC. The native write also
+      // checks the persisted snapshot under the database lock.
+      if (!canCommit()) return false;
       const update = await call<ContentUpdate>("apply_local_backup_edits", {
-        folder, splitByHeading, moduleId, expectedSnapshot, bytes: Array.from(Y.encodeStateAsUpdate(doc, before)),
+        folder, splitByHeading, moduleId, expectedSnapshot, bytes,
         reviewed: notes.map(({ path, hash }) => ({ path, hash })),
       });
       onRemote({

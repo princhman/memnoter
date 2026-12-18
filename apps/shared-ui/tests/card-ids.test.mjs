@@ -609,6 +609,96 @@ for (const splitByHeading of [false, true]) {
   });
 }
 
+for (const [name, kind] of [
+  ["a recent local edit requires review even when the backup includes it", "recent"],
+  ["an empty backup file requires review", "empty"],
+  ["a truncated backup file requires review", "truncated"],
+  ["a heading title that changes the backup path requires review", "heading"],
+]) {
+  test(name, async () => {
+    const folder = await mkdtemp(join(await realpath(tmpdir()), "memnoter-backup-"));
+    const root = join(folder, "Memnoter Backup");
+    const splitByHeading = kind === "heading";
+    let imports = 0;
+    let finishExport;
+    const exported = new Promise(resolve => { finishExport = resolve; });
+    try {
+      await withCore(async ({ page, source, call, editor, open }) => {
+        const original = "Keep the detailed notes about the original map and its landmarks.";
+        const doc = new Y.Doc();
+        const fragment = doc.getXmlFragment("default");
+        if (splitByHeading) {
+          const heading = new Y.XmlElement("heading");
+          fragment.insert(0, [heading]);
+          heading.setAttribute("level", 1);
+          heading.setAttribute("data-toc-id", "maps");
+          const title = new Y.XmlText();
+          heading.insert(0, [title]);
+          title.insert(0, "Maps");
+        }
+        const paragraph = new Y.XmlElement("paragraph");
+        fragment.insert(fragment.length, [paragraph]);
+        const text = new Y.XmlText();
+        paragraph.insert(0, [text]);
+        text.insert(0, original);
+        await call("add_update", { moduleId: source, bytes: Array.from(Y.encodeStateAsUpdate(doc)) });
+        doc.destroy();
+        await open(source);
+        const backup = await exported;
+        let expected = original;
+        if (kind === "recent") {
+          await page.clock.setFixedTime(new Date());
+          await editor.evaluate(el => el.editor.commands.setTextSelection(el.editor.state.doc.content.size - 1));
+          await page.keyboard.type(" Recently revised.");
+          expected += " Recently revised.";
+          await editor.getByText(expected, { exact: true }).waitFor();
+          await page.evaluate(async () => {
+            const { flushSaves } = await import("/src/lib/saves.ts");
+            if (!await flushSaves()) throw new Error("Failed to save local edit");
+          });
+          const content = await call("get_content", { moduleId: source });
+          const saved = new Y.Doc();
+          for (const bytes of [content.state, ...content.updates.map(update => update.bytes)]) {
+            if (bytes.length) Y.applyUpdate(saved, Uint8Array.from(bytes));
+          }
+          backup.snapshot.modules[source].markdown = expected + "\n";
+          backup.snapshot.modules[source].note_revision = Buffer.from(Y.encodeSnapshot(Y.snapshot(saved))).toString("hex");
+          saved.destroy();
+          assert.deepEqual(await call("write_local_backup", backup), []);
+        }
+        const filename = splitByHeading ? `geography - ${source}/0001 - Maps.md` : `geography - ${source}.md`;
+        const path = join(root, filename);
+        const baseline = await readFile(path, "utf8");
+        assert.ok(baseline.includes(expected));
+        const external = kind === "empty" ? ""
+          : kind === "truncated" ? "Keep\n"
+          : kind === "heading" ? baseline.replace("# Maps", "# Travel")
+          : baseline.replace("original map", "updated map");
+        await writeFile(path, external);
+        const dialog = page.getByRole("dialog", { name: "Backup edits" });
+        await dialog.getByRole("button", { name: `Apply ${filename}`, exact: true }).waitFor({ timeout: 12_000 });
+        if (kind === "recent") await dialog.getByText("Both the note and the backup file changed.").waitFor();
+        assert.equal(imports, 0);
+        assert.equal(await editor.getByText(expected, { exact: true }).count(), 1);
+        assert.equal(await readFile(path, "utf8"), external);
+        if (splitByHeading) {
+          assert.equal(await editor.evaluate(el => el.editor.state.doc.firstChild.textContent), "Maps");
+          await assert.rejects(readFile(join(root, `geography - ${source}/0001 - Travel.md`)), { code: "ENOENT" });
+        }
+      }, async (command, args, call) => {
+        if (command === "local_backup_settings") return { folder, enabled: true, splitByHeading };
+        if (command === "local_backup_image_types") return {};
+        if (command === "apply_local_backup_edits") imports++;
+        const result = await call(command, args);
+        if (command === "write_local_backup") finishExport(args);
+        return result;
+      }, { mac: true });
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const [name, change] of [
   ["a split backup edit applies to an unchanged note with a unique heading ID", "unchanged"],
   ["split backup files apply together with one undo and preserve card review history", "batch"],

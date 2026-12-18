@@ -77,10 +77,12 @@ export function backupSectionMarkdown(content: JSONContent[], imagePath: (id: st
   return jsonToMarkdown({ type: "doc", content }, imagePath) + "\n";
 }
 
-function headingFilename(heading: JSONContent) {
-  const title = heading.content?.map(node => node.text ?? "").join("") ?? "";
-  return [...title.normalize("NFC").replace(/[^\p{L}\p{N} -]/gu, " ").replace(/ +/g, " ").trim()]
-    .slice(0, 45).join("").trimEnd() || "Heading";
+export function backupSectionFilename(section: number, sectionCount: number, heading?: JSONContent) {
+  const title = heading?.content?.map(node => node.text ?? "").join("") ?? "";
+  const headingName = [...title.normalize("NFC").replace(/[^\p{L}\p{N} -]/gu, " ").replace(/ +/g, " ").trim()]
+    .slice(0, 45).join("").trimEnd();
+  const number = String(section).padStart(Math.max(4, String(sectionCount).length), "0");
+  return `${number} - ${section === 0 ? "Preamble" : headingName || "Heading"}.md`;
 }
 
 export function backupNoteRevision(doc: Y.Doc) {
@@ -133,11 +135,9 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
       const sections = noteSections?.flatMap(({ content, headingId }, section, all) => {
         const markdown = backupSectionMarkdown(content, imagePath);
         if (section === 0 && markdown === "\n" && all.length > 1) return [];
-        const title = section === 0 ? "Preamble" : headingFilename(content[0]);
-        const number = String(section).padStart(Math.max(4, String(all.length).length), "0");
         const headingIdIsUnique = !!headingId && headingCounts.get(headingId) === 1;
         return [{
-          filename: `${number} - ${title}.md`, markdown, section,
+          filename: backupSectionFilename(section, all.length, content[0]), markdown, section,
           heading_id: headingIdIsUnique ? headingId : undefined,
           outline_revision: outlineRevision,
         }];
