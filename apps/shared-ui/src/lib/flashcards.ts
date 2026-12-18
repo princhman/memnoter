@@ -6,7 +6,7 @@ import { renewImageIdentity } from "./occlusion.ts";
 import { Extension } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
-import { Mapping } from "@tiptap/pm/transform";
+import { AddMarkStep, AddNodeMarkStep, AttrStep, Mapping, RemoveMarkStep, RemoveNodeMarkStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { renderKatex } from "./inline-math.ts";
@@ -607,6 +607,31 @@ function touchesNotes(tr: Transaction, before: ClozeNote[], after: ClozeNote[], 
   });
 }
 
+// The ranges a transaction changed, including steps that keep every position:
+// assigning card or cloze ids, and adding or removing marks. Returns null for
+// any other such step, whose reach is unknown.
+function editedRanges(tr: Transaction): Range[] | null {
+  const ranges = changedRanges(tr.mapping.maps);
+  for (let index = 0; index < tr.steps.length; index++) {
+    const step = tr.steps[index];
+    if (changedRanges([step.getMap()]).length) continue;
+    const later = tr.mapping.slice(index + 1);
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) {
+      const from = later.map(step.from, -1);
+      ranges.push({ from, to: Math.max(from, later.map(step.to, 1)) });
+    } else if (step instanceof AttrStep || step instanceof AddNodeMarkStep || step instanceof RemoveNodeMarkStep) {
+      const { pos, deleted } = later.mapResult(step.pos, 1);
+      // A later step that removed the node reports its own range. Collecting
+      // blocks widens a range by one, so its inside reaches only this node.
+      const node = deleted ? null : tr.doc.nodeAt(pos);
+      if (node) ranges.push({ from: pos + 1, to: Math.max(pos + 1, pos + node.nodeSize - 1) });
+    } else {
+      return null;
+    }
+  }
+  return ranges;
+}
+
 // The textblock holding the caret shows its `::` and braces as typed.
 function activeBlock(state: EditorState, set: DecorationSet) {
   const { $head } = state.selection;
@@ -968,10 +993,11 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
             const { schedules } = value;
             // Attribute-only edits (joining clozes, assigning ids, undo) have
             // no mapped text ranges, but change the cards and their info dot.
-            const ranges = changedRanges(tr.mapping.maps);
+            // Redraw the nodes they name rather than the whole note.
+            const ranges = editedRanges(tr);
             // Yjs loads the note in one replacement. Build its decorations
             // together instead of finding and adding them one block at a time.
-            if (!ranges.length || ranges.some(({ from, to }) => from === 0 && to === tr.doc.content.size)) {
+            if (!ranges?.length || ranges.some(({ from, to }) => from === 0 && to === tr.doc.content.size)) {
               return buildDecorations(tr.doc, schedules);
             }
             const notes = clozeNotesOf(tr.doc);
@@ -980,7 +1006,7 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
             }
             let next = value.set.map(tr.mapping, tr.doc);
             const seen = new Set<number>();
-            for (const { from, to } of changedRanges(tr.mapping.maps)) {
+            for (const { from, to } of ranges) {
               for (const { node, pos } of collectBlocks(tr.doc, from, to)) {
                 if (seen.has(pos)) continue;
                 seen.add(pos);

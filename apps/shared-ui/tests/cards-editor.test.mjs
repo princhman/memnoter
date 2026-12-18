@@ -531,3 +531,27 @@ test('list templates, selection conversion, removal and undo preserve content an
     assert.equal(extractCards(empty.state.doc)[0].kind, 'list');
   } finally { empty.destroy(); }
 });
+
+test("an attribute-only edit redraws its own card's dot and keeps the others", () => {
+  const editor = editorFor([paragraph("Q1 :: A1", "first"), paragraph("Q2 :: A2", "second")]);
+  try {
+    const plugin = editor.state.plugins.find(p => p.key.startsWith("flashcardDecorations"));
+    const schedule = (id, dueAt) => ({ id, state: 2, dueAt, createdAt: 0, lastReviewAt: null });
+    const byId = new Map([["first", schedule("first", 10)], ["renamed", schedule("renamed", 30)]]);
+    editor.view.dispatch(editor.state.tr.setMeta(plugin, { byId, now: 20 }));
+    const second = editor.state.doc.firstChild.nodeSize;
+    const dots = () => plugin.getState(editor.state).set.find()
+      .filter(d => d.spec.key?.startsWith("card-info:"))
+      .map(d => [d.from < second ? "first" : "second", JSON.parse(d.spec.key.slice(d.spec.key.indexOf(":[") + 1))]);
+    assert.deepEqual(dots(), [["first", [true, [[null, 2, 10, null]]]], ["second", [false, [[null, null, null, null]]]]]);
+    const firstBlock = () => plugin.getState(editor.state).set.find(0, second).filter(d => d.from < second);
+    const unchanged = firstBlock();
+
+    editor.view.dispatch(editor.state.tr.setNodeAttribute(second, "cardId", "renamed"));
+    assert.deepEqual(dots(), [["first", [true, [[null, 2, 10, null]]]], ["second", [false, [[null, 2, 30, null]]]]]);
+    // The first card's decorations were kept, not rebuilt for the whole note.
+    assert.deepEqual(firstBlock(), unchanged);
+  } finally {
+    editor.destroy();
+  }
+});
