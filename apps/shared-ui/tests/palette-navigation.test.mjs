@@ -108,8 +108,13 @@ test("palette drills into a closed module and opens a heading with its caret", a
     await page.getByText("Could not search notes.", { exact: true }).waitFor();
     await options.filter({ hasText: "New module" }).waitFor();
     assert.equal(await page.getByText("No matches", { exact: true }).count(), 0);
-    await page.evaluate(() => { window.failSearch = false; });
-    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    // Background indexing can refetch search while Playwright locates Retry.
+    // Keep the backend offline until the actual click reaches the dialog.
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await page.getByRole("dialog").evaluate(dialog => {
+      dialog.addEventListener("click", () => { window.failSearch = false; }, { capture: true, once: true });
+    });
+    await retry.click();
     await options.filter({ hasText: "Algebra" }).waitFor();
     const actions = page.getByRole("dialog").getByRole("button", { name: /^Actions/ });
     await input.fill("pending");

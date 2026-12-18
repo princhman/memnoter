@@ -9,7 +9,7 @@ struct FormatButtonStyle: ButtonStyle {
             .font(.system(size: 16, weight: .semibold))
             .frame(minWidth: 30, minHeight: 30)
             .foregroundStyle(Color.primary)
-            .background(Color(uiColor: .tertiarySystemFill).opacity(active || configuration.isPressed ? 1 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .background(Color(uiColor: .tertiarySystemFill).opacity(active || configuration.isPressed ? 1 : 0), in: selectionShape(compactRadius: 8))
             .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.35)
             .padding(.horizontal, 3)
             .padding(.vertical, 7)

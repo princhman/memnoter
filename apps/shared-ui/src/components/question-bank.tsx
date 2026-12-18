@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListChecks, ListOrdered, Pencil, Trash2 } from "lucide-react";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { call, isNativeHost, postNativeEvent } from "@/lib/backend";
-import { QuestionCropImage } from "./question-crop-image";
+import { QuestionCropImage, QuestionSheet } from "./question-crop-image";
 import { nextPartLabel, partStyleLabel, partStyleOf, PART_STYLES, type PartStyle, questionLabel, questionSource, setBankTarget, useBankTarget, useQuestionCropping, partOutline, useBank, useBankEdit, type BankEdit, type Bank } from "@/lib/question-bank";
 import { cn } from "@/lib/utils";
 import { CropDialog, type Crop as CropBox } from "./image-crop-dialog";
@@ -18,7 +18,8 @@ import { Input } from "./ui/input";
 import { WorksheetAttempt } from "./worksheet-attempt";
 import { ownPartLabel as own, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { useCreateWorksheet } from "@/lib/worksheet-session";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
+import { IS_IPAD } from "@/lib/platform";
+import { DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import "./saved-image.css";
@@ -68,7 +69,7 @@ function BankCrop({ moduleId, crop, alt, seam, disabled, onTrim, children }: { m
     } finally { URL.revokeObjectURL(url); }
   };
   return <figure ref={figure} data-selected={selected || undefined} className="bank-crop relative w-fit max-w-full" onClick={event => { if (!(event.target as Element).closest("button")) setSelected(true); }}>
-    <QuestionCropImage assetId={crop.assetId} alt={alt} seam={seam} onLoad={setImage} />
+    <QuestionCropImage assetId={crop.assetId} pixelSize={crop.pixelSize} alt={alt} seam={seam} onLoad={setImage} />
     <div className="note-image-controls">
       <ImageActionsMenu label="Crop actions">
         <DropdownMenuItem disabled={!image} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>
@@ -116,11 +117,11 @@ function dropPlan(source: BankDrag, target: BankDrag, edge: DropEdge): DropPlan 
     inside: edge === "inside",
   };
 }
-type RowAction = { label: string; icon: React.ReactNode; disabled?: boolean; destructive?: boolean; run: () => void };
+type RowAction = { partStyle?: PartStyle; label: string; icon: React.ReactNode; disabled?: boolean; destructive?: boolean; run: () => void };
 
 // Drag the row, including its label; controls and text fields keep their own
 // pointer behaviour. The movement threshold preserves clicks and double-clicks.
-function BankRow({ id, data, disabled, actions, children }: { id: string; data: BankDrag; disabled: boolean; actions: RowAction[]; children: React.ReactNode }) {
+function BankRow({ id, data, disabled, actions, labels, children }: { labels?: { current: PartStyle | null; change: (style: PartStyle) => void }; id: string; data: BankDrag; disabled: boolean; actions: RowAction[]; children: React.ReactNode }) {
   const native = isNativeHost();
   const drag = useDraggable({ id, data, disabled });
   const drop = useDroppable({ id, data, disabled });
@@ -144,7 +145,24 @@ function BankRow({ id, data, disabled, actions, children }: { id: string; data: 
       {native && !disabled && <button type="button" ref={drag.setActivatorNodeRef} {...drag.attributes} {...drag.listeners} className="bank-touch-handle" aria-label={`Drag ${data.label}`}><GripVertical size={18} /></button>}
       {children}
       {native && <DropdownMenu><DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="bank-row-menu" aria-label={`Actions for ${data.label}`} />}><Ellipsis /></DropdownMenuTrigger>
-        <DropdownMenuContent align="end">{actions.map(item => <DropdownMenuItem key={item.label} disabled={item.disabled} variant={item.destructive ? "destructive" : "default"} onClick={item.run}>{item.icon}{item.label}</DropdownMenuItem>)}</DropdownMenuContent>
+        <DropdownMenuContent align="end" className={IS_IPAD ? "bank-actions" : undefined}>
+          {actions.map(item => {
+            if (IS_IPAD && item.partStyle) return null;
+            return <Fragment key={item.label}>
+              {IS_IPAD && item.destructive && <DropdownMenuSeparator />}
+              <DropdownMenuItem disabled={item.disabled} variant={item.destructive ? "destructive" : "default"} onClick={item.run}>{item.icon}{item.label}</DropdownMenuItem>
+              {IS_IPAD && labels && item === actions[0] && <>
+                <div className="px-3 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">Part labels</div>
+                <DropdownMenuRadioGroup aria-label="Part labels" value={labels.current ?? ""} className="mx-1 mb-2 grid grid-cols-4 gap-0.5 rounded-xl bg-muted p-0.5">
+                  {PART_STYLES.map(({ style, example }) => <DropdownMenuRadioItem key={style} value={style} disabled={item.disabled}
+                    showIndicator={false} aria-label={`Label parts ${example}`} className="justify-center rounded-[10px] data-checked:bg-background data-checked:shadow-sm"
+                    onClick={() => { if (style !== labels.current) labels.change(style); }}>{partStyleLabel(style, 0)}.</DropdownMenuRadioItem>)}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+              </>}
+            </Fragment>;
+          })}
+        </DropdownMenuContent>
       </DropdownMenu>}
       {showDrop && <span className="bank-drop-cue" role="status">{plan?.cue}</span>}
     </ContextMenuTrigger>
@@ -555,7 +573,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
       dropBoundary.current = null;
       if (!saving.current && plan) void run(plan.edit);
     }}>
-  <section ref={section} aria-label="Question bank" className={cn(questionReadingWidth, "question-bank-page", reordering && "bank-reorder-outline")}
+  <QuestionSheet ref={section} moduleId={moduleId} aria-label="Question bank" className={cn(questionReadingWidth, "question-bank-page", reordering && "bank-reorder-outline")}
     onClickCapture={event => { if (performance.now() < suppressClickUntil.current) { event.preventDefault(); event.stopPropagation(); } }}
     onDoubleClickCapture={event => { if (performance.now() < suppressClickUntil.current) { event.preventDefault(); event.stopPropagation(); } }}>
     {toolbar && (toolbarSlot
@@ -664,14 +682,14 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
           const rowActions: RowAction[] = [
             { label: root ? "Rename question" : "Rename part", icon: <Pencil />, disabled: busy, run: () => setRenaming(key) },
             ...(parts > 0 ? PART_STYLES.filter(({ style }) => style !== partStyleOf(revision, part.id)).map(({ style, example }) => (
-              { label: `Label parts ${example}`, icon: <ListOrdered />, disabled: busy, run: () => void relabelParts(qid, part.id, style) })) : []),
+              { partStyle: style, label: `Label parts ${example}`, icon: <ListOrdered />, disabled: busy, run: () => void relabelParts(qid, part.id, style) })) : []),
             { label: "Move up", icon: <ArrowUp />, disabled: busy || rowIndex === 0, run: () => move(rowIndex - 1) },
             { label: "Move down", icon: <ArrowDown />, disabled: busy || rowIndex === rowCount - 1, run: () => move(rowIndex + 1) },
             { label: root ? "Delete question" : "Delete part", icon: <Trash2 />, disabled: busy, destructive: true,
               run: () => void run({ kind: root ? "deleteQuestion" : "deletePart", ...pin, partId: root ? undefined : part.id }) },
           ];
           return <div key={part.id} style={{ marginLeft: layout.marginLeft }} className={cn(layout.partClass, draggedSubtree && "opacity-40")}>
-            <BankRow id={key} disabled={!reordering || busy || renaming !== null} data={{ moduleId, rowPartId: part.id, parentId, subtreeIds: [part.id, ...subtree.map(child => child.id)], folded, childCount: parts, nextChildLabel: nextPartLabel(revision, part.id), group: root ? `${moduleId}:questions` : `${qid}:${parentId}`, label: `Question ${part.label}`, index: rowIndex, ...pin, partId: root ? undefined : part.id, endId: `${moduleId}:${qid}:${visibleSubtree[visibleSubtree.length - 1]?.id ?? part.id}`, preview: [part, ...visibleSubtree].map(item => ({ label: item.depth === 0 ? `Question ${label}` : own(revision.parts[item.id].label), depth: item.depth - part.depth })) }} actions={rowActions}>
+            <BankRow id={key} disabled={!reordering || busy || renaming !== null} data={{ moduleId, rowPartId: part.id, parentId, subtreeIds: [part.id, ...subtree.map(child => child.id)], folded, childCount: parts, nextChildLabel: nextPartLabel(revision, part.id), group: root ? `${moduleId}:questions` : `${qid}:${parentId}`, label: `Question ${part.label}`, index: rowIndex, ...pin, partId: root ? undefined : part.id, endId: `${moduleId}:${qid}:${visibleSubtree[visibleSubtree.length - 1]?.id ?? part.id}`, preview: [part, ...visibleSubtree].map(item => ({ label: item.depth === 0 ? `Question ${label}` : own(revision.parts[item.id].label), depth: item.depth - part.depth })) }} actions={rowActions} labels={IS_IPAD && parts > 0 ? { current: partStyleOf(revision, part.id), change: style => void relabelParts(qid, part.id, style) } : undefined}>
               {root && picking && <input type="checkbox" aria-label={`Select question ${label}`} checked={selectedQuestions.has(qid)} disabled={busy} className="mt-1.5 h-4 w-4 shrink-0 accent-[var(--primary)]" onChange={event => { const checked = event.target.checked; setSelectedQuestions(previous => { const next = new Set(previous); if (checked) next.add(qid); else next.delete(qid); return next; }); }} />}
               <span className="bank-disclosure flex h-7 w-4 shrink-0 items-center justify-center">{foldable && <button type="button" aria-label={`${folded ? "Expand" : "Fold"} ${part.label}`} title={reordering ? `${folded ? "Show" : "Hide"} ${parts} ${parts === 1 ? "part" : "parts"}` : undefined} aria-expanded={!folded} disabled={!!dragging} className="text-muted-foreground hover:text-foreground" onClick={() => toggle(key)}><ChevronRight size={14} className={folded ? "" : "rotate-90"} /></button>}</span>
               <EditableLabel editing={renaming === key} renameTitle={root ? "Rename question" : "Rename part"} value={root ? label : own(revision.parts[part.id].label)} onStart={() => { if (!busy && !dragging) setRenaming(key); }} onCancel={() => setRenaming(null)}
@@ -709,7 +727,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
         })}
       </article></Fragment>;
     })}</div>
-  </section>
+  </QuestionSheet>
   {createPortal(<DragOverlay dropAnimation={null}>{dragging && <div className="bank-drag-preview w-fit max-w-72 rounded-md bg-popover px-3 py-2 text-sm font-semibold text-popover-foreground shadow-md" aria-hidden="true">{dragging.preview.slice(0, 4).map((part, index) => <div key={index} className="truncate leading-6" style={{ paddingLeft: part.depth * 16 }}>{part.label}</div>)}{dragging.preview.length > 4 && <div className="leading-6 font-normal text-muted-foreground">+{dragging.preview.length - 4} more parts</div>}</div>}</DragOverlay>, document.body)}
   </DndContext>;
 }

@@ -351,14 +351,46 @@ pub struct AnswerDocument {
     expected: String,
     plain_text: Option<String>,
 }
-pub fn load_answer_document(core: &Core, module: String, attempt: String, revision: String, leaf: String) -> Result<AnswerDocument, CoreError> {
-    let conn = core.db.lock()?;
-    let doc = load(&conn, &module)?;
+pub fn load_answer_document(
+    core: &Core,
+    module: String,
+    attempt: String,
+    revision: String,
+    leaf: String,
+) -> Result<AnswerDocument, CoreError> {
+    load_answer_documents(core, module, attempt, revision, vec![leaf])?
+        .pop()
+        .ok_or_else(|| invalid().into())
+}
+
+// Read all the answer editors mounted for one question from one snapshot.
+// Release SQLite before replaying the module so crop lookups can proceed.
+pub fn load_answer_documents(
+    core: &Core,
+    module: String,
+    attempt: String,
+    revision: String,
+    leaves: Vec<String>,
+) -> Result<Vec<AnswerDocument>, CoreError> {
+    let updates = {
+        let conn = core.db.lock()?;
+        load_bytes(&conn, &module, i64::MAX)?
+    };
+    let doc = replay(updates)?;
     let bank = read(&doc)?.ok_or_else(invalid)?;
-    let key = owner(&bank, &attempt, &revision, &leaf)?;
+    leaves
+        .iter()
+        .map(|leaf| {
+            let key = owner(&bank, &attempt, &revision, leaf)?;
+            answer_document(&doc, &key)
+        })
+        .collect()
+}
+
+fn answer_document(doc: &Doc, key: &str) -> Result<AnswerDocument, CoreError> {
     let txn = doc.transact();
     let root = txn.get_map(ROOT).ok_or_else(invalid)?;
-    let fragment = answer_fragment(&txn, &root, &key)?;
+    let fragment = answer_fragment(&txn, &root, key)?;
     let isolated = Doc::new();
     let output = isolated.get_or_insert_xml_fragment("default");
     let (expected, plain_text) = if let Some(f) = fragment {

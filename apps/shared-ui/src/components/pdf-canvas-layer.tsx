@@ -4,6 +4,12 @@ import { Move, Trash2 } from "lucide-react";
 import { ToolButton } from "./ui/tool-button";
 import { pdfInkColor, simplifyInk, type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
 export const PDF_CANVAS_MARGIN = 600;
+export const writingMargin = (width: number) => width * 0.5;
+const textControlSize = IS_IPAD ? 44 : 24;
+
+export function pdfTextBoxWidth(zoom: number, editing: boolean) {
+  return Math.max(220 * zoom, editing ? 2 * textControlSize + 72 + 2 : 0);
+}
 
 export type PdfCanvasTool = "read" | "pen" | "eraser" | "text" | "pan";
 export type CanvasActions = {
@@ -27,13 +33,17 @@ function PdfTextBox({ body, zoom, tool, available, ...props }: React.ComponentPr
     // just that box when its text cannot fit in the remaining page height.
     element.style.pointerEvents = tool === "read" && element.scrollHeight > element.clientHeight + 1 ? "auto" : "";
   }, [body, zoom, tool, available]);
+  const limitHeight = (height: number) => `min(${height}px, var(--pdf-edit-height, ${height}px))`;
   return <textarea {...props} ref={input} value={body} className="block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent outline-none"
-    style={{ padding: 8 * zoom, minHeight: Math.max(controls ? 32 : 0, 80 * zoom), maxHeight: Math.max(0, available) }} />;
+    style={{ padding: 8 * zoom, minHeight: limitHeight(Math.max(controls ? 32 : 0, 80 * zoom)), maxHeight: limitHeight(Math.max(0, available)) }} />;
 }
 
-export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
+export function PdfCanvasLayer({ page, width, height, zoom, tool, color, inkWidth, marks, actions, disabled }: { page: number; width: number; height: number; zoom: number; tool: PdfCanvasTool; color: string; inkWidth: number; marks: readonly PdfCanvasMark[]; actions: CanvasActions; disabled: boolean }) {
   const clipId = useId();
-  const gutter = IS_IOS && !IS_IPAD ? 0 : PDF_CANVAS_MARGIN * zoom;
+  const gutter = IS_IOS && !IS_IPAD
+    ? 0
+    // Keep older strokes outside the writing area erasable.
+    : tool === "eraser" ? Math.max(PDF_CANVAS_MARGIN * zoom, writingMargin(width)) : writingMargin(width);
   const host = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ pointer: number; points: InkPoint[]; erased: Set<string> } | null>(null);
   const textTap = useRef<{ pointer: number; x: number; y: number } | null>(null);
@@ -41,20 +51,24 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
   const [editing, setEditing] = useState<string | null>(null);
   const [moving, setMoving] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const showTextControls = tool === "text";
-  const textControlSize = IS_IPAD ? 44 : 24;
   const enabled = !disabled && (tool === "pen" || tool === "eraser" || tool === "text");
   useEffect(() => {
     if (!IS_IPAD || !editing) return;
     const viewport = host.current?.closest<HTMLElement>(".pdf-viewport");
     if (!viewport) return;
     let frame = 0;
+    let focused: HTMLTextAreaElement | null = null;
     const reveal = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const input = host.current?.querySelector<HTMLTextAreaElement>('textarea:focus');
         if (!input) return;
-        const bounds = input.getBoundingClientRect(), visible = viewport.getBoundingClientRect();
+        focused = input;
+        const visible = viewport.getBoundingClientRect();
         const bottom = Math.min(visible.bottom, window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : visible.bottom);
+        // At high zoom the keyboard can leave less room than the box minimum.
+        input.style.setProperty("--pdf-edit-height", `${Math.max(32, bottom - visible.top - 16)}px`);
+        const bounds = input.getBoundingClientRect();
         if (bounds.bottom > bottom - 8) viewport.scrollTop += bounds.bottom - bottom + 8;
         else if (bounds.top < visible.top + 8) viewport.scrollTop += bounds.top - visible.top - 8;
         if (bounds.right > visible.right - 8) viewport.scrollLeft += bounds.right - visible.right + 8;
@@ -65,11 +79,14 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     observer.observe(viewport);
     window.visualViewport?.addEventListener("resize", reveal);
     reveal();
-    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.visualViewport?.removeEventListener("resize", reveal); };
+    return () => { focused?.style.removeProperty("--pdf-edit-height"); cancelAnimationFrame(frame); observer.disconnect(); window.visualViewport?.removeEventListener("resize", reveal); };
   }, [editing]);
   function position(event: PointerEvent): InkPoint {
     const bounds = host.current!.getBoundingClientRect();
-    return { x: (event.clientX - bounds.left - gutter) / width, y: (event.clientY - bounds.top) / height };
+    const x = event.clientX - bounds.left - gutter;
+    // Pointer capture keeps delivering moves beyond the writing surface.
+    const localX = tool === "pen" ? Math.max(-gutter, Math.min(width + gutter, x)) : x;
+    return { x: localX / width, y: (event.clientY - bounds.top) / height };
   }
   function erase(p: InkPoint) {
     for (const mark of marks) {
@@ -120,7 +137,7 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
       if (!current || current.pointer !== event.pointerId) return;
       delete event.currentTarget.dataset.pdfPencilActive;
       gesture.current = null;
-      if (tool === "pen" && !disabled) actions.create({ kind: "ink", page, color, width: 2.5 / width, points: simplifyInk([...current.points, position(event)]) });
+      if (tool === "pen" && !disabled) actions.create({ kind: "ink", page, color, width: Math.min(.1, inkWidth / width), points: simplifyInk([...current.points, position(event)]) });
       setDraft([]);
     }} onPointerCancel={event => {
       if (textTap.current?.pointer === event.pointerId) textTap.current = null;
@@ -129,13 +146,15 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, marks, 
     }}>
     <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
       <defs><clipPath id={clipId}><rect x={gutter} y={0} width={width} height={height} /></clipPath></defs>
-      {[...marks.filter(mark => mark.kind === "ink").map(mark => ({ id: mark.id, points: mark.points, color: mark.color, width: mark.width * width })), ...(draft.length ? [{ id: "draft", points: draft, color, width: 2.5 }] : [])].map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={mark.width}>
-        <path d={path(mark.points)} className="pdf-off-page-ink" style={{ color: pdfInkColor(mark.color) }} />
-        <path d={path(mark.points)} clipPath={`url(#${clipId})`} stroke={pdfInkColor(mark.color)} />
+      {[...marks.filter(mark => mark.kind === "ink").map(mark => ({ id: mark.id, points: mark.points, color: mark.color, width: mark.width * width })), ...(draft.length ? [{ id: "draft", points: draft, color, width: inkWidth }] : [])].map(mark => <g key={mark.id} fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={mark.width}>
+        {IS_IPAD ? <path d={path(mark.points)} stroke={pdfInkColor(mark.color)} /> : <>
+          <path d={path(mark.points)} className="pdf-off-page-ink" style={{ color: pdfInkColor(mark.color) }} />
+          <path d={path(mark.points)} clipPath={`url(#${clipId})`} stroke={pdfInkColor(mark.color)} />
+        </>}
       </g>)}
     </svg>
     {/* Text inputs need an edge against the off-page workspace in both themes. */}
-    {marks.map(mark => mark.kind === "text" && <div key={mark.id} className="absolute flex items-start rounded border border-border bg-background text-foreground shadow-sm" style={{ transform: moving?.id === mark.id ? `translate(${moving.dx}px, ${moving.dy}px)` : undefined, left: gutter + mark.x * width, top: mark.y * height, width: 220 * zoom, minWidth: showTextControls ? 2 * textControlSize + 72 + 2 : undefined, pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}> {/* lint-allow: surface-outline, PDF text input contrast */}
+    {marks.map(mark => mark.kind === "text" && <div key={mark.id} className="absolute flex items-start rounded border border-border bg-background text-foreground shadow-sm" style={{ transform: moving?.id === mark.id ? `translate(${moving.dx}px, ${moving.dy}px)` : undefined, left: gutter + mark.x * width, top: mark.y * height, width: pdfTextBoxWidth(zoom, showTextControls), pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}> {/* lint-allow: surface-outline, PDF text input contrast */}
       <PdfTextBox aria-label="PDF text box" maxLength={20000} autoFocus={editing === mark.id} readOnly={disabled || tool !== "text"} body={mark.body} tool={tool} available={height * (1 - mark.y) - 2} zoom={zoom}
         onFocus={() => setEditing(mark.id)} onChange={event => actions.update(mark.id, { body: event.target.value })} />
       {showTextControls && <div className="flex shrink-0">

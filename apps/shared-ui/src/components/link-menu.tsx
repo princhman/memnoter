@@ -3,7 +3,7 @@ import { surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
-import { BubbleMenu } from "@tiptap/react/menus";
+import { BubbleMenu } from "./editor-bubble-menu";
 import { TextSelection } from "@tiptap/pm/state";
 import { Check, ExternalLink, Pencil, Unlink } from "lucide-react";
 import {
@@ -34,7 +34,7 @@ export function LinkMenu({ editor }: { editor: Editor | null }) {
   const editing = state?.editing;
   const href = state?.href;
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
+    if (!editor || editor.isDestroyed || (!editing && !href)) return;
     editor.view.dispatch(editor.state.tr.setMeta(LINK_MENU_KEY, "updatePosition"));
   }, [editor, editing, href]);
 

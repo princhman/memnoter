@@ -1,3 +1,4 @@
+import { fromBase64 } from "@/lib/base64";
 import { FolderInput } from "lucide-react";
 import { markNewLatexDocument } from "@/lib/latex/new-document";
 import { blankProject, importProject, packProject } from "@/lib/latex/archive";
@@ -46,12 +47,13 @@ export function pickPdfs(moduleId?: string | null) {
   window.dispatchEvent(new CustomEvent(PICK_PDFS_EVENT, { detail: { moduleId } }));
 }
 const NEW_DOCUMENT_EVENT = "memnoter:new-document";
-export function newDocument(moduleId?: string, kind: "docx" | "latex" | "pptx" = "docx") {
-  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId, kind } }));
+type OnCreated = (doc: DocumentRecord) => void;
+export function newDocument(moduleId?: string, kind: "docx" | "latex" | "pptx" = "docx", onCreated?: OnCreated) {
+  window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId, kind, onCreated } }));
 }
 let blankDocument: Uint8Array | undefined;
 function blankBytes() {
-  return blankDocument ??= Uint8Array.from(atob(blankDocumentUrl.slice(blankDocumentUrl.indexOf(",") + 1)), character => character.charCodeAt(0));
+  return blankDocument ??= fromBase64(blankDocumentUrl.slice(blankDocumentUrl.indexOf(",") + 1));
 }
 export function AddPdf() {
   const navigate = useNavigate();
@@ -64,7 +66,7 @@ export function AddPdf() {
     const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), icon: documentKinds[doc.kind].icon, keywords: [doc.moduleName ?? "", documentKinds[doc.kind].label, "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
     return () => unregister.forEach(remove => remove());
   }, [documents, navigate]);
-  const [pending, setPending] = useState<{ files: File[]; create?: "docx" | "latex" | "pptx" } | null>(null);
+  const [pending, setPending] = useState<{ files: File[]; create?: "docx" | "latex" | "pptx"; onCreated?: OnCreated } | null>(null);
   const [busy, setBusy] = useState(false);
   const match = matches.find(match => "moduleId" in match.params);
   const reader = matches.find(match => "documentId" in match.params);
@@ -72,7 +74,7 @@ export function AddPdf() {
   const readerModule = documents.find(doc => doc.id === readerId)?.moduleId;
   const moduleId = "module" in location.search && typeof location.search.module === "string" ? location.search.module
     : match && "moduleId" in match.params ? String(match.params.moduleId) : readerModule;
-  async function add(target: string | null, files: File[], create?: "docx" | "latex" | "pptx") {
+  async function add(target: string | null, files: File[], create?: "docx" | "latex" | "pptx", onCreated?: OnCreated) {
     if (target === null && requiresModule(files)) {
       setPending({ files });
       return;
@@ -106,7 +108,8 @@ export function AddPdf() {
         const doc = await store(create === "latex" ? "Untitled article.tex" : create === "pptx" ? "Untitled presentation.pptx" : "Untitled document.docx", new Uint8Array(bytes));
         if (create === "latex") markNewLatexDocument(doc.id);
         client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
-        await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
+        if (onCreated) onCreated(doc);
+        else await navigate({ to: "/files/$documentId", params: { documentId: doc.id } });
       } else if (files.length) {
         for (const group of droppedDocumentGroups(files)) {
           const file = group.files[0];
@@ -124,7 +127,7 @@ export function AddPdf() {
         for (const result of await pickDocuments({ moduleId: target })) {
           if ("Err" in result) { toast.error(result.Err); continue; }
           if ((result.Ok.kind === "legacy_doc" || result.Ok.kind === "legacy_ppt")) {
-            try { await store(result.Ok.name, Uint8Array.from(atob(result.Ok.base64), char => char.charCodeAt(0))); }
+            try { await store(result.Ok.name, fromBase64(result.Ok.base64)); }
             catch (error) { toast.error(String(error instanceof Error ? error.message : error)); }
           }
         }
@@ -138,10 +141,10 @@ export function AddPdf() {
     setPending({ files: [] });
   }
   useCommand({ id: "pdf.add", title: addFilesLabel, run: () => pick(moduleId) });
-  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: "docx" | "latex" | "pptx" = "docx") {
+  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: "docx" | "latex" | "pptx" = "docx", onCreated?: OnCreated) {
     void import("@/components/word-editor");
-    if (target) void add(target, [], kind);
-    else setPending({ files: [], create: kind });
+    if (target) void add(target, [], kind, onCreated);
+    else setPending({ files: [], create: kind, onCreated });
   }
   useCommand({ id: "document.new", title: newDocumentLabels.docx, run: () => create() });
   useCommand({ id: "presentation.new", title: newDocumentLabels.pptx, run: () => create(undefined, "pptx") });
@@ -149,7 +152,10 @@ export function AddPdf() {
   const latestCreate = useRef(create);
   latestCreate.current = create;
   useEffect(() => {
-    const receive = (event: Event) => latestCreate.current((event as CustomEvent<{ moduleId?: string; kind?: "docx" | "latex" | "pptx" }>).detail.moduleId, (event as CustomEvent<{ kind?: "docx" | "latex" | "pptx" }>).detail.kind);
+    const receive = (event: Event) => {
+      const { moduleId, kind, onCreated } = (event as CustomEvent<{ moduleId?: string; kind?: keyof typeof newDocumentLabels; onCreated?: OnCreated }>).detail;
+      latestCreate.current(moduleId, kind, onCreated);
+    };
     window.addEventListener(NEW_DOCUMENT_EVENT, receive);
     return () => window.removeEventListener(NEW_DOCUMENT_EVENT, receive);
   }, []);
@@ -181,7 +187,7 @@ export function AddPdf() {
             <FolderInput className="text-muted-foreground" />Unassigned
           </Button>}
           {modules.map(module => <Button key={module.id} variant="ghost" className="min-w-0 justify-start" disabled={busy}
-            onClick={() => void add(module.id, pending?.files ?? [], pending?.create)}>
+            onClick={() => void add(module.id, pending?.files ?? [], pending?.create, pending?.onCreated)}>
             <FolderInput className="text-muted-foreground" /><MiddleTruncate text={module.name || "Untitled module"} />
           </Button>)}
         </div>}

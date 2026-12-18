@@ -156,23 +156,34 @@ function NavigationButtons() {
 const RootLayout = () => {
   return <NormalRootLayout />;
 };
-const NormalRootLayout = () => {
+function SectionShortcuts() {
   useSectionNavigationShortcuts();
-  useLocalBackup(notifyOfBackupEdits);
-  const isFullscreen = useIsFullscreen();
-  const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
-  const path = useRouterState({ select: state => state.location.pathname });
-  const isPdfReader = /^\/files\/[^/]+/.test(path);
-  const compactPdfHeader = IS_IPAD && isPdfReader;
-  const ownScroll = !["/", "/review", "/settings"].includes(path);
-  const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
-  const navigate = useNavigate();
-  const router = useRouter();
+  return null;
+}
+
+function ReviewActions() {
   const reviewCounts = useSelector(reviewActionsStore, (state) => state?.counts);
   // A worksheet owns the header actions; card review does not belong there.
   const worksheetOpen = useAnyWorksheetOpen() !== null;
   const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
+  return reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />;
+}
 
+const NormalRootLayout = () => {
+  useLocalBackup(notifyOfBackupEdits);
+  const isFullscreen = useIsFullscreen();
+  const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
+  const layout = useRouterState({ select: state => {
+    const path = state.location.pathname;
+    if (/^\/files\/[^/]+/.test(path)) return "pdf";
+    return ["/", "/review", "/settings"].includes(path) ? "page" : "pane";
+  } });
+  const isPdfReader = layout === "pdf";
+  const compactPdfHeader = IS_IPAD && isPdfReader;
+  const ownScroll = layout !== "page";
+  const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
+  const navigate = useNavigate();
+  const router = useRouter();
   useCommand({ id: "review.all", icon: Layers, title: "Review all cards", keywords: ["flashcards"],
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
   });
@@ -248,6 +259,7 @@ const NormalRootLayout = () => {
             ...(isPdfReader ? { "--sidebar-motion-duration": "0ms" } : {}),
           } as CSSProperties}
         >
+          <SectionShortcuts />
           <AppSidebar />
           <CreateModule />
           <AddPdf />
@@ -264,7 +276,7 @@ const NormalRootLayout = () => {
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
-                {reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />}
+                <ReviewActions />
                 {isTauri() && IS_MAC && <UndoRedo />}
                 <FilesPanelButton />
               </div>

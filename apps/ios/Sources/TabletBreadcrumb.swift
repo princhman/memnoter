@@ -12,24 +12,30 @@ struct TabletBreadcrumb: View {
     let changeScope: (String?) -> Void
     let changeSection: (String) -> Void
     var compact: Bool = false
-    var combinesMenus = false
-    var showsCombinedSection = true
     var showWholeNote: (() -> Void)?
+    @State private var showingModules = false
+    @State private var showingSections = false
 
     private var moduleTitle: String { modules.first { $0.id == scope }?.name ?? "All modules" }
-    private var distinctItem: String? {
+    private var separateMenuChrome: CGFloat { compact ? 114 : 78 }
+    // The two selectors are one navigation control. Budget for the widest
+    // destination so switching views or focusing a heading cannot replace it.
+    private var sectionWidth: CGFloat {
+        if section == "home" { return Self.textWidth("Home") }
+        return ["Notes", "Files", "Questions", "Review"].map { Self.textWidth($0) }.max() ?? 0
+    }
+
+    var combinesMenus: Bool {
+        section != "home" && Self.textWidth(moduleTitle) + separateMenuChrome + sectionWidth > maximumWidth
+    }
+
+    private var distinctTitle: String? {
         guard let item else { return nil }
         let name = item.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty,
               name.localizedCaseInsensitiveCompare(moduleTitle) != .orderedSame,
-              combinesMenus || name.localizedCaseInsensitiveCompare(section) != .orderedSame else { return nil }
-        return item
-    }
-    private var trailingTitle: String? {
-        if let distinctItem { return distinctItem }
-        guard combinesMenus, showsCombinedSection, section != "notes",
-              section.localizedCaseInsensitiveCompare(moduleTitle) != .orderedSame else { return nil }
-        return section.capitalized
+              name.localizedCaseInsensitiveCompare(section) != .orderedSame else { return nil }
+        return name
     }
 
     /// Toolbar items are laid out at their ideal size, so a cap on the row alone lets long
@@ -37,50 +43,42 @@ struct TabletBreadcrumb: View {
     static func textWidth(_ text: String) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline)]).width) + 1
     }
-    /// Natural widths unless the row really overflows. Then the shorter name keeps its full
-    /// width (up to half) and the longer one takes the rest, so nothing truncates needlessly.
-    private var labelWidths: (module: CGFloat, section: CGFloat, item: CGFloat) {
-        let section = combinesMenus ? 0 : Self.textWidth(section.capitalized)
-        let itemChrome: CGFloat = trailingTitle == nil ? 0 : 24
-        // Navigation bar menus add native button padding around their labels.
-        let menuChrome: CGFloat = combinesMenus ? (showsCombinedSection ? 64 : 44) : (compact ? 114 : 78)
-        let chrome = menuChrome + itemChrome
-        let available = max(trailingTitle == nil ? 40 : 60, maximumWidth - chrome - section)
+    var labelWidths: (module: CGFloat, section: CGFloat, item: CGFloat) {
         let module = Self.textWidth(moduleTitle)
-        guard let item = trailingTitle else { return (min(module, available), section, 0) }
-        let itemWidth = Self.textWidth(item)
-        if module + itemWidth <= available { return (module, section, itemWidth) }
-        let half = available / 2
-        if module <= half { return (module, section, available - module) }
-        if itemWidth <= half { return (available - itemWidth, section, itemWidth) }
-        return (half, section, half)
+        if combinesMenus { return (min(module, max(40, maximumWidth - 44)), 0, 0) }
+        let available = max(40, maximumWidth - separateMenuChrome - sectionWidth)
+        let remaining = available - module - 24
+        // Optional context only uses space left over after both menus fit.
+        guard let title = distinctTitle, remaining >= min(40, Self.textWidth(title)) else {
+            return (min(module, available), sectionWidth, 0)
+        }
+        return (module, sectionWidth, min(remaining, Self.textWidth(title)))
     }
 
     var body: some View {
         let widths = labelWidths
         HStack(spacing: 8) {
-            Menu {
-                if combinesMenus {
-                    if let showWholeNote {
-                        Button("Whole Note", systemImage: "arrow.up.left.and.arrow.down.right", action: showWholeNote)
-                    }
-                    Section("Modules") { moduleActions }
-                    Section { sectionActions }
-                } else {
-                    moduleActions
-                }
-            } label: {
+            Button { showingModules = true } label: {
                 breadcrumbLabel(moduleTitle, width: widths.module)
-            }.accessibilityLabel(combinesMenus ? "\(moduleTitle), module and view" : "Module scope")
+            }
+            .accessibilityLabel(combinesMenus ? "\(moduleTitle), module and view" : "Module scope")
+            .accessibilityValue(combinesMenus ? section.capitalized : "")
+            .popover(isPresented: $showingModules) {
+                choices(includeModules: true, includeSections: combinesMenus)
+            }
             if !combinesMenus {
                 Text("/").foregroundStyle(.secondary)
                     .fixedSize(horizontal: compact, vertical: false)
-                Menu { sectionActions } label: {
+                Button { showingSections = true } label: {
                     breadcrumbLabel(section.capitalized, width: widths.section)
-                }.accessibilityLabel("Select module section")
+                }
+                .accessibilityLabel("Select module section")
+                .popover(isPresented: $showingSections) {
+                    choices(includeModules: false, includeSections: true)
+                }
             }
-            if let item = trailingTitle {
-                Text(combinesMenus && distinctItem == nil ? "/" : "›").foregroundStyle(.secondary)
+            if widths.item > 0, let item = distinctTitle {
+                Text("›").foregroundStyle(.secondary)
                 fittedText(item, width: widths.item, wraps: wrapsTitles)
             }
         }
@@ -91,26 +89,77 @@ struct TabletBreadcrumb: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    @ViewBuilder private var moduleActions: some View {
-        Picker("Module", selection: Binding(get: { scope }, set: { changeScope($0) })) {
-            if section != "notes" { Text("All modules").tag(nil as String?) }
-            ForEach(modules) { module in
-                Text(module.name).lineLimit(1).tag(Optional(module.id))
+    // Native Menu puts a picker checkmark in the leading icon column.
+    // A popover lets both selectors share a separate trailing indicator.
+    private func choices(includeModules: Bool, includeSections: Bool) -> some View {
+        let moduleCount = includeModules ? modules.count + 1 : 0
+        let sectionCount = includeSections ? (questionsEnabled ? 4 : 3) : 0
+        let combined = includeModules && includeSections
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if includeModules {
+                    choice("All modules", selected: scope == nil) { changeScope(nil) }
+                        .disabled(section == "notes")
+                    ForEach(modules) { module in
+                        choice(module.name, selected: scope == module.id) { changeScope(module.id) }
+                    }
+                }
+                if combined {
+                    Divider().padding(.vertical, 6)
+                    Text("Sections").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                        .frame(minHeight: 24).accessibilityAddTraits(.isHeader)
+                }
+                if includeSections {
+                    if let showWholeNote {
+                        choice("Whole Note", icon: "arrow.up.left.and.arrow.down.right", selected: false, action: showWholeNote)
+                    } else {
+                        sectionButton("notes", icon: "note.text")
+                    }
+                    sectionButton("files", icon: "doc.text")
+                    if questionsEnabled { sectionButton("questions", icon: "questionmark.circle") }
+                    sectionButton("review", icon: "rectangle.stack")
+                }
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
         }
-        .pickerStyle(.inline)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 268)
+        .frame(idealHeight: min(540, CGFloat(moduleCount + sectionCount) * 44 + (combined ? 53 : 16)))
+        .font(.body)
+        .buttonStyle(.plain)
+        .presentationCompactAdaptation(.popover)
     }
 
-    @ViewBuilder private var sectionActions: some View {
-        if !combinesMenus || showWholeNote == nil { Button("Notes", systemImage: "note.text") { changeSection("notes") } }
-        Button("Files", systemImage: "doc.text") { changeSection("files") }
-        if questionsEnabled { Button("Questions", systemImage: "questionmark.circle") { changeSection("questions") } }
-        Button("Review", systemImage: "rectangle.stack") { changeSection("review") }
+    private func sectionButton(_ destination: String, icon: String) -> some View {
+        choice(destination.capitalized, icon: icon, selected: section == destination) {
+            changeSection(destination)
+        }
+    }
+
+    private func choice(_ title: String, icon: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            showingModules = false
+            showingSections = false
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                if let icon { Image(systemName: icon).frame(width: 22) }
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)) }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func breadcrumbLabel(_ title: String, width: CGFloat) -> some View {
         HStack(spacing: 5) {
             fittedText(title, width: width, wraps: wrapsTitles)
+                .frame(minWidth: width, alignment: .leading)
             Image(systemName: "chevron.down").font(.caption)
         }.frame(minHeight: 44)
     }
@@ -125,25 +174,6 @@ struct TabletBreadcrumb: View {
         Text(text).lineLimit(wraps ? 2 : 1).truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: wraps)
             .frame(width: width, alignment: .leading)
-    }
-}
-
-struct TabletBackControls: View {
-    let showSidebar: Bool
-    let back: (() -> Void)?
-    let backLabel: String
-    let toggleSidebar: () -> Void
-    var body: some View {
-        HStack(spacing: 12) {
-            if showSidebar {
-                Button(action: toggleSidebar) { Image(systemName: "sidebar.left") }
-                    .accessibilityLabel("Toggle Sidebar")
-            }
-            if let back {
-                Button(action: back) { Image(systemName: "chevron.left") }
-                    .accessibilityLabel(backLabel)
-            }
-        }
     }
 }
 
@@ -166,17 +196,19 @@ struct TabletWorksheetTitle: View {
 struct TabletFilesToggle: View {
     @Bindable var session: WebSession
     let busy: Bool
+    var closePreview: (() -> Void)? = nil
+    private var open: Bool { closePreview != nil || session.filesOpen }
 
     var body: some View {
-        Button { session.toggleFiles() } label: {
+        Button(action: closePreview ?? session.toggleFiles) {
             Image(systemName: "sidebar.right")
                 .frame(width: 32, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(session.filesOpen ? "Hide files" : "Show files")
-        .accessibilityValue(session.filesOpen ? "Open" : "Closed")
+        .accessibilityLabel(open ? "Hide files" : "Show files")
+        .accessibilityValue(open ? "Open" : "Closed")
         .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(busy || !session.ready)
+        .disabled(busy || (closePreview == nil && !session.ready))
     }
 }
 
@@ -224,17 +256,18 @@ struct TabletTrailingControls: View {
     let busy: Bool
     let noteTools: AnyView
     let pdfTools: AnyView
+    var closePreview: (() -> Void)? = nil
 
     var body: some View {
         TabletGlassRow {
-            if !session.questionsOpen || session.bankControls?.visible == true {
+            if closePreview == nil && (!session.questionsOpen || session.bankControls?.visible == true) {
                 noteTools.modifier(TabletGlassPill())
             }
             if session.pdfReader != nil {
                 pdfTools.modifier(TabletGlassPill())
             }
             if !session.questionsOpen || session.questionsModuleId != nil {
-                TabletFilesToggle(session: session, busy: busy)
+                TabletFilesToggle(session: session, busy: busy, closePreview: closePreview)
                     .buttonStyle(.plain)
                     .padding(.horizontal, 6)
                     .modifier(TabletGlassPill())

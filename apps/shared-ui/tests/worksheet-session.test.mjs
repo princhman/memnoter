@@ -13,7 +13,12 @@ test('failed answer isolation, explicit conflict recovery, and lifecycle drainin
   const page = await browser.newPage(); t.after(() => page.close());
   await page.addInitScript(() => {
     window.saved = [];
+    window.batches = [];
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command === 'worksheet_answer_documents_load') {
+        window.batches.push(args.leafPartIds);
+        return args.leafPartIds.map(id => ({ document: [0, 0], expected: id, plainText: null }));
+      }
       if (command === 'worksheet_answer_document_load') return { document: [0, 0], expected: 'fresh', plainText: null };
       if (command === 'worksheet_answer_document_save') {
         window.saved.push(args);
@@ -40,6 +45,12 @@ test('failed answer isolation, explicit conflict recovery, and lifecycle drainin
     function Owner() { answers = useWorksheetAnswers('m', 'a'); legacy = useWorksheetAnswers('m', 'legacy'); React.useEffect(() => { ready = true; }, []); return null; }
     const root = createRoot(document.body.appendChild(document.createElement('div')));
     await act(async () => { root.render(React.createElement(Owner)); });
+    const loaded = await act(async () => {
+      const first = await Promise.all(['b', 'a', 'b'].map(id => answers.loadDocument('r', id)));
+      await answers.loadDocument('r', 'b');
+      return first.map(answer => answer.expected);
+    });
+    const batches = window.batches.slice();
     await act(async () => {
       answers.setDocument('r', 'bad', [0, 0], 'stale', 'bad', true);
       answers.setDocument('r', 'good', [0, 0], 'base', 'good', true);
@@ -80,9 +91,9 @@ test('failed answer isolation, explicit conflict recovery, and lifecycle drainin
     while (!document.querySelector('.tiptap')) await new Promise(resolve => setTimeout(resolve, 10));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
     await act(async () => { root.unmount(); });
-    return { isolated, strictBlocked, legacyRecovery, retainedBeforeConfirmation, openedEmptyWrites, rebased: window.saved.some(x => x.leafPartId === 'bad' && x.expected === 'fresh'), durableAtExit };
+    return { loaded, batches, isolated, strictBlocked, legacyRecovery, retainedBeforeConfirmation, openedEmptyWrites, rebased: window.saved.some(x => x.leafPartId === 'bad' && x.expected === 'fresh'), durableAtExit };
   }, server.config.cacheDir);
-  assert.deepEqual(result, { isolated: true, strictBlocked: true, legacyRecovery: true, retainedBeforeConfirmation: true, openedEmptyWrites: 0, rebased: true, durableAtExit: true });
+  assert.deepEqual(result, { loaded: ['b', 'a', 'b'], batches: [['b', 'a'], ['b']], isolated: true, strictBlocked: true, legacyRecovery: true, retainedBeforeConfirmation: true, openedEmptyWrites: 0, rebased: true, durableAtExit: true });
 });
 
 test('Linux worksheet drawing publishes editable assets only after durable answer acknowledgement and reopens', async t => {
@@ -209,6 +220,7 @@ test('remote sync refreshes an open worksheet and keeps conflicting local typing
     localStorage.setItem('worksheet-open:sync-test', 'a');
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command === 'question_bank_get' && args.moduleId === 'sync-test') return window.bank;
+      if (command === 'worksheet_answer_documents_load') return args.leafPartIds.map(() => window.savedAnswer);
       if (command === 'worksheet_answer_document_load') return window.savedAnswer;
       if (command === 'worksheet_answer_document_save') {
         window.lastExpected = args.expected;

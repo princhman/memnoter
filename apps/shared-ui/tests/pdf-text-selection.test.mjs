@@ -12,6 +12,8 @@ test('native PDF text selections quote only on demand, with per-page sources and
     await server.listen(); browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ deviceScaleFactor: 2, viewport: { width: 1000, height: 1200 } });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
+    // The drag spans two pages, so both must be visible at once.
+    await page.addInitScript(() => localStorage.setItem('pdf-view:text-pdf', JSON.stringify({ zoom: 1.25 })));
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async command => { if (command === 'get_content') return { state: [], updates: [], files: [] }; if (command === 'document_path') return '/text.pdf'; throw new Error(command); } } });`);
     await page.route('**/text.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes() }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-selection.html`);
@@ -110,6 +112,7 @@ test('PDF text menu stays in view on a zoomed PDF panned to the right', async ()
     await server.listen();
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 300, height: 800 } });
+    await page.addInitScript(() => localStorage.setItem('pdf-view:pan', JSON.stringify({ zoom: 1 })));
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
       if (command === 'list_documents') return [{ kind: 'pdf', id: 'pan', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';
@@ -154,6 +157,8 @@ test('PDF text menu stays anchored during selection and scrolling', async () => 
     await server.listen();
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    // The drag spans two pages, so both must be visible at once.
+    await page.addInitScript(() => localStorage.setItem('pdf-view:drag', JSON.stringify({ zoom: 1.375 })));
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
       if (command === 'list_documents') return [{ kind: 'pdf', id: 'drag', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';

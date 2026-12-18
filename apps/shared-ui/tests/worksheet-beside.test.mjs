@@ -68,6 +68,7 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
         if (command === "modules") return [{ id: "algebra", name: "Algebra" }, { id: "equations", name: "Equation rules" }];
         if (command === "question_bank_enabled") return true;
         if (command === "question_bank_get") return bank;
+        if (command === "worksheet_answer_documents_load") return args.leafPartIds.map(() => ({ document: window.answerUpdates.at(-1) ?? [0, 0], expected: "base", plainText: null }));
         if (command === "worksheet_answer_document_load") return { document: window.answerUpdates.at(-1) ?? [0, 0], expected: "base", plainText: null };
         if (command === "worksheet_answer_document_save") {
           window.answerUpdates.push(args.document);
@@ -192,6 +193,79 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
   }
 });
 
+async function openNativeBank(page, server, bank) {
+  const pdf = Buffer.from(samplePdf());
+  await page.addInitScript(({ bank, data, total }) => {
+    const documents = [{ kind: "pdf", contentId: "pdf-content", id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
+      name: "Example.pdf", size: total, pageCount: 1, createdAt: 0, available: true }];
+    window.installTestBridge({ native(message) {
+      if (message.kind !== "call") return;
+      const { id, command, args } = message;
+      let value = null;
+      if (command === "modules") value = [{ id: "algebra", name: "Algebra" }];
+      if (command === "get_content") value = { state: [], updates: [], files: [] };
+      if (command === "question_bank_enabled") value = true;
+      if (command === "question_bank_get") value = bank;
+      // Keep the reserved crop geometry in place while the image is in flight.
+      if (command === "resolve_card_image" && args.fileId === "crop-a2") return;
+      if (command === "worksheet_answer_document_load") value = { document: [0, 0], expected: "base", plainText: null };
+      if (command === "list_documents") value = documents.filter(doc => !args?.moduleId || doc.moduleId === args.moduleId);
+      if (command === "read_pdf_chunk" && args.documentId === "algebra-pdf") value = { total, offset: 0, data };
+      if (["unindexed_modules", "unindexed_card_modules", "card_schedules", "sync_cards"].includes(command)) value = [];
+      queueMicrotask(() => window.__memnoterBridge.resolve(id, value));
+    } });
+  }, { bank, data: pdf.toString("base64"), total: pdf.length });
+  await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+  await page.waitForFunction(() => window.memnoterEditor);
+}
+
+test("phone worksheets keep the whole page width and the answered part label visible after rotation", async () => {
+  const { createServer, webkit } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 414, height: 896 }, hasTouch: true, colorScheme: "dark" });
+    page.setDefaultTimeout(10000);
+    const bank = algebraBank();
+    bank.questions.q.title = "A2";
+    bank.revisions.r.parts.p.cropIds = ["first"];
+    bank.revisions.r.crops = { first: { assetId: "crop-a2", partId: "p", pixelSize: [1200, 780],
+      sourcePdfFileId: "algebra-pdf", pageIndex: 0, rotation: 0, rect: [0, 0, 1, 0.65] } };
+    bank.revisions.r.parts.child = { label: "a", parentId: "p", order: 0, cropIds: [] };
+    bank.answers[JSON.stringify(["a", "r", "child"])] = { text: "Solved" };
+    await openNativeBank(page, server, bank);
+    await page.evaluate(() => document.documentElement.classList.add("native-phone"));
+    await page.evaluate(async () => {
+      await window.memnoterEditor.open("algebra");
+      await window.memnoterEditor.openQuestions("algebra");
+    });
+    await page.getByRole("button", { name: "Resume Algebra practice" }).tap();
+    const attempt = page.getByRole("region", { name: "Algebra practice" });
+    const part = attempt.locator(".worksheet-question-label").last();
+    await part.tap();
+    await attempt.getByText("Answered").waitFor();
+    for (const [width, height] of [[414, 896], [896, 414], [375, 667]]) {
+      await page.setViewportSize({ width, height });
+      const sheet = await attempt.locator(".question-sheet-body").first().boundingBox();
+      const bounds = await attempt.boundingBox();
+      assert.ok(Math.abs(sheet.width - bounds.width) < 1);
+      const crop = await attempt.locator(".question-sheet-crop").boundingBox();
+      assert.ok(crop.width >= bounds.width - 14);
+      const label = await part.boundingBox();
+      const status = await attempt.getByText("Answered").boundingBox();
+      assert.ok(label.x + label.width <= status.x && Math.abs(label.y - status.y) < 1);
+      assert.equal(await part.evaluate(el => getComputedStyle(el.parentElement, "::before").content), "none");
+    }
+    await part.tap();
+    await attempt.locator(".worksheet-answer-input").waitFor();
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test("native Files opens a same-module PDF while a worksheet is hidden in Questions", async () => {
   const { createServer, webkit } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
@@ -200,27 +274,7 @@ test("native Files opens a same-module PDF while a worksheet is hidden in Questi
     const browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true });
     page.setDefaultTimeout(10000);
-    const pdf = Buffer.from(samplePdf());
-    await page.addInitScript(({ bank, data, total }) => {
-      const documents = [{ kind: "pdf", contentId: "pdf-content", id: "algebra-pdf", moduleId: "algebra", moduleName: "Algebra",
-        name: "Example.pdf", size: total, pageCount: 1, createdAt: 0, available: true }];
-      window.installTestBridge({ native(message) {
-        if (message.kind !== "call") return;
-        const { id, command, args } = message;
-        let value = null;
-        if (command === "modules") value = [{ id: "algebra", name: "Algebra" }];
-        if (command === "get_content") value = { state: [], updates: [], files: [] };
-        if (command === "question_bank_enabled") value = true;
-        if (command === "question_bank_get") value = bank;
-        if (command === "worksheet_answer_document_load") value = { document: [0, 0], expected: "base", plainText: null };
-        if (command === "list_documents") value = documents.filter(doc => !args?.moduleId || doc.moduleId === args.moduleId);
-        if (command === "read_pdf_chunk" && args.documentId === "algebra-pdf") value = { total, offset: 0, data };
-        if (["unindexed_modules", "unindexed_card_modules", "card_schedules", "sync_cards"].includes(command)) value = [];
-        queueMicrotask(() => window.__memnoterBridge.resolve(id, value));
-      } });
-    }, { bank: algebraBank(), data: pdf.toString("base64"), total: pdf.length });
-    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
-    await page.waitForFunction(() => window.memnoterEditor);
+    await openNativeBank(page, server, algebraBank());
     await page.evaluate(async () => {
       document.documentElement.classList.add("native-tablet", "native-worksheet-beside-toolbar");
       await window.memnoterEditor.open("algebra");
@@ -246,6 +300,50 @@ test("native Files opens a same-module PDF while a worksheet is hidden in Questi
     await files.waitFor({ state: "hidden" });
     await attempt.waitFor();
   } finally {
+    await server.close();
+  }
+});
+
+test("phone LaTeX commands use the space above the keyboard and stay tappable in a worksheet", async () => {
+  const { createServer, webkit } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 414, height: 896 }, hasTouch: true, colorScheme: "dark" });
+    page.setDefaultTimeout(10000);
+    await openNativeBank(page, server, algebraBank());
+    await page.evaluate(async () => {
+      document.documentElement.classList.add("native-phone");
+      await window.memnoterEditor.open("algebra");
+      await window.memnoterEditor.openQuestions("algebra");
+    });
+    await page.getByRole("button", { name: "Resume Algebra practice" }).tap();
+    const answer = page.locator(".worksheet-answer-input");
+    await answer.tap();
+    await page.evaluate(() => {
+      // WKWebView reports the keyboard twice: the visual viewport shrinks,
+      // and the native overlap also includes the 76pt formatting bar.
+      Object.defineProperty(visualViewport, "height", { value: 550, configurable: true });
+      window.memnoterEditor.setTopInset(96);
+      window.memnoterEditor.setBottomInset(422);
+    });
+    await page.keyboard.type("$\\t");
+    const list = page.getByRole("listbox", { name: "LaTeX commands" });
+    await list.waitFor();
+    const option = list.getByRole("option").first();
+    const command = await option.locator(".font-mono").innerText();
+    const menu = page.locator(".note-latex-menu");
+    const rect = await menu.boundingBox();
+    assert.ok(rect.height >= 132, JSON.stringify(rect));
+    assert.ok(rect.y >= 96 && rect.y + rect.height <= 474, JSON.stringify(rect));
+    assert.ok((await option.boundingBox()).height >= 44);
+    await option.tap();
+    await menu.waitFor({ state: "hidden" });
+    assert.ok((await answer.textContent()).includes(command));
+  } finally {
+    await browser?.close();
     await server.close();
   }
 });

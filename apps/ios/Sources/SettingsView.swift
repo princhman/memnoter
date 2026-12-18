@@ -11,15 +11,41 @@ extension Backup {
     }
 }
 
+// Per-module choices inherit the device defaults until explicitly changed.
+struct ModuleNavigation: RawRepresentable, Equatable {
+    var sections: [String: Bool] = [:]
+    var blocks: [String: Bool] = [:]
+
+    init() {}
+    init?(rawValue: String) {
+        guard let values = try? JSONDecoder().decode([String: [String: Bool]].self, from: Data(rawValue.utf8)) else { return nil }
+        sections = values["sections"] ?? [:]
+        blocks = values["blocks"] ?? [:]
+    }
+    var rawValue: String {
+        guard let data = try? JSONEncoder().encode(["sections": sections, "blocks": blocks]) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 struct SettingsView: View {
     let sync: SyncClient?
     let client: CoreClient
     let modules: [NoteModule]
+    let currentModule: String?
     let setChapterNumbering: (String, Bool) async throws -> Void
+    let adaptExistingImages: () async throws -> Void
     let flushEditor: @MainActor () async throws -> Void
     let restored: () async -> Void
     @AppStorage("skipCardsCreatedToday") private var skipCardsCreatedToday = false
     @AppStorage("sidebarSectionsEnabled") private var sidebarSectionsEnabled = false
+    @AppStorage("learnAhead") private var learnAhead = false
+    @AppStorage("autoCorrectPastedImages") private var adaptImages = false
+    @AppStorage("foldableBlocksInOutline") private var defaultBlocks = false
+    @AppStorage("moduleNavigation") private var navigation = ModuleNavigation()
+    @State private var target: String?
+    @State private var query = ""
+    @State private var adapting = false
     @Environment(\.dismiss) private var dismiss
     @State private var backups: [Backup]?
     @State private var selected: Backup?
@@ -33,66 +59,120 @@ struct SettingsView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return ["Memnoter \(version)", stamp.map { "build \($0)" }].compactMap { $0 }.joined(separator: ", ")
     }()
+    private func matches(_ terms: String) -> Bool {
+        query.split(whereSeparator: { $0.isWhitespace }).allSatisfy { terms.localizedCaseInsensitiveContains(String($0)) }
+    }
+
+    private var navigationSettings: some View {
+        Section("Navigation") {
+            if !modules.isEmpty {
+                Picker("Module", selection: $target) {
+                    Text("Defaults").tag(nil as String?)
+                    ForEach(modules) { Text($0.name).tag(Optional($0.id)) }
+                }
+            }
+            if let id = target, let module = modules.first(where: { $0.id == id }) {
+                Toggle("Chapter numbering", isOn: Binding(
+                    get: { module.heading_numbering },
+                    set: { enabled in run { try await setChapterNumbering(id, enabled) } }
+                ))
+                Toggle("Sections in the sidebar", isOn: Binding(
+                    get: { navigation.sections[id] ?? sidebarSectionsEnabled },
+                    set: { navigation.sections[id] = $0 }
+                ))
+                Toggle("Foldable blocks in the outline", isOn: Binding(
+                    get: { navigation.blocks[id] ?? defaultBlocks },
+                    set: { navigation.blocks[id] = $0 }
+                ))
+                if navigation.sections[id] != nil || navigation.blocks[id] != nil {
+                    Button("Use sidebar and outline defaults") {
+                        navigation.sections[id] = nil
+                        navigation.blocks[id] = nil
+                    }
+                }
+            } else {
+                Toggle("Sections in the sidebar", isOn: $sidebarSectionsEnabled)
+                Toggle("Foldable blocks in the outline", isOn: $defaultBlocks)
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Toggle("Skip cards added to this device today", isOn: $skipCardsCreatedToday)
-                } header: {
-                    Text("Review")
-                } footer: {
-                    Text("Unreviewed cards first indexed on this device today become available after local midnight, including cards from older synced notes.")
+                if matches("Navigation Module Chapter numbering Sections in the sidebar headings Foldable blocks in the outline Contents") {
+                    navigationSettings
                 }
-                Section("Navigation") { Toggle("Sections in the sidebar", isOn: $sidebarSectionsEnabled) }
-                if let sync { SyncSettingsView(sync: sync) }
-                Section {
-                    if modules.isEmpty {
-                        Text("No modules yet.").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(modules) { module in
-                            Toggle(module.name, isOn: Binding(
-                                get: { module.heading_numbering },
-                                set: { enabled in run { try await setChapterNumbering(module.id, enabled) } }
-                            ))
+                if matches("Editor Automatically adapt images to background existing pasted images") {
+                    Section("Editor") {
+                        Toggle("Automatically adapt images to background", isOn: $adaptImages)
+                        if adaptImages {
+                            Button(adapting ? "Adapting images…" : "Adapt existing images") {
+                                run {
+                                    adapting = true
+                                    defer { adapting = false }
+                                    try await adaptExistingImages()
+                                }
+                            }.disabled(sync?.ownershipQuarantined == true)
+                            Text("Applies to saved still images in notes across all modules.")
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                } header: {
-                    Text("Chapter numbering")
-                } footer: {
-                    Text("Number headings (1, 1.1, 2 …) in a module's notes and outline. The numbers are only shown on screen and never added to the note text.")
                 }
-                Section("Backups") {
-                    Button("Back up now") { run { try await Backup.create(client: client, flush: flushEditor); try await load() } }
-                    if backups?.isEmpty == true {
-                        Text("No backups yet.").foregroundStyle(.secondary)
-                    }
-                    ForEach(backups ?? []) { backup in
-                        Button { selected = backup } label: {
-                            ViewThatFits(in: .horizontal) {
-                                HStack {
-                                    Text(backup.timestamp).fixedSize()
-                                    Spacer()
-                                    Text("Restore…").fixedSize()
-                                }
-                                VStack(alignment: .leading) {
-                                    Text(backup.timestamp)
-                                    Text("Restore…")
-                                }
-                            }
-                        }.disabled(sync?.ownershipQuarantined == true)
+                if matches("Review Learn ahead Skip cards added to this device today") {
+                    Section("Review") {
+                        Toggle(isOn: $learnAhead) {
+                            Text("Learn ahead")
+                            Text("When nothing is due, show a card due in the next 20 minutes.")
+                        }
+                        Toggle(isOn: $skipCardsCreatedToday) {
+                            Text("Skip cards added to this device today")
+                            Text("Wait until midnight to review newly indexed cards, including those from synced notes.")
+                        }
                     }
                 }
-                Section("About") {
-                    Text(Self.versionLine).foregroundStyle(.secondary)
-                    Link("Privacy Policy", destination: URL(string: "https://memnoter.com/privacy")!)
-                    Link("Support", destination: URL(string: "https://memnoter.com/support")!)
+                if matches("Sync account sign in out email passphrase cloud password"), let sync { SyncSettingsView(sync: sync) }
+                if matches("Backups back up now restore") {
+                    Section("Backups") {
+                        Button("Back up now") { run { try await Backup.create(client: client, flush: flushEditor); try await load() } }
+                        if backups?.isEmpty == true {
+                            Text("No backups yet.").foregroundStyle(.secondary)
+                        }
+                        ForEach(backups ?? []) { backup in
+                            Button { selected = backup } label: {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack {
+                                        Text(backup.timestamp).fixedSize()
+                                        Spacer()
+                                        Text("Restore…").fixedSize()
+                                    }
+                                    VStack(alignment: .leading) {
+                                        Text(backup.timestamp)
+                                        Text("Restore…")
+                                    }
+                                }
+                            }.disabled(sync?.ownershipQuarantined == true)
+                        }
+                    }
                 }
-            }.disabled(busy).navigationTitle("Settings")
+                if matches("About version build privacy policy support") {
+                    Section("About") {
+                        Text(Self.versionLine).foregroundStyle(.secondary)
+                        Link("Privacy Policy", destination: URL(string: "https://memnoter.com/privacy")!)
+                        Link("Support", destination: URL(string: "https://memnoter.com/support")!)
+                    }
+                }
+            }.toggleStyle(SettingsSwitchStyle())
+                .disabled(busy).navigationTitle("Settings")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) }
                 }
-                .task { run { try await load() } }
+                .searchable(text: $query, prompt: "Search settings")
+                .task {
+                    target = currentModule ?? modules.first?.id
+                    run { try await load() }
+                }
                 .confirmationDialog("Replace current notes with the backup from \(selected?.timestamp ?? "")?",
                                     isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
                                     titleVisibility: .visible, presenting: selected) { backup in
@@ -116,5 +196,14 @@ struct SettingsView: View {
         guard !busy else { return }
         busy = true
         Task { defer { busy = false }; do { try await operation() } catch { self.error = String(describing: error) } }
+    }
+}
+
+/// Keep the white thumb distinct from the app's white dark-mode button tint.
+private struct SettingsSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration)
+            .toggleStyle(.switch)
+            .tint(Color(uiColor: .systemGreen))
     }
 }

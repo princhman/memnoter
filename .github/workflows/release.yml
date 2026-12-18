@@ -94,6 +94,12 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Require static liblzma before packaging the Mac app
+        if: runner.os == 'macOS'
+        run: |
+          cargo tree --locked -p memnoter ${{ matrix.args }} -e normal --prefix none -f '{p} {f}' |
+            grep -E '^lzma-sys [^ ]+ ([^,]+,)*static(,|$)'
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

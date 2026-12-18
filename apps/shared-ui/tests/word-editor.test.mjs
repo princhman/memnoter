@@ -38,7 +38,7 @@ test('Word edits persist and stale saves retain a conflicted copy', async () => 
       } } });
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor();
     const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last(); await line.click(); await page.waitForTimeout(200); await page.keyboard.press('Control+Home'); await page.waitForTimeout(100);
     await page.keyboard.type('First ', { delay: 15 }); await page.getByRole('button', { name: 'Bold', exact: true }).click();
     await page.keyboard.type('Bold ', { delay: 15 }); await page.keyboard.press('ControlOrMeta+b'); await page.keyboard.type('Plain ', { delay: 15 });
@@ -138,9 +138,22 @@ test('zero-delay typing survives navigation, document switch, and pane to fullsc
           dispatchEvent(new PopStateEvent('popstate'));
         }
       }, exit);
-      await page.waitForFunction(() => window.exitFixture.saves > 0);
-      const saved = await JSZip.loadAsync(await page.evaluate(() => window.exitFixture.bytes.one), { base64: true });
-      assert.ok((await saved.file('word/document.xml').async('string')).includes(marker), exit + ' saves every character');
+      // A slow typing burst can autosave a prefix before the exit flush. Inspect
+      // successive persisted packages, with one deadline for the complete marker.
+      const deadline = Date.now() + 15_000;
+      let revision = 0;
+      let persisted = '';
+      while (!persisted.includes(marker) && Date.now() < deadline) {
+        const next = await page.waitForFunction(previous => {
+          const { saves, bytes } = window.exitFixture;
+          return saves > previous && { saves, base64: bytes.one };
+        }, revision, { timeout: Math.max(1, deadline - Date.now()) });
+        const { saves, base64 } = await next.jsonValue();
+        revision = saves;
+        const saved = await JSZip.loadAsync(base64, { base64: true });
+        persisted = await saved.file('word/document.xml').async('string');
+      }
+      assert.ok(persisted.includes(marker), exit + ' saves every character');
       if (exit === 'switch') await page.waitForURL('**/files/two');
       if (exit === 'fullscreen') {
         await page.waitForURL(url => url.pathname === '/files/one');
@@ -271,6 +284,14 @@ test('live reflow after Enter and Backspace matches a full layout on reopen', as
     for (let i = 0; i < 64; i++) await page.keyboard.press('Enter');
     assert.ok(await page.locator('.layout-page').count() > initialPageCount);
     await caretVisible();
+    // The caret can be visible while the last Enter is still scrolling it
+    // into place. Measure the wheel movement from a settled viewport.
+    await page.waitForFunction(() => {
+      const top = window.flowScrollRoot.scrollTop;
+      window.flowStableFrames = top === window.flowLastTop ? window.flowStableFrames + 1 : 0;
+      window.flowLastTop = top;
+      return top > 100 && window.flowStableFrames >= 3;
+    });
     const beforeScroll = await page.evaluate(() => window.flowScrollRoot.scrollTop);
     const scrollBounds = await page.evaluate(() => { const r = window.flowScrollRoot.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
     await page.mouse.move(scrollBounds.x, scrollBounds.y); await page.mouse.wheel(0, -200);

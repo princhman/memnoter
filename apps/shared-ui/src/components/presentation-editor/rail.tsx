@@ -4,6 +4,8 @@ import type { EditorSnapshot } from "@pptx-editor.dev/core/contracts";
 import { thumbnailBitmap } from "../../lib/presentation/thumbnail-bitmap";
 import { thumbnailQueue } from "../../lib/presentation/thumbnail-queue";
 import { usePresentationValue } from "./state";
+import { IS_IOS } from "@/lib/platform";
+import { SlideActions } from "./rail-context-menu";
 const railValue = (s: EditorSnapshot) => ({ slides: s.slides.map(slide => ({ id: slide.id, hidden: slide.hidden })), current: s.currentSlide, selected: s.selectedSlides, mode: s.mode });
 function Thumbnail({ editor, index, queue }: { editor: PptxEditorInstance; index: number; queue: ReturnType<typeof thumbnailQueue> }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -82,14 +84,15 @@ function Thumbnail({ editor, index, queue }: { editor: PptxEditorInstance; index
 }
 const railWidth = (width: number) => Math.max(120, Math.min(280, Math.round(width)));
 
-export function SlideRail({ editor, close }: { editor: PptxEditorInstance; close: () => void }) {
+export function SlideRail({ editor, id, open, close }: { editor: PptxEditorInstance; id: string; open: boolean; close: () => void }) {
   const state = usePresentationValue(editor, railValue);
   const [queue] = useState(thumbnailQueue);
   useEffect(() => { queue.activate(); return () => queue.dispose(); }, [queue]);
   const rail = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const currentId = state.slides[state.current]?.id;
   useLayoutEffect(() => {
-    const list = rail.current?.querySelector<HTMLElement>(".presentation-slide-list");
+    const list = listRef.current;
     const current = list?.querySelector<HTMLElement>('[aria-current="true"]');
     if (!list || !current) return;
     // Keep keyboard focus on the slide that Enter or Space would activate.
@@ -100,7 +103,7 @@ export function SlideRail({ editor, close }: { editor: PptxEditorInstance; close
     const bounds = current.getBoundingClientRect();
     if (bounds.top < viewport.top) list.scrollTop += bounds.top - viewport.top - 4;
     else if (bounds.bottom > viewport.bottom) list.scrollTop += bounds.bottom - viewport.bottom + 4;
-  }, [state.current, currentId]);
+  }, [state.current, currentId, open]);
   const [width, setWidth] = useState(() => railWidth(parseFloat(localStorage.getItem("presentation-rail-width") ?? "") || 166));
   const resize = useRef<{ pointer: number; x: number; width: number } | null>(null);
   const commitWidth = (next: number) => {
@@ -111,8 +114,9 @@ export function SlideRail({ editor, close }: { editor: PptxEditorInstance; close
   };
   const drag = useRef<readonly number[]>([]);
   const [drop, setDrop] = useState<number | null>(null);
-  return <aside ref={rail} className="presentation-rail" aria-label="Slides" style={{ width }}>
-    <div className="presentation-slide-list" tabIndex={0} onKeyDown={e => {
+  return <aside id={id} ref={rail} className="presentation-rail" aria-label="Slides" style={{ width }}>
+    {IS_IOS && state.mode !== "view" && <div className="presentation-slide-actions"><SlideActions editor={editor} list={listRef} /></div>}
+    <div ref={listRef} className="presentation-slide-list" tabIndex={0} onKeyDown={e => {
       const s = editor.snapshot();
       if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); editor.selectSlide(Math.max(0, Math.min(s.slides.length - 1, s.currentSlide + (e.key === "ArrowDown" ? 1 : -1))), e.shiftKey ? "range" : "replace"); }

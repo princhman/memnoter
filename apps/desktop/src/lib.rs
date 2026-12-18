@@ -108,6 +108,17 @@ async fn core(
 
 pub fn run() {
     let context = tauri::generate_context!();
+    // Elevated Windows runners ignore WebView2 environment overrides. Pass
+    // the harness arguments through the native options in the test build only.
+    #[cfg(feature = "windows-smoke")]
+    let context = {
+        let mut context = context;
+        if context.config().identifier == "com.vladyslavnalyvaiko.memnoter.smoke" {
+            context.config_mut().app.windows[0].additional_browser_args =
+                std::env::var("MEMNOTER_SMOKE_BROWSER_ARGS").ok();
+        }
+        context
+    };
     spelling::apply_saved_language(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -124,6 +135,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .manage(latex::WindowProjects::default())
+        .manage(latex::ArchiveRequests::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 latex::close_window(window);
@@ -216,6 +228,8 @@ pub fn run() {
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,
             pdf_picker::print_document,
+            latex::latex_fetch_archive,
+            latex::latex_abort_archive,
             latex::latex_status,
             latex::latex_install,
             latex::latex_put_blob,

@@ -1,3 +1,4 @@
+import { IS_IOS } from "@/lib/platform";
 import { paintedImage, selectedWordImage } from "../image-selection";
 import { connectTableResizing } from "../table-resizing";
 import { Kbd } from "@/components/ui/kbd";
@@ -125,7 +126,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
       }
       const content = target.closest(".layout-page-content");
       const fullWidth = !!content && bounds.width >= content.getBoundingClientRect().width - 1;
-      const next: Placement = { kind: "table", tablePos, fullWidth, rect: { left, right, top, bottom }, caret: focused && target === active && (current.state.selection.empty || !!context.hasMultiCellSelection), toolbar: toolbarTop === null ? null : { left: Math.max(clipLeft, Math.min(left, clipRight - toolbarWidth)), top: toolbarTop, maxWidth: clipRight - clipLeft } };
+      const next: Placement = { kind: "table", tablePos, fullWidth, rect: { left, right, top, bottom }, caret: focused && target === active && (IS_IOS || current.state.selection.empty || !!context.hasMultiCellSelection), toolbar: toolbarTop === null ? null : { left: Math.max(clipLeft, Math.min(left, clipRight - toolbarWidth)), top: toolbarTop, maxWidth: clipRight - clipLeft } };
       setPlacement(previous => previous?.kind === "table" && previous.tablePos === next.tablePos
         && previous.fullWidth === fullWidth && previous.caret === next.caret && previous.rect.left === left && previous.rect.right === right
         && previous.rect.top === top && previous.rect.bottom === bottom
@@ -148,7 +149,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
       schedule();
     };
     const over = (event: PointerEvent) => {
-      if (!(event.target instanceof Element)) return;
+      if (event.pointerType === "touch" || !(event.target instanceof Element)) return;
       pointer = { x: event.clientX, y: event.clientY };
       track(event.target, pointer.x, pointer.y);
     };

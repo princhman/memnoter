@@ -98,13 +98,18 @@ export function FindBar() {
     },
   });
 
+  const wasOpen = useRef(false);
   // The bar's fields are the source of truth; a newly opened note picks them up.
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     if (!isOpen) {
-      editor.commands.clearSearch();
+      // Closing also cancels a debounced search whose term isn't applied yet.
+      // A fresh editor with a closed bar needs no transaction.
+      if (wasOpen.current || editor.storage.findAndReplace.searchTerm) editor.commands.clearSearch();
+      wasOpen.current = false;
       return;
     }
+    wasOpen.current = true;
     editor
       .chain()
       .setCaseSensitive(caseSensitive)

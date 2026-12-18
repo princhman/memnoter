@@ -1,7 +1,8 @@
+import { fromBase64 } from "../base64";
 import type { LatexCompiler } from "./project";
-// Keep the sample in the module so closing the editor during compilation
-// cannot interrupt a separate fixture request in WebKit.
+// WebKit can cancel even a data URL fetch when the test reloads the editor.
 import pdfUrl from "../../../tests/fixtures/latex/main.pdf?url&inline";
+const samplePdf = fromBase64(pdfUrl.slice(pdfUrl.indexOf(",") + 1));
 export const sampleCompiler: LatexCompiler = {
   async compile(project, signal) {
     const start = performance.now();
@@ -14,8 +15,7 @@ export const sampleCompiler: LatexCompiler = {
     });
     const diagnostics = [...project.files.keys()].flatMap(file => { const value = project.read(file); return typeof value !== "string" ? [] : value.split("\n").flatMap((line, index) => line.includes("\\undefinedcommand") ? [{ severity: "error" as const, file, line: index + 1, message: "Undefined control sequence: \\undefinedcommand" }] : []); });
     if (diagnostics.length) return { diagnostics, ms: performance.now() - start };
-    const response = await fetch(pdfUrl, { signal });
-    if (!response.ok) throw new Error("Sample PDF could not be loaded");
-    return { pdf: new Uint8Array(await response.arrayBuffer()), diagnostics, ms: performance.now() - start };
+    signal.throwIfAborted();
+    return { pdf: samplePdf.slice(), diagnostics, ms: performance.now() - start };
   },
 };

@@ -42,9 +42,10 @@ struct ContentsHierarchy {
 struct ContentsPopover: View {
     let session: WebSession
     let moduleName: String
+    let showBlocks: Bool
     let close: () -> Void
     var body: some View {
-        ContentsBrowser(session: session, moduleName: moduleName, close: close)
+        ContentsBrowser(session: session, moduleName: moduleName, showBlocks: showBlocks, close: close)
             .frame(width: 380, height: 520)
             .presentationCompactAdaptation(.sheet)
     }
@@ -53,9 +54,10 @@ struct ContentsPopover: View {
 struct ContentsSheet: View {
     let session: WebSession
     let moduleName: String
+    let showBlocks: Bool
     let close: () -> Void
     var body: some View {
-        ContentsBrowser(session: session, moduleName: moduleName, close: close)
+        ContentsBrowser(session: session, moduleName: moduleName, showBlocks: showBlocks, close: close)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
     }
@@ -68,6 +70,7 @@ private extension Heading {
 private struct ContentsBrowser: View {
     let session: WebSession
     let moduleName: String
+    let showBlocks: Bool
     let close: () -> Void
     @State private var path: [String] = []
     @State private var search = ""
@@ -91,6 +94,11 @@ private struct ContentsBrowser: View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let rows = query.isEmpty ? (parent.map { tree.children[$0.id] ?? [] } ?? tree.roots)
             : tree.headings.filter { $0.text.localizedStandardContains(query) }
+        let blockOwners = query.isEmpty ? parent.map { [$0] } ?? [] : tree.headings
+        let blockGroups = showBlocks ? blockOwners.compactMap { heading -> (heading: Heading, blocks: [OutlineBlock])? in
+            let blocks = (heading.blocks ?? []).filter { query.isEmpty || $0.text.localizedStandardContains(query) }
+            return blocks.isEmpty ? nil : (heading, blocks)
+        } : []
         return List {
             if let parent, query.isEmpty {
                 HStack(spacing: 0) {
@@ -112,15 +120,19 @@ private struct ContentsBrowser: View {
                 .contentsRow(highlighted: false)
                 .padding(.bottom, 6)
             }
-            ForEach(rows) { heading in
-                row(heading, tree: tree, query: query)
+            if query.isEmpty {
+                blockRows(blockGroups, tree: tree, showTrail: false)
+            }
+            ForEach(rows) { heading in row(heading, tree: tree, query: query) }
+            if !query.isEmpty {
+                blockRows(blockGroups, tree: tree, showTrail: true)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 48)
         .overlay {
-            if rows.isEmpty && (parent == nil || !query.isEmpty) {
+            if rows.isEmpty && blockGroups.isEmpty && (parent == nil || !query.isEmpty) {
                 ContentUnavailableView(query.isEmpty ? "No headings" : "No matching sections", systemImage: "text.alignleft", description: Text(query.isEmpty ? "Add headings to navigate this note." : "Try a different section title."))
             }
         }
@@ -148,7 +160,7 @@ private struct ContentsBrowser: View {
     }
 
     private func row(_ heading: Heading, tree: ContentsHierarchy, query: String) -> some View {
-        let hasChildren = !(tree.children[heading.id] ?? []).isEmpty
+        let hasChildren = !(tree.children[heading.id] ?? []).isEmpty || (showBlocks && !(heading.blocks ?? []).isEmpty)
         let current = tree.containsReadingSection(heading, current: session.currentHeadingId)
         let trail = tree.ancestors(of: heading.id).map(\.contentsTitle)
         return HStack(spacing: 8) {
@@ -179,7 +191,7 @@ private struct ContentsBrowser: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(heading.text)
-            .accessibilityHint(hasChildren ? "Browse subsections" : "Go to section")
+            .accessibilityHint(hasChildren ? "Browse section contents" : "Go to section")
             .accessibilityAddTraits(current ? .isSelected : [])
             ContentsActions {
                 if hasChildren {
@@ -191,6 +203,39 @@ private struct ContentsBrowser: View {
             }
         }
         .contentsRow(highlighted: current)
+    }
+
+    private func blockRows(_ groups: [(heading: Heading, blocks: [OutlineBlock])],
+                           tree: ContentsHierarchy, showTrail: Bool) -> some View {
+        ForEach(groups.indices, id: \.self) { index in
+            let (heading, blocks) = groups[index]
+            let trail = showTrail ? (tree.ancestors(of: heading.id) + [heading]).map(\.contentsTitle) : []
+            ForEach(blocks, id: \.pos) { block in
+                Button {
+                    session.exec(.scrollToOutlineBlock, ["headingId": heading.id, "pos": block.pos, "text": block.text])
+                    close()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(block.text).lineLimit(2)
+                            if showTrail {
+                                Text(trail.joined(separator: " / "))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Go to foldable block")
+                .contentsRow(highlighted: false)
+            }
+        }
     }
 
     private func focusButton(_ heading: Heading) -> some View {
@@ -223,7 +268,7 @@ private extension View {
         listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                selectionShape(compactRadius: 14)
                     .fill(highlighted ? Color("BrandAccent").opacity(0.13) : .clear)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 2)

@@ -1,3 +1,4 @@
+import { foldChevron } from "./fold-chevron.ts";
 import { action } from "./shortcuts.ts";
 import { outline, headingId } from "./outline.ts";
 import { Extension } from "@tiptap/core";
@@ -48,6 +49,7 @@ function sectionEnds(doc: PMNode): Map<number, number> {
 }
 
 function hiddenRanges(doc: PMNode, folded: string[]) {
+  if (!folded.length) return [];
   const foldedSet = new Set(folded);
   const ends = sectionEnds(doc);
   const ranges: { heading: number; id: string; from: number; to: number }[] = [];
@@ -77,8 +79,7 @@ function createToggle(view: EditorView, getPos: () => number | undefined, folded
   button.setAttribute("role", "button");
   button.setAttribute("aria-label", folded ? "Unfold section" : "Fold section");
   if (folded) button.dataset.folded = "";
-  button.innerHTML =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+  button.append(foldChevron());
 
   // Keep the caret where it is; folding is not an edit.
   button.addEventListener("mousedown", (event) => event.preventDefault());

@@ -117,6 +117,9 @@ importers:
       '@pptx-editor.dev/core':
         specifier: 0.9.1
         version: 0.9.1(patch_hash=170238e0e838e069b47d53339c379fc4f0de481a3e3afcdb86d08df3239c9f67)
+      '@siglum/engine':
+        specifier: 0.2.2
+        version: 0.2.2
       '@stll/folio-core':
         specifier: 0.94.0
         version: 0.94.0(patch_hash=ebdd83eb709907b2dde37c9f33bd46bcaf0a68562c8c876f56a86e0aa996ff73)(prosemirror-commands@1.7.1)(prosemirror-dropcursor@1.8.2)(prosemirror-gapcursor@1.4.1)(prosemirror-history@1.5.0)(prosemirror-keymap@1.2.3)(prosemirror-model@1.25.9)(prosemirror-state@1.4.4)(prosemirror-tables@1.8.5)(prosemirror-transform@1.12.0)(prosemirror-view@1.41.9(patch_hash=c015f10116f2d62c61ae177006921820be1486d5d9cd941210c06243ca645778))(typescript@5.8.3)(y-protocols@1.0.7(yjs@13.6.31))(yjs@13.6.31)
@@ -276,6 +279,9 @@ importers:
       utif:
         specifier: 3.1.0
         version: 3.1.0
+      xzwasm:
+        specifier: 0.1.2
+        version: 0.1.2
       y-protocols:
         specifier: ^1.0.7
         version: 1.0.7(yjs@13.6.31)
@@ -1494,6 +1500,12 @@ packages:
 
   '@sec-ant/readable-stream@0.4.1':
     resolution: {integrity: sha512-831qok9r2t8AlxLko40y2ebgSDhenenCatLVeW/uBtnHPyhHOvG0C7TvfgecV+wHzIm5KUICgzmVpWS+IMEAeg==}
+
+  '@siglum/engine@0.2.2':
+    resolution: {integrity: sha512-fUCf7rtS6SFx8ah5c02Lune5fvw6sdSmrfdqcSoc4ObAeHx1jn3Ho5X1oXxTH4dYyp/KzZ8K6zmjS4VMJID8Cg==}
+
+  '@siglum/filesystem@0.3.1':
+    resolution: {integrity: sha512-H3bduKpYKNZD8EV3JdIQsJffBthw8Tl37DQfprlqTTfl43vmpQE2x5TgWbOi909OQesWB0BkqGrkIxrg5CONtQ==}
 
   '@sindresorhus/is@7.2.0':
     resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
@@ -4133,6 +4145,9 @@ packages:
     resolution: {integrity: sha512-EJ9yNAfjrIz2z7chbVlj4CD3HkPxXNPD6U6LzhKEfIFlRmEHtl7CN6C0qdPGL4hplTuj2wePPgIZN8aklE/2Og==}
     engines: {node: '>=16.0.0'}
 
+  xzwasm@0.1.2:
+    resolution: {integrity: sha512-AhkIQcyCRTKQAlI+ENhQBB52AUZF7puNmNleawbpyGAzEyflbMbwIKlU5yN99cgiv5XVlXt0mIeYgQrdQghdsA==}
+
   y-protocols@1.0.7:
     resolution: {integrity: sha512-YSVsLoXxO67J6eE/nV4AtFtT3QEotZf5sK5BHxFBXso7VDUT3Tx07IfA6hsu5Q5OmBdMkQVmFZ9QOA7fikWvnw==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
@@ -5160,6 +5175,16 @@ snapshots:
   '@schummar/icu-type-parser@1.21.5': {}
 
   '@sec-ant/readable-stream@0.4.1': {}
+
+  '@siglum/engine@0.2.2':
+    dependencies:
+      '@siglum/filesystem': 0.3.1
+      blake3-wasm: 2.1.5
+      xzwasm: 0.1.2
+
+  '@siglum/filesystem@0.3.1':
+    dependencies:
+      fflate: 0.8.4
 
   '@sindresorhus/is@7.2.0': {}
 
@@ -7746,6 +7771,8 @@ snapshots:
       powershell-utils: 0.1.0
 
   xml-naming@0.3.1: {}
+
+  xzwasm@0.1.2: {}
 
   y-protocols@1.0.7(yjs@13.6.31):
     dependencies:

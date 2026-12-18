@@ -28,9 +28,14 @@ declare global {
   interface Window { __memnoterPdfViewState?: Record<string, unknown>; }
 }
 export function readPdfView(id: string) {
-  if (isNativeHost() && window.__memnoterPdfViewState?.[id] !== undefined) return parsePdfView(window.__memnoterPdfViewState[id]);
-  try { return parsePdfView(JSON.parse(localStorage.getItem(`pdf-view:${id}`) ?? "null")); }
-  catch { return parsePdfView(null); }
+  let raw: unknown = isNativeHost() ? window.__memnoterPdfViewState?.[id] : undefined;
+  if (raw === undefined) {
+    try { raw = JSON.parse(localStorage.getItem(`pdf-view:${id}`) ?? "null"); }
+    catch { raw = null; }
+  }
+  const hasZoom = !!raw && typeof raw === "object" && "zoom" in raw &&
+    typeof raw.zoom === "number" && Number.isFinite(raw.zoom) && raw.zoom > 0;
+  return { ...parsePdfView(raw), hasZoom };
 }
 
 export function writePdfView(id: string, view: { page: number; zoom: number; horizontal?: number; vertical?: number }) {
@@ -42,10 +47,11 @@ export function writePdfView(id: string, view: { page: number; zoom: number; hor
   }
 }
 
-export type PdfPaneState = { open: boolean; width: number; active: string | null };
+export type PdfPaneState = { open: boolean; width: number; splitRatio?: number; active: string | null };
 export function parsePdfPane(value: unknown): PdfPaneState {
   if (typeof value !== "object" || value === null) return { open: false, width: 420, active: null };
   return {
+    ...("splitRatio" in value && typeof value.splitRatio === "number" && value.splitRatio > 0 && value.splitRatio < 1 ? { splitRatio: value.splitRatio } : {}),
     open: "open" in value && value.open === true,
     width: "width" in value && typeof value.width === "number" && Number.isFinite(value.width) ? Math.max(320, Math.min(4000, value.width)) : 420,
     active: "active" in value && typeof value.active === "string" ? value.active : null,

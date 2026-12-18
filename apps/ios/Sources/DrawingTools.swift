@@ -2,7 +2,8 @@ import SwiftUI
 import PencilKit
 
 enum DrawingStyle {
-    static let accent = Color(red: 67 / 255, green: 47 / 255, blue: 200 / 255)
+    static let accent = Color("BrandAccent")
+    static let onAccent = Color(uiColor: .systemBackground)
 }
 
 enum DrawingTool: String, CaseIterable, Identifiable {
@@ -26,8 +27,8 @@ enum DrawingInk: String, CaseIterable, Identifiable {
     case black, blue, red, green, purple, orange
     var id: Self { self }
     var title: String { rawValue.capitalized }
-    var color: UIColor {
-        let rgb: UInt32 = switch self {
+    private var rgb: UInt32 {
+        switch self {
         case .black: 0x000000
         case .blue: 0x2455DA
         case .red: 0xD32F40
@@ -35,6 +36,9 @@ enum DrawingInk: String, CaseIterable, Identifiable {
         case .purple: 0x713AC7
         case .orange: 0xDA7817
         }
+    }
+    var hex: String { String(format: "#%06X", rgb) }
+    var color: UIColor {
         // Document colors are fixed sRGB values, never semantic system colors.
         return UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
                        green: CGFloat((rgb >> 8) & 255) / 255,
@@ -107,7 +111,7 @@ struct DrawingToolBar: View {
             Image(systemName: symbol).font(.system(size: 18, weight: .medium))
                 .foregroundStyle(selected ? DrawingStyle.accent : .primary.opacity(enabled ? 0.75 : 0.2))
                 .frame(width: 40, height: 40)
-                .background(selected ? DrawingStyle.accent.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .background(selected ? DrawingStyle.accent.opacity(0.1) : .clear, in: selectionShape(compactRadius: 12))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!enabled).accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -134,7 +138,7 @@ private struct WorksheetPaletteButtonStyle: ButtonStyle {
             .opacity(isEnabled ? 1 : 0.3)
             .background(
                 Color.primary.opacity(isEnabled && configuration.isPressed ? 0.2 : 0),
-                in: RoundedRectangle(cornerRadius: 10)
+                in: selectionShape(compactRadius: 10)
             )
             // Quick fade so the press reads clearly without lingering.
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
@@ -291,7 +295,7 @@ struct WorksheetToolPalette: View {
             Image(systemName: tool.symbol)
                 .foregroundStyle(Color.primary)
                 .frame(width: 36, height: 36)
-                .background(selected ? Color("BrandAccent").opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .background(selected ? Color("BrandAccent").opacity(0.22) : .clear, in: selectionShape(compactRadius: 10))
                 .contentShape(Rectangle())
                 .transaction { $0.animation = nil }
         }
@@ -343,24 +347,11 @@ struct WorksheetToolPalette: View {
 private struct WorksheetInkChoices: View {
     @Bindable var model: DrawingModel
     let pen: DrawingTool
-    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Ink colour").font(.headline)
-            HStack(spacing: 4) {
-                ForEach(DrawingInk.allCases) { ink in
-                    Button {
-                        model.ink = ink
-                        if !model.tool.usesInk { model.tool = pen }
-                    } label: {
-                        Circle().fill(ink == .black && colorScheme == .dark ? Color.white : Color(uiColor: ink.color))
-                            .frame(width: 28, height: 28)
-                            .overlay { if model.ink == ink { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(ink == .black && colorScheme == .dark ? Color.black : Color.white) } }
-                            .overlay(Circle().stroke(.primary.opacity(0.2), lineWidth: 1))
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("\(ink.title) ink")
-                        .accessibilityAddTraits(model.ink == ink ? .isSelected : [])
-                }
+            InkColourChoices(selected: model.ink) { ink in
+                model.ink = ink
+                if !model.tool.usesInk { model.tool = pen }
             }
             if model.tool == .eraser {
                 Text("Eraser size").font(.headline)
@@ -372,6 +363,30 @@ private struct WorksheetInkChoices: View {
                 .accessibilityLabel("Stroke width")
         }.padding(16).fixedSize(horizontal: false, vertical: true)
             .frame(width: 320)
+    }
+}
+
+struct InkColourChoices: View {
+    let selected: DrawingInk?
+    let select: (DrawingInk) -> Void
+    var body: some View {
+        Group {
+            Text("Ink colour").font(.headline)
+            HStack(spacing: 4) {
+                ForEach(DrawingInk.allCases) { ink in
+                    Button {
+                        select(ink)
+                    } label: {
+                        Circle().fill(Color(uiColor: ink.color))
+                            .frame(width: 28, height: 28)
+                            .overlay { if selected == ink { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.white) } }
+                            .overlay(Circle().stroke(.primary.opacity(0.35), lineWidth: 1))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("\(ink.title) ink")
+                        .accessibilityAddTraits(selected == ink ? .isSelected : [])
+                }
+            }
+        }
     }
 }
 

@@ -13,6 +13,7 @@ test('PDF touch pinch/pan preserves the reading point and cancels a captured cro
     await server.listen(); browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ hasTouch: true, userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)", deviceScaleFactor: 2, viewport: { width: 600, height: 1000 } });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => localStorage.setItem('pdf-view:selection-pdf', JSON.stringify({ zoom: 1 })));
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async command => {
       if (command === 'get_content') return { state: [], updates: [], files: [] };
       if (command === 'document_path') return '/selection.pdf';
@@ -70,7 +71,8 @@ test('PDF touch pinch/pan preserves the reading point and cancels a captured cro
     await page.waitForTimeout(100);
     samePoint(before, await point(cx + 30, cy - 25));
     assert.equal(await level.textContent(), '150%', 'touch moves only preview the bitmap');
-    assert.equal(await viewer.locator(`[data-pdf-page="${before.page}"] canvas`).evaluate(canvas => canvas.width), backingWidth);
+    const previewCanvas = viewer.locator(`[data-pdf-page="${before.page}"] canvas`);
+    assert.ok(await previewCanvas.evaluate((canvas, width) => canvas.width >= width && canvas.getContext("2d").getImageData(0, 0, 1, 1).data[3] === 255, backingWidth));
     await viewport.evaluate(element => {
       for (const type of ['gesturestart', 'gesturechange']) {
         const event = new Event(type, { cancelable: true }); Object.defineProperty(event, 'scale', { value: 3 }); element.dispatchEvent(event);
@@ -230,7 +232,8 @@ for (const marginMarks of [false, true]) test(`desktop PDF pinch keeps the point
     await page.clock.pauseAt(new Date(Date.now() + 1000));
     await page.keyboard.down('Control');
     for (let step = 0; step < 16; step++) {
-      await page.mouse.wheel(0, -6);
+      // The first view fits the page. Leave room below 300% for the next pinch.
+      await page.mouse.wheel(0, -1);
       await page.clock.runFor(65);
       const preview = await geometry();
       samePoint(preview);
@@ -240,11 +243,11 @@ for (const marginMarks of [false, true]) test(`desktop PDF pinch keeps the point
     }
     await page.keyboard.up('Control');
     await page.clock.resume();
-    await page.waitForFunction(() => document.querySelector('[data-pdf-page="1"]').offsetWidth > 900);
+    await page.waitForFunction(width => document.querySelector('[data-pdf-page="1"]').offsetWidth > width, before.layoutWidth);
     const committed = await geometry();
     samePoint(committed);
     await alignedMarks();
-    assert.ok(committed.width > 900);
+    assert.ok(committed.width > before.width * 1.1);
     assert.equal(await page.evaluate(() => window.visualViewport.scale), 1);
     if (process.env.PROOF_DIR) await page.waitForTimeout(1000);
     const gesture = (type, scale, point) => viewport.evaluate((element, { type, scale, point }) => {

@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { isNativeHost, postNativeEvent } from "@/lib/backend";
 import { editorHost } from "@/lib/editor-host";
-import { QuestionCropImage } from "./question-crop-image";
+import { QuestionCropImage, QuestionSheet } from "./question-crop-image";
 import { partOutline, questionLabel, type Bank } from "@/lib/question-bank";
 import type { WorksheetRevision } from "@/lib/worksheets";
 import { answerKey, useWorksheetAnswers } from "@/lib/worksheet-session";
@@ -206,7 +206,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
       refresh={(...args) => answers.refreshDocument(pin!.revisionId, partId, ...args)}
       save={(document, expected, text, hasContent) => answers.setDocument(pin!.revisionId, partId, document, expected, text, hasContent)} flush={() => { void answers.flush(); }} />;
   };
-  return <WorksheetBeside moduleId={moduleId} attemptId={attemptId} toolbar={slots.actions}><section ref={page} aria-label={attempt.title || "Worksheet"} className={cn(questionReadingWidth, "question-bank-page space-y-5")}>
+  return <WorksheetBeside moduleId={moduleId} attemptId={attemptId} toolbar={slots.actions}><QuestionSheet ref={page} moduleId={moduleId} aria-label={attempt.title || "Worksheet"} className={cn(questionReadingWidth, "question-bank-page space-y-5")}>
     <Dialog open={confirmFinish} onOpenChange={open => { if (!finishing) setConfirmFinish(open); }}>
       <DialogContent><DialogTitle>Finish worksheet?</DialogTitle>
         <p className="text-sm text-muted-foreground">Answers become read-only.</p>
@@ -292,7 +292,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
             {cropIds.map((cropId, cropIndex) => {
               const crop = revision.crops[cropId];
               return crop
-                ? <QuestionCropImage as="figure" key={`${cropId}:${crop.assetId}`} assetId={crop.assetId} alt={`Question ${part.label}, crop ${cropIndex + 1}`} seam={seams?.get(cropId)} />
+                ? <QuestionCropImage as="figure" key={`${cropId}:${crop.assetId}`} assetId={crop.assetId} pixelSize={crop.pixelSize} alt={`Question ${part.label}, crop ${cropIndex + 1}`} seam={seams?.get(cropId)} />
                 : <p key={cropId} role="alert" className="question-sheet-note">A pinned question crop is unavailable.</p>;
             })}
             {!cropIds.length && !root && <p className="question-sheet-note">No crops yet</p>}
@@ -304,5 +304,5 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
         </section>;
       })}
     </article>}
-  </section></WorksheetBeside>;
+  </QuestionSheet></WorksheetBeside>;
 }

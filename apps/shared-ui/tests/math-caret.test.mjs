@@ -24,7 +24,8 @@ before(async () => {
   page.on("pageerror", (error) => console.error(error));
   const { port } = server.httpServer.address();
   await page.goto(`http://localhost:${port}/tests/browser/editor.html`);
-  await page.waitForFunction(() => "editor" in window);
+  // TipTap schedules creation and initial selection work after construction.
+  await page.waitForFunction(() => window.editor?.isInitialized);
   // Lets caretX() find the drawn caret in a screenshot.
   await page.addStyleTag({ content: ".tiptap { caret-color: rgb(255, 0, 0); }" });
 });
@@ -227,4 +228,86 @@ test("PRI-337: arrows and clicks reach before list math with a separator", async
   await page.mouse.click(rect.x + 1, rect.y + rect.height / 2);
   await page.keyboard.type("click ");
   assert.equal(await page.evaluate(() => editor.state.doc.firstChild.firstChild.firstChild.firstChild.text), "click ");
+});
+
+test("only the formula being edited mounts a source, while every formula stays in the document", async () => {
+  const counts = await page.evaluate(() => {
+    editor.commands.setContent({
+      type: "doc",
+      content: Array.from({ length: 100 }, () => ({
+        type: "paragraph",
+        content: [{ type: "inlineMath", content: [{ type: "text", text: "x" }] }],
+      })),
+    });
+    const before = editor.state.doc;
+    const count = () => editor.view.dom.querySelectorAll(".inline-math-source").length;
+    const resting = count();
+    editor.commands.setTextSelection(2);
+    const editing = count();
+    editor.commands.setTextSelection(1);
+    editor.commands.selectAll();
+    return [resting, editing, count(), before.eq(editor.state.doc),
+      editor.view.dom.querySelectorAll(".inline-math-widget.is-selected").length,
+      editor.view.dom.querySelectorAll("[data-render-pending]").length];
+  });
+  assert.deepEqual(counts, [0, 1, 0, true, 100, 100]);
+});
+
+test("select all leaves distant inline formulas lazy and preserves source when edited", async () => {
+  const rows = Array.from({ length: 150 }, (_, index) => p(text("Formula "), math("x+" + index)));
+  await page.evaluate(content => {
+    editor.commands.setContent({ type: "doc", content });
+    editor.commands.setTextSelection(1);
+    editor.view.focus();
+  }, rows);
+  const first = page.locator(".inline-math-widget").first();
+  const last = page.locator(".inline-math-widget").last();
+  await first.locator(".katex").waitFor();
+  await page.evaluate(() => editor.commands.selectAll());
+  assert.equal(await page.locator(".inline-math-widget.is-selected").count(), rows.length);
+  assert.equal(await last.getAttribute("data-render-pending"), "");
+  await last.scrollIntoViewIfNeeded();
+  await last.locator(".katex").waitFor();
+  await page.evaluate(() => editor.commands.setTextSelection(editor.state.doc.content.size - 2));
+  const source = page.locator(".inline-math-source");
+  await source.waitFor();
+  assert.equal(await source.textContent(), "x+149");
+  await waitForEditorSelection(page);
+  await page.keyboard.type("Z");
+  assert.equal(await page.evaluate(() => editor.state.doc.lastChild.lastChild.textContent), "x+149Z");
+});
+
+test("caret helpers follow selection endpoints without moving adjacent formulas", async () => {
+  const content = [p(math("x"), math("y")), p(math("z")), p(math("a"), text(" b"))];
+  await page.evaluate(content => {
+    editor.commands.setContent({ type: "doc", content });
+    editor.commands.setTextSelection(1);
+    editor.view.focus();
+  }, content);
+  await page.waitForFunction(() => !document.querySelector("[data-render-pending]"));
+  await page.evaluate(() => document.fonts.ready);
+  const geometry = await page.evaluate(() => {
+    const root = editor.view.dom;
+    const positions = () => [...root.querySelectorAll("p, .inline-math-widget")].map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height];
+    });
+    const initial = positions();
+    return [1, 4, 7, 9, 12, { from: 1, to: 12 }].map(selection => {
+      editor.commands.setTextSelection(selection);
+      return [root.querySelectorAll('img[aria-hidden="true"]').length, JSON.stringify(initial) === JSON.stringify(positions())];
+    });
+  });
+  assert.deepEqual(geometry, [[1, true], [1, true], [1, true], [1, true], [1, true], [2, true]]);
+  const target = page.locator(".inline-math-widget").nth(1);
+  // Chromium's first clickable fragment can be the padding that intentionally
+  // places the caret between the formulas. Click the center of the whole glyph.
+  const rect = await target.boundingBox();
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.waitForFunction(() => editor.state.selection.$head.parent.type.name === "inlineMath");
+  await waitForEditorSelection(page);
+  await page.keyboard.type("Z");
+  const result = await page.evaluate(() => editor.state.doc.firstChild.children.map(node => node.textContent));
+  assert.equal(result[0], "x");
+  assert.match(result[1], /^(yZ|Zy)$/);
 });

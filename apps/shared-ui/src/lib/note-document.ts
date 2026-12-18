@@ -12,9 +12,8 @@ import { absolutePositionToRelativePosition, ProsemirrorBinding, relativePositio
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call as invoke } from "./backend";
 import { applyPendingSaves, enqueueNoteUpdate, saveQueue } from "./saves";
-import { restoreView } from "./view-persistence";
 import { imageFilesOperation, assertWritable, isWriteAdmitted, MUTATIONS, type WritePermit } from "./write-lifecycle";
-import { applySavedContent, contentQueryOptions, acknowledgeCompaction, contentKey, LOAD_ORIGIN, patchContent, type ContentUpdate, loadContent, type FileType, type GetContentResponse } from "./content";
+import { applySavedContent, openNoteDocument, cleanupOpenedNote, noteContentQuery, acknowledgeCompaction, contentKey, LOAD_ORIGIN, patchContent, type ContentUpdate, type FileType, type GetContentResponse } from "./content";
 
 import type { CardTransfer, WithCardTransfers } from "./cloze-clipboard";
 import { parsePdfSource, quoteTarget } from "./pdf-quote";
@@ -26,7 +25,7 @@ const COMPACTION_THRESHOLD = 50;
 const COMPACTION_IDLE_MS = 3_000;
 
 export function useNoteDocument(moduleId: string) {
-  const yDoc = useMemo(() => new Y.Doc(), [moduleId]);
+  const { doc: yDoc, changes, keep } = useMemo(() => openNoteDocument(moduleId, saveQueue.pending(moduleId).length > 0), [moduleId]);
   const pendingMoves = useRef<CardTransfer[]>([]);
   const withCardTransfers: WithCardTransfers = useCallback((moves, dispatch) => {
     pendingMoves.current = moves;
@@ -37,31 +36,7 @@ export function useNoteDocument(moduleId: string) {
   const queryClient = useQueryClient();
 
   const editorRef = useRef<Editor | null>(null);
-  // The editor changes a note as it loads, e.g. giving card text ids. That
-  // comes before saving starts, so those changes are kept until it does.
-  const hasLoaded = useRef(false);
-  const isSaving = useRef(false);
-  const loadChanges = useRef<number[][]>([]);
-
-  const { isSuccess, data, error: loadError } = useQuery({
-    ...contentQueryOptions(moduleId),
-    queryFn: async () => {
-      // Taken before reading, so an edit saved meanwhile is in one or the other.
-      const pending = saveQueue.pending(moduleId);
-      // Still in the task that filled the editor, so the note is never
-      // painted unfolded or at the top first. The first load of a session
-      // then awaits file cleanup, so this must not wait for loadContent.
-      const filled = () => {
-        applyPendingSaves(yDoc, pending);
-        const editor = editorRef.current;
-        if (editor && ySyncPluginKey.getState(editor.state)?.doc === yDoc) restoreView(editor, moduleId);
-      };
-      const content = await loadContent(moduleId, yDoc, filled);
-      return content;
-    },
-    // local mutations keep this cache current; focus/remount needs no disk read.
-    staleTime: Infinity,
-  });
+  const { isSuccess, data, error: loadError } = useQuery(noteContentQuery(moduleId));
 
   const filesById = useMemo(() => {
     const map = new Map<string, FileType>();
@@ -79,12 +54,12 @@ export function useNoteDocument(moduleId: string) {
       newState,
       updateId,
     }: {
-      newState: number[];
+      newState: Uint8Array;
       updateId: number;
       representedUpdates: ContentUpdate[];
     }) => {
       assertWritable();
-      await invoke("save_compaction", { moduleId, newState, updateId });
+      await invoke("save_compaction", { moduleId, newState: Array.from(newState), updateId });
     },
     onSuccess: (_, { newState, updateId, representedUpdates }) => {
       acknowledgeCompaction(moduleId, newState, representedUpdates);
@@ -115,26 +90,15 @@ export function useNoteDocument(moduleId: string) {
     },
   });
 
-  // Before the content is applied below, so no change made as it loads is missed.
-  useLayoutEffect(() => {
-    const keep = (update: Uint8Array, origin: unknown) => {
-      if (origin === LOAD_ORIGIN) hasLoaded.current = true;
-      else if (hasLoaded.current && !isSaving.current) {
-        loadChanges.current.push(Array.from(update));
-      }
-    };
-    yDoc.on("update", keep);
-    return () => yDoc.off("update", keep);
-  }, [yDoc]);
-
   // applying updates; before paint, so a switched-to note never shows empty
   useLayoutEffect(() => {
     if (!data) return;
 
-    // Publication reconciles save receipts, including reads that finished late.
-    // Apply that reconciled data even if the raw read already seeded this doc.
+    // Query publication reconciles saves completed during the read. Include
+    // any edits still queued before checking which files the note references.
     applySavedContent(yDoc, data);
     applyPendingSaves(yDoc, saveQueue.pending(moduleId));
+    void cleanupOpenedNote(moduleId, data, yDoc);
   }, [data, moduleId, yDoc]);
 
   // attaching updater
@@ -149,19 +113,19 @@ export function useNoteDocument(moduleId: string) {
     };
 
     persistenceTarget.current = yDoc;
-    isSaving.current = true;
-    for (const update of loadChanges.current.splice(0)) {
+    yDoc.off("update", keep);
+    for (const update of changes.splice(0)) {
       enqueueNoteUpdate(yDoc, moduleId, update);
     }
     yDoc.on("update", handleUpdate);
     return () => {
       persistenceTarget.current = null;
-      isSaving.current = false;
+      yDoc.on("update", keep);
       yDoc.off("update", handleUpdate);
       // Leaving the note: retry any failed saves now rather than after backoff.
       saveQueue.retryNow();
     };
-  }, [isSuccess, moduleId, yDoc]);
+  }, [isSuccess, moduleId, yDoc, keep, changes]);
 
   async function insertImages(
     currentEditor: Editor,
@@ -382,7 +346,7 @@ export function useNoteDocument(moduleId: string) {
 
       // Every receipt below the watermark must be represented in this doc.
       applySavedContent(yDoc, currentContent);
-      const newState = Array.from(Y.encodeStateAsUpdate(yDoc));
+      const newState = Y.encodeStateAsUpdate(yDoc);
 
       compactionMutation.mutate({
         newState,

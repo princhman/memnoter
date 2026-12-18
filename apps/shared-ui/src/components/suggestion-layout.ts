@@ -6,9 +6,16 @@ import type { Editor } from "@tiptap/core";
 export function suggestionLayout(editor: Editor, verticalPadding = 8) {
   const padding = () => {
     const style = getComputedStyle(editor.view.dom);
+    const bottom = parseFloat(style.getPropertyValue("--bottom-inset")) || parseFloat(style.getPropertyValue("--native-bottom-inset")) || 0;
+    // Floating UI already clips to the visual viewport. Only reserve the
+    // portion of the native keyboard/toolbar overlap still inside it.
+    const viewport = window.visualViewport;
+    const clipped = bottom && viewport
+      ? Math.max(0, document.documentElement.clientHeight - viewport.height - viewport.offsetTop)
+      : 0;
     return {
       top: 8 + (parseFloat(style.getPropertyValue("--top-inset")) || 0),
-      bottom: 8 + (parseFloat(style.getPropertyValue("--bottom-inset")) || parseFloat(style.getPropertyValue("--native-bottom-inset")) || 0),
+      bottom: 8 + Math.max(0, bottom - clipped),
       left: 8, right: 8,
     };
   };

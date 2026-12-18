@@ -73,6 +73,7 @@ export const EXEC_COMMANDS = {
   unfold: false,
   focusSection: true,
   scrollToHeading: true,
+  scrollToOutlineBlock: true,
   find: true,
 } as const;
 export type ExecCommand = keyof typeof EXEC_COMMANDS;
@@ -87,6 +88,7 @@ export const PDF_COMMANDS = {
   toggleAnnotate: true,
   setDrawingTool: true,
   setDrawingColor: true,
+  setDrawingWidth: true,
   undo: true,
   redo: true,
   toggleQuestionCrop: true,
@@ -127,6 +129,7 @@ export interface PdfReaderState {
   canAnnotate: boolean;
   drawingTool: string;
   drawingColor: string;
+  drawingWidthHalfPoints: number;
   canDraw: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -134,7 +137,8 @@ export interface PdfReaderState {
   canZoomOut: boolean;
 }
 
-export interface Heading { id: string; level: number; text: string; pos: number; folded: boolean; number: string | null; }
+export interface OutlineBlock { pos: number; text: string; }
+export interface Heading { id: string; level: number; text: string; pos: number; folded: boolean; number: string | null; blocks: OutlineBlock[] | null; }
 export interface SectionCrumb { id: string; level: number; title: string; }
 export interface FocusableSection { pos: number; id: string; title: string; level: number; }
 export interface EditorState {
@@ -182,12 +186,14 @@ export interface NativeEvents {
   cardsChanged: null;
   reviewState: ReviewState;
   "skip-cards-created-today": boolean;
+  editorPreferences: { learnAhead: boolean; autoCorrectPastedImages: boolean };
   outline: { moduleId: string; headings: Heading[]; allHeadings: Heading[] };
   sidebarSections: SidebarSectionSnapshot & { moduleId: string };
   outlineCurrent: { moduleId: string; currentHeadingId: string | null };
   state: EditorState & { moduleId: string };
   ready: { protocolVersion: number };
   imagePreview: { open: boolean };
+  slideshow: { open: boolean };
   editDrawing: { moduleId: string; imageId: string; sourceId: string | null };
   pickPdfs: { moduleId: string };
   openModule: { moduleId: string };
@@ -204,6 +210,7 @@ export interface NativeEvents {
 }
 export type NativeEvent = { [K in keyof NativeEvents]: { kind: "event"; event: K; payload: NativeEvents[K] } }[keyof NativeEvents];
 export interface EditorApi {
+  adaptExistingImages(): Promise<void>;
   applyRemote(result: ApplyResult): void;
   fileStored(moduleId: string, file: FileType): void;
   setBottomInset(px: number): void;
@@ -216,6 +223,12 @@ export interface EditorApi {
   refreshModules(): Promise<void>;
   toggleFiles(): void;
   refreshDocuments(moduleId: string): Promise<void>;
+  /** Shows one document fullscreen by id, with or without a module; never reassigns it. */
+  exportPdfDraft(moduleId: string): Promise<string>;
+  importPdfDraft(moduleId: string, payload: string): void;
+  openDocument(documentId: string): Promise<void>;
+  /** Converts a legacy .doc or .ppt to .docx or .pptx before native stores it; bytes travel as base64. */
+  convertLegacyDocument(name: string, base64: string): Promise<{ name: string; base64: string; warnings: string[] }>;
   pdfSelectionAction(action: PdfSelectionAction, color?: string | null): void;
   pdfCommand(command: PdfCommand, value?: string | number | null): void;
   exec(command: ExecCommand, args?: Record<string, unknown>): boolean;

@@ -10,6 +10,8 @@ import { onRemote, onFileStored } from "@/lib/sync/apply-remote";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { sectionFocusKey } from "@/lib/section-focus";
+import { IS_IPAD } from "@/lib/platform";
+import { observeNoteLinks } from "./note-links";
 import { observeCardInfo } from "./card-info";
 import { observeScroll, traceScroll, hasSectionAnchor, revealCaret, sectionToTop } from "./scroll";
 import { useRouter, useRouterState } from "@tanstack/react-router";
@@ -21,14 +23,19 @@ import { useModules } from "@/lib/modules";
 import { updatePdfPane, useAnyWorksheetOpen } from "@/lib/pdf-pane";
 import SaveStatus from "@/components/save-status";
 import { useActiveEditor } from "@/lib/active-editor-context";
+import { exportPdfDraft, importPdfDraft } from "./pdf-draft";
 import { postNativeEvent } from "@/lib/backend";
+import { AddPdf } from "@/components/add-pdf";
+import { listDocuments } from "@/lib/documents";
+import { convertLegacyDocument } from "./legacy-import";
+import { documentsKey } from "@/lib/use-documents";
 import { queryClient } from "@/lib/query-client";
 import { saveStatusStore } from "@/lib/saves";
 import { imageStatusStore, flushAll } from "@/lib/write-lifecycle";
 import { flushPersistedViews } from "@/lib/view-persistence";
 import { headingMathLabel } from "@/lib/heading-label";
 import { headingNumbers, headingNumberingKey } from "@/lib/heading-numbering";
-import { editorOutline, editorOutlines, editorState, execEditor } from "./commands";
+import { editorOutline, editorOutlines, editorState, execEditor, outlineBlockGroups } from "./commands";
 
 import { editorFragment, focusedSidebarSection, liveSidebarSections } from "@/lib/sidebar-section-data";
 import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
@@ -118,6 +125,18 @@ export function Host() {
     let queue = Promise.resolve();
     window.memnoterEditor = {
       toggleFiles() { if (!questionSurface.current.open) getEditor(true); pdfActions.current?.toggleFiles(); },
+      openDocument(documentId) {
+        const operation = queue.then(async () => {
+          await flushHostWrites();
+          const documents = await queryClient.fetchQuery({ queryKey: documentsKey, queryFn: () => listDocuments(), staleTime: 0 });
+          if (!documents.some(doc => doc.id === documentId)) throw new Error("Document not found");
+          await router.navigate({ to: "/files/$documentId", params: { documentId } });
+        }).catch(error => { throw fail(error); });
+        queue = settled(operation);
+        return operation;
+      },
+      exportPdfDraft, importPdfDraft,
+      convertLegacyDocument,
       async refreshDocuments(id) { await pdfActions.current?.refreshDocuments(id); },
       pdfSelectionAction(action, color) { pdfSelectionControls.run(action, color); },
       pdfCommand(command, value) { pdfActions.current?.pdfCommand(command, value); },
@@ -136,6 +155,9 @@ export function Host() {
         return navigateSidebar(current.editor, target);
       },
       setOutlineTracking(enabled) { outlineTracking.current = enabled; refreshOutline.current(); },
+      async adaptExistingImages() {
+        await (await import("../lib/adapt-existing-images")).adaptExistingImages();
+      },
       async refreshModules() { await queryClient.invalidateQueries({ queryKey: ["modules"] }); },
       applyRemote: onRemote,
       fileStored: onFileStored,
@@ -266,6 +288,7 @@ export function Host() {
   useEffect(() => {
     if (!activeEditor?.isReady) return;
     const { editor, moduleId: id } = activeEditor;
+    const stopLinks = IS_IPAD ? observeNoteLinks(editor.view.dom, id) : undefined;
     let lastOutline = "";
     let lastCurrent: string | null | undefined;
     const publishCurrent = () => {
@@ -318,10 +341,11 @@ export function Host() {
       if (editor.isDestroyed) return;
       if (!questionSurface.current.open) postNativeEvent("state", { moduleId: id, ...editorState(editor) });
       const numbers = headingNumberingKey.getState(editor.state) ? headingNumbers(editor.state.doc) : new Map<number, string>();
+      const blocks = outlineBlockGroups(editor.state.doc);
       const formatHeading = (item: ReturnType<typeof editorOutline>[number]) => {
         let text = "";
         editor.state.doc.nodeAt(item.pos)?.forEach(child => { text += child.type.name === "inlineMath" ? headingMathLabel(child.textContent) : child.textContent; });
-        return { ...item, text, number: numbers.get(item.pos) ?? null };
+        return { ...item, text, number: numbers.get(item.pos) ?? null, blocks: blocks.get(item.pos) ?? null };
       };
       const outline = editorOutlines(editor);
       const headings = outline.headings.map(formatHeading);
@@ -403,6 +427,7 @@ export function Host() {
     editor.on("update", reveal);
     editor.on("focus", reveal);
     return () => {
+      stopLinks?.();
       refreshSidebarSections.current = () => {};
       element?.removeEventListener("pointerdown", selecting, true);
       document.removeEventListener("selectionchange", selectionChanged);
@@ -427,7 +452,7 @@ export function Host() {
     if (questions.moduleId) updatePdfPane(questions.moduleId, { open: true, active: documentId });
     else setQuestionSourceOpen(documentId);
   };
-  return <EditorHostProvider value={editorHost}><NativePdfWorkspace questions={questions.open} moduleId={questions.open ? questions.moduleId : moduleId} actions={pdfActions} sourceDocumentId={worksheetModule ? null : questionSourceOpen} onCloseSource={() => setQuestionSourceOpen(null)}><SaveStatus />
+  return <EditorHostProvider value={editorHost}><NativePdfWorkspace questions={questions.open} moduleId={questions.open ? questions.moduleId : moduleId} actions={pdfActions} sourceDocumentId={worksheetModule ? null : questionSourceOpen} onCloseSource={() => setQuestionSourceOpen(null)}><SaveStatus /><AddPdf />
     <main ref={container} style={questions.open ? { display: "none" } : undefined} className="app-scroll-container h-full overflow-y-auto p-4">
       {moduleId && <Tiptap key={moduleId} moduleId={moduleId} sidebarSectionsEnabled={() => tracksSidebarSections.current} />}
     </main>

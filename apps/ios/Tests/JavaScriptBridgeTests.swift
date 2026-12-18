@@ -3,6 +3,37 @@ import WebKit
 @testable import Memnoter
 
 @MainActor final class JavaScriptBridgeTests: XCTestCase {
+
+    func testBundledEditorConvertsLegacyWordIntoLibrary() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = try await CoreClient.open(directory)
+        let module: String = try await client.call("create_module", NameArgs(name: "Imports"))
+        let session = WebSession(client: client, directory: directory)
+        defer { session.dispose() }
+        // An off-screen web view's content process gets suspended on a busy
+        // runner, stalling every JavaScript call. Host it like the app does.
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 600)
+        let window = (UIApplication.shared.connectedScenes.first as? UIWindowScene).map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        session.web.frame = window.bounds
+        window.addSubview(session.web)
+        window.isHidden = false
+        defer { window.isHidden = true; session.web.removeFromSuperview() }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !session.ready && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "word97-sample", withExtension: "doc"))
+        let outcome = try await DocumentImport.store(file, in: module, client: client, session: session)
+        XCTAssertTrue(outcome.warnings.isEmpty)
+        let files: [LibraryDocument] = try await client.call("list_documents", Empty())
+        XCTAssertEqual(files.map(\.name), ["word97-sample.docx"])
+        XCTAssertEqual(files.first?.moduleId, module)
+        XCTAssertEqual(files.first?.kind, "docx")
+        XCTAssertEqual(files.first?.available, true)
+    }
+
     func testProcessTerminationInvalidatesReadyStateAndSkipsDeadEditorFlush() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

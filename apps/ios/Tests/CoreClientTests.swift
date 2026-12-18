@@ -497,3 +497,27 @@ private final class AppStoreLookupServer: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 }
+
+final class FileFolderLayoutTests: XCTestCase {
+    func testDeletedFolderReleasesFilesAndSubfoldersToLiveParent() {
+        let root = FileFolderRecord.folder(name: "Course", parent: nil, module: "m")
+        var old = FileFolderRecord.folder(name: "Old", parent: root.id, module: "m")
+        old.deleted = true
+        let child = FileFolderRecord.folder(name: "Notes", parent: old.id, module: "m")
+        let layout = FileFolderLayout(items: [child, old, root, .placement("doc", in: old.id, sortOrder: 0)], documentIds: ["doc"])
+        XCTAssertEqual(layout.locations["doc"], root.id)
+        XCTAssertEqual(layout.path(of: child.id), ["Course", "Notes"])
+        XCTAssertNil(layout.folder(old.id))
+    }
+
+    func testConflictingMovesBreakCycleAtLowestIdRegardlessOfOrder() {
+        var a = FileFolderRecord.folder(name: "A", parent: nil, module: "m")
+        let b = FileFolderRecord.folder(name: "B", parent: a.id, module: "m")
+        a.parent_id = b.id
+        for items in [[a, b], [b, a]] {
+            let layout = FileFolderLayout(items: items, documentIds: [])
+            XCTAssertEqual(layout.children(of: nil).map(\.id), [min(a.id, b.id)])
+            XCTAssertEqual(layout.path(of: max(a.id, b.id)).count, 2)
+        }
+    }
+}

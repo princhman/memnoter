@@ -6,16 +6,14 @@ final class DrawingUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
         app.launch()
-        let create = app.buttons["New module"]
-        XCTAssertTrue(create.existsOrWait(timeout: 15))
-        create.tap()
-        let field = app.textFields.firstMatch
-        XCTAssertTrue(field.existsOrWait(timeout: 5))
+        app.openNewModuleForm()
+        let field = app.textFields["Name"]
         field.tap(); field.typeText("Drawing save regression")
         app.buttons["Save"].tap()
         XCTAssertTrue(app.webViews.textViews.firstMatch.existsOrWait(timeout: 15))
-        let actions = app.buttons["Note actions"]
-        XCTAssertTrue(actions.existsOrWait(timeout: 5))
+        app.revealEditorIfCovered()
+        let actions = app.navigationBars.buttons["Note actions"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: actions)], timeout: 8), .completed)
         actions.tap()
         let insert = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Insert drawing")).firstMatch
         XCTAssertTrue(insert.existsOrWait(timeout: 5)); insert.tap()
@@ -62,6 +60,7 @@ final class DrawingUITests: XCTestCase {
         XCTAssertFalse(imageActions.exists, "Close must also return without an image selection")
         app.terminate(); app.launch()
         XCTAssertTrue(drawing.existsOrWait(timeout: 15))
+        app.revealEditorIfCovered()
         XCTAssertTrue(canvas.waitForNonExistence(timeout: 5), "Wait for the drawing sheet to finish dismissing")
         drawing.tap()
         XCTAssertTrue(imageActions.existsOrWait(timeout: 5)); imageActions.tap()

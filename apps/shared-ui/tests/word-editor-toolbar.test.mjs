@@ -42,8 +42,8 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
       } } });
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
-    const toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
+    const toolbar = page.getByRole('toolbar', { name: 'Document formatting' });
     const geometry = await toolbar.evaluate(element => ({ width: element.clientWidth, content: element.scrollWidth }));
     assert.ok(geometry.content <= geometry.width, `toolbar fits: ${JSON.stringify(geometry)}`);
     const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last();
@@ -255,10 +255,87 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     assert.match(xml, /w:w="11520"/);
     const persisted = await savedXml();
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Example Word', exact: true }).click();
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor();
+    await page.getByRole('button', { name: 'Example Document', exact: true }).click();
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor();
     assert.equal(await savedXml(), persisted, 'formatting and table survive close and reopen');
     await page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last().waitFor();
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); await server.close(); await rm(proof, { recursive: true, force: true }); }
+});
+
+test('Word fits the page on iPhone and keeps fit and formatting within reach', async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({ logLevel: 'error' });
+  try {
+    await server.listen();
+    const browser = await harness.webkit.launch();
+    const page = await browser.newPage({
+      viewport: { width: 375, height: 667 },
+      hasTouch: true,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+    });
+    await page.addInitScript(base64 => {
+      const record = { id: 'word', moduleId: null, name: 'Example.docx', kind: 'docx', size: 100, available: true, contentId: 'v1' };
+      window.installTestBridge({ tauri: { invoke: async command => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'list_documents') return [record];
+        if (command === 'read_document_content') return { contentId: record.contentId, base64 };
+        return [];
+      } } });
+    }, await docx());
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    const editor = page.locator('.word-editor[data-word-ios]');
+    const paragraph = editor.locator('.layout-page .layout-paragraph').filter({ hasText: 'Original paragraph' }).first();
+    await paragraph.waitFor();
+    await page.waitForFunction(() => document.querySelector('.word-engine')?.inert === false);
+    const paintedWidth = () => paragraph.evaluate(element => element.getBoundingClientRect().width);
+    const originalWidth = await paintedWidth();
+    const sheet = editor.locator('.layout-page').first();
+    const bounds = await sheet.boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 375 && bounds.width > 320, JSON.stringify(bounds));
+
+    const dismiss = editor.getByRole('button', { name: 'Hide keyboard' });
+    await paragraph.tap();
+    await dismiss.waitFor({ timeout: 5000 });
+    const row = editor.getByRole('toolbar', { name: 'Document formatting' });
+    await row.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+    assert.ok(await row.evaluate(el => el.scrollLeft > 0));
+    const button = await dismiss.boundingBox();
+    assert.ok(button.width >= 44 && button.x + button.width <= 375);
+    await dismiss.tap();
+    await dismiss.waitFor({ state: 'hidden', timeout: 3000 });
+    assert.equal(await page.evaluate(() => document.activeElement.isContentEditable), false);
+    await paragraph.tap();
+    await dismiss.waitFor({ timeout: 5000 });
+    await dismiss.tap();
+    await row.evaluate(el => { el.scrollLeft = 0; });
+    const zoom = editor.getByRole('button', { name: 'Zoom', exact: true });
+    await zoom.tap();
+    await page.getByRole('menuitem', { name: /^Actual size/ }).tap();
+    await page.waitForFunction(width => document.querySelector('.layout-page .layout-paragraph').getBoundingClientRect().width > width, originalWidth);
+    await page.reload();
+    await paragraph.waitFor();
+    await page.waitForFunction(() => document.querySelector('.word-engine')?.inert === false);
+    assert.ok(await paintedWidth() > originalWidth);
+    await zoom.tap();
+    assert.equal(await page.getByLabel('Zoom level').textContent(), '100%');
+    await page.getByRole('menuitem', { name: 'Fit width', exact: true }).tap();
+    await page.waitForFunction(() => document.querySelector('.layout-page').getBoundingClientRect().width <= 375);
+    assert.ok((await sheet.boundingBox()).width > 320);
+
+    const toolbar = editor.getByRole('toolbar', { name: 'Document formatting' });
+    await toolbar.getByRole('button', { name: 'Insert', exact: true }).tap();
+    await page.getByRole('menuitem', { name: /^Page break/ }).waitFor();
+    assert.ok(await toolbar.evaluate(element => element.scrollLeft > 0), 'the action is reachable across the scrolling row');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menuitem', { name: /^Page break/ }).waitFor({ state: 'hidden' });
+    await toolbar.getByRole('button', { name: 'Table', exact: true }).tap();
+    await page.getByLabel('Rows', { exact: true }).selectOption('2');
+    await page.getByLabel('Columns', { exact: true }).selectOption('4');
+    await page.getByRole('button', { name: 'Insert table', exact: true }).tap();
+    await editor.locator('.layout-table .layout-table-cell').nth(7).waitFor();
+    assert.equal(await editor.locator('.layout-table .layout-table-cell').count(), 8);
+  } finally {
+    await server.close();
+  }
 });

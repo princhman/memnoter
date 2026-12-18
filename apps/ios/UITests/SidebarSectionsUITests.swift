@@ -11,6 +11,7 @@ final class SidebarSectionsUITests: XCTestCase {
         let disclosure = sidebar.buttons["Sections in \(module)"]
 
         createModule(module, in: app)
+        app.revealEditorIfCovered()
         let editor = app.webViews.textViews.firstMatch
         editor.tap()
         for (typed, displayed) in [
@@ -101,11 +102,8 @@ final class SidebarSectionsUITests: XCTestCase {
         XCTAssertTrue(toggle.existsOrWait(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
         enable(toggle)
-        if let numberedModule {
-            // On iPad the list can expose a clipped switch at the bottom of
-            // the sheet as hittable. Scroll the numbering section into view.
-            app.collectionViews.firstMatch.swipeUp()
-            let numbering = app.switches[numberedModule]
+        if numberedModule != nil {
+            let numbering = app.switches["Chapter numbering"]
             XCTAssertTrue(numbering.existsOrWait(timeout: 5))
             enable(numbering)
         }
@@ -138,7 +136,7 @@ final class SidebarSectionsUITests: XCTestCase {
     }
 
     @MainActor private func showSidebar(in app: XCUIApplication, phone: Bool) {
-        let reveal = phone ? app.navigationBars.buttons["Memnoter"] : app.buttons["Toggle Sidebar"]
+        let reveal = phone ? app.navigationBars.buttons["Show Sidebar"] : app.buttons["Toggle Sidebar"]
         if reveal.exists && reveal.isHittable { reveal.tap() }
         if phone {
             // The compact sidebar is an unlabeled list on iOS 26.

@@ -1,4 +1,5 @@
 import { Kbd } from "@/components/ui/kbd";
+import { IS_IOS } from "@/lib/platform";
 import { formatKeys } from "@/lib/shortcuts";
 import { useContext, useRef, type ReactNode, type RefObject } from "react";
 import { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
@@ -57,6 +58,8 @@ export function useWordModel(editor: WordControlsProps["editor"]) {
   }
   return model.current;
 }
+const touchMenuRows = IS_IOS ? "[&_[role=menuitem]]:min-h-11 [&_button]:min-h-11 [&_button]:min-w-11" : undefined;
+
 export function Menu({
   label,
   children,
@@ -100,7 +103,7 @@ export function Menu({
         ))}
         {chevron && <ChevronDown className="size-3 shrink-0" />}
       </DropdownMenuTrigger>
-      <DropdownMenuContent finalFocus={finalFocus}>{children}</DropdownMenuContent>
+      <DropdownMenuContent className={touchMenuRows} finalFocus={finalFocus}>{children}</DropdownMenuContent>
     </DropdownMenu>
   );
 }
@@ -139,6 +142,6 @@ export function SubMenu({ label, icon: Icon, value, children }: { label: string;
       {label}
       {value && <span className="ml-auto min-w-0 truncate pl-6 text-xs text-muted-foreground" title={value}>{value}</span>}
     </DropdownMenuSubTrigger>
-    <DropdownMenuSubContent finalFocus={finalFocus}>{children}</DropdownMenuSubContent>
+    <DropdownMenuSubContent className={touchMenuRows} finalFocus={finalFocus}>{children}</DropdownMenuSubContent>
   </DropdownMenuSub>;
 }

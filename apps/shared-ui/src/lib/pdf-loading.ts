@@ -2,15 +2,44 @@ import { getDocument, GlobalWorkerOptions, type PDFWorker } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { fileUrl, isNativeHost } from "./backend";
 import { documentPath } from "./documents";
+import { acquirePreviewWorker } from "./latex/preview-worker";
 import { readNativePdf } from "./native-pdf";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-export async function loadPdf(id: string, signal: AbortSignal) {
+export async function loadPdf(id: string, signal: AbortSignal, worker?: PDFWorker) {
   const source = isNativeHost() ? { data: await readNativePdf(id, signal) } : { url: fileUrl(await documentPath({ id })) };
   signal.throwIfAborted();
   const asset = (folder: string) => new URL(`${import.meta.env.BASE_URL}pdfjs/${folder}/`, document.baseURI).href;
-  return getDocument({ ...source, cMapUrl: asset("cmaps"), cMapPacked: true, standardFontDataUrl: asset("standard_fonts"), wasmUrl: asset("wasm"), iccUrl: asset("iccs") });
+  return getDocument({ ...source, worker, cMapUrl: asset("cmaps"), cMapPacked: true, standardFontDataUrl: asset("standard_fonts"), wasmUrl: asset("wasm"), iccUrl: asset("iccs") });
+}
+
+// The reader owns the loading task. Only a fully opened and cleanly
+// destroyed document can return its worker to the shared five-second pool.
+export async function loadReaderPdf(id: string, signal: AbortSignal) {
+  if (isNativeHost()) return loadPdf(id, signal);
+  const lease = acquirePreviewWorker();
+  try {
+    const task = await loadPdf(id, signal, lease.worker);
+    let opened = false;
+    void task.promise.then(() => { opened = true; }, () => {});
+    let disposal: Promise<void> | undefined;
+    async function dispose() {
+      const reusable = opened;
+      try {
+        await task.destroy();
+        if (reusable) lease.release();
+        else lease.worker.destroy();
+      } catch (error) {
+        lease.worker.destroy();
+        throw error;
+      }
+    }
+    return { promise: task.promise, destroy: () => disposal ??= dispose() };
+  } catch (error) {
+    lease.worker.destroy();
+    throw error;
+  }
 }
 
 /** Byte-backed previews share the reader assets and worker with stored PDFs. */

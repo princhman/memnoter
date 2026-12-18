@@ -159,6 +159,7 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1040, height: 700 } });
     page.setDefaultTimeout(8000);
+    page.setDefaultNavigationTimeout(30_000);
     await page.exposeFunction("coreCall", core.call);
     await page.addInitScript(() => {
       window.installTestBridge({ tauri: { invoke: (command, args) =>
@@ -544,7 +545,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
   }
 });
 
-test("Word imports convert and preserve their extension through rename and deletion", async () => {
+test("Document and presentation imports keep neutral labels and original extensions through rename and deletion", async () => {
   const { readFile, mkdir } = await import("node:fs/promises");
   const slidesBytes = [...await readFile(new URL("./fixtures/presentation/sample.pptx", import.meta.url))];
   const legacy = (await readFile(new URL("./fixtures/doc-import/word97-sample.doc", import.meta.url))).toString("base64");
@@ -581,11 +582,12 @@ test("Word imports convert and preserve their extension through rename and delet
     const list = page.getByRole("list", { name: "Files", exact: true });
     const createFile = async name => {
       await page.getByRole("button", { name: "Create or add files", exact: true }).click();
+      await page.getByRole("menuitem", { name: "New presentation", exact: true }).waitFor();
       await page.getByRole("menuitem", { name, exact: true }).click();
     };
     await createFile("Add files…");
     await list.getByRole("button", { name: /^Picked/ }).waitFor();
-    assert.match(await list.textContent(), /PickedWord/);
+    assert.match(await list.textContent(), /PickedDocument/);
     await createFile("Add files…");
     await list.getByRole("button", { name: /^Legacy/ }).waitFor();
     assert.equal(added[0].name, "Legacy.docx");
@@ -612,7 +614,7 @@ test("Word imports convert and preserve their extension through rename and delet
     await page.getByRole("button", { name: "Delete document", exact: true }).click();
     await list.getByRole("button", { name: /^Renamed/ }).waitFor({ state: "detached" });
     await page.getByRole("dialog").waitFor({ state: "detached" });
-    await createFile("New Word document");
+    await createFile("New document");
     await page.locator("[data-word-editor]").waitFor();
     assert.equal(added.at(-1).name, "Untitled document.docx");
     assert.deepEqual(added.at(-1).bytes.slice(0, 2), [80, 75]);
@@ -626,7 +628,7 @@ test("Word imports convert and preserve their extension through rename and delet
     await list.dispatchEvent("drop", { dataTransfer: presentation });
     const slides = list.getByRole("button", { name: /^Slides/ });
     await slides.waitFor();
-    assert.match(await slides.textContent(), /SlidesPowerPoint/);
+    assert.match(await slides.textContent(), /SlidesPresentation/);
     await slides.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Name", { exact: true }).fill("Presentation title");

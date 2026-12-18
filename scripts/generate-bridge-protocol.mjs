@@ -39,7 +39,7 @@ output += enumFor('ExecCommand', constants.get('EXEC_COMMANDS').properties.map(n
 output += enumFor('PdfCommand', constants.get('PDF_COMMANDS').properties.map(name));
 output += enumFor('PdfSelectionAction', constants.get('PDF_SELECTION_ACTIONS').properties.map(name));
 for (const api of ['EditorApi', 'ReviewApi']) output += enumFor(api + 'Method', interfaces.get(api).members.map(name));
-for (const type of ['Heading', 'SectionCrumb', 'FocusableSection', 'EditorState', 'ReviewCountsState', 'ReviewState', 'PdfReaderFile', 'PdfReaderState', 'PdfSelectionState']) {
+for (const type of ['OutlineBlock', 'Heading', 'SectionCrumb', 'FocusableSection', 'EditorState', 'ReviewCountsState', 'ReviewState', 'PdfReaderFile', 'PdfReaderState', 'PdfSelectionState']) {
   output += `struct ${type}: Codable${['Heading', 'SectionCrumb', 'PdfReaderFile'].includes(type) ? ', Identifiable' : ''}${type.startsWith('PdfReader') ? ', Equatable' : ''} {\n`;
   for (const field of interfaces.get(type).members) {
     const fieldName = name(field), typeName = swiftType(field.type);

@@ -42,8 +42,8 @@ test('Word objects save and undo through table and image controls', async () => 
       } } });
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
-    const toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
+    const toolbar = page.getByRole('toolbar', { name: 'Document formatting' });
     const savedXml = async () => (await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true })).file('word/document.xml').async('string');
     const change = async action => {
       const saves = await page.evaluate(() => window.wordFixture.saves);
@@ -160,7 +160,7 @@ test('Word objects save and undo through table and image controls', async () => 
     assert.match(await savedXml(), /cell one previous/);
     assert.match(await change(() => clickTool('Bullets')), /<w:numPr>/);
     await change(() => clickTool('Undo'));
-    await page.locator('.layout-table-cell').last().click({ position: { x: 15, y: 10 } });
+    await page.locator('.layout-table-cell').last().click();
     const rowsBeforeTab = (await savedXml()).match(/<w:tr>/g).length;
     await change(() => page.keyboard.press('Tab'));
     assert.equal((await savedXml()).match(/<w:tr>/g).length, rowsBeforeTab + 1);
@@ -171,7 +171,7 @@ test('Word objects save and undo through table and image controls', async () => 
     await page.getByText('Example', { exact: true }).click();
     await page.locator('.layout-table-cell').first().waitFor();
     assert.equal(await savedXml(), tablePersisted, 'table contents and properties survive close and reopen');
-    await page.locator('.layout-table-cell').first().click({position:{x:15,y:10}});
+    await page.locator('.layout-table-cell').first().click();
     await change(() => tableTools.getByRole('button', { name: 'Delete table', exact: true }).click());
     const png = Buffer.from(await page.evaluate(() => {
       const canvas = document.createElement('canvas'); canvas.width = 4000; canvas.height = 2000;
@@ -184,7 +184,7 @@ test('Word objects save and undo through table and image controls', async () => 
         await imageTools.click();
         trigger = page.getByRole('menuitem', { name: button, exact: true });
       } else {
-        const toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+        const toolbar = page.getByRole('toolbar', { name: 'Document formatting' });
         trigger = toolbar.getByRole('button', { name: 'Image', exact: true });
         if (!await trigger.isVisible()) {
           await toolbar.getByRole('button', { name: 'Insert', exact: true }).click();

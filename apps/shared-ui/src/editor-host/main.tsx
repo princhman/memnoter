@@ -15,6 +15,7 @@ import "katex/dist/katex.min.css";
 import "./host.css";
 
 import "./theme";
+import "./controls.css";
 
 // Keep this in the editor entry: review-native.html only renders card faces.
 function CardBackfill() {

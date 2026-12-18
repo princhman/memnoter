@@ -26,7 +26,8 @@ final class PhoneNavigationUITests: XCTestCase {
         editor.typeText("Saved from iPhone\nQuestion :: Answer")
         let title = app.navigationBars.staticTexts[name]
         // Narrow phones combine the module and section menus into one control.
-        let scope = app.navigationBars.buttons[app.frame.width < 400 ? "\(name), module and view" : "Module scope"]
+        let separate = app.navigationBars.buttons["Module scope"]
+        let scope = separate.exists ? separate : app.navigationBars.buttons["\(name), module and view"]
         XCTAssertTrue(title.exists, "The current module name must remain in the breadcrumb")
         XCTAssertTrue(scope.isHittable, "Module scope must remain reachable beside note actions")
         XCTAssertTrue(title.frame.intersects(scope.frame), "Module title must remain visible within its menu control")
@@ -119,15 +120,59 @@ final class PhoneNavigationUITests: XCTestCase {
         openFind()
     }
 
-    @MainActor private func launchNote(_ name: String) -> XCUIApplication {
+    @MainActor func testLandscapeLibraryFileReturnsToFiles() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone navigation scenario")
+        continueAfterFailure = false
+        let app = launchNote("Astronomy", landscape: true)
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        if !app.buttons["Files"].firstMatch.isHittable {
+            if app.buttons["Show Sidebar"].firstMatch.exists { app.buttons["Show Sidebar"].firstMatch.tap() }
+            else { back(in: app) }
+        }
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Files")).firstMatch.tap()
+        let create = app.buttons["Create or add files"].firstMatch
+        XCTAssertTrue(create.existsOrWait(timeout: 10))
+        create.tap()
+        app.buttons["New presentation"].firstMatch.tap()
+        let exit = app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["Files", "Back to files"])).firstMatch
+        XCTAssertTrue(exit.existsOrWait(timeout: 20))
+        XCTAssertTrue(exit.isHittable)
+        XCTAssertTrue(app.navigationBars.staticTexts["Untitled presentation"].firstMatch.existsOrWait(timeout: 5))
+        exit.tap()
+        XCTAssertTrue(create.existsOrWait(timeout: 10))
+        XCTAssertTrue(app.buttons["Untitled presentation, Presentation"].firstMatch.existsOrWait(timeout: 5))
+    }
+
+    @MainActor func testModuleMenuStaysInPlaceWithOneTrailingAction() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone navigation scenario")
+        continueAfterFailure = false
+        let app = launchNote("Logic")
+        let bar = app.navigationBars
+        let separate = bar.buttons["Select module section"]
+        let combined = bar.buttons["Logic, module and view"]
+        XCTAssertTrue(bar.buttons["Note actions"].existsOrWait(timeout: 5))
+        let selector = separate.exists ? separate : combined
+        XCTAssertTrue(selector.isHittable)
+        let initial = selector.frame
+        for (view, action) in [("Files", "Create or add files"), ("Questions", "Show files"), ("Notes", "Note actions")] {
+            selector.tap()
+            let next = app.buttons[view].firstMatch
+            XCTAssertTrue(next.existsOrWait(timeout: 5))
+            next.tap()
+            XCTAssertTrue(bar.buttons[action].existsOrWait(timeout: 10))
+            XCTAssertTrue(selector.isHittable)
+            XCTAssertEqual(selector.frame.minX, initial.minX, accuracy: 2, view)
+            XCTAssertEqual(selector.frame.width, initial.width, accuracy: 2, view)
+        }
+    }
+
+    @MainActor private func launchNote(_ name: String, landscape: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
+        if landscape { app.launchArguments.append("--ui-testing-landscape") }
         app.launch()
-        let add = app.buttons["New module"]
-        XCTAssertTrue(add.existsOrWait(timeout: 15))
-        add.tap()
-        let field = app.textFields.firstMatch
-        XCTAssertTrue(field.existsOrWait(timeout: 5))
+        app.openNewModuleForm()
+        let field = app.textFields["Name"]
         field.tap()
         field.typeText(name)
         app.buttons["Save"].tap()
@@ -137,8 +182,8 @@ final class PhoneNavigationUITests: XCTestCase {
     }
 
     @MainActor private func back(in app: XCUIApplication) {
-        let back = app.navigationBars.buttons["Memnoter"]
-        XCTAssertTrue(back.existsOrWait(timeout: 5), "Native Back must remain accessible")
+        let back = app.navigationBars.buttons["Show Sidebar"]
+        XCTAssertTrue(back.existsOrWait(timeout: 5), "The sidebar must remain accessible")
         back.tap()
     }
 }

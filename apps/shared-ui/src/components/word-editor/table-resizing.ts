@@ -1,3 +1,4 @@
+import { IS_IOS } from "@/lib/platform";
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
 import type { EditorView } from "@tiptap/pm/view";
 import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditorCommand";
@@ -149,13 +150,15 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
   };
   const start = (event: Event) => {
     if (!(event instanceof MouseEvent) || event.button !== 0 || !(event.target instanceof HTMLElement)) return;
+    const touch = event instanceof PointerEvent;
+    if (touch && (!event.isPrimary || event.pointerType !== "touch")) return;
     const handle = event.target;
     const table = handle.closest<HTMLElement>(".layout-table");
     if (!table || !view.editable) return;
     const rect = table.getBoundingClientRect();
     const zoom = rect.width / (parseFloat(table.style.width) || table.offsetWidth);
     // The top and left hit areas are pseudo-elements on the table itself.
-    const edge = leadingEdge(table, event, rect, zoom);
+    const edge = touch ? undefined : leadingEdge(table, event, rect, zoom);
     const top = edge === "top";
     const left = edge === "left";
     const leading = top || left;
@@ -246,7 +249,11 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
       const distance = direction * (preview.slice(0, affected).reduce((sum, size) => sum + size, 0) - prefix) / units;
       guide.style.transform = `translate(${dx + (row ? 0 : distance)}px, ${dy + (row ? distance : 0)}px)`;
     };
+    const moveEvent = touch ? "pointermove" : "mousemove";
+    const finishEvent = touch ? "pointerup" : "mouseup";
+    const ownsPointer = (e: MouseEvent) => !touch || (e instanceof PointerEvent && e.pointerId === event.pointerId);
     const move = (e: MouseEvent) => {
+      if (!ownsPointer(e)) return;
       pointer = e;
       refresh();
     };
@@ -255,14 +262,17 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
       schedulePlacement();
       guide.remove();
       window.removeEventListener("scroll", refresh, true);
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", finish);
+      window.removeEventListener(moveEvent, move);
+      window.removeEventListener(finishEvent, finish);
+      if (touch) window.removeEventListener("pointercancel", cancelPointer);
       window.removeEventListener("blur", cleanup);
       window.removeEventListener("keydown", key, true);
       cancelDrag = undefined;
     };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") cleanup(); };
+    const cancelPointer = (e: PointerEvent) => { if (ownsPointer(e)) cleanup(); };
     const finish = (e: MouseEvent) => {
+      if (!ownsPointer(e)) return;
       move(e);
       if (!cancelDrag) return;
       cleanup();
@@ -274,12 +284,14 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
     };
     cancelDrag = cleanup;
     window.addEventListener("scroll", refresh, true);
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", finish);
+    window.addEventListener(moveEvent, move);
+    window.addEventListener(finishEvent, finish);
+    if (touch) window.addEventListener("pointercancel", cancelPointer);
     window.addEventListener("blur", cleanup);
     window.addEventListener("keydown", key, true);
   };
   host.addEventListener("mousedown", start, true);
+  if (IS_IOS) host.addEventListener("pointerdown", start, true);
   host.addEventListener("mousemove", hover, true);
   host.addEventListener("mouseleave", clearHover);
   host.addEventListener("scroll", clearHover, true);
@@ -287,6 +299,7 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
     clearHover();
     cancelDrag?.();
     host.removeEventListener("mousedown", start, true);
+    if (IS_IOS) host.removeEventListener("pointerdown", start, true);
     host.removeEventListener("mousemove", hover, true);
     host.removeEventListener("mouseleave", clearHover);
     host.removeEventListener("scroll", clearHover, true);
