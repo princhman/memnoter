@@ -205,6 +205,97 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
   }
 });
 
+test('native sidebar reorders sections with their content in open and closed notes', async () => {
+  const state = (prefix, ids) => {
+    const doc = new Y.Doc();
+    const block = (type, text, attrs = {}) => {
+      const element = new Y.XmlElement(type);
+      for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+      const content = new Y.XmlText();
+      content.insert(0, text);
+      element.insert(0, [content]);
+      return element;
+    };
+    doc.getXmlFragment('default').insert(0, [
+      block('paragraph', `${prefix} intro`),
+      block('heading', `${prefix} first`, { level: 1, 'data-toc-id': ids[0] }),
+      block('paragraph', `${prefix} first body`),
+      block('heading', `${prefix} second`, { level: 1, 'data-toc-id': ids[1] }),
+      block('paragraph', `${prefix} second body`),
+      block('heading', `${prefix} subsection`, { level: 2 }),
+      block('paragraph', `${prefix} subsection body`),
+    ]);
+    const bytes = Array.from(Y.encodeStateAsUpdate(doc));
+    doc.destroy();
+    return bytes;
+  };
+  const states = { open: state('Open', ['first', 'second']), closed: state('Closed', ['duplicate', 'duplicate']) };
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+    await page.addInitScript(states => {
+      window.messages = [];
+      const updates = { open: [], closed: [] };
+      window.installTestBridge({ native(message) {
+        window.messages.push(message);
+        if (message.kind !== 'call') return;
+        const { id, command, args } = message;
+        let value = null;
+        if (command === 'modules') value = Object.keys(states).map(id => ({ id, heading_numbering: true }));
+        if (command === 'get_content') value = { state: states[args.moduleId], updates: updates[args.moduleId], files: [] };
+        if (command === 'add_update') {
+          value = { id: window.messages.length, bytes: args.bytes };
+          updates[args.moduleId].push(value);
+        }
+        if (['sync_cards', 'card_schedules', 'unindexed_card_modules', 'unindexed_modules', 'list_documents'].includes(command)) value = [];
+        queueMicrotask(() => window.__memnoterBridge.resolve(id, value));
+      } });
+    }, states);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.messages.some(message => message.event === 'ready'));
+    await page.evaluate(async () => {
+      window.memnoterEditor.setSidebarSectionsTracking(true);
+      await window.memnoterEditor.open('open');
+    });
+    const live = () => page.evaluate(() => window.messages.findLast(message => message.event === 'sidebarSections').payload);
+    const saved = id => page.evaluate(id => window.memnoterEditor.readSidebarSections(id), id);
+    const move = (moduleId, [anchor, heading]) => page.evaluate(move => window.memnoterEditor.reorderSidebarSection(move),
+      { moduleId, headingId: heading.key, anchorId: anchor.key, edge: 'before' });
+    const entries = snapshot => snapshot.sections.map(({ title, number }) => [title, number]);
+    const blocks = () => page.locator('.tiptap > :is(h1, h2, p)').allTextContents();
+    const expected = prefix => [`${prefix} intro`, `1\u00a0${prefix} second`, `${prefix} second body`,
+      `1.1\u00a0${prefix} subsection`, `${prefix} subsection body`, `2\u00a0${prefix} first`, `${prefix} first body`];
+    const reordered = prefix => [[`${prefix} second`, '1'], [`${prefix} first`, '2']];
+
+    const open = await live();
+    assert.deepEqual(entries(open), [['Open first', '1'], ['Open second', '2']]);
+    await move('open', open.sections);
+    assert.deepEqual(await blocks(), expected('Open'));
+    assert.deepEqual(entries(await live()), reordered('Open'));
+    assert.deepEqual(entries(await saved('open')), reordered('Open'));
+
+    const closed = await saved('closed');
+    assert.deepEqual(entries(closed), [['Closed first', '1'], ['Closed second', '2']]);
+    assert.ok(closed.sections.every(section => section.target.kind === 'legacy-heading'));
+    await move('closed', closed.sections);
+    assert.equal(await page.evaluate(() => window.messages.filter(message =>
+      message.command === 'add_update' && message.args.moduleId === 'closed').length), 1);
+    assert.deepEqual(entries(await saved('closed')), reordered('Closed'));
+    assert.deepEqual(await blocks(), expected('Open'));
+    assert.equal((await live()).moduleId, 'open');
+
+    await page.evaluate(() => window.memnoterEditor.open('closed'));
+    assert.deepEqual(await blocks(), expected('Closed'));
+    assert.deepEqual(entries(await live()), reordered('Closed'));
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test('WK host opens shared editors, publishes state and outline, and persists edits without desktop APIs', async t => {
   const root = new URL('../', import.meta.url).pathname;
   const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });

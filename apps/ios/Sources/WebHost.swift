@@ -276,6 +276,11 @@ private struct PdfViewStateRecord: Codable {
         }
         return try JSONDecoder().decode(SidebarSectionSnapshot.self, from: JSONSerialization.data(withJSONObject: result))
     }
+    func reorderSidebarSection(_ id: String, heading: String, anchor: String, after: Bool) async throws {
+        guard ready else { throw URLError(.resourceUnavailable) }
+        let move = ["moduleId": id, "headingId": heading, "anchorId": anchor, "edge": after ? "after" : "before"]
+        try await serialized(.reorderSidebarSection, ["move": move], parameters: ["move"])
+    }
     func trackSidebarSections(_ enabled: Bool) async {
         if !enabled { sidebarSections = nil }
         _ = try? await callEditor(.setSidebarSectionsTracking, ["enabled": enabled], parameters: ["enabled"])

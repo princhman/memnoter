@@ -120,20 +120,8 @@ struct SidebarSectionRows: View {
         let inset: CGFloat = inFolder ? 40 : 20
         if let snapshot, snapshot.error == nil, !snapshot.sections.isEmpty {
             ForEach(snapshot.sections) { section in
-                let focused = focusedKey == section.key
-                Button { open(section.target) } label: {
-                    Text(section.label(numbered: module.heading_numbering))
-                        .font(.subheadline.weight(focused ? .semibold : .regular))
-                        .foregroundStyle(focused ? .primary : .secondary)
-                        .lineLimit(1)
-                        .padding(.leading, inset)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .modifier(SidebarSectionRowStyle(selected: focused))
-                .accessibilityAddTraits(focused ? .isSelected : [])
-                .accessibilityIdentifier("sidebar.section.\(module.id).\(section.key)")
+                SidebarChapterRow(module: module, section: section, focused: focusedKey == section.key,
+                                  inFolder: inFolder, open: open)
             }
         } else {
             Text(snapshot?.error ?? (snapshot == nil ? "Loading sections…" : "No level 1 headings"))
@@ -143,6 +131,52 @@ struct SidebarSectionRows: View {
                 .frame(minHeight: 44)
                 .modifier(SidebarSectionRowStyle(selected: false))
         }
+    }
+}
+
+struct SidebarChapterRow: View {
+    let module: NoteModule
+    let section: SidebarSection
+    let focused: Bool
+    let inFolder: Bool
+    let open: (SidebarSection.Target) -> Void
+
+    var body: some View {
+        Button { open(section.target) } label: {
+            Text(section.label(numbered: module.heading_numbering))
+                .font(.subheadline.weight(focused ? .semibold : .regular))
+                .foregroundStyle(focused ? .primary : .secondary)
+                .lineLimit(1)
+                .padding(.leading, inFolder ? 40 : 20)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(SidebarSectionRowStyle(selected: focused))
+        .accessibilityAddTraits(focused ? .isSelected : [])
+        .accessibilityIdentifier("sidebar.section.\(module.id).\(section.key)")
+    }
+}
+
+enum SidebarEditingRow: Identifiable {
+    case item(SidebarRow)
+    case section(NoteModule, SidebarSection, inFolder: Bool, canMove: Bool)
+
+    var id: String {
+        switch self {
+        case .item(let row): row.id
+        case .section(let module, let section, _, _): "sidebar.section.\(module.id).\(section.key)"
+        }
+    }
+
+    var item: SidebarRow? {
+        if case .item(let row) = self { return row }
+        return nil
+    }
+
+    func section(in moduleId: String) -> SidebarSection? {
+        if case .section(let module, let section, _, _) = self, module.id == moduleId { return section }
+        return nil
     }
 }
 

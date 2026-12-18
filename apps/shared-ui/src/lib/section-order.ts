@@ -26,7 +26,7 @@ export function legacySectionId(item: Y.ID) {
   return `chapter-${item.client}-${item.clock}`;
 }
 
-function liveChapters(blocks: ReturnType<Y.XmlFragment["toArray"]>, ids: ReadonlySet<string> = new Set()): Chapter[] {
+function liveChapters(blocks: ReturnType<Y.XmlFragment["toArray"]>, ids: ReadonlySet<string> = new Set(), legacyRows?: ReadonlySet<string>): Chapter[] {
   return blocks.flatMap((block, start) => {
     if (!(block instanceof Y.XmlElement) || block.nodeName !== "heading" ||
         Number(block.getAttribute("level")) !== 1 || !block._item) return [];
@@ -35,7 +35,9 @@ function liveChapters(blocks: ReturnType<Y.XmlFragment["toArray"]>, ids: Readonl
     const legacyId = legacySectionId(item);
     const rowId = typeof attr === "string" && attr ? attr : legacyId;
     // Keep a legacy heading in its slot when the editor gives it a TOC ID.
-    return [{ id: ids.has(legacyId) ? legacyId : rowId, rowId, start, item }];
+    // Closed notes can still have duplicate TOC IDs awaiting that repair.
+    const useLegacyId = ids.has(legacyId) || (!ids.has(rowId) && legacyRows?.has(legacyId));
+    return [{ id: useLegacyId ? legacyId : rowId, rowId, start, item }];
   });
 }
 
@@ -48,7 +50,7 @@ function anchorItem(value: unknown): Y.ID | null {
   return Y.createID(item.client, item.clock);
 }
 
-function layout(root: Y.XmlFragment, blocks: ReturnType<Y.XmlFragment["toArray"]>, includeNew = false): SectionOrder | undefined {
+function layout(root: Y.XmlFragment, blocks: ReturnType<Y.XmlFragment["toArray"]>, includeNew = false, legacyRows?: ReadonlySet<string>): SectionOrder | undefined {
   const map = orderMap(root);
   const rawIds = map?.get("ids");
   if (!Array.isArray(rawIds)) return;
@@ -57,7 +59,7 @@ function layout(root: Y.XmlFragment, blocks: ReturnType<Y.XmlFragment["toArray"]
   const doc = root.doc;
   if (!doc) return;
 
-  const chapters = liveChapters(blocks, ids);
+  const chapters = liveChapters(blocks, ids, legacyRows);
   const boundaries = new Map<string, Boundary>();
   for (const chapter of chapters) {
     if ((includeNew || ids.has(chapter.id)) && !boundaries.has(chapter.id)) boundaries.set(chapter.id, chapter);
@@ -132,12 +134,13 @@ export function orderedNoteJSON(doc: Y.Doc): JSONContent {
   return order && json.content ? { ...json, content: orderBlocks(json.content, order) } : json;
 }
 
-export function reorderSections(root: Y.XmlFragment, sourceRow: string, targetRow: string, edge: "before" | "after", undo: Y.UndoManager) {
+export function reorderSections(root: Y.XmlFragment, sourceRow: string, targetRow: string, edge: "before" | "after", undo?: Y.UndoManager, legacyRows?: ReadonlySet<string>) {
   const blocks = root.toArray();
-  const order = layout(root, blocks, true);
-  const chapters = order?.chapters ?? liveChapters(blocks);
-  const source = chapters.find(chapter => chapter.rowId === sourceRow)?.id;
-  const target = chapters.find(chapter => chapter.rowId === targetRow)?.id;
+  const order = layout(root, blocks, true, legacyRows);
+  const chapters = order?.chapters ?? liveChapters(blocks, undefined, legacyRows);
+  const chapterId = (key: string) => chapters.find(chapter => chapter.rowId === key || legacySectionId(chapter.item) === key)?.id;
+  const source = chapterId(sourceRow);
+  const target = chapterId(targetRow);
   if (!source || !target || source === target) return false;
   const live = new Set(chapters.map(chapter => chapter.id));
   const ids = order?.visible.flatMap(run => run.id === null ? [] : [run.id]) ??
@@ -160,9 +163,9 @@ export function reorderSections(root: Y.XmlFragment, sourceRow: string, targetRo
   const doc = root.doc;
   if (!doc) return false;
   const map = doc.getMap<unknown>(SECTION_ORDER_ROOT);
-  undo.addToScope(map);
-  undo.addTrackedOrigin(sectionReorderOrigin);
-  undo.stopCapturing();
+  undo?.addToScope(map);
+  undo?.addTrackedOrigin(sectionReorderOrigin);
+  undo?.stopCapturing();
   const stored = map.get("boundaries");
   const boundaries = new Map<string, unknown>(stored && typeof stored === "object" ? Object.entries(stored) : []);
   for (const { id, item } of chapters) {
@@ -174,7 +177,7 @@ export function reorderSections(root: Y.XmlFragment, sourceRow: string, targetRo
     map.set("boundaries", Object.fromEntries(boundaries));
     map.set("ids", next);
   }, sectionReorderOrigin);
-  undo.stopCapturing();
+  undo?.stopCapturing();
   return true;
 }
 

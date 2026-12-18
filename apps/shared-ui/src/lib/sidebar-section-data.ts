@@ -60,42 +60,46 @@ export function savedSidebarSections(moduleId: string, savedContent: GetContentR
   try {
     applySavedContent(doc, savedContent);
     applyPendingSaves(doc, saveQueue.pending(moduleId));
-    if (doc.store.pendingStructs || doc.store.pendingDs) return { kind: "incomplete" } as const;
-    if (isNoteFromNewerVersion(doc)) return { kind: "newer" } as const;
-    const saved: JSONContent = orderedNoteJSON(doc);
-    const content = saved.content ?? [];
-    const seenIds = new Set<string>();
-    const duplicateIds = new Set<string>();
-    // The editor's TOC repairs duplicate IDs across the whole document.
-    // Use Yjs identity whenever that repair could change a sidebar target.
-    function collectIds(node: JSONContent) {
-      if (node.type === "heading") {
-        const id = node.attrs?.[TOC_ID_ATTRIBUTE];
-        if (typeof id === "string" && id) {
-          if (seenIds.has(id)) duplicateIds.add(id);
-          seenIds.add(id);
-        }
-      }
-      node.content?.forEach(collectIds);
-    }
-    collectIds(saved);
-    const headings = content.flatMap((node, pos) => {
-      if (node.type !== "heading") return [];
-      const attr = node.attrs?.[TOC_ID_ATTRIBUTE];
-      const id = typeof attr === "string" && attr ? attr : null;
-      return [{ node, pos, level: Number(node.attrs?.level), id }];
-    });
-    const numbers = numberHeadings(headings);
-    const chapters = headings.filter(({ level }) => level === 1);
-    const text = (item: JSONContent): string => item.text ?? (item.content ?? []).map(text).join("");
-    const root = doc.getXmlFragment("default");
-    const blocks = orderedBlocks(root) ?? root.toArray();
-    const sections = chapters.flatMap(({ node, pos, id }) => {
-      const target = sectionTarget(id && !duplicateIds.has(id) ? id : null, () => blocks[pos]);
-      return target ? [{ target, key: sectionKey(target), title: text(node).trim() || UNTITLED_SECTION, number: numbers.get(pos) ?? "" }] : [];
-    });
-    return { kind: "ready", sections } as const;
+    return sidebarSectionsFromDoc(doc);
   } finally { doc.destroy(); }
+}
+
+export function sidebarSectionsFromDoc(doc: Y.Doc) {
+  if (doc.store.pendingStructs || doc.store.pendingDs) return { kind: "incomplete" } as const;
+  if (isNoteFromNewerVersion(doc)) return { kind: "newer" } as const;
+  const saved: JSONContent = orderedNoteJSON(doc);
+  const content = saved.content ?? [];
+  const seenIds = new Set<string>();
+  const duplicateIds = new Set<string>();
+  // The editor's TOC repairs duplicate IDs across the whole document.
+  // Use Yjs identity whenever that repair could change a sidebar target.
+  function collectIds(node: JSONContent) {
+    if (node.type === "heading") {
+      const id = node.attrs?.[TOC_ID_ATTRIBUTE];
+      if (typeof id === "string" && id) {
+        if (seenIds.has(id)) duplicateIds.add(id);
+        seenIds.add(id);
+      }
+    }
+    node.content?.forEach(collectIds);
+  }
+  collectIds(saved);
+  const headings = content.flatMap((node, pos) => {
+    if (node.type !== "heading") return [];
+    const attr = node.attrs?.[TOC_ID_ATTRIBUTE];
+    const id = typeof attr === "string" && attr ? attr : null;
+    return [{ node, pos, level: Number(node.attrs?.level), id }];
+  });
+  const numbers = numberHeadings(headings);
+  const chapters = headings.filter(({ level }) => level === 1);
+  const text = (item: JSONContent): string => item.text ?? (item.content ?? []).map(text).join("");
+  const root = doc.getXmlFragment("default");
+  const blocks = orderedBlocks(root) ?? root.toArray();
+  const sections = chapters.flatMap(({ node, pos, id }) => {
+    const target = sectionTarget(id && !duplicateIds.has(id) ? id : null, () => blocks[pos]);
+    return target ? [{ target, key: sectionKey(target), title: text(node).trim() || UNTITLED_SECTION, number: numbers.get(pos) ?? "" }] : [];
+  });
+  return { kind: "ready", sections } as const;
 }
 
 export function resolveSidebarSection(state: EditorState, target: SectionTarget) {

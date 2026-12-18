@@ -38,6 +38,7 @@ import { headingNumbers, headingNumberingKey } from "@/lib/heading-numbering";
 import { editorOutline, editorOutlines, editorState, execEditor, outlineBlockGroups } from "./commands";
 
 import { editorFragment, focusedSidebarSection, liveSidebarSections } from "@/lib/sidebar-section-data";
+import { reorderSavedSidebarSection, reorderSidebarSection } from "@/lib/section-reorder";
 import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
 import { NEWER_VERSION_MESSAGE } from "@/lib/schema-compatibility";
 import { navigateSidebar, parseSidebarTarget, readSidebarSections } from "./sidebar-sections";
@@ -141,6 +142,18 @@ export function Host() {
       pdfSelectionAction(action, color) { pdfSelectionControls.run(action, color); },
       pdfCommand(command, value) { pdfActions.current?.pdfCommand(command, value); },
       readSidebarSections,
+      reorderSidebarSection(move) {
+        const operation = queue.then(async () => {
+          if (!move || typeof move.moduleId !== "string" || !move.moduleId || typeof move.headingId !== "string" ||
+              !move.headingId || typeof move.anchorId !== "string" || !move.anchorId ||
+              (move.edge !== "before" && move.edge !== "after")) throw new Error("Invalid section move.");
+          const current = active.current;
+          if (current?.moduleId === move.moduleId) await reorderSidebarSection(move, current);
+          else await reorderSavedSidebarSection(move);
+        });
+        queue = settled(operation);
+        return operation;
+      },
       setSidebarSectionsTracking(enabled) {
         tracksSidebarSections.current = enabled;
         refreshSidebarSections.current();
