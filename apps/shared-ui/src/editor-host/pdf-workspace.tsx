@@ -25,7 +25,8 @@ function PdfPanel({ moduleId }: { moduleId: string }) {
   const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
   const doc = docs.find(doc => doc.id === pane.active && doc.moduleId === moduleId);
-  return doc ? <DocumentViewer key={doc.id} doc={doc} nativeTools /> : <PdfFileList moduleId={moduleId} hideHeader />;
+  return doc ? <DocumentViewer key={doc.id} doc={doc} nativeTools paneModuleId={IS_IPAD ? moduleId : undefined} />
+    : <PdfFileList moduleId={moduleId} hideHeader />;
 }
 
 function FullscreenPdf({ documentId, noteModuleId }: { documentId: string; noteModuleId: string | null }) {
@@ -34,7 +35,7 @@ function FullscreenPdf({ documentId, noteModuleId }: { documentId: string; noteM
   const page = useRouterState({ select: state => state.location.search.page });
   const initialPage = typeof page === "number" && Number.isSafeInteger(page) && page > 0 ? page : undefined;
   const libraryPreview = IS_IPAD && noteModuleId === null && doc?.kind === "pdf";
-  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen filesPreview={libraryPreview} nativeTools={!!doc.moduleId || libraryPreview} quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
+  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen filesPreview={libraryPreview} nativeTools={!!doc.moduleId || libraryPreview || (IS_IPAD && !!noteModuleId)} quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
     : <p role={error ? "alert" : "status"} className="p-4 text-sm text-muted-foreground">{error?.message ?? (docs ? "Source PDF is no longer available. Your saved quote is still available." : "Loading document…")}</p>;
 }
 
@@ -109,7 +110,9 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
   const view = controls && controls.documentId === activeId ? controls.state : null;
   const libraryPdf = IS_IPAD && !!routedDocumentId && !moduleId && activeDoc?.kind === "pdf";
   const reader: PdfReaderState | null = open && (readerModuleId || libraryPdf) ? {
-    moduleId: readerModuleId ?? "", activeId: activeDoc ? activeDoc.id : null, title: activeDoc ? documentName(activeDoc.name) : "Files", fullscreen: !!documentId,
+    // Native validates note-reader events against the note displaying the pane.
+    moduleId: (IS_IPAD && !questions ? moduleId ?? readerModuleId : readerModuleId) ?? "",
+    activeId: activeDoc ? activeDoc.id : null, title: activeDoc ? documentName(activeDoc.name) : "Files", fullscreen: !!documentId,
     files: files.map(doc => ({ id: doc.id, name: documentName(doc.name) })),
     supportsReaderTools: view !== null,
     page: view?.page ?? 0, pageCount: view?.pageCount ?? 0, zoom: view?.zoom ?? 100,

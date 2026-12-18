@@ -1,4 +1,4 @@
-import { browserHarness, installTestBridge } from "./support/browser.mjs";
+import { browserHarness, installTestBridge, waitForEditorSelection } from "./support/browser.mjs";
 import { execFileSync } from "node:child_process";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -1443,5 +1443,135 @@ test('iPad note links open without focusing the editor and regular text still ed
     assert.equal(await page.evaluate(() => window.focusCount), 0);
     await page.getByText('Edit here').tap();
     await page.waitForFunction(() => document.activeElement.matches('.tiptap'));
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('iPad inserts a section mention above the keyboard and sends its exact destination on tap', async () => {
+  const note = new Y.Doc();
+  const heading = new Y.XmlElement('heading');
+  heading.setAttribute('level', 1);
+  heading.setAttribute('data-toc-id', 'eigenvectors');
+  const title = new Y.XmlText();
+  title.insert(0, 'Eigenvectors');
+  heading.insert(0, [title]);
+  const intro = new Y.XmlElement('paragraph');
+  const text = new Y.XmlText();
+  text.insert(0, 'Introduction');
+  intro.insert(0, [text]);
+  note.getXmlFragment('default').insert(0, [intro, heading]);
+  const state = Array.from(Y.encodeStateAsUpdate(note));
+  note.destroy();
+  const source = new Y.Doc();
+  const paragraphs = Array.from({ length: 17 }, (_, index) => {
+    const paragraph = new Y.XmlElement('paragraph');
+    const text = new Y.XmlText();
+    text.insert(0, `Paragraph ${index + 1}`);
+    paragraph.insert(0, [text]);
+    return paragraph;
+  });
+  source.getXmlFragment('default').insert(0, [...paragraphs, new Y.XmlElement('paragraph')]);
+  const sourceState = Array.from(Y.encodeStateAsUpdate(source));
+  source.destroy();
+
+  const server = await createServer({ logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 820, height: 900 }, hasTouch: true,
+      userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(({ state, sourceState }) => {
+      window.messages = [];
+      window.installTestBridge({ native(message) {
+        window.messages.push(message);
+        if (message.kind !== 'call') return;
+        const { command, args } = message;
+        let result = [];
+        if (command === 'get_content') result = { state: args.moduleId === 'two' ? state : sourceState, updates: [], files: [] };
+        if (command === 'modules') result = [{ id: 'one', name: 'Scratch' }, { id: 'two', name: 'Linear Algebra' }];
+        if (command === 'list_documents') result = [{ id: 'guide', name: 'Study guide.pdf', moduleId: 'two', moduleName: 'Linear Algebra',
+          kind: 'pdf', available: false, size: 0, pageCount: 2, createdAt: 0, contentId: 'guide-content' }];
+        if (command === 'question_bank_enabled') result = true;
+        if (command === 'question_bank_index' && args.moduleId === 'two') result = {
+          questions: [{ id: 'proof', title: 'Prove the theorem', order: 0 }],
+          worksheets: [{ id: 'practice', title: 'Practice worksheet' }],
+        };
+        if (command === 'add_update') result = { id: window.messages.length, bytes: args.bytes };
+        queueMicrotask(() => window.__memnoterBridge.resolve(message.id, result));
+      } });
+    }, { state, sourceState });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.memnoterEditor);
+    await page.evaluate(async () => {
+      await window.memnoterEditor.open('one');
+      window.memnoterEditor.setTopInset(60);
+    });
+    await page.locator('.tiptap p').last().tap();
+    await waitForEditorSelection(page);
+    await page.keyboard.type('@');
+    await page.getByRole('option', { name: 'Linear Algebra', exact: true }).waitFor();
+    await page.getByRole('option', { name: 'Study guide', exact: true }).waitFor();
+    await page.getByRole('option', { name: /Prove the theorem/ }).waitFor();
+    await page.getByRole('option', { name: /Practice worksheet/ }).waitFor();
+    const menu = page.getByRole('listbox');
+    const keyboardTop = await page.evaluate(() => {
+      const { view, state } = document.querySelector('.tiptap').editor;
+      return Math.ceil(view.coordsAtPos(state.selection.head).bottom + 36);
+    });
+    const bottomBeforeKeyboard = await menu.evaluate(list => list.getBoundingClientRect().bottom);
+    assert.ok(bottomBeforeKeyboard > keyboardTop, `The inset at ${keyboardTop}px must overlap the original menu at ${bottomBeforeKeyboard}px`);
+    await page.evaluate(top => window.memnoterEditor.setBottomInset(window.innerHeight - top), keyboardTop);
+    await page.waitForFunction(top => {
+      const list = document.querySelector('[role="listbox"]');
+      return list?.getBoundingClientRect().bottom <= top;
+    }, keyboardTop);
+    await page.keyboard.type('eigen');
+    const option = page.getByRole('option', { name: 'Eigenvectors Linear Algebra' });
+    await option.waitFor();
+    assert.ok(await menu.evaluate((list, top) => list.getBoundingClientRect().bottom <= top, keyboardTop));
+    await option.tap();
+
+    const link = page.locator('.tiptap [data-mention]');
+    await link.waitFor();
+    assert.match(await link.textContent(), /Eigenvectors/);
+    assert.deepEqual(JSON.parse(await link.getAttribute('data-target')),
+      { kind: 'heading', id: 'two', nodeId: 'eigenvectors', locator: null });
+    await waitForEditorSelection(page);
+    await page.waitForFunction(top => {
+      const { view, state } = document.querySelector('.tiptap').editor;
+      return view.coordsAtPos(state.selection.head).bottom <= top;
+    }, keyboardTop);
+
+    await link.tap();
+    await page.waitForFunction(() => window.messages.some(message => message.event === 'openModule'));
+    assert.deepEqual(await page.evaluate(() => window.messages.filter(message => message.event === 'openModule').map(message => message.payload)),
+      [{ moduleId: 'two', reference: { kind: 'heading', nodeId: 'eigenvectors' } }]);
+
+    assert.equal(await page.evaluate(async () => {
+      const { moduleId, reference } = window.messages.find(message => message.event === 'openModule').payload;
+      await window.memnoterEditor.open(moduleId);
+      return window.memnoterEditor.navigateMention(moduleId, reference);
+    }), true);
+    await page.waitForFunction(() => Math.abs(document.querySelector('.tiptap h1').getBoundingClientRect().top -
+      document.querySelector('.app-scroll-container').getBoundingClientRect().top - 60) < 2);
+
+    await page.evaluate(() => window.memnoterEditor.open('one'));
+    await page.locator('.tiptap p').last().tap();
+    await waitForEditorSelection(page);
+    await page.evaluate(() => {
+      const editor = document.querySelector('.tiptap').editor;
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    });
+    await waitForEditorSelection(page);
+    await page.keyboard.type('@study');
+    await page.getByRole('option', { name: 'Study guide', exact: true }).tap();
+    await page.locator('.tiptap [data-mention]').filter({ hasText: 'Study guide' }).tap();
+    await page.waitForFunction(() => {
+      const reader = window.messages.findLast(message => message.event === 'pdfReader')?.payload;
+      return reader?.activeId === 'guide' && reader.moduleId === 'one' && reader.fullscreen;
+    });
+    await page.evaluate(() => window.memnoterEditor.pdfCommand('backToNote'));
+    await page.getByRole('complementary', { name: 'Files' }).waitFor({ state: 'hidden' });
   } finally { await browser?.close(); await server.close(); }
 });

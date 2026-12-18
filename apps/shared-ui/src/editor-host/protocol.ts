@@ -181,6 +181,7 @@ export interface SidebarSectionSnapshot {
   focusedKey?: string | null;
   error?: string;
 }
+export type MentionReference = { kind: "heading" | "image" | "question" | "worksheet"; nodeId: string };
 export interface NativeEvents {
   viewState: NativeViewState;
   cardsChanged: null;
@@ -196,7 +197,7 @@ export interface NativeEvents {
   slideshow: { open: boolean };
   editDrawing: { moduleId: string; imageId: string; sourceId: string | null };
   pickPdfs: { moduleId: string };
-  openModule: { moduleId: string };
+  openModule: { moduleId: string; reference?: MentionReference };
   pdfViewState: { documentId: string; page: number; zoom: number };
   pdfState: { moduleId: string | null; open: boolean; coveringNote: boolean; focused: boolean };
   worksheetEditorState: { active: boolean; moduleId: string; answerId?: string } & Partial<EditorState>;
@@ -217,7 +218,7 @@ export interface EditorApi {
   setTopInset(px: number): void;
   revealCard(moduleId: string, cardId: string): void;
   open(moduleId: string): Promise<void>;
-  openQuestions(scope: string | null): Promise<void>;
+  openQuestions(scope: string | null, reference?: MentionReference | null): Promise<void>;
   closeQuestions(): Promise<void>;
   flush(): Promise<void>;
   refreshModules(): Promise<void>;
@@ -235,6 +236,7 @@ export interface EditorApi {
   readSidebarSections(moduleId: string): Promise<SidebarSectionSnapshot>;
   setSidebarSectionsTracking(enabled: boolean): void;
   navigateSidebar(moduleId: string, target: SidebarTarget): SidebarNavigationResult;
+  navigateMention(moduleId: string, reference: MentionReference): boolean;
   setOutlineTracking(enabled: boolean): void;
   focus(): boolean;
 }

@@ -5,28 +5,30 @@ import { beginHostNavigation, editorHost } from "@/lib/editor-host";
 import { settled } from "@/lib/async-work";
 import { EditorHostProvider } from "@/lib/editor-host-context";
 import { pdfAnnotationSaveStatusStore } from "@/lib/pdf-annotation-store";
-import { BRIDGE_VERSION, EXEC_COMMANDS } from "./protocol";
+import { BRIDGE_VERSION, EXEC_COMMANDS, type MentionReference } from "./protocol";
 import { onRemote, onFileStored } from "@/lib/sync/apply-remote";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { sectionFocusKey } from "@/lib/section-focus";
 import { IS_IPAD } from "@/lib/platform";
-import { observeNoteLinks } from "./note-links";
+import { navigateMention, observeNoteLinks } from "./note-links";
 import { observeCardInfo } from "./card-info";
 import { observeScroll, traceScroll, hasSectionAnchor, revealCaret, sectionToTop } from "./scroll";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { NativePdfWorkspace, type NativePdfActions } from "./pdf-workspace";
 import Tiptap from "@/components/Tiptap";
+import { MentionProvider } from "@/components/mentions";
+import { refreshSuggestionLayout } from "@/components/suggestion-layout";
 import { QuestionBank } from "@/components/question-bank";
 import { useBankGate } from "@/lib/question-bank";
 import { useModules } from "@/lib/modules";
-import { updatePdfPane, useAnyWorksheetOpen } from "@/lib/pdf-pane";
+import { openPdfPane, requestPdfPage, updatePdfPane, useAnyWorksheetOpen } from "@/lib/pdf-pane";
 import SaveStatus from "@/components/save-status";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { exportPdfDraft, importPdfDraft } from "./pdf-draft";
 import { postNativeEvent } from "@/lib/backend";
 import { AddPdf } from "@/components/add-pdf";
-import { listDocuments } from "@/lib/documents";
+import { listDocuments, type DocumentRecord } from "@/lib/documents";
 import { convertLegacyDocument } from "./legacy-import";
 import { documentsKey } from "@/lib/use-documents";
 import { queryClient } from "@/lib/query-client";
@@ -49,7 +51,7 @@ async function flushHostWrites() {
 
 // Use the desktop /questions data source and components without its app shell.
 // QuestionBank owns the worksheet picker and renders WorksheetAttempt itself.
-function NativeQuestions({ scope, onOpenSource, visible, tablet, phone, worksheetModule }: { scope: string | null; onOpenSource(documentId: string): void; visible: boolean; tablet: boolean; phone: boolean; worksheetModule: string | null }) {
+function NativeQuestions({ scope, onOpenSource, visible, tablet, phone, worksheetModule, reference, clearReference }: { scope: string | null; onOpenSource(documentId: string): void; visible: boolean; tablet: boolean; phone: boolean; worksheetModule: string | null; reference: MentionReference | null; clearReference(): void }) {
   const enabled = useBankGate();
   const { data: modules = [], isPending, error } = useModules();
   if (!enabled) return <p className="text-center text-sm text-muted-foreground">Questions are not available.</p>;
@@ -63,6 +65,9 @@ function NativeQuestions({ scope, onOpenSource, visible, tablet, phone, workshee
     {scopedModules.map(module => <section key={module.id} className="questions-module" aria-label={module.name || "Untitled module"}>
       {!selectedModule && <h2 className="bank-module-heading mb-4 text-sm font-medium text-muted-foreground">{module.name || "Untitled module"}</h2>}
       <QuestionBank moduleId={module.id} onOpenSource={onOpenSource} hideWhenEmpty={tablet && !scope} nativeToolbar={visible && !!scope && tablet}
+        questionReference={scope === module.id && reference?.kind === "question" ? reference.nodeId : undefined}
+        worksheetReference={scope === module.id && reference?.kind === "worksheet" ? reference.nodeId : undefined}
+        onCloseWorksheetReference={clearReference}
         nativeWorksheetToolbar={!phone || selectedModule === module.id} />
     </section>)}
   </div>;
@@ -77,17 +82,19 @@ export function Host() {
   const pdfActions = useRef<NativePdfActions>(null);
   const [moduleId, setModuleId] = useState<string | null>(null);
   const [questions, setQuestions] = useState<{ open: boolean; moduleId: string | null; mounted: boolean }>({ open: false, moduleId: null, mounted: false });
+  const [questionReference, setQuestionReference] = useState<MentionReference | null>(null);
   const [questionSourceOpen, setQuestionSourceOpen] = useState<string | null>(null);
   const tablet = document.documentElement.classList.contains("native-tablet");
   const phone = document.documentElement.classList.contains("native-phone");
   const openWorksheetModule = useAnyWorksheetOpen();
   const worksheetModule = (tablet || phone) && (!questions.moduleId || questions.moduleId === openWorksheetModule) ? openWorksheetModule : null;
   const questionSurface = useRef(questions);
-  const showQuestions = (open: boolean, scope: string | null = questionSurface.current.moduleId) => {
+  const showQuestions = (open: boolean, scope: string | null = questionSurface.current.moduleId, reference: MentionReference | null = null) => {
     if (!open || scope !== questionSurface.current.moduleId) setQuestionSourceOpen(null);
     const next = { open, moduleId: scope, mounted: questionSurface.current.mounted || open };
     questionSurface.current = next;
     setQuestions(next);
+    setQuestionReference(reference);
     postNativeEvent("questionBankState", { open, moduleId: scope });
   };
   const { activeEditor } = useActiveEditor();
@@ -154,6 +161,15 @@ export function Host() {
         flushSync(() => pdfActions.current?.closeFiles());
         return navigateSidebar(current.editor, target);
       },
+      navigateMention(id, reference) {
+        const current = active.current;
+        if (!IS_IPAD || opening.current || questionSurface.current.open || current?.moduleId !== id ||
+            !current.isReady || current.editor.isDestroyed || isSchemaReadOnly(current.editor)) return false;
+        flushSync(() => pdfActions.current?.closeFiles());
+        const result = navigateMention(current.editor, reference);
+        if (result) flushPersistedViews();
+        return result;
+      },
       setOutlineTracking(enabled) { outlineTracking.current = enabled; refreshOutline.current(); },
       async adaptExistingImages() {
         await (await import("../lib/adapt-existing-images")).adaptExistingImages();
@@ -169,6 +185,7 @@ export function Host() {
         element.dataset.topInset = String(px);
         element.style.setProperty("--top-inset", `${px}px`);
         element.parentElement?.style.setProperty("--top-inset", `${px}px`);
+        if (IS_IPAD) refreshSuggestionLayout(element);
         const editor = active.current?.editor;
         if (!hasSectionAnchor(element) && editor && !editor.isDestroyed) revealCaret(editor.view, "inset");
       },
@@ -181,6 +198,7 @@ export function Host() {
         element.style.setProperty("--bottom-inset", `${px}px`);
         element.parentElement?.style.setProperty("--bottom-inset", `${px}px`);
         document.documentElement.style.setProperty("--native-bottom-inset", `${px}px`);
+        if (IS_IPAD) refreshSuggestionLayout(element);
         const editor = active.current?.editor;
         if (!hasSectionAnchor(element) && editor && !editor.isDestroyed) revealCaret(editor.view, "inset");
       },
@@ -207,7 +225,7 @@ export function Host() {
         queue = settled(operation);
         return operation;
       },
-      openQuestions(scope) {
+      openQuestions(scope, reference) {
         const operation = queue.then(async () => {
           if (scope !== null && (typeof scope !== "string" || !scope)) throw new Error("openQuestions requires a moduleId or null");
           await flushHostWrites();
@@ -215,7 +233,7 @@ export function Host() {
           const id = active.current?.moduleId;
           if (id) updatePdfPane(id, { open: false });
           await router.navigate({ to: "/" });
-          showQuestions(true, scope);
+          showQuestions(true, scope, IS_IPAD ? reference : null);
         }).catch(error => { throw fail(error); });
         queue = settled(operation);
         return operation;
@@ -266,7 +284,7 @@ export function Host() {
         opening.current = null;
         setModuleId(null);
         pending.reject(error instanceof Error ? error : new Error(String(error)));
-      } else fail(error);
+      } else if (event.query.queryKey[0] !== "mention-note" && event.query.queryKey[0] !== "question-bank-index") fail(error);
     });
     const stopMutations = queryClient.getMutationCache().subscribe(event => {
       if (event.type === "updated" && event.action.type === "error") fail(event.mutation.state.error);
@@ -288,7 +306,16 @@ export function Host() {
   useEffect(() => {
     if (!activeEditor?.isReady) return;
     const { editor, moduleId: id } = activeEditor;
-    const stopLinks = IS_IPAD ? observeNoteLinks(editor.view.dom, id) : undefined;
+    const stopLinks = IS_IPAD ? observeNoteLinks(editor.view.dom, (documentId, page) => {
+      const document = queryClient.getQueryData<DocumentRecord[]>(documentsKey)?.find(doc => doc.id === documentId);
+      if (document && document.moduleId !== id) {
+        // The beside pane lists files assigned to this note.
+        void router.navigate({ to: "/files/$documentId", params: { documentId }, search: page ? { page } : {} });
+      } else {
+        if (page) requestPdfPage(documentId, page, id);
+        openPdfPane(id, documentId);
+      }
+    }) : undefined;
     let lastOutline = "";
     let lastCurrent: string | null | undefined;
     const publishCurrent = () => {
@@ -452,10 +479,11 @@ export function Host() {
     if (questions.moduleId) updatePdfPane(questions.moduleId, { open: true, active: documentId });
     else setQuestionSourceOpen(documentId);
   };
+  const note = moduleId && <Tiptap key={moduleId} moduleId={moduleId} sidebarSectionsEnabled={() => tracksSidebarSections.current} />;
   return <EditorHostProvider value={editorHost}><NativePdfWorkspace questions={questions.open} moduleId={questions.open ? questions.moduleId : moduleId} actions={pdfActions} sourceDocumentId={worksheetModule ? null : questionSourceOpen} onCloseSource={() => setQuestionSourceOpen(null)}><SaveStatus /><AddPdf />
     <main ref={container} style={questions.open ? { display: "none" } : undefined} className="app-scroll-container h-full overflow-y-auto p-4">
-      {moduleId && <Tiptap key={moduleId} moduleId={moduleId} sidebarSectionsEnabled={() => tracksSidebarSections.current} />}
+      {note && (IS_IPAD ? <MentionProvider>{note}</MentionProvider> : note)}
     </main>
-    {questions.mounted && <main aria-label={worksheetModule ? "Worksheet" : "Questions"} style={!questions.open ? { display: "none" } : undefined} className="app-scroll-container native-questions h-full overflow-y-auto p-4"><NativeQuestions visible={questions.open} scope={questions.moduleId} onOpenSource={openQuestionSource} tablet={tablet} phone={phone} worksheetModule={worksheetModule} /></main>}
+    {questions.mounted && <main aria-label={worksheetModule ? "Worksheet" : "Questions"} style={!questions.open ? { display: "none" } : undefined} className="app-scroll-container native-questions h-full overflow-y-auto p-4"><NativeQuestions visible={questions.open} scope={questions.moduleId} onOpenSource={openQuestionSource} tablet={tablet} phone={phone} worksheetModule={worksheetModule} reference={questionReference} clearReference={() => setQuestionReference(null)} /></main>}
   </NativePdfWorkspace></EditorHostProvider>;
 }
