@@ -36,7 +36,7 @@ type DiffInput = Pick<Parameters<typeof diffBackupNote>[0], "imagePath" | "pdfAp
 
 export type BackupReviewFile = { path: string; title: string; hash: string } & (
   | { kind: "read-only"; reason: string; missing?: boolean }
-  | { kind: "note"; moduleId: string; hunks: BackupHunk[]; input: DiffInput; conflict: boolean; revision: string }
+  | { kind: "note"; moduleId: string; hunks: BackupHunk[]; input: DiffInput; conflict: boolean; revision: string; recentActivity?: boolean }
 );
 
 function ownsNote(file: EditedFile, module: Module) {
@@ -260,11 +260,15 @@ export async function applyAutomaticBackupEdits(
         }
         const prose = jsonToMarkdown({ type: "doc", content: updated }, input.imagePath);
         const originalMarkdown = input.section?.original ?? jsonToMarkdown(original, input.imagePath);
-        // A paused in-place write can look stable. Review deletions of half
-        // the exported content or more, even if the remaining Markdown is valid.
-        if (!input.edited.trim() || prose.trim().length <= originalMarkdown.trim().length / 2) return false;
+        const exported = [originalMarkdown, input.pdfAppendix].filter(Boolean).join("\n\n").trimEnd();
+        const edited = input.edited.replace(/\r\n?/g, "\n");
+        const trimmed = edited.trimEnd();
+        // A paused in-place write can leave a valid prefix, even if most of
+        // the exported content is still present.
+        if (!trimmed || prose.trim().length <= originalMarkdown.trim().length / 2 ||
+          (trimmed.length < exported.length && exported.startsWith(trimmed))) return false;
         const markdown = [prose, input.pdfAppendix].filter(Boolean).join("\n\n");
-        if (markdown !== input.edited.replace(/\r\n?/g, "\n").replace(/\n+$/, "")) return false;
+        if (markdown !== edited.replace(/\n+$/, "")) return false;
       }
       const bytes = Array.from(Y.encodeStateAsUpdate(doc, before));
       // Check the live editor immediately before IPC. The native write also

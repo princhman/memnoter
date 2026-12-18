@@ -613,6 +613,7 @@ for (const [name, kind] of [
   ["a recent local edit requires review even when the backup includes it", "recent"],
   ["an empty backup file requires review", "empty"],
   ["a truncated backup file requires review", "truncated"],
+  ["a truncated backup file that keeps most of the note requires review", "prefix"],
   ["a heading title that changes the backup path requires review", "heading"],
 ]) {
   test(name, async () => {
@@ -672,12 +673,17 @@ for (const [name, kind] of [
         assert.ok(baseline.includes(expected));
         const external = kind === "empty" ? ""
           : kind === "truncated" ? "Keep\n"
+          : kind === "prefix" ? original.slice(0, original.lastIndexOf(" and ")) + "\r\n"
           : kind === "heading" ? baseline.replace("# Maps", "# Travel")
           : baseline.replace("original map", "updated map");
+        if (kind === "prefix") assert.ok(external.trimEnd().length > baseline.trimEnd().length / 2);
         await writeFile(path, external);
         const dialog = page.getByRole("dialog", { name: "Backup edits" });
         await dialog.getByRole("button", { name: `Apply ${filename}`, exact: true }).waitFor({ timeout: 12_000 });
-        if (kind === "recent") await dialog.getByText("Both the note and the backup file changed.").waitFor();
+        if (kind === "recent") {
+          await dialog.getByText("Automatic apply paused because of recent activity in Memnoter.").waitFor();
+          assert.equal(await dialog.getByText("Both the note and the backup file changed.").count(), 0);
+        }
         assert.equal(imports, 0);
         assert.equal(await editor.getByText(expected, { exact: true }).count(), 1);
         assert.equal(await readFile(path, "utf8"), external);

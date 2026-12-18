@@ -13,6 +13,7 @@ import { backupNoteRevision, localBackupSettings, resolveBackupFiles, runBackupT
 import { queryClient } from "@/lib/query-client";
 import { isSecondaryWindow } from "@/lib/backend";
 import { lastNoteEditAt, saveQueue } from "@/lib/saves";
+import { backupReviewCopy } from "./settings-copy";
 
 const backupReview = createStore<{ folder: string; files: BackupReviewFile[] } | null>(null);
 const toastId = "local-backup-edits";
@@ -80,12 +81,13 @@ function useAutomaticBackupEdits() {
   const folder = data?.enabled ? data.folder : null;
   const splitByHeading = data?.splitByHeading ?? false;
   const { activeEditor } = useActiveEditor();
-  const hasLocalChanges = useEffectEvent(({ moduleId, revision }: NoteFile) => {
-    if (saveQueue.pending(moduleId).length) return true;
-    if (activeEditor?.moduleId !== moduleId) return false;
+  const reasonToReview = useEffectEvent(({ moduleId, revision }: NoteFile) => {
+    if (saveQueue.pending(moduleId).length) return "recent-activity";
+    if (activeEditor?.moduleId !== moduleId) return;
     const doc: unknown = ySyncPluginKey.getState(activeEditor.editor.state)?.doc;
-    return !(doc instanceof Y.Doc) || backupNoteRevision(doc) !== revision ||
-      Date.now() - (lastNoteEditAt(doc) ?? -Infinity) < 5_000;
+    if (!(doc instanceof Y.Doc)) return "revision";
+    if (Date.now() - (lastNoteEditAt(doc) ?? -Infinity) < 5_000) return "recent-activity";
+    if (backupNoteRevision(doc) !== revision) return "revision";
   });
 
   useEffect(() => {
@@ -121,14 +123,14 @@ function useAutomaticBackupEdits() {
           group.push(file);
           groups.set(file.moduleId, group);
         }
-        const editing = new Set<string>();
+        const recentlyEdited = new Set<string>();
         for (const files of groups.values()) {
           if (!isActive()) return;
           const canCommit = () => {
             if (!isActive()) return false;
-            if (!hasLocalChanges(files[0])) return true;
-            editing.add(files[0].moduleId);
-            return false;
+            const reason = reasonToReview(files[0]);
+            if (reason === "recent-activity") recentlyEdited.add(files[0].moduleId);
+            return !reason;
           };
           try {
             if (await runBackupTask(async () => isActive() && applyAutomaticBackupEdits(folder, splitByHeading, files, canCommit))) {
@@ -142,7 +144,7 @@ function useAutomaticBackupEdits() {
         const remaining = (await readBackupEdits(folder, true)).filter(file => ready.some(candidate =>
           candidate.path === file.path && candidate.hash === file.hash));
         const files = (await buildBackupReview(remaining)).map(file =>
-          file.kind === "note" && editing.has(file.moduleId) ? { ...file, conflict: true } : file);
+          file.kind === "note" && recentlyEdited.has(file.moduleId) ? { ...file, recentActivity: true } : file);
         if (files.length && isActive()) {
           for (const file of files) offered.set(file.path, file.hash);
           backupReview.setState(() => ({ folder, files }));
@@ -264,6 +266,8 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
               const discardsEdits = batch[0] === file && batch.some(note => applicableCount(note) < note.hunks.length);
               const missing = file.kind === "read-only" && file.missing;
               const conflict = file.kind === "note" && file.conflict;
+              const reviewReason = conflict ? backupReviewCopy.conflict
+                : file.kind === "note" && file.recentActivity ? backupReviewCopy.recentActivity : null;
               const status = alreadyApplied ? "Note edits applied. The backup still needs updating."
                 : file.kind === "read-only" ? file.reason
                 : !file.hunks.length ? "The Markdown content already matches the note."
@@ -275,8 +279,8 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
                   <div className="min-w-0 flex-1 basis-48">
                     {file.title !== file.path && <div className="wrap-anywhere font-medium">{file.title}</div>}
                     <div className={file.title === file.path ? "wrap-anywhere font-medium" : "wrap-anywhere text-xs text-muted-foreground"}>{file.path}</div>
-                    {conflict && confirming !== file.path &&
-                      <p className="mt-1 text-sm text-muted-foreground">Both the note and the backup file changed.</p>}
+                    {reviewReason && confirming !== file.path &&
+                      <p className="mt-1 text-sm text-muted-foreground">{reviewReason}</p>}
                     {status && confirming !== file.path && <p className={discardsEdits ? "mt-1 text-sm text-destructive" : "mt-1 text-sm text-muted-foreground"}>{status}</p>}
                   </div>
                   <div className={confirming === file.path ? "hidden" : "flex min-w-0 flex-wrap gap-1"}>
