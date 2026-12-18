@@ -4,6 +4,7 @@ import type { ApplyResult } from "../lib/sync/apply-remote";
 import type { ModuleView } from "../lib/store";
 import type { Grade } from "../lib/fsrs";
 import type { SidebarSection, SidebarTarget } from "../lib/sidebar-section-data";
+import type { SectionReorder } from "../lib/section-reorder";
 
 export const BRIDGE_VERSION = 1;
 export const FILE_SCHEME = "memnoter-file";
@@ -234,6 +235,7 @@ export interface EditorApi {
   pdfCommand(command: PdfCommand, value?: string | number | null): void;
   exec(command: ExecCommand, args?: Record<string, unknown>): boolean;
   readSidebarSections(moduleId: string): Promise<SidebarSectionSnapshot>;
+  reorderSidebarSection(move: SectionReorder): Promise<void>;
   setSidebarSectionsTracking(enabled: boolean): void;
   navigateSidebar(moduleId: string, target: SidebarTarget): SidebarNavigationResult;
   navigateMention(moduleId: string, reference: MentionReference): boolean;

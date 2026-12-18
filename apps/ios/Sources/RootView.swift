@@ -74,6 +74,7 @@ struct RootView: View {
     @State private var expandedSidebarModules: Set<String> = []
     @State private var savedSidebarSections: [String: SidebarSectionSnapshot] = [:]
     @State private var sidebarSectionRevisions: [String: Int] = [:]
+    @State private var movingSidebarSection = false
     @State private var sidebarEditMode: EditMode = .inactive
     @State private var detailWidth: CGFloat = 0
     @State private var inkAnchor: CGRect?
@@ -537,7 +538,9 @@ struct RootView: View {
         AnyView(Group {
             Section {
                 let rows = SidebarLayout.rows(items: store.sidebarItems, modules: store.modules)
-                if sidebarSectionsEnabled && !sidebarEditMode.isEditing {
+                if sidebarSectionsEnabled && sidebarEditMode.isEditing && UIDevice.current.userInterfaceIdiom == .pad {
+                    tabletSidebarEditingRows(rows)
+                } else if sidebarSectionsEnabled && !sidebarEditMode.isEditing {
                     ForEach(rows) { row in
                         switch row {
                         case .folder(let item): folderRow(item)
@@ -582,6 +585,67 @@ struct RootView: View {
             }
         })
     }
+
+    private func tabletSidebarEditingRows(_ rows: [SidebarRow]) -> some View {
+        // Keep one List row per element so onMove offsets include the expanded chapters.
+        let editingRows = rows.flatMap { row -> [SidebarEditingRow] in
+            guard case .module(let item, let module) = row, sectionsEnabled(module.id),
+                  expandedSidebarModules.contains(module.id),
+                  let snapshot = session?.sidebarSections(for: module.id) ?? savedSidebarSections[module.id],
+                  snapshot.error == nil else { return [.item(row)] }
+            let canMove = snapshot.sections.count > 1 && session?.ready == true && !movingSidebarSection
+            return [.item(row)] + snapshot.sections.map {
+                .section(module, $0, inFolder: item.folder_id != nil, canMove: canMove)
+            }
+        }
+        return ForEach(editingRows) { row in
+            switch row {
+            case .item(.folder(let item)):
+                folderRow(item)
+            case .item(.module(let item, let module)):
+                moduleRow(module, inFolder: item.folder_id != nil, showsSections: sectionsEnabled(module.id))
+            case .section(let module, let section, let inFolder, let canMove):
+                SidebarChapterRow(
+                    module: module, section: section,
+                    focused: selected == module.id && session?.sidebarSections(for: module.id)?.focusedKey == section.key,
+                    inFolder: inFolder
+                ) { target in
+                    navigate(module.id, sidebarTarget: .section(target))
+                }
+                .moveDisabled(!canMove)
+            }
+        }
+        .onMove { source, destination in
+            guard let first = source.first, editingRows.indices.contains(first),
+                  (0...editingRows.count).contains(destination) else { return }
+            switch editingRows[first] {
+            case .item:
+                guard source.allSatisfy({ editingRows[$0].item != nil }) else { return }
+                let itemSource = IndexSet(source.map { editingRows.prefix($0).compactMap(\.item).count })
+                let itemDestination = editingRows.prefix(destination).compactMap(\.item).count
+                let items = store.sidebarItems
+                Task { await store.saveSidebar(SidebarLayout.move(items: items, rows: rows, from: itemSource, to: itemDestination)) }
+            case .section(let module, let heading, _, let canMove):
+                guard canMove, !movingSidebarSection, source.count == 1,
+                      destination != first, destination != first + 1, let session, session.ready else { return }
+                let movingDown = destination > first
+                let anchorIndex = movingDown ? destination - 1 : destination
+                guard let anchor = editingRows[anchorIndex].section(in: module.id) else { return }
+                movingSidebarSection = true
+                Task {
+                    defer {
+                        movingSidebarSection = false
+                        sidebarSectionRevisions[module.id, default: 0] += 1
+                    }
+                    do {
+                        try await session.reorderSidebarSection(module.id, heading: heading.key, anchor: anchor.key,
+                                                                after: movingDown)
+                    } catch { store.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
     private var sidebarResults: AnyView {
         AnyView(Group {
             if !search.isEmpty {
