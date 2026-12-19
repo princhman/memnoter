@@ -116,7 +116,7 @@ pub fn add_document_bytes(
     validate_size(bytes.len() as u64)?;
     let bytes = crate::latex_archive::import(&name, bytes)?;
     validate_size(bytes.len() as u64)?;
-    let kind = detect_kind(&bytes, &name)?;
+    let kind = detect_kind(&bytes, &name, None)?;
     let file_type = mime(kind);
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;
@@ -686,7 +686,7 @@ pub struct EditableKind {
     pub mime: &'static str,
     pub extension: &'static str,
     pub vault_map: &'static str,
-    pub zip_entry: &'static str,
+    pub zip_entry: Option<&'static str>,
 }
 
 pub static EDITABLE_KINDS: &[EditableKind] = &[
@@ -695,17 +695,29 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         mime: DOCX_MIME,
         extension: "docx",
         vault_map: "wordDocuments",
-        zip_entry: "word/document.xml",
+        zip_entry: Some("word/document.xml"),
     },
     EditableKind {
         kind: "pptx",
         mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         extension: "pptx",
         vault_map: "presentationDocuments",
-        zip_entry: "ppt/presentation.xml",
+        zip_entry: Some("ppt/presentation.xml"),
     },
-    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: "memnoter-latex.json" },
-
+    EditableKind {
+        kind: "latex",
+        mime: "application/vnd.memnoter.latex+zip",
+        extension: "tex",
+        vault_map: "latexDocuments",
+        zip_entry: Some("memnoter-latex.json"),
+    },
+    EditableKind {
+        kind: "markdown",
+        mime: "text/markdown",
+        extension: "md",
+        vault_map: "markdownDocuments",
+        zip_entry: None,
+    },
 ];
 
 pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
@@ -714,6 +726,12 @@ pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
 
 pub fn mime(kind: &str) -> &'static str {
     editable_kind(kind).map_or("application/pdf", |entry| entry.mime)
+}
+
+pub fn markdown_stem(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
+        .then_some(stem)
 }
 
 pub const STALE_DOCUMENT_CONTENT: &str = "STALE_DOCUMENT_CONTENT";
@@ -771,7 +789,7 @@ pub(crate) fn migrate_word_recovery(conn: &Connection) -> CommandResult<()> {
         alter table word_document_recoveries rename to word_document_conflicts;").map_err(db_err)
 }
 
-fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
+fn detect_kind(bytes: &[u8], name: &str, stored_kind: Option<&str>) -> CommandResult<&'static str> {
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
     }
@@ -784,18 +802,23 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
         .into());
     }
     if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
-        if zip.by_name("memnoter-latex.json").is_ok() { crate::latex_archive::validate(bytes)?; return Ok("latex"); }
+        if zip.by_name("memnoter-latex.json").is_ok() {
+            crate::latex_archive::validate(bytes)?;
+            return Ok("latex");
+        }
         for entry in EDITABLE_KINDS {
-            if zip
-                .by_name(entry.zip_entry)
-                .is_ok_and(|file| !file.is_dir())
+            if entry
+                .zip_entry
+                .is_some_and(|path| zip.by_name(path).is_ok_and(|file| !file.is_dir()))
             {
-                if entry.kind == "latex" { crate::latex_archive::validate(bytes)?; }
                 return Ok(entry.kind);
             }
         }
+    } else if stored_kind.map_or_else(|| markdown_stem(name).is_some(), |kind| kind == "markdown") {
+        std::str::from_utf8(bytes).map_err(|_| "Markdown files must be valid UTF-8")?;
+        return Ok("markdown");
     }
-    Err("This file is not a supported PDF, DOCX, PPTX or LaTeX file".into())
+    Err("This file is not a supported PDF, DOCX, PPTX, LaTeX or Markdown file".into())
 }
 
 pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {
@@ -938,7 +961,7 @@ fn save_content(
             original
         }
     };
-    if detect_kind(&bytes, &record.name)? != record.kind {
+    if detect_kind(&bytes, &record.name, Some(&record.kind))? != record.kind {
         return Err("Saved content must match the document kind".into());
     }
     let asset = Uuid::new_v4().to_string();

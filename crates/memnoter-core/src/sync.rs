@@ -1031,7 +1031,9 @@ pub(crate) fn preserve_word_conflict(
         .map_err(db_err)?;
     let editable = editable_kind(&kind).ok_or("Document cannot be edited")?;
     let suffix = format!(".{}", editable.extension);
-    let stem = if name.to_lowercase().ends_with(&suffix) {
+    let stem = if kind == "markdown" {
+        crate::documents::markdown_stem(&name).unwrap_or(&name)
+    } else if name.to_lowercase().ends_with(&suffix) {
         &name[..name.len() - suffix.len()]
     } else {
         &name
@@ -3471,9 +3473,12 @@ mod tests {
         if kind == "latex" {
             return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap();
         }
+        if kind == "markdown" {
+            return text.as_bytes().to_vec();
+        }
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file(
-            editable_kind(kind).unwrap().zip_entry,
+            editable_kind(kind).unwrap().zip_entry.unwrap(),
             zip::write::SimpleFileOptions::default(),
         )
         .unwrap();
@@ -4420,21 +4425,13 @@ mod tests {
 
     #[test]
     fn editable_document_mentions_do_not_transfer_only_the_original_asset_on_module_deletion() {
-        use std::io::Write;
         use yrs::{Xml, XmlElementPrelim, XmlFragment};
         for kind in EDITABLE_KINDS {
             let dir = std::env::temp_dir().join(format!("document-owner-{}", uuid::Uuid::new_v4()));
             let core = crate::Core::open(&dir).unwrap();
             let owner = crate::create_module(&core.db, "Owner".into()).unwrap();
             let survivor = crate::create_module(&core.db, "Survivor".into()).unwrap();
-            let bytes = |text: &str| {
-                if kind.kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
-                let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-                zip.start_file(kind.zip_entry, zip::write::SimpleFileOptions::default())
-                    .unwrap();
-                zip.write_all(text.as_bytes()).unwrap();
-                zip.finish().unwrap().into_inner()
-            };
+            let bytes = |text: &str| editable_bytes(kind.kind, text);
             let imported = crate::add_document_bytes(
                 &dir,
                 &core.db,
@@ -4560,6 +4557,11 @@ mod tests {
     #[test]
     fn latex_autosaves_publish_download_conflict_cleanup_and_delete() { editable_roundtrip("latex"); }
 
+    #[test]
+    fn markdown_autosaves_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("markdown");
+    }
+
     fn editable_roundtrip(kind: &str) {
         use crate::documents::*;
         use base64::Engine;
@@ -4568,24 +4570,19 @@ mod tests {
         let a = crate::Core::open(&a_dir).unwrap();
         let b = crate::Core::open(&b_dir).unwrap();
         let module = crate::create_module(&a.db, "Words".into()).unwrap();
-        let word_bytes = |text: &str| {
-            if kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
-            use std::io::Write;
-            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-            zip.start_file(
-                editable_kind(kind).unwrap().zip_entry,
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-            zip.write_all(text.as_bytes()).unwrap();
-            zip.finish().unwrap().into_inner()
+        let word_bytes = |text: &str| editable_bytes(kind, text);
+        let extension = editable_kind(kind).unwrap().extension;
+        let filename = if kind == "markdown" {
+            "Book.MARKDOWN".to_owned()
+        } else {
+            format!("Book.{extension}")
         };
         let original = word_bytes("original");
         let doc = crate::add_document_bytes(
             &a_dir,
             &a.db,
             Some(module.clone()),
-            format!("Book.{}", editable_kind(kind).unwrap().extension),
+            filename.clone(),
             original.clone(),
         )
         .unwrap();
@@ -4726,7 +4723,7 @@ mod tests {
                     r.get::<_, String>(0)
                 })
                 .unwrap(),
-                format!("Book.{}", editable_kind(kind).unwrap().extension)
+                filename
             );
             map.insert(
                 &mut vault.transact_mut(),
@@ -4759,10 +4756,9 @@ mod tests {
                 .content_id,
             two.content_id
         );
-        assert_eq!(
-            missing_files(&b.db.lock().unwrap()).unwrap()[0].file_id,
-            edited.content_id
-        );
+        let missing = missing_files(&b.db.lock().unwrap()).unwrap();
+        assert_eq!(missing[0].file_id, edited.content_id);
+        assert_eq!(missing[0].file_type, mime(kind));
         assert_eq!(
             publish_document(
                 &b_dir,
@@ -4807,7 +4803,7 @@ mod tests {
         let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
         assert_eq!(copies.len(), 2);
         let copy = copies.iter().find(|d| d.id != doc.id).unwrap();
-        assert_eq!(copy.name, format!("Book (conflicted copy).{}", editable_kind(kind).unwrap().extension));
+        assert_eq!(copy.name, format!("Book (conflicted copy).{extension}"));
         assert!(crate::file_folders::file_folder_items(&b.db).unwrap().iter().any(|item|matches!(item,crate::file_folders::FileFolderItem::Placement{id,folder_id:Some(folder),..} if id==&copy.id && folder=="word-folder")));
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())
@@ -4855,7 +4851,7 @@ mod tests {
                 .find(|d| d.id == doc.id)
                 .unwrap()
                 .name,
-            format!("Book.{}", editable_kind(kind).unwrap().extension)
+            filename
         );
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())

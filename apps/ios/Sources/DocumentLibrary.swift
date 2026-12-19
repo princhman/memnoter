@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// `.ppt` are converted by shared-ui's desktop converters before core stores them.
 enum DocumentImport {
     static let contentTypes: [UTType] = [.pdf, .zip, .folder]
-        + ["docx", "pptx", "tex", "doc", "ppt"].compactMap { UTType(filenameExtension: $0) }
+        + ["docx", "pptx", "tex", "md", "markdown", "doc", "ppt"].compactMap { UTType(filenameExtension: $0) }
 
     /// Matches shared-ui `convertDocToDocx` and `convertPptToPptx`, checked before the
     /// bytes cross into the web view.
