@@ -44,7 +44,14 @@ final class SidebarSectionsUITests: XCTestCase {
         XCTAssertTrue(second.isSelected)
 
         app.buttons["Edit modules"].tap()
-        XCTAssertFalse(second.exists)
+        if phone {
+            XCTAssertFalse(second.exists)
+        } else {
+            for title in ["1 First", "2 Second"] {
+                XCTAssertTrue(sidebar.buttons[title].existsOrWait(timeout: 5))
+                XCTAssertTrue(sidebar.buttons["Reorder \(title)"].existsOrWait(timeout: 5))
+            }
+        }
         app.buttons["Done editing"].tap()
         XCTAssertTrue(second.existsOrWait(timeout: 5))
 
