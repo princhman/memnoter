@@ -143,3 +143,79 @@ test("renaming a Documents heading cannot pull the generated links into a paragr
     ]);
   }
 });
+
+test("Markdown files round-trip editable prose, formatting, and objects", () => {
+  const file = { file: true };
+  const parse = source => markdownToJSON(source, undefined, file);
+  const render = doc => jsonToMarkdown(doc, () => "", file);
+  const compactText = node => {
+    const children = [];
+    for (const child of node.content ?? []) {
+      const last = children[children.length - 1];
+      if (last?.type === "text" && child.type === "text" && JSON.stringify(last.marks) === JSON.stringify(child.marks)) {
+        last.text += child.text;
+      } else {
+        children.push(compactText(child));
+      }
+    }
+    return node.content ? { ...node, content: children } : { ...node };
+  };
+  const fixtures = [
+    ["# First\n\n### Skipped level\n\n## Back", ["heading", "heading", "heading"], "### Skipped level"],
+    ["**Bold and _italic_** ~~strike~~ <u>underline</u> ==highlight== <mark data-color=\"green\">green</mark>", ["paragraph"], '<mark data-color="green">green</mark>'],
+    ["b*oo*k and **one***two*", ["paragraph"], "b*oo*k"],
+    ["Plain `inline code` and [a **link**](relative.md#title \"See title\")", ["paragraph"], "[a **link**](relative.md#title \"See title\")"],
+    ["First  \nsecond → third\n\n> Quote\n> with two lines\n\n---", ["paragraph", "blockquote", "horizontalRule"], "First  \nsecond → third"],
+    ["- List\n  - Nested\n\n3. Ordered\n4. Next", ["bulletList", "orderedList"], "3. Ordered"],
+    ["- [ ] Todo\n- [x] Done\n  - [ ] Nested task", ["bulletList"], "- [x] Done"],
+    ["| Formula | Value |\n| --- | --- |\n| $x^2$ | **bold** \\| text |", ["table"], "| $x^2$ | **bold** \\| text |"],
+    ["```js\nconst text = \"```\";\n```\n\n```mermaid\ngraph LR\nA --> B\n```", ["codeBlock", "codeBlock"], "```mermaid\ngraph LR\nA --> B\n```"],
+    ["The value is $x^2$.\n\n$$\nx^2 + y^2\n$$", ["paragraph", "mathBlock"], "$$\nx^2 + y^2\n$$"],
+    ["<details open>\n<summary>Worked **example**</summary>\n\nThe answer is $x$.\n\n</details>", ["details"], "<summary>Worked **example**</summary>"],
+    ["![Local](./figures/a%20b.png \"Caption\")\n\nBefore ![Remote](https://example.com/p.png) after.\n\n![Pasted](data:image/png;base64,AAAA)", ["image", "paragraph", "image"], "![Local](./figures/a%20b.png \"Caption\")"],
+    ["A :: B\nC ::: D\n{{cloze}}\n\nPrompt ::list\n\n::end", ["paragraph", "paragraph", "paragraph"], "A :: B\nC ::: D\n{{cloze}}"],
+  ];
+  for (const [source, types, expected] of fixtures) {
+    const doc = parse(source);
+    const markdown = render(doc);
+    assert.deepEqual(doc.content.map(node => node.type), types, source);
+    assert.ok(markdown.includes(expected), markdown);
+    assert.deepEqual(compactText(parse(markdown)), compactText(doc), markdown);
+  }
+});
+
+test("Markdown file edits retain front matter, raw HTML, references, and unresolved targets", () => {
+  const source = [
+    "---\ncustom: [x, y]\n---",
+    "<div data-unknown=\"yes\">\nSome custom markup\n</div>",
+    "An <kbd>inline</kbd> [[note#anchor|alias]] %%comment%% and ![image](<assets/Missing (one).png>).",
+    "[reference]: ./keep-this-path",
+  ].join("\n\n");
+  const options = { file: true };
+  const doc = markdownToJSON(source, undefined, options);
+  doc.content[2].content[0].text = "Edited ";
+  const written = jsonToMarkdown(doc, () => "", options);
+  assert.equal(written, source.replace("An <kbd>", "Edited <kbd>"));
+  assert.equal(backupDocument({ id: "test", kind: "markdown", name: "Long.markdown", contentId: "asset" }).filename, "test.md");
+});
+
+
+test("Markdown table spans and image presentation survive editing without duplicating cell content", () => {
+  const options = { file: true };
+  const doc = { type: "doc", content: [
+    { type: "table", attrs: { alignment: "right" }, content: [
+      { type: "tableRow", attrs: { height: 66 }, content: [
+        { type: "tableHeader", attrs: { colspan: 2, rowspan: 1, colwidth: [135, 140] }, content: [paragraph(text("Title"))] },
+      ] },
+      { type: "tableRow", content: [
+        { type: "tableCell", attrs: { colspan: 1, rowspan: 1 }, content: [paragraph(text("Before")), paragraph(text("After"))] },
+        { type: "tableCell", attrs: { colspan: 1, rowspan: 1 }, content: [{ type: "image", attrs: {
+          src: "missing.png", alt: "Diagram", title: null, width: 90, height: 45, caption: "A small diagram",
+        } }] },
+      ] },
+    ] },
+  ] };
+  const markdown = jsonToMarkdown(doc, () => "", options);
+  assert.match(markdown, /\| Before<br><br>After \| !\[Diagram\]\(missing\.png\)/);
+  assert.deepEqual(markdownToJSON(markdown, undefined, options), doc);
+});

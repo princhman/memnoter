@@ -36,7 +36,11 @@ import { useSearchIndexing } from "@/lib/search-index";
 import { FilesContext } from "@/components/saved-image";
 import { deferInitialBinding, startInitialBinding, isSchemaReadOnly } from "@/lib/guarded-collaboration";
 import { NEWER_VERSION_MESSAGE } from "@/lib/schema-compatibility";
-import { noteExtensions } from "@/lib/editor-schema";
+import type * as Y from "yjs";
+import type { ReactNode } from "react";
+import type { WithCardTransfers } from "@/lib/cloze-clipboard";
+import type { InsertCommandOptions } from "./insert-menu";
+import { noteExtensions, type ImageTransfer } from "@/lib/editor-schema";
 import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
@@ -75,111 +79,10 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     notesShortcuts: true,
   }), [insertImages, launchDrawing]);
 
-  const editor = useEditor(
-    {
-      editable: isSuccess,
-      // A prepared document already has content. Rendering it before
-      // EditorContent installs React node views builds the whole tree twice.
-      onBeforeCreate: ({ editor }) => {
-        if (yDoc.getXmlFragment("default").length) deferInitialBinding(editor);
-      },
-      shouldRerenderOnTransaction: false,
-      extensions: noteExtensions({
-        document: yDoc,
-        sidebarSectionsEnabled,
-        withCardTransfers,
-        scrollContainer: () => element.current ? host.scrollContainer(element.current) : null,
-        ui: {
-          ...(mentionsEnabled ? { mention: MentionView } : {}),
-          pdfTextQuote: PdfTextQuote,
-          savedImage: ImageWithView,
-          inlineImage: InlineImageWithView,
-          inlineMath: InlineMathView,
-          mathBlock: MathBlockView,
-          mermaidView: MermaidView,
-          menus: [...(mentionsEnabled ? [MentionSuggest.configure({ moduleId })] : []), SlashCommand.configure(insertOptions), LatexSuggest],
-        },
-        insertImages: (currentEditor, files, position, transfer) => {
-          void insertImages(currentEditor, files, position, transfer);
-        },
-        onTocUpdate: (content) => tocStore.setState(() => content),
-      }),
-      editorProps: {
-        handleClick: (view, pos, event) => {
-          if (!beside || !view.editable || event.target !== view.dom ||
-              event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
-              pos !== view.state.doc.content.size) return false;
-
-          // A click in the trailing padding can leave the native caret ahead
-          // of ProseMirror's selection. End at that caret fires no selectionchange.
-          view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)).setMeta("pointer", true));
-          view.focus();
-          return true;
-        },
-        handleScrollToSelection: (view) => {
-          if (host.isNative && !beside) { traceScroll("prosemirror.scrollIntoView.suppressed"); return true; }
-          if (!view.state.selection.empty) return false;
-          const container = host.scrollContainer(view.dom);
-          if (!container) return false;
-
-          const caret = view.coordsAtPos(view.state.selection.head);
-          const bounds = container.getBoundingClientRect();
-          const top = bounds.top + container.clientTop;
-          const left = bounds.left + container.clientLeft;
-          // Skip ProseMirror's ancestor-scrolling routine when the caret is
-          // already visible. Keep its normal reveal behavior outside the viewport.
-          return (
-            caret.top >= top &&
-            caret.bottom <= top + container.clientHeight &&
-            caret.left >= left &&
-            caret.right <= left + container.clientWidth
-          );
-        },
-        // Apply before NodeView focus calls; only text carets request a keyboard.
-        attributes: ({ selection }) => ({
-          ...(host.isNative ? {
-            ...(suppressesTextInput(selection)
-              ? { inputmode: "none" } : {}),
-          } : {}),
-          class: "tiptap",
-          autocapitalize: "off",
-          // macOS WebKit also applies capitalisation through text correction.
-          autocorrect: "off",
-        }),
-      },
-      onTransaction: ({ editor, transaction }) => {
-        const before = editor.state.selection.$from.nodeBefore;
-        if (
-          !transaction.docChanged ||
-          !editor.state.selection.empty ||
-          // WebKit can also leave the caret behind after inserted tabs.
-          !(before?.type.name === "hardBreak" || before?.text?.endsWith("\t")) ||
-          editor.view.composing ||
-          !editor.view.hasFocus()
-        ) {
-          return;
-        }
-
-        const selection = editor.view.dom.ownerDocument.getSelection();
-        if (!selection?.isCollapsed || selection.rangeCount !== 1) return;
-
-        const range = selection.getRangeAt(0);
-        if (!editor.view.dom.contains(range.startContainer)) return;
-
-        // WebKit can draw the caret at its old position after a hard break.
-        // Reapply the already-updated DOM selection without changing content.
-        // https://github.com/ProseMirror/prosemirror/issues/1092
-        const restoredRange = range.cloneRange();
-        selection.removeAllRanges();
-        selection.addRange(restoredRange);
-      },
-    },
-    [yDoc],
-  );
-
-  useLayoutEffect(() => {
-    if (editor) startInitialBinding(editor);
-  }, [editor]);
+  const editor = useNoteEditor({
+    yDoc, element, isSuccess, beside, sidebarSectionsEnabled, withCardTransfers, tocStore, insertOptions, insertImages,
+    mentionModuleId: mentionsEnabled ? moduleId : undefined,
+  });
 
   const newerVersion = useEditorState({ editor, selector: ({ editor }) => isSchemaReadOnly(editor) }) ?? false;
 
@@ -192,17 +95,6 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   useLayoutEffect(() => {
     editorRef.current = editor;
   }, [editor]);
-
-  useLayoutEffect(() => watchWriteAdmission(blocked => {
-    const editable = isSuccess && !blocked;
-    if (editor && !editor.isDestroyed && editor.options.editable !== editable) editor.setEditable(editable, false);
-  }), [editor, isSuccess]);
-
-  useNativeHistory({
-    enabled: () => !!editor?.isEditable && document.activeElement === editor.view.dom,
-    undo: () => editor && yUndo(editor.state),
-    redo: () => editor && yRedo(editor.state),
-  }, editor);
 
   usePersistedView(editor, moduleId, isSuccess, beside);
   // After saving the view, release focus before EditorContent tears down
@@ -259,17 +151,170 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
         <EditorContent editor={editor} />
       </> : <>
       <MentionedIn target={{ kind: "module", id: moduleId, nodeId: null, locator: null }} />
-      <HeadingActionOverlay editor={editor} moduleId={moduleId}>
-        <EditorContent editor={editor} className="relative" />
-      </HeadingActionOverlay>
-      <TextBubbleMenu editor={editor} notesShortcuts />
-      <LinkMenu editor={editor} />
-      <TableOfContents moduleId={moduleId} editor={editor} store={tocStore} numbered={numbered} />
+      <DesktopNoteEditor editor={editor} tocStore={tocStore} outlineKey={moduleId} numbered={numbered}
+        wrapContent={content => <HeadingActionOverlay editor={editor} moduleId={moduleId}>{content}</HeadingActionOverlay>} />
       </>}
       </div>
       </div>
     </FilesContext.Provider>
   );
 };
+
+export function useNoteEditor({
+  yDoc, element, isSuccess, beside = false, sidebarSectionsEnabled, withCardTransfers, tocStore,
+  insertOptions, insertImages, mentionModuleId, markdown = false, onChange,
+}: {
+  yDoc: Y.Doc;
+  element: { current: HTMLDivElement | null };
+  isSuccess: boolean;
+  beside?: boolean;
+  sidebarSectionsEnabled?: () => boolean;
+  withCardTransfers?: WithCardTransfers;
+  tocStore: ReturnType<typeof createTocStore>;
+  insertOptions: InsertCommandOptions;
+  insertImages: (editor: Editor, files: File[], position: number, transfer?: ImageTransfer) => void;
+  mentionModuleId?: string;
+  markdown?: boolean;
+  onChange?: (editor: Editor) => void;
+}) {
+  const host = useEditorHost();
+  const editor = useEditor(
+    {
+      editable: isSuccess,
+      // A prepared document already has content. Rendering it before
+      // EditorContent installs React node views builds the whole tree twice.
+      onBeforeCreate: ({ editor }) => {
+        if (yDoc.getXmlFragment("default").length) deferInitialBinding(editor);
+      },
+      shouldRerenderOnTransaction: false,
+      extensions: noteExtensions({
+        document: yDoc,
+        markdown,
+        sidebarSectionsEnabled,
+        withCardTransfers,
+        scrollContainer: () => element.current ? host.scrollContainer(element.current) : null,
+        ui: {
+          ...(mentionModuleId ? { mention: MentionView } : {}),
+          pdfTextQuote: PdfTextQuote,
+          savedImage: ImageWithView,
+          inlineImage: InlineImageWithView,
+          inlineMath: InlineMathView,
+          mathBlock: MathBlockView,
+          mermaidView: MermaidView,
+          menus: [...(mentionModuleId ? [MentionSuggest.configure({ moduleId: mentionModuleId })] : []), SlashCommand.configure(insertOptions), LatexSuggest],
+        },
+        insertImages: (currentEditor, files, position, transfer) => {
+          void insertImages(currentEditor, files, position, transfer);
+        },
+        onTocUpdate: (content) => tocStore.setState(() => content),
+      }),
+      editorProps: {
+        handleClick: (view, pos, event) => {
+          if (!beside || !view.editable || event.target !== view.dom ||
+              event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+              pos !== view.state.doc.content.size) return false;
+
+          // A click in the trailing padding can leave the native caret ahead
+          // of ProseMirror's selection. End at that caret fires no selectionchange.
+          view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)).setMeta("pointer", true));
+          view.focus();
+          return true;
+        },
+        handleScrollToSelection: (view) => {
+          if (host.isNative && !beside) { traceScroll("prosemirror.scrollIntoView.suppressed"); return true; }
+          if (!view.state.selection.empty) return false;
+          const container = host.scrollContainer(view.dom);
+          if (!container) return false;
+
+          const caret = view.coordsAtPos(view.state.selection.head);
+          const bounds = container.getBoundingClientRect();
+          const top = bounds.top + container.clientTop;
+          const left = bounds.left + container.clientLeft;
+          // Skip ProseMirror's ancestor-scrolling routine when the caret is
+          // already visible. Keep its normal reveal behavior outside the viewport.
+          return (
+            caret.top >= top &&
+            caret.bottom <= top + container.clientHeight &&
+            caret.left >= left &&
+            caret.right <= left + container.clientWidth
+          );
+        },
+        // Apply before NodeView focus calls; only text carets request a keyboard.
+        attributes: ({ selection }) => ({
+          ...(host.isNative ? {
+            ...(suppressesTextInput(selection)
+              ? { inputmode: "none" } : {}),
+          } : {}),
+          class: "tiptap",
+          autocapitalize: "off",
+          // macOS WebKit also applies capitalisation through text correction.
+          autocorrect: "off",
+        }),
+      },
+      onUpdate: ({ editor }) => onChange?.(editor),
+      onTransaction: ({ editor, transaction }) => {
+        const before = editor.state.selection.$from.nodeBefore;
+        if (
+          !transaction.docChanged ||
+          !editor.state.selection.empty ||
+          // WebKit can also leave the caret behind after inserted tabs.
+          !(before?.type.name === "hardBreak" || before?.text?.endsWith("\t")) ||
+          editor.view.composing ||
+          !editor.view.hasFocus()
+        ) {
+          return;
+        }
+
+        const selection = editor.view.dom.ownerDocument.getSelection();
+        if (!selection?.isCollapsed || selection.rangeCount !== 1) return;
+
+        const range = selection.getRangeAt(0);
+        if (!editor.view.dom.contains(range.startContainer)) return;
+
+        // WebKit can draw the caret at its old position after a hard break.
+        // Reapply the already-updated DOM selection without changing content.
+        // https://github.com/ProseMirror/prosemirror/issues/1092
+        const restoredRange = range.cloneRange();
+        selection.removeAllRanges();
+        selection.addRange(restoredRange);
+      },
+    },
+    [yDoc],
+  );
+
+  useLayoutEffect(() => {
+    if (editor) startInitialBinding(editor);
+  }, [editor]);
+
+  useLayoutEffect(() => watchWriteAdmission(blocked => {
+    const editable = isSuccess && !blocked;
+    if (editor && !editor.isDestroyed && editor.options.editable !== editable) editor.setEditable(editable, false);
+  }), [editor, isSuccess]);
+
+  useNativeHistory({
+    enabled: () => !!editor?.isEditable && document.activeElement === editor.view.dom,
+    undo: () => editor && yUndo(editor.state),
+    redo: () => editor && yRedo(editor.state),
+  }, editor);
+
+  return editor;
+}
+
+export function DesktopNoteEditor({ editor, tocStore, outlineKey, numbered, markdown, wrapContent }: {
+  editor: Editor | null;
+  tocStore: ReturnType<typeof createTocStore>;
+  outlineKey: string;
+  numbered?: boolean;
+  markdown?: boolean;
+  wrapContent?: (content: ReactNode) => ReactNode;
+}) {
+  const content = <EditorContent editor={editor} className="relative" />;
+  return <>
+    {wrapContent ? wrapContent(content) : content}
+    <TextBubbleMenu editor={editor} notesShortcuts flashcards={!markdown} />
+    <LinkMenu editor={editor} relativeLinks={markdown} />
+    <TableOfContents moduleId={outlineKey} editor={editor} store={tocStore} numbered={numbered} sectionFocus={!markdown} />
+  </>;
+}
 
 export default Tiptap;

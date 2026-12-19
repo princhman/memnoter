@@ -1,11 +1,12 @@
 import type { JSONContent } from "@tiptap/core";
+import { exportTable, imageLayout, layoutComment } from "./markdown-layout";
 import type { DocumentRecord } from "./documents";
 
 export const documentBoundary = "<!-- memnoter:documents -->";
 
 export function backupDocument(doc: Pick<DocumentRecord, "id" | "kind" | "name" | "contentId">) {
   // The path stays stable as revisions change. LaTeX projects are ZIP archives.
-  const filename = `${doc.id}.${doc.kind === "latex" ? "zip" : doc.kind}`;
+  const filename = `${doc.id}.${doc.kind === "latex" ? "zip" : doc.kind === "markdown" ? "md" : doc.kind}`;
   return { name: doc.name, filename, asset_id: doc.contentId };
 }
 
@@ -31,10 +32,51 @@ function codeFence(text: string, minimum: number) {
   return "`".repeat(Math.max(minimum, longest + 1));
 }
 
-export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => string) {
+type MarkdownExportOptions = {
+  file?: boolean;
+  sourceForBlock?: (markdown: string) => string | undefined;
+};
+
+export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => string, options: MarkdownExportOptions = {}) {
+  const { file, sourceForBlock } = options;
   const children = (node: JSONContent) => node.content ?? [];
   const plain = (node: JSONContent): string => node.text ?? children(node).map(plain).join("");
-  const inline = (node: JSONContent) => children(node).map(render).join("");
+  const inline = (node: JSONContent) => file ? marked(children(node)) : children(node).map(render).join("");
+  const title = (value: unknown) => typeof value === "string" && value ? ` "${value.replace(/[\\"]/g, "\\$&").replace(/\r?\n/g, " ")}"` : "";
+  const target = (value: string) => !value ? "" : !file ? destination(value) : /^[^\s()<>\\]+$/.test(value) ? value : `<${value.replace(/[<>\\]/g, "\\$&")}>`;
+
+  // Coalesce adjacent runs under a mark, keeping nested formatting and links
+  // together when a user bolds only part of an already-formatted phrase.
+  function marked(nodes: JSONContent[], depth = 0): string {
+    let output = "";
+    for (let i = 0; i < nodes.length;) {
+      const mark = nodes[i].marks?.[depth];
+      if (!mark) {
+        output += render(nodes[i++]);
+        continue;
+      }
+      const key = JSON.stringify(mark);
+      let end = i + 1;
+      while (end < nodes.length && JSON.stringify(nodes[end].marks?.[depth]) === key) end++;
+      const run = nodes.slice(i, end);
+      const raw = run.map(plain).join("");
+      const body = mark.type === "code" ? raw : marked(run, depth + 1);
+      if (mark.type === "code") {
+        const ticks = codeFence(raw, 1);
+        const pad = /^`|`$/.test(raw) || (/^ .* $/.test(raw) && raw.trim()) ? " " : "";
+        output += ticks + pad + raw + pad + ticks;
+      } else if (mark.type === "link" && typeof mark.attrs?.href === "string") {
+        output += `[${body}](${target(mark.attrs.href)}${title(mark.attrs.title)})`;
+      } else {
+        const markers: Record<string, [string, string]> = { bold: ["**", "**"], italic: ["*", "*"], strike: ["~~", "~~"], underline: ["<u>", "</u>"] };
+        const color = ["green", "blue", "pink", "purple"].includes(mark.attrs?.color) ? mark.attrs?.color : "yellow";
+        const delimiters = mark.type === "highlight" ? [`<mark data-color="${color}">`, "</mark>"] : markers[mark.type];
+        output += delimiters ? body.replace(/\S(?:[\s\S]*\S)?/, value => delimiters[0] + value + delimiters[1]) : body;
+      }
+      i = end;
+    }
+    return output;
+  }
   const blocks = (node: JSONContent) => children(node).map(render).filter(Boolean).join("\n\n");
 
   function render(node: JSONContent): string {
@@ -42,6 +84,7 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
       case "text": {
         const raw = node.text ?? "";
         let value = escapeText(raw);
+        if (file) return value.replace(/&/g, "&amp;").replace(/==/g, "\\=\\=");
         for (const mark of node.marks ?? []) {
           if (mark.type === "code") {
             const ticks = codeFence(raw, 1);
@@ -60,6 +103,13 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
       }
       case "heading":
         return "#".repeat(Math.min(6, Math.max(1, Number(node.attrs?.level) || 1))) + " " + inline(node).replace(/#+(?=[ \t]*$)/, hashes => hashes.replace(/#/g, "\\#"));
+      case "markdownSource":
+        return plain(node);
+      case "markdownLiteral":
+        return node.attrs?.source ?? "";
+      case "details":
+        if (file) return `<details${node.attrs?.open ? " open" : ""}>\n<summary>${inline(children(node)[0]).replace(/\n/g, " ")}</summary>\n\n${blocks(children(node)[1])}\n\n</details>`;
+        return blocks(node);
       case "paragraph":
       case "detailsSummary":
         return inline(node);
@@ -87,7 +137,9 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
         const src: unknown = node.attrs?.src;
         const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : "";
         const path = typeof id === "string" && id ? imagePath(id) : typeof src === "string" ? src : "";
-        return path ? `![${markdownLabel(alt)}](${destination(path)})` : markdownLabel(alt);
+        const image = path || file ? `![${markdownLabel(alt)}](${target(path)}${file ? title(node.attrs?.title) : ""})` : markdownLabel(alt);
+        const presentation = file ? imageLayout(node.attrs) : {};
+        return Object.keys(presentation).length ? image + layoutComment("image", presentation) : image;
       }
       case "orderedList":
       case "bulletList":
@@ -95,7 +147,7 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
         const start = Number(node.attrs?.start) || 1;
         return children(node).map((item, index) => {
           const prefix = node.type === "orderedList" ? `${start + index}. ` : "- ";
-          const check = item.type === "taskItem" ? (item.attrs?.checked ? "[x] " : "[ ] ") : "";
+          const check = (item.type === "taskItem" || (file && node.type === "bulletList" && typeof item.attrs?.checked === "boolean")) ? (item.attrs?.checked ? "[x] " : "[ ] ") : "";
           const [first = "", ...rest] = (check + blocks(item)).split("\n");
           return [prefix + first, ...rest.map(line => line ? " ".repeat(prefix.length) + line : "")].join("\n");
         }).join("\n");
@@ -104,6 +156,8 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
       case "pdfTextQuote":
         return blocks(node).split("\n").map(line => line ? "> " + line : ">").join("\n");
       case "table": {
+        if (file) return exportTable(node, cell =>
+          children(cell).map(child => render(child).replace(/ *\n/g, "<br>")).join("<br><br>").replace(/\|/g, "\\|"));
         const rows = children(node).map(row => children(row).map(cell =>
           blocks(cell).replace(/\|/g, "\\|").replace(/\n+/g, "<br>")));
         const [first, ...rest] = rows;
@@ -116,5 +170,10 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
     }
   }
 
-  return blocks(doc);
+  return sourceForBlock
+    ? children(doc).map(node => {
+        const markdown = render(node);
+        return sourceForBlock(markdown) ?? markdown;
+      }).filter(Boolean).join("\n\n")
+    : blocks(doc);
 }

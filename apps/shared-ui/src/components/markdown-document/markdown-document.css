@@ -1,0 +1,11 @@
+[data-markdown-document] .tiptap li[data-task] {
+  list-style: none;
+  position: relative;
+}
+
+[data-markdown-document] .tiptap li[data-task] > input {
+  position: absolute;
+  inset-inline-start: -1.3em;
+  top: 0.45em;
+  accent-color: var(--primary);
+}

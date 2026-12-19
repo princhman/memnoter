@@ -3,12 +3,13 @@ import test from "node:test";
 import { droppedDocumentGroups, requiresModule } from "../src/lib/document-drop.ts";
 import { blankProject, importProject, packProject } from "../src/lib/latex/archive.ts";
 
-test("only an all-PDF drop can go straight to Unassigned", () => {
+test("loose PDFs and Markdown files can go straight to Unassigned", () => {
   const pdf = new File([], "Slides.PDF");
   const presentation = new File([], "Slides.pptx");
-  assert.equal(requiresModule([pdf]), false);
+  const markdown = new File([], "Notes.MARKDOWN");
+  assert.equal(requiresModule([pdf, markdown]), false);
   assert.equal(requiresModule([presentation]), true);
-  assert.equal(requiresModule([pdf, presentation]), true);
+  assert.equal(requiresModule([pdf, markdown, presentation]), true);
   assert.equal(requiresModule([]), false);
 });
 
@@ -25,5 +26,6 @@ test("each dropped ZIP is its own project and other files stay separate", async 
     (await importProject(group.files)).read("main.tex"))), ["one", "two"]);
   assert.equal(groups[2].files[0], pdf);
   const sources = [new File([], "main.tex"), new File([], "figure.png")];
-  assert.deepEqual(droppedDocumentGroups(sources), [{ project: true, files: sources }]);
+  const markdown = new File([], "reading.md");
+  assert.deepEqual(droppedDocumentGroups([...sources, markdown]), [{ project: true, files: sources }, { project: false, files: [markdown] }]);
 });

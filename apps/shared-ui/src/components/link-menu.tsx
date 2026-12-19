@@ -15,7 +15,7 @@ import {
 
 // The URL field opened with ⌘L or the bubble menu, and, with the caret in a
 // link, a strip to open, edit or remove it.
-export function LinkMenu({ editor }: { editor: Editor | null }) {
+export function LinkMenu({ editor, relativeLinks = false }: { editor: Editor | null; relativeLinks?: boolean }) {
   const state = useEditorState({
     editor,
     selector: ({ editor }) => {
@@ -56,7 +56,9 @@ export function LinkMenu({ editor }: { editor: Editor | null }) {
   };
 
   const apply = (input: string) => {
-    const href = normalizeHref(input);
+    const value = input.trim();
+    const relative = /^(?:[.#?]|\/(?!\/))|\.(?:md|markdown)(?:[?#]|$)/i.test(value);
+    const href = relativeLinks && relative ? value : normalizeHref(value);
     const chain = editor.chain().focus().closeLinkEditor();
     if (!href) {
       chain.extendMarkRange("link").unsetLink();

@@ -4,7 +4,7 @@ import { menuItemClass, surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { forwardRef, Fragment, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import {
-  ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
+  ListChecks, ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
   BetweenVerticalStart, BookMinus, BookPlus, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
   ListOrdered, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Sigma,
@@ -23,6 +23,8 @@ export type InsertCommandOptions = {
   nativeDrawing?: boolean;
   allowedActions?: readonly string[];
   flashcards?: boolean;
+  sections?: boolean;
+  taskLists?: boolean;
   notesShortcuts?: boolean;
 };
 
@@ -156,6 +158,19 @@ const ITEMS: InsertItem[] = [
   },
   {
     group: "Blocks",
+    title: "Task list",
+    icon: ListChecks,
+    keywords: ["task", "checkbox", "checklist"],
+    hint: "",
+    when: (_editor, options) => !!options?.taskLists,
+    run: (editor, range) => {
+      const chain = editor.chain().focus().deleteRange(range);
+      if (!editor.isActive("bulletList")) chain.toggleBulletList();
+      chain.updateAttributes("listItem", { checked: false }).run();
+    },
+  },
+  {
+    group: "Blocks",
     title: "Numbered list",
     icon: ListOrdered,
     keywords: ["list", "numbered", "ordered", "ol", "1."],
@@ -262,7 +277,10 @@ export function filterItems(query: string, editor: Editor, options?: InsertComma
     group: "Blocks", title: "Text", notesShortcut: "block.text", icon: Type, keywords: ["text", "paragraph"], hint: "",
     run: (editor, range) => { editor.chain().focus().deleteRange(range).setParagraph().run(); },
   }, ...ITEMS] : ITEMS;
-  return items.filter(item => (!options?.allowedActions || options.allowedActions.includes(item.title)) && (!item.when || item.when(editor, options))).filter(
+  return items.filter(item => (options?.flashcards !== false || item.group !== "Flashcards") &&
+    (options?.sections !== false || item.group !== "Sections") &&
+    (!options?.allowedActions || options.allowedActions.includes(item.title)) &&
+    (!item.when || item.when(editor, options))).filter(
     (item) =>
       !q || item.title.toLowerCase().includes(q) ||
       item.keywords.some((keyword) => keyword.startsWith(q)),

@@ -1,6 +1,6 @@
 import { PresentationViewer } from "./presentation/preload";
 import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
-import { FileText, Presentation, SquareSigma, TextInitial } from "lucide-react";
+import { FileText, FileType2, Presentation, SquareSigma, TextInitial } from "lucide-react";
 import type { PdfViewer } from "@/components/pdf-viewer";
 import type { ComponentProps } from "react";
 
@@ -38,8 +38,11 @@ function fileViewer(importViewer: () => Promise<Viewer>) {
 const pdf = fileViewer(() => import("@/components/pdf-viewer").then(m => m.PdfViewer));
 const word = fileViewer(() => import("@/components/word-editor").then(m => m.WordEditor));
 
+const markdown = fileViewer(() => import("@/components/markdown-document").then(m => m.MarkdownDocument));
+
 export function prepareViewer(kind: DocumentKind) {
   if (kind === "pdf") void pdf.load().catch(() => {});
+  if (kind === "markdown") void markdown.load().catch(() => {});
   if (kind === "docx") void word.load().catch(() => {});
 }
 
@@ -47,6 +50,7 @@ export const documentKinds = {
   pdf: { kind: "pdf", label: "PDF", subject: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, viewer: pdf.FileViewer },
   docx: { kind: "docx", label: "Document", subject: "document", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: TextInitial, editable: true, viewer: word.FileViewer },
   latex: { kind: "latex", label: "LaTeX", subject: "LaTeX document", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: SquareSigma, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
+  markdown: { kind: "markdown", label: "Markdown", subject: "Markdown file", extensions: ["md", "markdown"], mime: "text/markdown", icon: FileType2, editable: true, viewer: markdown.FileViewer },
   pptx: { kind: "pptx", label: "Presentation", subject: "presentation", extensions: ["pptx"], mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: Presentation, editable: true, viewer: PresentationViewer },
 } satisfies Record<string, { kind: string; label: string; subject: string; extensions: string[]; mime: string; icon: typeof FileText; editable: boolean; viewer: Viewer }>;
 export type DocumentKind = keyof typeof documentKinds;
@@ -60,6 +64,7 @@ export function documentDisplayName(name: string) {
   return dot >= 0 && [...documentExtensions, "zip"].some(extension => extension === name.slice(dot + 1).toLowerCase()) ? name.slice(0, dot) : name;
 }
 export function documentDownloadName(name: string, kind: DocumentKind) {
+  if (kind === "markdown") return name.replace(/\.(?:md|markdown)$/i, "") + ".md";
   const extension = documentKinds[kind].extensions[0];
   return name.toLowerCase().endsWith(`.${extension}`) ? name : `${name}.${extension}`;
 }

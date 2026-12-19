@@ -19,11 +19,13 @@ function compatible(node: JSONContent, schema: Schema): JSONContent[] {
   return [{ ...node, ...(content ? { content } : {}), ...(node.marks ? { marks: node.marks.filter(mark => schema.marks[mark.type]) } : {}) }];
 }
 
-export const MarkdownPaste = Extension.create({
+export const MarkdownPaste = Extension.create<{ file: boolean }>({
   name: "markdownPaste",
   priority: 1100,
+  addOptions: () => ({ file: false }),
   addProseMirrorPlugins() {
     let literal = false;
+    const file = this.options?.file ?? false;
     return [new Plugin({
       props: {
         handleDOMEvents: {
@@ -37,7 +39,7 @@ export const MarkdownPaste = Extension.create({
             if (view.editable === false || !data || data.files.length || Array.from(data.items ?? []).some(item => item.kind === "file")) return false;
             // Internal editor HTML carries identities and an exact PM slice.
             const html = data.getData("text/html");
-            if (bypass) consumePlainClozeCut(html, data.getData("text/plain"));
+            if (bypass && !file) consumePlainClozeCut(html, data.getData("text/plain"));
             if (!bypass && /data-pm-slice\s*=/i.test(html)) return false;
             // Reading-view plain text can contain Markdown-looking code (e.g.
             // C pointer declarations). Its structured HTML is authoritative;
@@ -56,10 +58,10 @@ export const MarkdownPaste = Extension.create({
             // Markdown source can arrive with a plain HTML/pre wrapper.
             // Structured reading-view HTML above stays on native paste.
             const source = data.getData("text/plain");
-            if (!source || (!bypass && !looksLikeMarkdown(source))) return false;
+            if (!source || (!bypass && !looksLikeMarkdown(source, file))) return false;
             const converted: JSONContent = bypass
               ? { type: "doc", content: source.split(/\r?\n/).map(line => ({ type: "paragraph", content: line ? [{ type: "text", text: line }] : [] })) }
-              : markdownToJSON(source, undefined, { preserveMetadata: true });
+              : markdownToJSON(source, undefined, { preserveMetadata: true, file });
             const json = compatible(converted, view.state.schema)[0];
             const doc = view.state.schema.nodeFromJSON(json);
             doc.check();

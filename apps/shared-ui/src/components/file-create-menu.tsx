@@ -7,7 +7,7 @@ import type { ContextMenuItem } from "./ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { ToolButton } from "./ui/tool-button";
 
-const documentKinds = ["docx", "pptx", "latex"] as const;
+const documentKinds = ["docx", "pptx", "latex", "markdown"] as const;
 
 type FileCreateProps = {
   moduleId?: string;
@@ -19,7 +19,7 @@ export function FileCreateMenuItems({ item: Item, moduleId, onWordCreated }: Fil
 }) {
   const canUpload = isTauri() || (isNativeHost() && !!moduleId);
   return <>
-    {documentKinds.map(kind => <Item key={kind} onClick={() => newDocument(moduleId, kind, kind === "docx" ? onWordCreated : undefined)}>
+    {documentKinds.filter(kind => kind !== "markdown" || !isNativeHost()).map(kind => <Item key={kind} onClick={() => newDocument(moduleId, kind, kind === "docx" ? onWordCreated : undefined)}>
       <DocumentIcon kind={kind} />{newDocumentLabels[kind]}
     </Item>)}
     {canUpload && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
