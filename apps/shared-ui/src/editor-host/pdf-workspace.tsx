@@ -151,6 +151,9 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
         } else if (IS_IPAD && !reader && activeId && moduleId && moduleId === readerModuleId) {
           updatePdfPane(moduleId, { open: true, active: activeId });
           void router.navigate({ to: "/$moduleId", params: { moduleId } });
+        } else if (IS_IPAD && documentId && moduleId && activeDoc && activeDoc.moduleId !== moduleId) {
+          // The beside pane lists only this note's files, so a mentioned file from elsewhere returns to the note.
+          showNote();
         } else reader?.openBeside();
         break;
       case "backToNote": showNote(); break;

@@ -1662,7 +1662,8 @@ test('iPad inserts a section mention above the keyboard and sends its exact dest
       const reader = window.messages.findLast(message => message.event === 'pdfReader')?.payload;
       return reader?.activeId === 'guide' && reader.moduleId === 'one' && reader.fullscreen;
     });
-    await page.evaluate(() => window.memnoterEditor.pdfCommand('backToNote'));
+    // The iPad's Exit full screen button sends openBeside.
+    await page.evaluate(() => window.memnoterEditor.pdfCommand('openBeside'));
     await page.getByRole('complementary', { name: 'Files' }).waitFor({ state: 'hidden' });
   } finally { await browser?.close(); await server.close(); }
 });
