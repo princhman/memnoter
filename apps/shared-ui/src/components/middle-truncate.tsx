@@ -1,13 +1,18 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
+
+// Rows share a scratch canvas. Measuring a name never draws or retains its text.
+let context: CanvasRenderingContext2D | null = null;
+let segmenter: Intl.Segmenter | undefined;
 
 /** Preserve both ends of a name as its available width changes. */
-export function MiddleTruncate({ text, title = text }: { text: string; title?: string }) {
+export const MiddleTruncate = memo(function MiddleTruncate({ text, title = text }: { text: string; title?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(text);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    let context: CanvasRenderingContext2D | null = null;
+    let previousWidth = -1;
+    let previousFull = -1;
     let active = true;
     const fit = () => {
       if (!active) return;
@@ -15,6 +20,9 @@ export function MiddleTruncate({ text, title = text }: { text: string; title?: s
       // rounded like clientWidth, so a name that fits is never cut.
       const width = element.clientWidth;
       const full = element.scrollWidth;
+      if (width === previousWidth && full === previousFull) return;
+      previousWidth = width;
+      previousFull = full;
       if (full <= width) { setVisible(text); return; }
       context ??= document.createElement("canvas").getContext("2d");
       if (!context) return;
@@ -23,7 +31,8 @@ export function MiddleTruncate({ text, title = text }: { text: string; title?: s
       // Canvas ignores letter spacing and font features; scale to the layout.
       const scale = full / (context.measureText(text).width || full);
       // Whole graphemes, so a cut never splits an emoji or an accent from its letter.
-      const chars = Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), part => part.segment);
+      segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      const chars = Array.from(segmenter.segment(text), part => part.segment);
       const candidate = (count: number) => chars.slice(0, Math.ceil(count / 2)).join("") + "…" + chars.slice(chars.length - Math.floor(count / 2)).join("");
       let low = 0;
       let high = Math.max(0, chars.length - 1);
@@ -39,7 +48,7 @@ export function MiddleTruncate({ text, title = text }: { text: string; title?: s
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(element);
-    void document.fonts.ready.then(fit);
+    void document.fonts.ready.then(() => { previousWidth = -1; fit(); });
     return () => { active = false; observer.disconnect(); };
   }, [text]);
   // The invisible ::after copy keeps the box as wide as the space allows, so it
@@ -55,4 +64,4 @@ export function MiddleTruncate({ text, title = text }: { text: string; title?: s
       {visible}
     </span>
   );
-}
+});

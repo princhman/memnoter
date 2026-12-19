@@ -1894,17 +1894,17 @@ body {
     box-shadow: inset 0 -2px 0 0 var(--cloze);
 }
 
-.tiptap .cloze-math .inline-math-widget {
+.tiptap .cloze-math.inline-math-widget {
     border-radius: 0;
     background-color: var(--cloze-bg);
     box-shadow: inset 0 -2px 0 0 var(--cloze);
 }
 
-.tiptap .cloze-math .inline-math-widget:hover {
+.tiptap .cloze-math.inline-math-widget:hover {
     background-color: var(--accent);
 }
 
-.tiptap .cloze-math .inline-math-widget.is-selected {
+.tiptap .cloze-math.inline-math-widget.is-selected {
     background-color: var(--inline-math-selection);
 }
 
@@ -2487,7 +2487,7 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .card-group-placeholder { user-select: none; color: var(--muted-foreground); pointer-events: none; }
 /* Match cloze answer lines, including rendered formulas, only on dot hover. */
 .card-group-answer-hover .card-group-answer-text,
-.card-group-answer-hover .card-group-answer-math .inline-math-widget,
+.card-group-answer-hover .card-group-answer-math.inline-math-widget,
 :is(.card-group-answer-hover.card-group-answer-formula, .card-group-answer-hover .card-group-answer-formula) .math-block-widget .katex-display {
     background-color: var(--cloze-bg);
     box-shadow: inset 0 -2px 0 0 var(--cloze);

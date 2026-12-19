@@ -26,6 +26,13 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
+      # Desktop's blank Word and PowerPoint templates, for New document.
+      - path: ../shared-ui/src/assets/blank.docx
+        buildPhase: resources
+      - path: ../shared-ui/src/assets/blank.pptx
+        buildPhase: resources
+      - path: ../shared-ui/src/assets/blank-pptx-LICENSE.txt
+        buildPhase: resources
       - path: Resources/Web
         type: folder
     preBuildScripts:
@@ -57,14 +64,17 @@ targets:
         INFOPLIST_FILE: $(DERIVED_FILE_DIR)/LiveEditor.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
     dependencies:
       - package: MemnoterCore
   MemnoterTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+      - path: ../shared-ui/tests/fixtures/doc-import/word97-sample.doc
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

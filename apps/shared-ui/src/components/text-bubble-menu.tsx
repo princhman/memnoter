@@ -6,7 +6,7 @@ import { selectionContainsImage } from "../lib/editor-input.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { posToDOMRect, type Command } from "@tiptap/core";
-import { BubbleMenu } from "@tiptap/react/menus";
+import { BubbleMenu } from "./editor-bubble-menu";
 import { CellSelection } from "@tiptap/pm/tables";
 import { TableControls } from "@/components/table-controls";
 import { TableBubbleActions } from "@/components/table-bubble-actions";
@@ -115,7 +115,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
     // TipTap uses the menu parent's containment to decide whether focus left it.
     const parent = editor?.view.dom.parentElement;
     if (!parent) return;
-    if (getComputedStyle(parent).position === "static") parent.style.position = "relative";
+    if (!parent.classList.contains("relative") && getComputedStyle(parent).position === "static") parent.style.position = "relative";
     parent.appendChild(menuContainer);
     return () => menuContainer.remove();
   }, [editor, menuContainer]);
@@ -126,7 +126,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
     anchor.current = null;
     // Capture also sees scrolls in the desktop note pane and nested editors.
     const update = () => {
-      if (!editor.isDestroyed && menu.current) {
+      if (!editor.isDestroyed && menu.current?.isConnected) {
         const rect = posToDOMRect(editor.view, editor.state.selection.from, editor.state.selection.to);
         let top = 0, bottom = window.innerHeight;
         for (let parent = editor.view.dom.parentElement; parent; parent = parent.parentElement) {
@@ -233,7 +233,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
   return (
     <>
     {!compact && <TableControls editor={editor} notesShortcuts={notesShortcuts} />}
-    <BubbleMenu
+    {active !== IDLE_STATE && <BubbleMenu
       editor={editor}
       ref={menu}
       appendTo={menuContainer}
@@ -299,17 +299,16 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
       className={`${surfaceClass} z-40 flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-x-2 gap-y-0.5 px-1 ${notesShortcuts ? "py-0.5" : "py-1"} ${active.inTable ? "table-selection-toolbar" : ""}`}
       // Keep the editor selection while clicking menu buttons.
       onMouseDown={(event) => event.preventDefault()}
-      onContextMenu={event => {
-        const toolbar = event.currentTarget;
+      onContextMenu={(event, toolbar) => {
         const editorDOM = editor.view.dom;
         if (!(event.target instanceof Node) || !toolbar.contains(event.target) || !editor.isEditable || editorDOM.hasAttribute("data-native-editor")) return;
         // The toolbar can overlap nearby text when it flips below a selection.
-        const { clientX, clientY } = event.nativeEvent;
+        const { clientX, clientY } = event;
         const underneath = toolbar.ownerDocument.elementsFromPoint(clientX, clientY)
           .find(element => !toolbar.contains(element));
         if (!underneath || !editorDOM.contains(underneath)) return;
 
-        const forwarded = new MouseEvent("contextmenu", event.nativeEvent);
+        const forwarded = new MouseEvent("contextmenu", event);
         if (!underneath.dispatchEvent(forwarded)) event.preventDefault();
       }}
     >
@@ -475,7 +474,7 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
       {!compact && active.inTable && <TableBubbleActions editor={editor} embedded notesShortcuts={notesShortcuts} />}
       </>}
       </div>
-    </BubbleMenu>
+    </BubbleMenu>}
     </>
   );
 }

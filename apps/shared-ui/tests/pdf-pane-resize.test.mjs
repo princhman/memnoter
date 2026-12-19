@@ -128,6 +128,12 @@ test('files resize previews a fixed layout, commits on release, and cleans up ev
     });
     const before = await page.evaluate(() => document.body.style.cssText);
     for (const exit of ['cancel', 'capture', 'close', 'unmount']) {
+      // Let the narrow toolbar finish its transition from the previous release.
+      await files.evaluate(async element => {
+        await Promise.allSettled(element.getAnimations({ subtree: true })
+          .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
+          .map(animation => animation.finished));
+      });
       const original = await storedWidth();
       const originalWrites = await writes();
       const fixed = await geometry();

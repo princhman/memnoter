@@ -6,12 +6,14 @@ enum NativeEventName: String, Codable {
     case cardsChanged = "cardsChanged"
     case reviewState = "reviewState"
     case skipCardsCreatedToday = "skip-cards-created-today"
+    case editorPreferences = "editorPreferences"
     case outline = "outline"
     case sidebarSections = "sidebarSections"
     case outlineCurrent = "outlineCurrent"
     case state = "state"
     case ready = "ready"
     case imagePreview = "imagePreview"
+    case slideshow = "slideshow"
     case editDrawing = "editDrawing"
     case pickPdfs = "pickPdfs"
     case openModule = "openModule"
@@ -85,6 +87,7 @@ enum ExecCommand: String, Codable {
     case unfold = "unfold"
     case focusSection = "focusSection"
     case scrollToHeading = "scrollToHeading"
+    case scrollToOutlineBlock = "scrollToOutlineBlock"
     case find = "find"
 }
 enum PdfCommand: String, Codable {
@@ -96,6 +99,7 @@ enum PdfCommand: String, Codable {
     case toggleAnnotate = "toggleAnnotate"
     case setDrawingTool = "setDrawingTool"
     case setDrawingColor = "setDrawingColor"
+    case setDrawingWidth = "setDrawingWidth"
     case undo = "undo"
     case redo = "redo"
     case toggleQuestionCrop = "toggleQuestionCrop"
@@ -111,6 +115,7 @@ enum PdfSelectionAction: String, Codable {
     case comment = "comment"
 }
 enum EditorApiMethod: String, Codable {
+    case adaptExistingImages = "adaptExistingImages"
     case applyRemote = "applyRemote"
     case fileStored = "fileStored"
     case setBottomInset = "setBottomInset"
@@ -123,6 +128,10 @@ enum EditorApiMethod: String, Codable {
     case refreshModules = "refreshModules"
     case toggleFiles = "toggleFiles"
     case refreshDocuments = "refreshDocuments"
+    case exportPdfDraft = "exportPdfDraft"
+    case importPdfDraft = "importPdfDraft"
+    case openDocument = "openDocument"
+    case convertLegacyDocument = "convertLegacyDocument"
     case pdfSelectionAction = "pdfSelectionAction"
     case pdfCommand = "pdfCommand"
     case exec = "exec"
@@ -141,6 +150,10 @@ enum ReviewApiMethod: String, Codable {
     case undo = "undo"
     case redo = "redo"
 }
+struct OutlineBlock: Codable {
+    var pos: Int = 0
+    var text: String = ""
+}
 struct Heading: Codable, Identifiable {
     var id: String = ""
     var level: Int = 0
@@ -148,6 +161,7 @@ struct Heading: Codable, Identifiable {
     var pos: Int = 0
     var folded: Bool = false
     var number: String? = nil
+    var blocks: [OutlineBlock]? = nil
 }
 struct SectionCrumb: Codable, Identifiable {
     var id: String = ""
@@ -253,6 +267,7 @@ struct PdfReaderState: Codable, Equatable {
     var canAnnotate: Bool = false
     var drawingTool: String = ""
     var drawingColor: String = ""
+    var drawingWidthHalfPoints: Int = 0
     var canDraw: Bool = false
     var canUndo: Bool = false
     var canRedo: Bool = false

@@ -7,7 +7,7 @@ mod preamble;
 mod runner;
 mod synctex;
 use anyhow::{bail, Result};
-pub use bundle::{BundleStore, Progress, BUNDLE_URL};
+pub use bundle::{wasm_archive, BundleStore, Progress, BUNDLE_URL};
 pub use diagnostics::{parse_diagnostics, Diagnostic, Severity};
 pub use engine::install_engine;
 pub use runner::{CompileOutput, Compiler, Project, Status};

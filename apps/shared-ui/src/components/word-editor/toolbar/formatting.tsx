@@ -9,6 +9,8 @@ import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditor
 import * as commands from "@stll/folio-core/prosemirror";
 import { TextSelection, type Command } from "@tiptap/pm/state";
 import {
+  Keyboard,
+  ChevronDown,
   AArrowDown,
   AArrowUp,
   ArrowDownToLine,
@@ -41,6 +43,7 @@ import {
 import { ToolButton } from "@/components/ui/tool-button";
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
+import { IS_IOS } from "@/lib/platform";
 import { formatKeys } from "@/lib/shortcuts";
 import { useWordShortcuts, wordKeys, wordStyleKeys } from "../shortcuts";
 import { isWriteAdmitted } from "@/lib/write-lifecycle";
@@ -61,7 +64,7 @@ import { InsertLayoutMenus, insertWordNote } from "./insert-layout";
 import { checklist, ListPresets } from "./list-presets";
 import { StyleFontControls } from "./style-font";
 
-export function WordToolbar(props: WordControlsProps & { history?: ReactNode; setZoomInMenu: (value: boolean) => void }) {
+export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; setZoomInMenu: (value: boolean) => void }) {
   const { editor, selection, mode, disabled, onComment, ready, findNavigation, canUndo, canRedo } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
   const symbolTarget = useRef<ReturnType<typeof captureSymbolTarget>>(null);
@@ -69,13 +72,13 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
-  const zoomInMenu = width < 980;
+  const zoomInMenu = IS_IOS || width < 980;
   const { setZoomInMenu } = props;
   useLayoutEffect(() => setZoomInMenu(zoomInMenu), [zoomInMenu, setZoomInMenu]);
   const [collapse, setCollapse] = useState(0);
   useLayoutEffect(() => {
     const element = row.current;
-    if (!element) return;
+    if (IS_IOS || !element) return;
     const observer = new ResizeObserver(() => {
       setWidth(element.clientWidth);
       setCollapse(0);
@@ -86,7 +89,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
   }, []);
   useLayoutEffect(() => {
     const element = row.current;
-    if (!element) return;
+    if (IS_IOS || !element) return;
     const style = getComputedStyle(element);
     const groups = Array.from(element.children);
     const occupied = groups.reduce((sum, group) => sum + group.getBoundingClientRect().width, 0)
@@ -244,8 +247,8 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
     editAction("footnote", "Footnote", () => insertWordNote(editor, run, "footnote")),
     editAction("endnote", "Endnote", () => insertWordNote(editor, run, "endnote")),
     editAction("comment", "Comment", onComment),
-    { id: "find", title: "Find in Word document", keys: wordKeys.find, readOnly: true, run: () => editor.current?.openFind() },
-    editAction("replace", "Find and replace in Word document", () => editor.current?.openReplace()),
+    { id: "find", title: "Find in document", keys: wordKeys.find, readOnly: true, run: () => editor.current?.openFind() },
+    editAction("replace", "Find and replace in document", () => editor.current?.openReplace()),
     { id: "nextMatch", title: "Next match", keys: wordKeys.nextMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.next },
     { id: "previousMatch", title: "Previous match", keys: wordKeys.previousMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.previous },
     ...wordStyleKeys.map((keys, level) => ({
@@ -357,6 +360,12 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
     <MenuItem label="Superscript" hint={wordKeys.superscript} icon={Superscript} checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
     <MenuItem label="Clear formatting" hint={wordKeys.clearFormatting} icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
   </>;
+  const paragraphStyle = <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />;
+  const fontTools = (<div className="word-tool-group">
+    {!IS_IOS && paragraphStyle}
+    {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
+    {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
+  </div>);
   return (
     <WordFocus value={() => captionFocus.current ? false : editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
       <FolioUIProvider components={folioComponents}>
@@ -364,18 +373,14 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
           <div
             ref={row}
             role="toolbar"
-            aria-label="Word formatting"
+            aria-label="Document formatting"
             className="word-formatting-toolbar flex flex-nowrap items-center bg-background px-2 py-1"
             onMouseDown={(event) => {
               if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
             }}
           >
-            {props.history && <div className="word-tool-group whitespace-nowrap">{props.history}</div>}
-            <div className="word-tool-group">
-              <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />
-              {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
-              {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
-            </div>
+            {props.leading && <div className="word-tool-group whitespace-nowrap">{props.leading}</div>}
+            {IS_IOS ? <div className="word-tool-group">{paragraphStyle}</div> : fontTools}
             <div className="word-tool-group">
               {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, wordKeys.bold)}
               {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, wordKeys.italic)}
@@ -386,6 +391,7 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
                 {formattingItems}
               </Menu>}
             </div>
+            {IS_IOS && fontTools}
             <div className="word-tool-group">
               {tool("Bullets", <List />, commands.toggleBulletList, selection?.listState.type === "bullet", wordKeys.bullets)}
               {tool("Numbering", <ListOrdered />, commands.toggleNumberedList, selection?.listState.type === "numbered", wordKeys.numbering)}
@@ -418,6 +424,19 @@ export function WordToolbar(props: WordControlsProps & { history?: ReactNode; se
               <WordZoom zoom={props.zoom} onZoom={props.onZoom} />
             </div>}
           </div>
+          {IS_IOS && <button
+            type="button"
+            aria-label="Hide keyboard"
+            className="word-hide-keyboard"
+            onMouseDown={event => event.preventDefault()}
+            onClick={event => {
+              const field = document.activeElement;
+              if (field instanceof HTMLElement && event.currentTarget.closest(".word-editor")?.contains(field)) field.blur();
+            }}
+          >
+            <Keyboard size={20} />
+            <ChevronDown size={14} />
+          </button>}
           <WordContextMenu applyStyle={applyStyle} onCaption={openCaption} editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
           <WordLinkMenu editor={editor} selection={selection} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
           <ContextTools

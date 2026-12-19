@@ -171,6 +171,11 @@ export function isModuleOpen(moduleId: string) {
   return openModules.has(moduleId);
 }
 
+// Keep the cached query outside the hook's closure so it cannot retain the editor.
+function scheduleReader(moduleId: string) {
+  return () => invoke<CardSchedule[]>("card_schedules", { moduleId });
+}
+
 // When the module's cards are due and were last reviewed, shown beside each
 // card in the editor. Under the due counts' key, so every change that
 // refreshes the counts (syncs, grades, deletions) refreshes these too.
@@ -178,7 +183,7 @@ export function useCardSchedules(editor: Editor | null, moduleId: string, ready:
   const cutoff = useCreatedAtCutoff();
   const { data, dataUpdatedAt } = useQuery({
     queryKey: [...dueCountsKey, "schedules", moduleId],
-    queryFn: () => invoke<CardSchedule[]>("card_schedules", { moduleId }),
+    queryFn: scheduleReader(moduleId),
     enabled: ready,
     // Cards fall due as time passes.
     refetchInterval: DUE_REFRESH_MS,

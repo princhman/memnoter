@@ -1,6 +1,9 @@
+import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { DocumentOpenState } from "../word-editor/document-open-state";
 import { toast } from "sonner";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { IS_IOS } from "@/lib/platform";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { EditorSnapshot } from "@pptx-editor.dev/core/contracts";
 import { createPptxEditor, textClipboardParagraphs } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
 import { installPresentationEngine } from "@/lib/presentation";
@@ -19,6 +22,7 @@ import { PresentationContextMenu } from "./context-menu";
 import { PresentationShow } from "./slideshow";
 import { printPresentation } from "./print";
 import { PresentationLinkEditor } from "./link";
+import { usePresentationValue } from "./state";
 import { ShapeDrawing, ShapeDrawingLayer } from "./drawing";
 import { PresentationTableControls } from "./table-controls";
 import { PresentationFind } from "./find";
@@ -29,6 +33,7 @@ import "./presentation-editor.css";
 export { preloadPresentationEngine, preloadPresentationBytes } from "@/lib/presentation";
 
 type Props = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
+const fitValue = (snapshot: EditorSnapshot) => snapshot.fitZoom;
 export default function PresentationEditor(props: Props) { return <ShapeDrawing key={props.doc.id}><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
 function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const session = useMemo(() => openWordDocument(doc), [doc.id]);
@@ -41,7 +46,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     };
   }, [session]);
   const state = useSyncExternalStore(session.subscribe, read);
-  const editor = useMemo(() => createPptxEditor({ ...installPresentationEngine(), zoom: "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key }), []);
+  const editor = useMemo(() => createPptxEditor({ ...installPresentationEngine(), zoom: readDocumentZoom(doc.id) ?? "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key === "canvas.inputAriaLabel" ? "Slide text" : key }), []);
   const lifetime = useRef(0);
   const attached = useRef(false);
   const host = useRef<HTMLDivElement>(null);
@@ -51,6 +56,9 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const [blocked, setBlocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [railOpen, setRailOpen] = useState(false);
+  const [pan, setPan] = useState(false);
+  const fit = usePresentationValue(editor, fitValue);
+  useEffect(() => { if (fit) setPan(false); }, [fit]);
   const activity = useRef(performance.now());
   const interacting = useRef(false);
   const plainPaste = useRef(false);
@@ -113,8 +121,14 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   useEffect(() => {
     let revision = editor.snapshot().revision;
     let slide = editor.snapshot().currentSlide;
+    let zoom = editor.snapshot().fitZoom ? null : editor.snapshot().zoom;
     return editor.subscribe(() => {
       const next = editor.snapshot();
+      const manualZoom = next.fitZoom ? null : next.zoom;
+      if (next.status === "ready" && manualZoom !== zoom) {
+        zoom = manualZoom;
+        saveDocumentZoom(doc.id, zoom);
+      }
       if (next.status === "ready" && next.currentSlide !== slide) { slide = next.currentSlide; localStorage.setItem(`presentation-slide-${doc.id}`, String(slide)); }
       if (next.status === "ready" && next.revision !== revision) {
         revision = next.revision; activity.current = performance.now();
@@ -137,7 +151,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     document.addEventListener("visibilitychange", hidden); window.addEventListener("pagehide", flush); window.addEventListener("beforeunload", unload);
     return () => { document.removeEventListener("visibilitychange", hidden); window.removeEventListener("pagehide", flush); window.removeEventListener("beforeunload", unload); };
   }, [editor, session]);
-  useEffect(() => { const up = () => { interacting.current = false; activity.current = performance.now(); }; window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up); return () => { window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); }; }, []);
+  useEffect(() => { const up = () => { interacting.current = false; activity.current = performance.now(); }; window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true); return () => { window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true); }; }, []);
   useEffect(() => {
     const element = host.current; if (!element) return;
     let wheel = 0; let lastPage = 0; let touch: { x: number; y: number } | null = null;
@@ -149,10 +163,48 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       wheel += event.deltaY;
       if (Math.abs(wheel) > 80) { page(wheel > 0 ? 1 : -1); wheel = 0; lastPage = performance.now(); }
     };
-    const start = (event: TouchEvent) => { const first = event.touches[0]; touch = first && editor.snapshot().selection.kind === "none" ? { x: first.clientX, y: first.clientY } : null; };
+    const start = (event: TouchEvent) => {
+      const s = editor.snapshot();
+      const first = event.touches[0];
+      // In edit mode the same gesture can move an object or select across the slide.
+      touch = event.touches.length === 1 && s.mode === "view" && s.fitZoom ? { x: first.clientX, y: first.clientY } : null;
+    };
     const end = (event: TouchEvent) => { const first = event.changedTouches[0]; if (touch && first && editor.snapshot().selection.kind === "none" && Math.abs(first.clientX - touch.x) > 80 && Math.abs(first.clientY - touch.y) < 50) page(first.clientX < touch.x ? 1 : -1); touch = null; };
+    const cancel = () => { touch = null; };
+    let textPress: number | null = null;
+    const beginTextPress = (event: PointerEvent) => {
+      if (event.pointerType === "touch" && event.isPrimary) {
+        textPress = element.ownerDocument.activeElement?.matches(".pptx-surface__input") ? null : event.pointerId;
+      }
+    };
+    const endTextPress = (event: PointerEvent) => {
+      if (textPress !== event.pointerId) return;
+      textPress = null;
+      if (event.type === "pointercancel" || editor.snapshot().mode === "view") return;
+      const input = element.ownerDocument.activeElement;
+      // WebKit opens the software keyboard during the trusted touch release.
+      // The slide engine already selected the caret and focused its input on press.
+      if (input instanceof HTMLTextAreaElement && element.contains(input) && input.matches(".pptx-surface__input")) {
+        input.blur();
+        input.focus({ preventScroll: true });
+      }
+    };
+    if (IS_IOS) {
+      element.addEventListener("pointerdown", beginTextPress, true);
+      element.addEventListener("pointerup", endTextPress);
+      element.addEventListener("pointercancel", endTextPress);
+    }
+    element.addEventListener("touchcancel", cancel, { passive: true });
     element.addEventListener("wheel", onWheel, { capture: true, passive: false }); element.addEventListener("touchstart", start, { passive: true }); element.addEventListener("touchend", end, { passive: true });
-    return () => { element.removeEventListener("wheel", onWheel, true); element.removeEventListener("touchstart", start); element.removeEventListener("touchend", end); };
+    return () => {
+      element.removeEventListener("pointerdown", beginTextPress, true);
+      element.removeEventListener("pointerup", endTextPress);
+      element.removeEventListener("pointercancel", endTextPress);
+      element.removeEventListener("touchcancel", cancel);
+      element.removeEventListener("wheel", onWheel, true);
+      element.removeEventListener("touchstart", start);
+      element.removeEventListener("touchend", end);
+    };
   }, [editor]);
   const shortcutControls = useRef<PresentationShortcutControls>(null!);
   const trigger = (id: "shape" | "table") => {
@@ -181,8 +233,28 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const readError = !state.bytes && !state.downloading ? state.error : null;
   const loadError = error || readError;
   const opening = !opened && !loadError;
-  const controls = <PresentationControls editor={editor} flushForDownload={() => session.flushForDownload()} present={from => setPresenting(from)} find={replace => shortcutControls.current[replace ? "replace" : "find"]()} beside={trailing} />;
-  return <div ref={root} className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-document-id={doc.id} data-rail-open={railOpen} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
+  const railId = useId();
+  useEffect(() => {
+    if (!IS_IOS || !railOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest(".presentation-rail, .presentation-slide-picker, [data-slot=dropdown-menu-content]")) setRailOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "Escape") return;
+      const trigger = root.current?.querySelector<HTMLButtonElement>(".presentation-slide-picker");
+      if (!trigger?.getClientRects().length) return;
+      setRailOpen(false);
+      trigger.focus({ preventScroll: true });
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [railOpen]);
+  const controls = <PresentationControls editor={editor} flushForDownload={() => session.flushForDownload()} present={from => { if (IS_IOS && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur(); setPresenting(from); }} find={replace => shortcutControls.current[replace ? "replace" : "find"]()} beside={trailing} />;
+  return <div ref={root} className="pptx-editor presentation-editor flex h-full min-h-0 min-w-0 flex-1 flex-col" data-presentation-ios={IS_IOS || undefined} data-document-id={doc.id} data-rail-open={railOpen} data-presentation-pan={IS_IOS && pan && !fit} onCompositionStartCapture={() => { if (session.serializer === serializer) session.change(serializer); }} onPointerDownCapture={() => { interacting.current = true; activity.current = performance.now(); }} onKeyDownCapture={event => {
       activity.current = performance.now();
       if (!presenting && root.current && handlePresentationShortcut(event.nativeEvent, editor, root.current, shortcutControls.current)) {
         event.preventDefault(); event.stopPropagation(); return;
@@ -206,16 +278,20 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
       if (text) editor.exec({ type: "pasteText", paragraphs: textClipboardParagraphs({ text }) });
     }} onKeyDown={event => { if (event.defaultPrevented) event.stopPropagation(); }}>
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
-    {header ? createPortal(<>{leading}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{controls}</div>}
+    <div className="presentation-edit-controls">
+    {header ? createPortal(<>{leading}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!IS_IOS && !leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{controls}</div>}
     <PresentationToolbar editor={editor} />
+    </div>
     {opened && !loadError && state.error && state.bytes && <p role="alert" className="max-h-24 overflow-auto px-3 py-1 text-sm text-destructive [overflow-wrap:anywhere]">{state.error}</p>}
     {opened && !owned && state.bytes && session.serializer && session.serializer !== serializer && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="relative flex min-h-0 min-w-0 flex-1">
       {(loadError || opening) && <DocumentOpenState moduleId={doc.moduleId} showBack={!leading && (!!loadError || !doc.available)}
         waiting={opening} retry={readError ? () => { void session.refresh(doc); } : undefined}
         message={loadError || (!doc.available ? "Waiting for this presentation to download…" : "Opening presentation…")} />}
-    <div className="presentation-body" inert={!!loadError || opening}><div className="pptx-rail presentation-rail-marker"><PresentationRailMenu editor={editor}><SlideRail editor={editor} close={() => setRailOpen(false)} /></PresentationRailMenu></div><div className="presentation-main">
-      <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
+    <div className="presentation-body" inert={!!loadError || opening}><div className="pptx-rail presentation-rail-marker"><PresentationRailMenu editor={editor}><SlideRail editor={editor} id={railId} open={railOpen} close={() => setRailOpen(false)} /></PresentationRailMenu></div><div className="presentation-main">
+      <PresentationContextMenu editor={editor}><div ref={host} className="pptx-canvas presentation-canvas" onPointerDownCapture={event => {
+        if (IS_IOS && pan && !fit && event.pointerType === "touch") event.stopPropagation();
+      }} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={async event => {
         const image = [...event.dataTransfer.files].find(file => file.type.startsWith("image/"));
         if (!image || editor.snapshot().mode === "view") return;
         event.preventDefault(); event.stopPropagation();
@@ -227,7 +303,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
         } catch { toast.error("This picture could not be opened."); }
       }} /><ShapeDrawingLayer editor={editor} /></PresentationContextMenu>
       <PresentationFind editor={editor} /><PresentationLinkEditor editor={editor} /><PresentationTableControls editor={editor} />
-      <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} />} />
+      <SpeakerNotes editor={editor} documentId={doc.id} navigation={<SlideNavigation editor={editor} railId={railId} railOpen={railOpen} toggleRail={() => setRailOpen(value => !value)} pan={pan} togglePan={IS_IOS && !fit ? () => setPan(value => !value) : undefined} />} />
     </div></div>
     </div>
     {presenting && <PresentationShow editor={editor} from={presenting} close={() => setPresenting(null)} />}

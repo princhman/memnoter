@@ -4600,7 +4600,7 @@ mod tests {
             vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
         )
         .unwrap_err()
-        .contains("Legacy Word"));
+        .contains("Legacy .doc"));
         assert!(pending_uploads(&a.db.lock().unwrap()).unwrap().is_empty());
         let save = |core: &crate::Core, id: &str, base: &str, text: &str| {
             save_document_content(

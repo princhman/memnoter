@@ -16,6 +16,7 @@ import { hasUnknownContent } from "./schema-compatibility";
 import FileHandler from "@tiptap/extension-file-handler";
 import {
   TableOfContents,
+  getHeadlineLevel,
   type TableOfContentData,
 } from "@tiptap/extension-table-of-contents";
 import { HeadingHieararchy } from "@/lib/heading-hierarchy";
@@ -35,6 +36,26 @@ import { PdfTextQuote } from "./editor-schema/pdf-text-quotes";
 import type { WithCardTransfers } from "./cloze-clipboard";
 import { Flashcards } from "@/lib/flashcards";
 import { FoldableBlock } from "@/lib/foldable-block";
+
+// The note rail tracks the reading position itself. TipTap's default tracker
+// measures every heading on each edit and scroll, then dispatches another
+// transaction. Keep its schema and ID repair plugin, and publish just the outline.
+function publishOutline(editor: Editor, onUpdate: NonNullable<NoteExtensionOptions["onTocUpdate"]>) {
+  if (editor.isDestroyed) return;
+  const items: TableOfContentData = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== "heading" || !node.textContent) return;
+    items.push({
+      id: node.attrs["data-toc-id"], node, pos, editor, textContent: node.textContent,
+      dom: editor.view.domAtPos(pos + 1).node as HTMLHeadingElement,
+      originalLevel: node.attrs.level, level: getHeadlineLevel({ node, pos }, items),
+      itemIndex: items.length + 1, isActive: false, isScrolledOver: false,
+    });
+  });
+  editor.storage.tableOfContents.content = items;
+  editor.storage.tableOfContents.anchors = items.map(item => item.dom);
+  onUpdate(items);
+}
 
 export type ImageTransfer = "paste" | "drop";
 
@@ -123,6 +144,12 @@ export function noteExtensions({
     (reduced ? TableOfContents.extend({
       // Keep the persisted heading attributes without note navigation effects.
       onCreate() {}, onTransaction() {}, onDestroy() {}, addProseMirrorPlugins: () => [],
+    }) : onTocUpdate ? TableOfContents.extend({
+      onCreate() { publishOutline(this.editor, onTocUpdate); },
+      onTransaction({ transaction }) {
+        if (transaction.docChanged) publishOutline(this.editor, onTocUpdate);
+      },
+      onDestroy() {},
     }) : TableOfContents).configure({
       scrollParent: () => scrollContainer?.() ?? window,
       onUpdate: onTocUpdate,

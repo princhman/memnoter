@@ -64,6 +64,23 @@ pub(crate) fn platform() -> Result<&'static str> {
         _ => bail!("No pinned TeX Live release for this platform"),
     }
 }
+/// Supply a single pinned archive to the WebAssembly compiler. The caller
+/// retries mirrors and caches compressed bytes without installing a native tree.
+pub fn wasm_archive(name: &str, mirror: &str, cancel: &Cancellation) -> Result<Vec<u8>> {
+    let package = MANIFEST.packages.get(name).context("Unknown TeX package")?;
+    if package.size > 16 * 1024 * 1024 || !MANIFEST.mirrors.iter().any(|url| url == mirror) {
+        bail!("Invalid TeX archive request");
+    }
+    let url = format!("{mirror}/archive/{name}.tar.xz");
+    let bytes = crate::download::download(&url, None, package.size, cancel, &|_, _| {})?;
+    if bytes.len() as u64 != package.size
+        || format!("{:x}", Sha512::digest(&bytes)) != package.sha512
+    {
+        bail!("TeX archive integrity mismatch");
+    }
+    Ok(bytes)
+}
+
 pub struct BundleStore {
     root: PathBuf,
     url: String,
@@ -604,6 +621,23 @@ pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wasm_archives_only_accept_pinned_requests() {
+        let cancel = Cancellation::default();
+        cancel.cancel();
+        assert!(wasm_archive("../secret", BUNDLE_URL, &cancel)
+            .unwrap_err()
+            .to_string()
+            .contains("Unknown"));
+        assert!(wasm_archive("xcolor", "https://example.org", &cancel)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid"));
+        assert!(wasm_archive("xcolor", BUNDLE_URL, &cancel)
+            .unwrap_err()
+            .to_string()
+            .contains("cancel"));
+    }
     fn archive(path: &Path, entries: &[(tar::Header, &[u8])]) {
         let encoder = xz2::write::XzEncoder::new(fs::File::create(path).unwrap(), 1);
         let mut tar = tar::Builder::new(encoder);

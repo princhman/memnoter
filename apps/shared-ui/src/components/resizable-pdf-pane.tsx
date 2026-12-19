@@ -12,8 +12,21 @@ export function ResizablePdfPane({ width, onWidthChange, label, paneRef, childre
   paneRef?: Ref<HTMLElement>;
   children: ReactNode;
 }) {
+  return <>
+    <PdfPaneDivider width={width} onWidthChange={onWidthChange} />
+    <aside ref={paneRef} aria-label={label} className="flex min-h-0 shrink-0 flex-col bg-background" style={{ width: paneWidth(width) }}>
+      {children}
+    </aside>
+  </>;
+}
+
+export function PdfPaneDivider({ width, onWidthChange, touchMax }: {
+  width: number;
+  onWidthChange: (width: number) => void;
+  touchMax?: number;
+}) {
   const guide = useRef<HTMLDivElement>(null);
-  const resize = useRef<{ pointer: number; element: HTMLDivElement; width: number; right: number; left: number; dividerWidth: number; maxWidth: number; cleanup: () => void } | null>(null);
+  const resize = useRef<{ pointer: number; element: HTMLDivElement; width: number; right: number; grab: number; left: number; dividerWidth: number; maxWidth: number; cleanup: () => void } | null>(null);
   const finishResize = useCallback((commit = true) => {
     const drag = resize.current;
     if (!drag) return;
@@ -23,8 +36,7 @@ export function ResizablePdfPane({ width, onWidthChange, label, paneRef, childre
     if (commit) onWidthChange(drag.width);
   }, [onWidthChange]);
   useEffect(() => () => finishResize(false), [finishResize]);
-  return <>
-    <div role="separator" aria-label="Resize files panel" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={320} aria-valuemax={4000} tabIndex={0} className="relative z-20 w-1 shrink-0 touch-none cursor-col-resize bg-border hover:bg-primary focus-visible:bg-primary focus-visible:outline-none" onKeyDown={event => {
+  return <div role="separator" aria-label="Resize files panel" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={320} aria-valuemax={touchMax ?? 4000} tabIndex={0} className={touchMax ? "native-file-divider" : "relative z-20 w-1 shrink-0 touch-none cursor-col-resize bg-border hover:bg-primary focus-visible:bg-primary focus-visible:outline-none"} onKeyDown={event => {
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); finishResize(false); onWidthChange(clampWidth(width + (event.key === "ArrowLeft" ? 20 : -20))); }
     }} onPointerDown={event => {
       if (event.button !== 0 || !event.isPrimary || resize.current) return;
@@ -46,7 +58,7 @@ export function ResizablePdfPane({ width, onWidthChange, label, paneRef, childre
       const preventSelection = (event: Event) => event.preventDefault();
       document.addEventListener("selectstart", preventSelection, true);
       document.addEventListener("dragstart", preventSelection, true);
-      resize.current = { pointer: event.pointerId, element, width, right, left: bounds.left, dividerWidth: bounds.width,
+      resize.current = { pointer: event.pointerId, element, width, right, grab: touchMax ? bounds.right - event.clientX : 0, left: bounds.left, dividerWidth: bounds.width,
         maxWidth: Math.max(320, right - parent.getBoundingClientRect().left - MIN_MAIN), cleanup: () => {
         preview.hidden = true;
         preview.style.removeProperty("transform");
@@ -58,7 +70,7 @@ export function ResizablePdfPane({ width, onWidthChange, label, paneRef, childre
       const drag = resize.current;
       if (!drag || drag.pointer !== event.pointerId) return;
       event.preventDefault(); event.stopPropagation();
-      drag.width = clampWidth(drag.right - event.clientX);
+      drag.width = clampWidth(drag.right - event.clientX - drag.grab);
       // Preview the final boundary without resizing either viewport or canvas.
       const offset = drag.right - Math.min(drag.width, drag.maxWidth) - drag.dividerWidth - drag.left;
       if (guide.current) guide.current.style.transform = `translate3d(${offset}px, 0, 0)`;
@@ -69,9 +81,5 @@ export function ResizablePdfPane({ width, onWidthChange, label, paneRef, childre
     onLostPointerCapture={event => { if (resize.current?.pointer === event.pointerId) finishResize(false); }}
     onClick={event => { event.preventDefault(); event.stopPropagation(); }}>
       <div ref={guide} hidden aria-hidden="true" className="pointer-events-none absolute inset-0 z-50 bg-primary shadow-sm" style={{ transition: "none", willChange: "transform" }} />
-    </div>
-    <aside ref={paneRef} aria-label={label} className="flex min-h-0 shrink-0 flex-col bg-background" style={{ width: paneWidth(width) }}>
-      {children}
-    </aside>
-  </>;
+    </div>;
 }

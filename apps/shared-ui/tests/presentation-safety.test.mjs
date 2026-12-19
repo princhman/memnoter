@@ -78,6 +78,21 @@ async function open(bytes = sample, search = '', prepare) {
 }
 async function savedZip(page) { return JSZip.loadAsync(await page.evaluate(() => window.safetyFixture.base64), { base64: true }); }
 
+test('presentation reopens at the chosen zoom and Fit slide clears it', async () => {
+  const page = await open();
+  try {
+    const zoom = page.getByRole('button', { name: 'Zoom', exact: true });
+    await zoom.click();
+    await page.getByRole('menuitem', { name: '125%', exact: true }).click();
+    await page.waitForFunction(() => localStorage.getItem('document-zoom:safety') === '1.25');
+    await page.reload();
+    await zoom.filter({hasText:'125%'}).waitFor();
+    await zoom.click();
+    await page.getByRole('menuitem', { name: /^Fit slide/ }).click();
+    await page.waitForFunction(() => localStorage.getItem('document-zoom:safety') === null);
+  } finally { await page.close(); }
+});
+
 test('a second view loads the latest saved bytes before taking ownership', async () => {
   const page = await open(sample, '?twoViews');
   try {

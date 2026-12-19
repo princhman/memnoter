@@ -5,9 +5,9 @@ import { ChevronLeft, FileImage, FileText, PanelRight, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ActiveEditorProvider, useActiveEditor } from "@/lib/active-editor-context";
-import { call, isNativeHost } from "@/lib/backend";
+import { isNativeHost } from "@/lib/backend";
 import { registerCommand } from "@/lib/commands";
-import type { GetContentResponse } from "@/lib/content";
+import { readNoteContent } from "@/lib/content";
 import type { DocumentRecord } from "@/lib/documents";
 import { useModules } from "@/lib/modules";
 import { worksheetPdfRequest } from "@/lib/pdf-pane";
@@ -51,7 +51,7 @@ function ReferenceImages({ source, onChoose }: { source: ImageSource; onChoose: 
   const images = useQuery({
     queryKey: ["worksheet-reference-images", source.id],
     queryFn: async () => {
-      const content = await call<GetContentResponse>("get_content", { moduleId: source.id });
+      const content = await readNoteContent(source.id);
       return content.files.filter(file => file.file_type.startsWith("image/"));
     },
   });

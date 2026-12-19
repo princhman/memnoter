@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import { beginHostNavigation, editorHost } from "@/lib/editor-host";
 import { revealCaret } from "./scroll";
-import { useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { postNativeEvent } from "@/lib/backend";
@@ -11,6 +11,8 @@ import { documentsKey, useDocuments } from "@/lib/use-documents";
 import { queryClient } from "@/lib/query-client";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { PdfQuoteControls } from "@/components/pdf-quote-controls";
+import { IS_IPAD } from "@/lib/platform";
+import { PdfPaneDivider } from "@/components/resizable-pdf-pane";
 import { PdfFileList } from "@/components/pdf-file-list";
 import { DocumentViewer } from "@/components/document-viewer";
 import { pdfReaderControls } from "@/lib/pdf-reader-controls";
@@ -31,7 +33,8 @@ function FullscreenPdf({ documentId, noteModuleId }: { documentId: string; noteM
   const doc = docs?.find(doc => doc.id === documentId);
   const page = useRouterState({ select: state => state.location.search.page });
   const initialPage = typeof page === "number" && Number.isSafeInteger(page) && page > 0 ? page : undefined;
-  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen nativeTools quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
+  const libraryPreview = IS_IPAD && noteModuleId === null && doc?.kind === "pdf";
+  return doc ? <div className="min-h-0 flex-1"><DocumentViewer key={`${doc.id}:${initialPage ?? "saved"}`} doc={doc} fullscreen filesPreview={libraryPreview} nativeTools={!!doc.moduleId || libraryPreview} quoteInNote={!!doc.moduleId && doc.moduleId !== noteModuleId} initialPage={initialPage} /></div>
     : <p role={error ? "alert" : "status"} className="p-4 text-sm text-muted-foreground">{error?.message ?? (docs ? "Source PDF is no longer available. Your saved quote is still available." : "Loading document…")}</p>;
 }
 
@@ -48,7 +51,16 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
   const { activeEditor } = useActiveEditor();
   const host = useRef<HTMLDivElement>(null);
   const [insertedEditor, setInsertedEditor] = useState<Editor | null>(null);
-  const [wide, setWide] = useState(false);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const wide = workspaceWidth >= (IS_IPAD ? 700 : 900);
+  const maxWidth = Math.max(320, workspaceWidth - 360);
+  const fileWidth = Math.min(maxWidth, Math.max(320, Math.round(pane.splitRatio !== undefined
+    ? workspaceWidth * pane.splitRatio : Math.min(560, workspaceWidth * .42))));
+  const resizeFiles = useCallback((width: number) => {
+    if (moduleId && workspaceWidth && width !== fileWidth) {
+      updatePdfPane(moduleId, { splitRatio: Math.min(width, maxWidth) / workspaceWidth });
+    }
+  }, [moduleId, workspaceWidth, maxWidth, fileWidth]);
   const [focused, setFocused] = useState(false);
   const open = !!documentId || !!moduleId && pane.open;
   const coveringNote = open && (!!documentId || !wide);
@@ -65,7 +77,7 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
   useEffect(() => {
     const element = host.current;
     if (!element) return;
-    const measure = () => setWide(element.clientWidth >= 900);
+    const measure = () => setWorkspaceWidth(element.clientWidth);
     measure();
     const observer = new ResizeObserver(measure); observer.observe(element);
     return () => observer.disconnect();
@@ -95,14 +107,16 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
   const readerModuleId = activeDoc?.moduleId ?? moduleId;
   const files = allDocs.filter(doc => doc.moduleId === readerModuleId);
   const view = controls && controls.documentId === activeId ? controls.state : null;
-  const reader: PdfReaderState | null = open && readerModuleId ? {
-    moduleId: readerModuleId, activeId: activeDoc ? activeDoc.id : null, title: activeDoc ? documentName(activeDoc.name) : "Files", fullscreen: !!documentId,
+  const libraryPdf = IS_IPAD && !!routedDocumentId && !moduleId && activeDoc?.kind === "pdf";
+  const reader: PdfReaderState | null = open && (readerModuleId || libraryPdf) ? {
+    moduleId: readerModuleId ?? "", activeId: activeDoc ? activeDoc.id : null, title: activeDoc ? documentName(activeDoc.name) : "Files", fullscreen: !!documentId,
     files: files.map(doc => ({ id: doc.id, name: documentName(doc.name) })),
     supportsReaderTools: view !== null,
     page: view?.page ?? 0, pageCount: view?.pageCount ?? 0, zoom: view?.zoom ?? 100,
     selecting: view?.selecting ?? false, annotating: view?.annotating ?? false, canSelect: view?.canSelect ?? false,
     questionCropping: view?.questionCropping ?? false, canCropQuestion: view?.canCropQuestion ?? false,
-    drawingTool: view?.drawingTool ?? "read", drawingColor: view?.drawingColor ?? "primary",
+    drawingTool: view?.drawingTool ?? "read", drawingColor: view?.drawingColor ?? "#000000",
+    drawingWidthHalfPoints: view?.drawingWidthHalfPoints ?? 5,
     canDraw: view?.canDraw ?? false, canUndo: view?.canUndo ?? false, canRedo: view?.canRedo ?? false,
     canAnnotate: view?.canAnnotate ?? false, canZoomIn: view?.canZoomIn ?? false, canZoomOut: view?.canZoomOut ?? false,
   } : null;
@@ -117,6 +131,7 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
       case "zoomOut": reader?.zoomOut(); break;
       case "toggleSelect": reader?.toggleSelect(); break;
       case "setDrawingTool": if (value === "read" || value === "pen" || value === "eraser" || value === "text") reader?.setDrawingTool(value); break;
+      case "setDrawingWidth": if (typeof value === "number") reader?.setDrawingWidth(value); break;
       case "setDrawingColor": if (typeof value === "string") reader?.setDrawingColor(value); break;
       case "undo": reader?.undo(); break;
       case "redo": reader?.redo(); break;
@@ -130,6 +145,9 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
           updatePdfPane(readerModuleId, { open: true, active: activeId });
           onCloseSource?.();
           void router.navigate({ to: "/" });
+        } else if (IS_IPAD && !reader && activeId && moduleId && moduleId === readerModuleId) {
+          updatePdfPane(moduleId, { open: true, active: activeId });
+          void router.navigate({ to: "/$moduleId", params: { moduleId } });
         } else reader?.openBeside();
         break;
       case "backToNote": showNote(); break;
@@ -156,7 +174,8 @@ export function NativePdfWorkspace({ moduleId, actions, children, sourceDocument
       setInsertedEditor(editor ?? null);
       if (coveringNote && router.state.location === location && current.current.moduleId === moduleId && current.current.pdf === (documentId ?? pane.active)) showNote();
     }} /></>}
-    {open && <aside aria-label="Files" className={`native-pdf-pane ${coveringNote ? "native-pdf-cover" : "native-pdf-beside"}`}>
+    {open && !coveringNote && <PdfPaneDivider width={fileWidth} touchMax={maxWidth} onWidthChange={resizeFiles} />}
+    {open && <aside aria-label="Files" style={coveringNote ? undefined : { width: fileWidth }} className={`native-pdf-pane ${coveringNote ? "native-pdf-cover" : "native-pdf-beside"}`}>
       {documentId ? <FullscreenPdf documentId={documentId} noteModuleId={moduleId} /> : moduleId && <PdfPanel moduleId={moduleId} />}
     </aside>}
   </div>;

@@ -231,9 +231,10 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   const quoteRegions = usePdfQuoteRegions(doc.moduleId, doc.id);
   const navigateToQuote = usePdfQuoteNavigation(doc.moduleId);
   const root = useRef<HTMLDivElement>(null);
+  const sourceTap = useRef<{ x: number; y: number; start: number; up: number; moved: boolean } | null>(null);
   const pageInput = useRef<HTMLInputElement>(null);
   const [selecting, setSelecting] = useState(false);
-  const annotations = usePdfAnnotations(doc.id);
+  const annotations = usePdfAnnotations(doc.id, !preview);
   const [writeBlocked, setWriteBlocked] = useState(false);
   useEffect(() => watchWriteAdmission(setWriteBlocked), []);
   const [highlightColor, setHighlightColor] = useState<PdfAnnotationColor>(() => {
@@ -990,12 +991,36 @@ export function PdfViewer({ doc, fullscreen = false, leading, trailing, initialP
   const activeSet = useMemo(() => new Set(active), [active]);
 
   const pageCount = pages.length || doc.pageCount || 0;
-  return <div onDoubleClick={event => {
-    if (!preview?.onPoint || !(event.target instanceof Element)) return;
-    const page = event.target.closest<HTMLElement>("[data-pdf-page]");
-    if (!page) return;
+  const pointSource = (target: EventTarget | null, clientX: number, clientY: number) => {
+    if (!preview?.onPoint || !(target instanceof Element)) return false;
+    const page = target.closest<HTMLElement>("[data-pdf-page]");
+    if (!page) return false;
     const bounds = page.getBoundingClientRect();
-    preview.onPoint({ page: Number(page.dataset.pdfPage), x: (event.clientX - bounds.left) / zoom, y: (event.clientY - bounds.top) / zoom });
+    preview.onPoint({ page: Number(page.dataset.pdfPage), x: (clientX - bounds.left) / zoom, y: (clientY - bounds.top) / zoom });
+    return true;
+  };
+  return <div onDoubleClick={event => { pointSource(event.target, event.clientX, event.clientY); }} onTouchStart={event => {
+    if (!preview?.onPoint) return;
+    const touch = event.touches[0];
+    if (event.touches.length !== 1 || pinching) { sourceTap.current = null; return; }
+    const previous = sourceTap.current, now = performance.now();
+    const second = !!previous && now - previous.up < 350 && Math.hypot(touch.clientX - previous.x, touch.clientY - previous.y) < 24;
+    sourceTap.current = { x: touch.clientX, y: touch.clientY, start: now, up: second ? previous.up : -Infinity, moved: false };
+  }} onTouchMove={event => {
+    const tap = sourceTap.current, touch = event.touches[0];
+    if (tap && touch && Math.hypot(touch.clientX - tap.x, touch.clientY - tap.y) > 10) tap.moved = true;
+  }} onTouchCancel={() => { sourceTap.current = null; }} onTouchEnd={event => {
+    // A double tap shows the tapped text in the source, like double-click.
+    const tap = sourceTap.current, touch = event.changedTouches[0];
+    if (!tap || !touch || event.touches.length) return;
+    const now = performance.now();
+    if (tap.moved || pinching || now - tap.start > 300) { sourceTap.current = null; return; }
+    if (now - tap.up < 350 && pointSource(event.target, touch.clientX, touch.clientY)) {
+      // The source pane replaces the PDF: its emulated mouse click must not
+      // land there and move the caret, and WebKit must not zoom or select.
+      event.preventDefault(); sourceTap.current = null; return;
+    }
+    tap.up = now;
   }} ref={root} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={-1} onKeyDown={event => {
     if (event.key === "Escape" && annotationEditor?.kind === "area") setAnnotationEditor(null);
     const key = event.nativeEvent;

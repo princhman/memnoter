@@ -17,8 +17,9 @@ type PdfFileListProps = {
 
 export function PdfFileList({ moduleId, hideHeader = false, headerActions, canCreate = true, originPane, onOpen }: PdfFileListProps) {
   const navigate = useNavigate();
+  const open = onOpen ?? ((doc: DocumentRecord) => openPdfPane(moduleId, doc.id));
   return <FileBrowser key={moduleId} moduleId={moduleId} compact canCreate={canCreate}
-    onOpen={onOpen ?? (doc => openPdfPane(moduleId, doc.id))}
+    onOpen={open}
     alternateOpen={{ label: "Open full screen", run: doc =>
       void navigate({ to: "/files/$documentId", params: { documentId: doc.id }, search: { originPane } }) }}
     listClassName="min-h-0 flex-1 select-auto overflow-y-auto overscroll-contain"
@@ -28,6 +29,6 @@ export function PdfFileList({ moduleId, hideHeader = false, headerActions, canCr
       </div>
       {headerActions}
       {canCreate && newFolderButton}
-      {canCreate && <FileCreateMenu moduleId={moduleId} />}
+      {canCreate && <FileCreateMenu moduleId={moduleId} onWordCreated={open} />}
     </div>} />;
 }

@@ -1,12 +1,15 @@
+import { fromBase64 } from "./base64";
 import { isNoteFromNewerVersion } from "./editor-schema";
 import { queryClient } from "./query-client.ts";
 import { call as invoke, isTauri } from "./backend.ts";
 import * as Y from "yjs";
 import { drawingReference } from "./drawing";
 
+type NoteBytes = number[] | Uint8Array;
+
 export type ContentUpdate = {
   id: number;
-  bytes: number[];
+  bytes: NoteBytes;
 };
 
 export type FileType = {
@@ -16,7 +19,7 @@ export type FileType = {
 };
 
 export type GetContentResponse = {
-  state: number[];
+  state: NoteBytes;
   updates: ContentUpdate[];
   files: FileType[];
 };
@@ -28,7 +31,7 @@ const loadedModules = new Set<string>();
 // Byte arrays each doc has already integrated. Reconciled query data reuses
 // the arrays it was read with, and re-applying a Yjs update is a no-op that
 // still decodes it in full (twice per large note open, before this).
-const appliedBytes = new WeakMap<Y.Doc, WeakSet<number[]>>();
+const appliedBytes = new WeakMap<Y.Doc, WeakSet<NoteBytes>>();
 export const appliedContentUpdateId = new WeakMap<Y.Doc, number>();
 
 export function applySavedContent(doc: Y.Doc, content: GetContentResponse) {
@@ -39,41 +42,116 @@ export function applySavedContent(doc: Y.Doc, content: GetContentResponse) {
   // in the persisted history. Loading must not enter autosave or undo history.
   doc.transact(() => {
     if (content.state.length > 0 && !seen.has(content.state)) {
-      Y.applyUpdate(doc, new Uint8Array(content.state));
+      Y.applyUpdate(doc, asBytes(content.state));
       seen.add(content.state);
     }
     for (const update of content.updates) {
       if (seen.has(update.bytes)) continue;
-      Y.applyUpdate(doc, new Uint8Array(update.bytes));
+      Y.applyUpdate(doc, asBytes(update.bytes));
       seen.add(update.bytes);
       appliedContentUpdateId.set(doc, Math.max(appliedContentUpdateId.get(doc) ?? 0, update.id));
     }
   }, LOAD_ORIGIN);
 }
 
-export async function loadContent(
-  moduleId: string,
-  document?: Y.Doc,
-  // Runs right after the content reaches the document, before cleanup awaits.
-  onFilled?: () => void,
-): Promise<GetContentResponse> {
-  const canCleanUp = !loadedModules.has(moduleId);
-  loadedModules.add(moduleId);
-  const content = await invoke<GetContentResponse>("get_content", { moduleId });
-  // Reuse the live document for cleanup instead of decoding its history twice.
-  // A restore failure must reject loading, rather than expose an empty editor.
-  if (document) { applySavedContent(document, content); onFilled?.(); }
-  if (!canCleanUp || content.files.length === 0) return content;
+// The wire format is optional so older cores can still serve an editor.
+function asBytes(bytes: NoteBytes) {
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+}
 
-  const doc = document ?? new Y.Doc();
+type EncodedContent = {
+  state: string;
+  updates: { id: number; bytes: string }[];
+  files: FileType[];
+};
+
+function isEncodedContent(data: GetContentResponse | EncodedContent): data is EncodedContent {
+  return typeof data.state === "string";
+}
+
+export async function readNoteContent(moduleId: string): Promise<GetContentResponse> {
+  const data = await invoke<GetContentResponse | EncodedContent>("get_content", { moduleId, base64: true });
+  if (!isEncodedContent(data)) return data;
+  return {
+    state: fromBase64(data.state),
+    updates: data.updates.map(({ id, bytes }) => ({ id, bytes: fromBase64(bytes) })),
+    files: data.files,
+  };
+}
+
+// Reading ahead must never delete files or retain a live editor. Only
+// perform cleanup when the user actually opens the note.
+export function noteContentQuery(moduleId: string) {
+  return {
+    ...contentQueryOptions(moduleId),
+    queryFn: () => readNoteContent(moduleId),
+    staleTime: Infinity,
+  };
+}
+
+// A press can be cancelled or followed by a different press. Hold only one
+// decoded snapshot, never an editor, and hand it to at most one mount.
+let intent: {
+  moduleId: string;
+  timer?: ReturnType<typeof setTimeout>;
+  snapshot?: { data: GetContentResponse; doc: Y.Doc };
+} | undefined;
+
+export async function prepareNoteContent(moduleId: string) {
+  // Reuse a hover read on press. A sync or local write in between must
+  // still get a fresh document, even if the module ID did not change.
+  if (intent?.moduleId === moduleId) {
+    const cached = queryClient.getQueryState<GetContentResponse>(contentKey(moduleId));
+    if (!intent.snapshot || (cached && !cached.isInvalidated && cached.data === intent.snapshot.data)) return;
+  }
+  const request = { moduleId };
+  clearTimeout(intent?.timer);
+  intent = request;
+  intent.timer = setTimeout(() => { if (intent === request) intent = undefined; }, 1_000);
   try {
-    if (!document) applySavedContent(doc, content);
+    await queryClient.fetchQuery({ ...noteContentQuery(moduleId), retry: false, gcTime: 10_000 });
+    if (intent !== request) return;
+    // Query publication merges saved receipts, unlike the raw IPC result.
+    const data = queryClient.getQueryData<GetContentResponse>(contentKey(moduleId));
+    if (!data || (!data.state.length && !data.updates.length)) return;
+    const doc = new Y.Doc();
+    applySavedContent(doc, data);
+    intent.snapshot = { data, doc };
+  } catch {
+    // A speculative failure belongs to the normal opening path.
+    if (intent === request) intent = undefined;
+  }
+}
 
+export function openNoteDocument(moduleId: string, pending: boolean) {
+  const prepared = intent?.moduleId === moduleId ? intent : undefined;
+  if (prepared) { clearTimeout(prepared.timer); intent = undefined; }
+  const snapshot = prepared?.snapshot;
+  const cached = queryClient.getQueryState<GetContentResponse>(contentKey(moduleId));
+  const ready = snapshot && !pending && !cached?.isInvalidated && snapshot.data === cached?.data;
+  const doc = ready ? snapshot.doc : new Y.Doc();
+  let loaded = !!ready;
+  const changes: number[][] = [];
+  const keep = (update: Uint8Array, origin: unknown) => {
+    if (origin === LOAD_ORIGIN) loaded = true;
+    else if (loaded) changes.push(Array.from(update));
+  };
+  // A prefilled editor can repair card IDs during construction, before
+  // React runs any effects. Never publish repairs until it has committed.
+  doc.on("update", keep);
+  return { doc, changes, keep };
+}
+
+export async function cleanupOpenedNote(moduleId: string, content: GetContentResponse, doc: Y.Doc) {
+  if (loadedModules.has(moduleId)) return;
+  loadedModules.add(moduleId);
+  if (!content.files.length) return;
+  try {
     // Incomplete update chains cannot prove that a file is unused.
-    if (doc.store.pendingStructs || doc.store.pendingDs) return content;
+    if (doc.store.pendingStructs || doc.store.pendingDs) return;
 
     // Future content may reference files through fields this build cannot see.
-    if (isNoteFromNewerVersion(doc)) return content;
+    if (isNoteFromNewerVersion(doc)) return;
 
     const referenced = new Set<string>();
     for (const node of doc.getXmlFragment("default").createTreeWalker(() => true)) {
@@ -86,46 +164,43 @@ export async function loadContent(
       }
     }
     const fileIds = content.files
-      .filter((file) => !referenced.has(file.id))
+      .filter((file) => file.file_type !== "application/pdf" && !referenced.has(file.id))
       .map((file) => file.id);
-    if (fileIds.length === 0) return content;
+    if (fileIds.length === 0) return;
 
-    const deletedIds = new Set(
-      await invoke<string[]>("cleanup_files", {
-        moduleId,
-        fileIds,
-        expectedState: content.state,
-        expectedUpdateId: content.updates.reduce(
-          (latest, update) => Math.max(latest, update.id),
-          0,
-        ),
-      }),
-    );
-    return {
-      ...content,
-      files: content.files.filter((file) => !deletedIds.has(file.id)),
-    };
+    // Submit the original snapshot and watermark before allowing edits.
+    // The core rechecks both plus live asset references under its DB lock.
+    const ids = await invoke<string[]>("cleanup_files", {
+      moduleId,
+      fileIds,
+      expectedState: Array.isArray(content.state) ? content.state : Array.from(content.state),
+      expectedUpdateId: content.updates.reduce((latest, update) => Math.max(latest, update.id), 0),
+    });
+    if (!ids.length) return;
+    const deleted = new Set(ids);
+    // A save or paste may have updated the cache during the reference scan.
+    patchContent(moduleId, current => ({
+      ...current, files: current.files.filter(file => !deleted.has(file.id)),
+    }));
   } catch (error) {
-    // Cleanup must never prevent opening a note. Retained rows allow retrying
-    // failed disk removals on the next app launch.
     console.error("Failed to clean up unused images:", error);
-    return content;
-  } finally {
-    if (!document) doc.destroy();
   }
 }
 
 // Receipts outlive reads and cache eviction. A query may publish a disk snapshot
 // taken before add_update completed, even after onSaved patched the cache.
-const checkpoints = new Map<string, number[]>();
+const checkpoints = new Map<string, Uint8Array>();
+// Cached patches preserve the state reference. Merge only an older snapshot,
+// never re-encode the whole note for each keystroke after compaction.
+const includedCheckpoint = new WeakMap<NoteBytes, Uint8Array>();
 const acknowledgements = new Map<string, Map<number, ContentUpdate>>();
 export function acknowledgeContent(moduleId: string, update: ContentUpdate) {
   let receipts = acknowledgements.get(moduleId);
   if (!receipts) acknowledgements.set(moduleId, receipts = new Map());
   receipts.set(update.id, update);
 }
-export function acknowledgeCompaction(moduleId: string, state: number[], represented: ContentUpdate[]) {
-  checkpoints.set(moduleId, state);
+export function acknowledgeCompaction(moduleId: string, state: NoteBytes, represented: ContentUpdate[]) {
+  checkpoints.set(moduleId, asBytes(state));
   const receipts = acknowledgements.get(moduleId);
   for (const update of represented) {
     if (receipts?.get(update.id) === update) receipts.delete(update.id);
@@ -135,7 +210,11 @@ export function reconcileContent(moduleId: string, content: GetContentResponse):
   const updates = new Map(content.updates.map(update => [update.id, update]));
   for (const update of acknowledgements.get(moduleId)?.values() ?? []) updates.set(update.id, update);
   const checkpoint = checkpoints.get(moduleId);
-  const state = checkpoint ? Array.from(Y.mergeUpdates([new Uint8Array(content.state.length ? content.state : [0, 0]), new Uint8Array(checkpoint)])) : content.state;
+  let state = content.state;
+  if (checkpoint && state !== checkpoint && includedCheckpoint.get(state) !== checkpoint) {
+    state = state.length ? Y.mergeUpdates([asBytes(state), checkpoint]) : checkpoint;
+    includedCheckpoint.set(state, checkpoint);
+  }
   return { ...content, state, updates: [...updates.values()].sort((a, b) => a.id - b.id) };
 }
 export function contentQueryOptions(moduleId: string) {

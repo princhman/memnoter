@@ -2,7 +2,7 @@ import { cn } from "@/lib/utils";
 import type { WorksheetCrop, WorksheetRevision } from "@/lib/worksheets";
 
 export const questionReadingWidth = "mx-auto w-full max-w-3xl";
-export const questionCropClass = "question-sheet-image block h-auto max-w-full bg-white";
+export const questionCropClass = "question-sheet-image block h-auto max-w-full";
 export const questionHeadingClass = "relative flex min-h-7 min-w-0 items-start gap-1 rounded-sm";
 export const questionPartCountClass = "bank-part-count ml-2 flex h-7 shrink-0 items-center self-center rounded-sm text-sm text-muted-foreground hover:bg-(--ghost-hover) focus-visible:bg-(--ghost-hover)";
 export const ownPartLabel = (label: string) => `(${label.replace(/^\((.*)\)$/, "$1")})`;

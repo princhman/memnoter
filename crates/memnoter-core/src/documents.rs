@@ -777,9 +777,9 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
     }
     if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
         return Err(if name.to_lowercase().ends_with(".ppt") {
-            "Legacy PowerPoint .ppt files must be converted to .pptx first"
+            "Legacy .ppt files must be converted to .pptx first"
         } else {
-            "Legacy Word .doc files must be converted to .docx first"
+            "Legacy .doc files must be converted to .docx first"
         }
         .into());
     }
@@ -795,7 +795,7 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
             }
         }
     }
-    Err("This file is not a PDF, Word (.docx) or PowerPoint (.pptx) document".into())
+    Err("This file is not a supported PDF, DOCX, PPTX or LaTeX file".into())
 }
 
 pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {

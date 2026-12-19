@@ -125,3 +125,53 @@
 .presentation-show-list button:focus-visible { outline:2px solid white; outline-offset:-2px; }
 
 .presentation-text-colour > button { padding-inline:0; }
+
+.presentation-toolbar-row { display:contents; }
+.presentation-show[data-presentation-ios] { touch-action:pan-y; }
+.presentation-show[data-presentation-ios] .presentation-show-controls button { min-width:44px; min-height:44px; }
+.presentation-show[data-presentation-ios] .presentation-show-list { bottom:calc(76px + env(safe-area-inset-bottom, 0px)); }
+.presentation-show[data-presentation-ios] .presentation-show-list button { min-height:44px; }
+
+.presentation-editor[data-presentation-ios] .presentation-header { padding-inline:4px; overflow:hidden; }
+.presentation-controls[data-presentation-ios] .presentation-present-label { display:none; }
+.presentation-editor[data-presentation-ios] .presentation-toolbar {
+  height:44px;
+  gap:8px;
+  padding:0 4px;
+}
+.presentation-editor[data-presentation-ios] :is(.presentation-toolbar, .presentation-navigation, .presentation-slide-actions) button {
+  min-width:44px;
+  min-height:44px;
+}
+.presentation-controls[data-presentation-ios] > button { min-width:44px; min-height:44px; }
+.presentation-editor[data-presentation-ios] .presentation-tools-group { gap:0; }
+.presentation-editor[data-presentation-ios] .presentation-slide-actions { display:flex; justify-content:flex-end; padding-inline:4px; }
+.presentation-editor[data-presentation-ios] .presentation-slide-actions + .presentation-slide-list { top:44px; padding-top:0; }
+.presentation-editor[data-presentation-ios] .presentation-rail-resize { width:18px; right:-9px; }
+.presentation-editor[data-presentation-ios] :is(.presentation-notes textarea, .pptx-surface__input) { font-size:16px; }
+@container (max-width:650px) {
+  .presentation-editor[data-presentation-ios][data-rail-open=true] .presentation-rail {
+    inset:auto 8px 48px auto;
+    height:min(320px, calc(100% - 56px));
+  }
+  .presentation-editor[data-presentation-ios] .presentation-navigation { padding-right:4px; }
+  .presentation-editor[data-presentation-ios] .presentation-canvas { --doc-slide-padding:16px; }
+}
+
+.presentation-editor[data-presentation-ios] .pptx-surface__handle-hit { stroke:transparent; stroke-width:10px; }
+.presentation-editor[data-presentation-pan=true] .pptx-surface { touch-action:pan-x pan-y; }
+.presentation-editor .presentation-pan { min-width:44px; min-height:44px; }
+
+.presentation-edit-controls { display:contents; }
+/* A landscape phone has room beside the file controls but little height for the slide. */
+@media (min-width:560px) and (max-height:460px) {
+  .presentation-editor[data-presentation-ios] .presentation-edit-controls {
+    display:flex;
+    flex:none;
+    align-items:center;
+    min-width:0;
+  }
+  .presentation-editor[data-presentation-ios] .presentation-header { padding-block:0; }
+  .presentation-editor[data-presentation-ios] .presentation-toolbar { flex:1; min-width:0; }
+  .presentation-editor[data-presentation-ios] .presentation-canvas { --doc-slide-padding:8px; }
+}

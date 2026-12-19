@@ -55,7 +55,7 @@ test('Word text controls save OOXML', { timeout: 900_000 }, async t => {
       } } });
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
 
     };
     let toolbar;
@@ -95,7 +95,7 @@ test('Word text controls save OOXML', { timeout: 900_000 }, async t => {
       if (select) { await page.keyboard.press('Shift+End'); await page.waitForFunction(() => window.getSelection()?.toString() === 'Original paragraph'); }
     };
     const scenario = async (name, fn) => { if (process.env.WORD_SCENARIO && !name.includes(process.env.WORD_SCENARIO)) return; return t.test(name, async () => {
-      await page?.close(); await open(); toolbar = page.getByRole('toolbar', { name: 'Word formatting' }); await start();
+      await page?.close(); await open(); toolbar = page.getByRole('toolbar', { name: 'Document formatting' }); await start();
       try { await fn(); if (new URL(page.url()).pathname === '/files/word') { await page.getByRole('button', { name: 'Files', exact: true }).first().click(); const persisted = await xml(); await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`); await toolbar.waitFor(); assert.equal(await xml(), persisted); } } catch (error) { console.error(name, error.message, await page.locator('body').innerText()); throw error; } finally { await page.screenshot({ path: join(proof, name.replaceAll(/[^a-z0-9]/gi, '-') + '.png') }); }
     }); };
     await scenario('native composition after typing across formatting runs', async () => {
@@ -373,6 +373,8 @@ test('Word text controls save OOXML', { timeout: 900_000 }, async t => {
       await page.getByRole('textbox', { name: 'Find', exact: true }).fill('paragraph'); await page.getByRole('textbox', { name: 'Replace with', exact: true }).fill('section');
       assert.match(await saved(() => page.getByRole('button', { name: 'Replace all', exact: true }).click()), /Changed section/);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('menuitem', { name: /^Actual size/ }).click();
       for (let step = 0; step < 5; step++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
       assert.equal(await page.getByLabel('Zoom level', { exact: true }).innerText(), '150%');
       await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: 'Ruler', exact: true }).click();

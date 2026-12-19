@@ -56,7 +56,7 @@ export async function printPresentation(editor: PptxEditorInstance, { includeHid
     try {
       await Promise.race([ready(), new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("Pictures took too long to prepare for printing. Try again.")), 30_000); })]);
       if (editor.session !== session) throw new Error("The presentation changed while preparing to print. Try again.");
-      await printDocument();
+      await printDocument({ width: 960, height: height * 96, pages: indices.length });
     } catch (error) { cleanup(); throw error; }
     finally { clearTimeout(timeout); }
   } catch (error) { releasePictures(); throw error; }

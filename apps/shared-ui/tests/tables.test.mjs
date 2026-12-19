@@ -507,7 +507,10 @@ test('resized merged cells, appended columns, selection and read-only borders re
   assert.equal(added.length, 4);
   for (let i = 0; i < 3; i++) assert.ok(Math.abs(added[i] - merged[i]) < 2);
   assert.ok(Math.abs(added[3] - 112) < 2);
-  await page.getByRole('button', { name: 'Delete column', exact: true }).click();
+  // The selection toolbar can still be fading out after the split.
+  await cell(0);
+  await page.getByRole('toolbar', { name: 'Table actions', exact: true })
+    .getByRole('button', { name: 'Delete column', exact: true }).click();
   assert.equal((await columnWidths()).length, 3);
   const rows = await page.locator('tr').count();
   await page.getByRole('button', { name: 'Add row', exact: true }).click();

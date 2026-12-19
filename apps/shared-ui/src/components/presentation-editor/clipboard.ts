@@ -1,7 +1,7 @@
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import { toast } from "sonner";
 const slidesMime = "application/x-pptx-editor-slides+json";
-const slidesText = "PowerPoint slides";
+const slidesText = "Memnoter slides";
 export function needsPresentationSlidePaste(data: DataTransfer) {
   return !data.types.includes(slidesMime) && data.getData("text/plain") === slidesText;
 }

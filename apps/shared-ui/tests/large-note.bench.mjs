@@ -38,13 +38,18 @@ test("real imported note WebKit input-to-paint benchmark", { skip: !existsSync(f
     await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/large-note.html`);
     await page.waitForFunction(() => !!window.openLargeNote);
     const openings = [];
+    const switches = [];
     let stats;
     for (let i = 0; i < 5; i++) {
       stats = await page.evaluate(folder => window.openLargeNote(folder), { name: path.basename(folder), entries });
       openings.push(stats.opening);
+      // Include the previous editor's teardown, excluding fixture import.
+      if (stats.teardown !== null) switches.push(stats.teardown + stats.opening);
       await page.waitForTimeout(150);
     }
     stats.opening = summary(openings);
+    stats.switching = summary(switches);
+    delete stats.teardown;
     await page.waitForTimeout(1000);
     await page.evaluate(() => timings.clear());
     const results = {};

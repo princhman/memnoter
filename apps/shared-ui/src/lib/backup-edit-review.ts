@@ -5,7 +5,7 @@ import type { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { call } from "./backend";
 import { backupChangeTransaction, diffBackupNote, protectBackupHunks, type BackupHunk } from "./backup-edit-diff";
-import { applySavedContent, type GetContentResponse } from "./content";
+import { applySavedContent, readNoteContent } from "./content";
 import { listDocuments } from "./documents";
 import { isNoteFromNewerVersion, noteSchema } from "./editor-schema";
 import { isSchemaReadOnly } from "./guarded-collaboration";
@@ -91,7 +91,7 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
     const pending = saveQueue.pending(module.id);
     const yDoc = new Y.Doc();
     try {
-      const content = await call<GetContentResponse>("get_content", { moduleId: module.id });
+      const content = await readNoteContent(module.id);
       applySavedContent(yDoc, content);
       applyPendingSaves(yDoc, pending);
       if (yDoc.store.pendingStructs || yDoc.store.pendingDs || isNoteFromNewerVersion(yDoc)) {

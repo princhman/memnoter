@@ -254,6 +254,12 @@ export function setSkipCardsCreatedToday(skipCardsCreatedToday: boolean) {
 }
 
 if (capabilities.nativeViewState) {
+  void listen<Pick<appState, "learnAhead" | "autoCorrectPastedImages">>("editorPreferences", ({ payload }) => {
+    const { learnAhead, autoCorrectPastedImages } = payload;
+    if (appStore.state.learnAhead !== learnAhead || appStore.state.autoCorrectPastedImages !== autoCorrectPastedImages) {
+      appStore.setState(state => ({ ...state, learnAhead, autoCorrectPastedImages }));
+    }
+  });
   void listen<boolean>("skip-cards-created-today", ({ payload }) => {
     if (appStore.state.skipCardsCreatedToday !== payload) setSkipCardsCreatedToday(payload);
   });

@@ -3,6 +3,28 @@ import XCTest
 @testable import Memnoter
 
 final class SidebarSectionsTests: XCTestCase {
+    @MainActor func testModuleMenusStayInPlaceAcrossViewsAndFocusedHeadings() {
+        let module = NoteModule(id: "logic", name: "Logic", heading_numbering: false)
+        for compact in [true, false] {
+            for width: CGFloat in [150, 210, 249, 300, 560] {
+                func bar(_ section: String, _ item: String? = nil) -> TabletBreadcrumb {
+                    TabletBreadcrumb(modules: [module], scope: module.id, section: section, item: item,
+                                     questionsEnabled: true, maximumWidth: width, changeScope: { _ in },
+                                     changeSection: { _ in }, compact: compact)
+                }
+                let notes = bar("notes")
+                if width == 150 { XCTAssertTrue(notes.combinesMenus) }
+                if width == 560 { XCTAssertFalse(notes.combinesMenus) }
+                for other in [bar("files"), bar("questions"), bar("review"),
+                              bar("notes", String(repeating: "Long heading ", count: 12))] {
+                    XCTAssertEqual(other.combinesMenus, notes.combinesMenus)
+                    XCTAssertEqual(other.labelWidths.module, notes.labelWidths.module)
+                    XCTAssertEqual(other.labelWidths.section, notes.labelWidths.section)
+                }
+            }
+        }
+    }
+
     func testClosedSectionTargetsRoundTripToNativeNavigation() throws {
         let data = Data("""
         {"sections":[

@@ -1,3 +1,5 @@
+import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
+import { isNativeHost } from "@/lib/backend";
 import { DocumentZoom } from "../document-zoom";
 import { createPortal } from "react-dom";
 import { useNativeHistory } from "@/lib/native-history";
@@ -10,7 +12,7 @@ import { EditorView } from "@codemirror/view";
 import { undo, redo, undoDepth, redoDepth, toggleLineComment } from "@codemirror/commands";
 import { setDiagnostics } from "@codemirror/lint";
 import { HistoryButtons } from "@/components/undo-redo";
-import { Heading, Heading1, Heading2, Heading3, Table, Link, Quote, BookMarked, RefreshCw, MoveHorizontal, Scan, ZoomIn, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, FolderOpen, ArrowLeft, Columns2, Code, FileText, ImageIcon, FilePlus2, Upload, Pencil, Star, Trash2, Download, FileArchive } from "lucide-react";
+import { Heading, Heading1, Heading2, Heading3, Table, Link, Quote, BookMarked, RefreshCw, MoveHorizontal, Scan, ZoomIn, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, FolderOpen, ArrowLeft, Columns2, Code, FileText, ImageIcon, FilePlus2, Upload, Pencil, Star, Trash2, Download, FileArchive, LocateFixed } from "lucide-react";
 import { Menu, WordFocus } from "@/components/word-editor/toolbar/shared";
 import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
@@ -32,6 +34,7 @@ import { LatexFind, type LatexFindHandle } from "./find";
 import { hint, ShortcutHint, useLatexShortcuts } from "./shortcuts";
 import "./latex-editor.css";
 import { pdfByteSource } from "@/lib/pdf-loading";
+import { IS_IOS } from "@/lib/platform";
 
 function DiagnosticDetails({ diagnostic }: { diagnostic: LatexDiagnostic }) {
   const { message, file, line, excerpt } = diagnostic;
@@ -44,7 +47,7 @@ function DiagnosticDetails({ diagnostic }: { diagnostic: LatexDiagnostic }) {
   );
 }
 
-const sampleRecord: DocumentRecord = { id: "latex-preview", name: "Knowledge that stays with you.pdf", moduleId: "latex-sample", moduleName: "Research", size: 0, pageCount: 15, createdAt: 0, available: true, kind: "pdf", contentId: "sample" };
+const previewRecord: DocumentRecord = { id: "latex-preview", name: "Preview.pdf", moduleId: null, moduleName: null, size: 0, pageCount: 0, createdAt: 0, available: true, kind: "pdf", contentId: "sample" };
 type Layout = "source" | "both" | "pdf";
 function download(name: string, content: BlobPart) {
   const url = URL.createObjectURL(new Blob([content])); const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -54,10 +57,15 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
   useLayoutEffect(() => setName(initialName.replace(/\.tex$/i, "")), [initialName]);
-  const [manualZoom, setManualZoom] = useState<number | null>(null);
+  const [manualZoom, updateZoom] = useState(() => readDocumentZoom(documentId));
+  const setManualZoom = useCallback((value: number | null) => {
+    saveDocumentZoom(documentId, value);
+    updateZoom(value);
+  }, [documentId]);
   const [pageWidth, setPageWidth] = useState<number>();
   const [previewWidth, setPreviewWidth] = useState(0);
   const zoom = manualZoom ?? (pageWidth && previewWidth ? Math.max(0.25, Math.min(3, (previewWidth - 32) / pageWidth)) : 1);
+  const zoomRef = useRef(zoom); zoomRef.current = zoom;
   const [path, setPath] = useState(project.mainFile), [layout, setLayout] = useState<Layout>("both"), [width, setWidth] = useState(1440), [split, setSplit] = useState(50), [finding, setFinding] = useState<{ replace: boolean } | null>(null), [state, setState] = useState<CompileState>({ compiling: false, result: { diagnostics: [], ms: 0 } }), [entries, setEntries] = useState(() => outline(String(project.read(project.mainFile) ?? "")));
   const editorStates = useRef(new Map<string, EditorState>());
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
@@ -83,7 +91,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   const diagnostics = useMemo(() => state.result.diagnostics.filter(d => d.severity === "error" || (state.result.finalPass && !state.result.instant)), [state.result]);
   const errors = diagnostics.filter(d => d.severity === "error"), warnings = diagnostics.filter(d => d.severity !== "error");
   const exactPdf = state.downloadablePdf;
-  const { compiler, native, availability, packageProgress, retry } = useLatexCompiler(suppliedCompiler, documentId);
+  const { compiler, native, sync, availability, packageProgress, retry } = useLatexCompiler(suppliedCompiler, documentId);
   const presented = useCallback((source: { read(): Uint8Array }) => native?.presented(source.read()), [native]);
   const [pdfHighlight, setPdfHighlight] = useState<{page: number; x: number; y: number; width: number; height: number}>();
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -139,25 +147,28 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, diagnostics.filter(d => d.file === path && d.line > 0).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, diagnostics]);
   useEffect(() => { const value = project.read(path); setEntries(typeof value === "string" ? outline(value) : []); }, [project, path, filesVersion]);
   async function showInPdf() {
-    const editor = view.current; if (!native || !editor || !state.result.pdf) return;
+    const editor = view.current; if (!sync || !editor || !state.result.pdf) return;
     try {
-      const point = await native.forward(pathRef.current, editor.state.doc.lineAt(editor.state.selection.main.head).number);
+      const point = await sync.forward(pathRef.current, editor.state.doc.lineAt(editor.state.selection.main.head).number);
       if (!point) return;
       setLayout(narrow ? "pdf" : "both");
-      requestAnimationFrame(() => {
+      // A phone shows the PDF pane only after this layout change renders.
+      let frames = 0;
+      const place = () => {
         const page = previewPane.current?.querySelector<HTMLElement>(`[data-pdf-page="${point.page}"]`);
-        if (!page) return;
-        const bounds = page.getBoundingClientRect(); if (!bounds.width || !bounds.height) return;
+        const bounds = page?.getBoundingClientRect();
+        if (!bounds?.width || !bounds.height) { if (++frames < 10) requestAnimationFrame(place); return; }
         const [x, y, width, height] = point.rect;
-        setPdfHighlight({page:point.page,x:x*zoom/bounds.width,y:y*zoom/bounds.height,width:Math.max(3,width)*zoom/bounds.width,height:Math.max(3,height)*zoom/bounds.height});
+        setPdfHighlight({page:point.page,x:x*zoomRef.current/bounds.width,y:y*zoomRef.current/bounds.height,width:Math.max(3,width)*zoomRef.current/bounds.width,height:Math.max(3,height)*zoomRef.current/bounds.height});
         clearTimeout(highlightTimer.current); highlightTimer.current = setTimeout(() => setPdfHighlight(undefined), 1400);
-      });
+      };
+      requestAnimationFrame(place);
     } catch (error) { toast.error(String(error)); }
   }
   async function showSource(point: {page: number; x: number; y: number}) {
-    if (!native) return;
+    if (!sync) return;
     try {
-      const target = await native.inverse(point.page, point.x, point.y);
+      const target = await sync.inverse(point.page, point.x, point.y);
       if (!target || typeof project.read(target.file) !== "string") return;
       setLayout(narrow ? "source" : "both");
       if (path === target.file && view.current) jump(target.line);
@@ -257,7 +268,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   const headings = ["section", "subsection", "subsubsection"];
   const math = "\\[\n  \n\\]";
   const list = "\\begin{itemize}\n  \\item \n\\end{itemize}";
-  const canShowInPdf = !!native && !!state.result.pdf && text && visible !== "pdf";
+  const canShowInPdf = !!sync && !!state.result.pdf && text && visible !== "pdf";
   const sourceReadOnly = blocked || !!project.textIssue(path);
   const canFormat = !sourceReadOnly && text && visible !== "pdf";
   const findSource = () => openFind();
@@ -321,7 +332,8 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
             {mode === "both" ? <Columns2 /> : mode === "source" ? <Code /> : <FileText />}
             {mode === "both" ? "Source and PDF" : mode === "source" ? "Source" : "PDF"}</DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator /><DropdownMenuItem disabled={!recompile} onClick={recompile}><RefreshCw />Recompile LaTeX<ShortcutHint id="latex.compile" /></DropdownMenuItem></Menu>
+        <DropdownMenuSeparator /><DropdownMenuItem disabled={!recompile} onClick={recompile}><RefreshCw />Recompile LaTeX<ShortcutHint id="latex.compile" /></DropdownMenuItem>
+        {IS_IOS && !!sync && text && visible !== "pdf" && <DropdownMenuItem disabled={!canShowInPdf} onClick={() => { void showInPdf(); }}><LocateFixed />Show in PDF<ShortcutHint id="latex.show-pdf" /></DropdownMenuItem>}</Menu>
       {!narrow && <ToolButton label="Open PDF beside source" disabled={!state.result.pdf || visible === "both"} onClick={() => { if (onOpenBeside) onOpenBeside(); else setLayout("both"); }}><PanelRightOpen /></ToolButton>}
       <ToolButton label={sourceReadOnly ? "Find" : "Find and replace"} hint={hint(sourceReadOnly ? "find.open" : "find.replace")} aria-expanded={!!finding && text && visible !== "pdf"} onClick={() => openFind(!sourceReadOnly)}><Search /></ToolButton>
       <Menu label="Project files" chevron={!compact} hint={hint("latex.files")} icon={<FolderOpen />}>
@@ -358,12 +370,14 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
       </DropdownMenuContent></DropdownMenu>
   </div>;
   return <WordFocus.Provider value={() => visible !== "pdf" ? view.current?.contentDOM ?? false : false}><div ref={root} tabIndex={-1} className="latex-editor flex h-full min-h-0 flex-col bg-background text-foreground" data-latex-editor onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files), true); } }} onClickCapture={event => { if ((event.metaKey || event.ctrlKey) && event.target instanceof Element && event.target.closest(".cm-content")) { event.preventDefault(); const editor = view.current; const position = editor?.posAtCoords({ x: event.clientX, y: event.clientY }); if (editor && position !== null && position !== undefined) editor.dispatch({selection:{anchor:position}}); void showInPdf(); } }} onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); void addFiles(files, true); } }}>
-    {fullscreen && headerHost ? createPortal(<>{!compact && <>{compileStatus}{headerControls}</>}{trailing}</>, headerHost) : <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-2 px-3">
+    {isNativeHost() ? <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-1 px-2">
+      <div className="mr-auto min-w-0">{compileStatus}</div>{headerControls}
+    </header> : fullscreen && headerHost ? createPortal(<>{!compact && <>{compileStatus}{headerControls}</>}{trailing}</>, headerHost) : <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-2 px-3">
       {leading ?? <ToolButton label="Back to files" onClick={onClose}><ArrowLeft /></ToolButton>}
       <span className="min-w-0 flex-1 truncate text-sm">{!leading && name}</span>
       {!compact && <>{compileStatus}{headerControls}</>}{trailing}
     </header>}
-    {compact && <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-end gap-1 px-2">
+    {!isNativeHost() && compact && <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-end gap-1 px-2">
       <div className="mr-auto min-w-0">{compileStatus}</div>{headerControls}
     </div>}
     {readOnly && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
@@ -432,7 +446,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
           {!pdfSource && availability.kind !== "ready" && <div className="mx-auto flex max-h-full max-w-sm flex-col gap-3 overflow-y-auto p-4 text-sm text-muted-foreground [overflow-wrap:anywhere]" role="status">
             {availability.kind === "installing" || availability.kind === "checking" ? <><span>Setting up LaTeX</span><progress className="latex-setup-progress h-1 w-full" max={availability.kind === "installing" && availability.progress ? availability.progress.total : undefined} value={availability.kind === "installing" && availability.progress ? availability.progress.bytes : undefined} />{availability.kind === "installing" && availability.progress && <span className="text-xs tabular-nums">{(availability.progress.bytes / 1048576).toFixed(1)} / {(availability.progress.total / 1048576).toFixed(1)} MB</span>}</> : <><span>{availability.message}</span>{availability.kind === "failed" && <Button size="sm" variant="ghost" onClick={retry}>Retry</Button>}</>}
           </div>}
-          {pdfSource && <PdfViewer doc={sampleRecord} fullscreen nativeTools worksheetReference preview={{ source: pdfSource, provisional: state.compiling && state.result.finalPass !== true, onPresented: presented, zoom, onZoom: setManualZoom, onPageWidth: setPageWidth, onPoint: native ? point => { void showSource(point); } : undefined, highlight: pdfHighlight }} />}
+          {pdfSource && <PdfViewer doc={previewRecord} fullscreen nativeTools worksheetReference preview={{ source: pdfSource, provisional: state.compiling && state.result.finalPass !== true, onPresented: presented, zoom, onZoom: setManualZoom, onPageWidth: setPageWidth, onPoint: sync ? point => { void showSource(point); } : undefined, highlight: pdfHighlight }} />}
         </section>
       </div>
     </div>
@@ -444,5 +458,5 @@ function BinaryPreview({ project, path }: { project: LatexProject; path: string 
   const url = useMemo(() => value instanceof Uint8Array ? URL.createObjectURL(new Blob([value], { type: path.toLowerCase().endsWith(".pdf") ? "application/pdf" : path.toLowerCase().endsWith(".svg") ? "image/svg+xml" : path.toLowerCase().endsWith(".jpg") ? "image/jpeg" : "image/" + path.split(".").pop()?.toLowerCase() })) : null, [value, path]);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   if (!url || !source) return null;
-  return path.toLowerCase().endsWith(".pdf") ? <PdfViewer doc={{ ...sampleRecord, id: `latex-${path}` }} fullscreen nativeTools worksheetReference preview={{ source }} /> : <img src={url} alt={path} className="h-full w-full object-contain p-8" />;
+  return path.toLowerCase().endsWith(".pdf") ? <PdfViewer doc={{ ...previewRecord, id: `latex-${path}` }} fullscreen nativeTools worksheetReference preview={{ source }} /> : <img src={url} alt={path} className="h-full w-full object-contain p-8" />;
 }

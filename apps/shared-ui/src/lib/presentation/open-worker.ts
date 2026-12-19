@@ -1,4 +1,5 @@
-import { PPTX_ZIP_LIMITS, type ZipLimits } from '@pptx-editor.dev/core/store';
+import { PPTX_ZIP_LIMITS, readZip, type ZipLimits } from '@pptx-editor.dev/core/store';
+import { presentationWorkersAvailable } from './worker-support';
 import type { OpenRequest, OpenResponse, ZipResult } from './open-protocol';
 let worker: Worker | undefined;
 let sequence = 0;
@@ -29,6 +30,7 @@ export function warmOpenWorker() {
 }
 /** All entries finish validation and inflation before this resolves. Never detach stored bytes. */
 export function readPresentationZip(bytes: Uint8Array, limits: ZipLimits): Promise<ZipResult> {
+  if (!presentationWorkersAvailable()) return Promise.resolve(readZip(bytes, limits));
   const ready = limits === PPTX_ZIP_LIMITS ? prepared.get(bytes) : undefined;
   if (ready) { prepared.delete(bytes); return ready; }
   if (limits === PPTX_ZIP_LIMITS) warmed.add(bytes);
@@ -36,7 +38,7 @@ export function readPresentationZip(bytes: Uint8Array, limits: ZipLimits): Promi
 }
 /** Session bytes are immutable; retain one validated result only until the editor takes it. */
 export function preloadPresentationBytes(bytes: Uint8Array) {
-  if (warmed.has(bytes)) return;
+  if (!presentationWorkersAvailable() || warmed.has(bytes)) return;
   warmed.add(bytes);
   const result = inflate(bytes, PPTX_ZIP_LIMITS);
   prepared.set(bytes, result);

@@ -65,6 +65,16 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await crop();await page.getByRole('button',{name:/^Sub-part 1\(a\)\(i\)/}).click();
     await page.locator('[aria-label="Add next crops to 1(a)(i)"][aria-pressed=true]').waitFor();
     await page.waitForFunction(()=>document.querySelectorAll('article img').length===4);
+    const part = page.locator('article .bank-disclosure button').nth(1);
+    const bounds = await part.boundingBox();
+    assert.ok(bounds.width >= 28 && bounds.height >= 28);
+    await part.click({ position: { x: 2, y: 2 } });
+    await page.mouse.click(4, 4);
+    assert.equal(await part.evaluate(button => button.closest('.bank-drag-row').matches(':hover,:focus-within')), false);
+    assert.equal(await part.getAttribute('aria-expanded'), 'false');
+    assert.equal(await part.evaluate(button => getComputedStyle(button.parentElement).opacity), '1');
+    await part.click();
+    await page.waitForFunction(()=>document.querySelectorAll('article img').length===4);
     const firstImage = page.locator('article img').first();
     const cropMenu = page.getByRole('button', { name: 'Crop actions', exact: true }).first();
     await firstImage.hover();
@@ -174,6 +184,19 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await questionBank.getByRole('button', { name: 'Create worksheet from Motion', exact: true }).click();
     const worksheet = page.getByRole('region', { name: 'Motion', exact: true });
     await worksheet.getByRole('img').first().waitFor();
+    await worksheet.locator('.worksheet-answer-input').first().waitFor();
+    await page.evaluate(async () => {
+      document.documentElement.classList.add('dark');
+      const { setAutoCorrectPastedImages } = await import('/src/lib/store.ts');
+      setAutoCorrectPastedImages(true);
+    });
+    await worksheet.locator('img[src^="blob:"]').first().waitFor();
+    assert.notEqual(await worksheet.locator('.question-sheet-body').first().evaluate(body => getComputedStyle(body).boxShadow), 'none');
+    await page.evaluate(async () => {
+      const { setAutoCorrectPastedImages } = await import('/src/lib/store.ts');
+      setAutoCorrectPastedImages(false);
+    });
+    await worksheet.locator('img[src^="data:"]').first().waitFor();
     const saved = await call('question_bank_get', { moduleId: module });
     const [attempt] = Object.values(saved.attempts);
     assert.equal(attempt.title, 'Motion');

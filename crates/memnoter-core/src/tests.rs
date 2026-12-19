@@ -1210,7 +1210,7 @@ fn pdf_commands_validate_scope_rename_and_delete() {
     };
     assert_eq!(
         add("note", "bad.pdf", b"not pdf".to_vec()).unwrap_err(),
-        "This file is not a PDF, Word (.docx) or PowerPoint (.pptx) document"
+        "This file is not a supported PDF, DOCX, PPTX or LaTeX file"
     );
     let mut oversized = vec![0; 50 * 1024 * 1024 - 28];
     oversized[..5].copy_from_slice(b"%PDF-");
@@ -1339,4 +1339,20 @@ fn metadata_without_a_file_row_retains_bytes_until_its_module_is_deleted() {
     assert!(f.dir.join("files").join(&doc.id).exists());
     delete_module(&f.dir, &f.db, "note".into()).unwrap();
     assert!(!f.dir.join("files").join(&doc.id).exists());
+}
+
+#[test]
+fn compact_note_reads_preserve_update_ids_and_default_wire_format() {
+    let f = Fixture::new();
+    let read = |args| -> serde_json::Value {
+        serde_json::from_str(&dispatch(&f.core, "get_content", args).unwrap()).unwrap()
+    };
+    let original = read(r#"{"moduleId":"note"}"#);
+    let compact = read(r#"{"moduleId":"note","base64":true}"#);
+    assert_eq!(original["state"], serde_json::json!([0, 0]));
+    assert_eq!(original["updates"][0]["bytes"], serde_json::json!([0, 0]));
+    assert_eq!(compact["state"], "AAA=");
+    assert_eq!(compact["updates"][0]["bytes"], "AAA=");
+    assert_eq!(compact["updates"][0]["id"], 7);
+    assert_eq!(compact["files"], original["files"]);
 }

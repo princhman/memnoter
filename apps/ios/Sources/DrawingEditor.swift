@@ -1084,10 +1084,10 @@ struct DrawingDoneButton: View {
     var body: some View {
         Button(action: save) {
             Group {
-                if model.saving { ProgressView().tint(.white) }
+                if model.saving { ProgressView().tint(DrawingStyle.onAccent) }
                 else { Text("Done").font(.subheadline.weight(.semibold)) }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(DrawingStyle.onAccent)
             .frame(minWidth: 76, minHeight: 44)
             .contentShape(Capsule())
         }

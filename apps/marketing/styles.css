@@ -422,7 +422,7 @@ main.home { flex: 1; }
 .compare-table :is(th, td) { padding: 16px 12px; vertical-align: top; border-bottom: 1px solid var(--line); }
 .compare-table thead th { color: var(--muted); font-weight: 500; }
 .compare-table tbody th { font-weight: 600; width: 25%; }
-.compare-table th:first-child { width: 25%; }
+.compare-table thead th:first-child { width: 25%; }
 .compare-table:not(.compare-table-secondary) th:nth-child(2) { width: 17%; }
 .compare-table :is(th, td):nth-child(n+3),
 .compare-table-secondary :is(th, td):nth-child(2) { text-align: center; }
@@ -464,19 +464,21 @@ main.home { flex: 1; }
 .compare-sources dt { font-weight: 600; }
 .compare-sources dd { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 0; }
 
-@media (max-width: 760px) {
+@media (max-width: 920px) {
   .compare-page { width: calc(100% - 32px); }
   .compare-table, .compare-table tbody { display: block; }
   .compare-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .compare-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding: 12px; border-bottom: 1px solid var(--line); }
+  .compare-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; padding: 16px 0; border-bottom: 1px solid var(--line); }
   .compare-table :is(th, td) { padding: 0; border: 0; }
   .compare-table tbody th { width: auto; grid-column: 1 / -1; }
-  .compare-table:not(.compare-table-secondary) tbody td:nth-child(2) { grid-column: 1 / -1; }
+  .compare-table:not(.compare-table-secondary) tbody td:nth-child(2) { grid-column: 1 / -1; margin-block: 8px 4px; }
   .compare-table :is(th, td):nth-child(n+3),
   .compare-table-secondary :is(th, td):nth-child(2) { text-align: left; }
   .compare-mobile-label { display: block; color: var(--muted); font-size: 12px; }
-  .compare-table td { position: relative; }
-  .compare-table td .compare-feature { position: static; margin-block: 4px; }
+  .compare-table td:has(.compare-feature) { display: flex; align-items: center; gap: 8px; position: relative; min-height: 44px; }
+  .compare-table td .compare-feature { position: static; order: -1; }
+  .compare-table td .compare-feature::before { content: ""; position: absolute; inset: 0; }
+  .compare-table td:has(.compare-feature) .compare-mobile-label { color: var(--ink); font-size: 14px; }
   .compare-table td .compare-feature::after,
   .compare-table td:last-child .compare-feature::after {
     inset: calc(100% + 4px) auto auto 0;

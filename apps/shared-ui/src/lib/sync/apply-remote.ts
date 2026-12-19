@@ -89,6 +89,7 @@ export function applyRemoteChanges(result: ApplyResult, reindex: boolean) {
 
 export function onFileStored(moduleId: string, file: FileType, reindex = true) {
   syncedFileArrived();
+  void queryClient.invalidateQueries({ queryKey: documentsKey });
   if (!moduleId) return;
   patchContent(moduleId, content => !content.files.some(known => known.id === file.id)
     ? { ...content, files: [...content.files, file] } : content);

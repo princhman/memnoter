@@ -150,7 +150,7 @@ test("the desktop header shows flashcard Review in Notes and hides it in Questio
     await page.addInitScript(() => {
       Object.defineProperty(navigator, "platform", { value: "MacIntel" });
       if (!localStorage.getItem("app-state")) localStorage.setItem("app-state", JSON.stringify({ modulePageByModule: { m1: "questions" } }));
-      window.installTestBridge({ tauri: { invoke: async command => {
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command.startsWith("plugin:")) return 1;
         if (command === "modules") return [{ id: "m1", name: "Algebra" }];
         if (command === "question_bank_enabled") return true;
@@ -160,6 +160,7 @@ test("the desktop header shows flashcard Review in Notes and hides it in Questio
           attempts: { a: { title: "Algebra practice", questions: [{ questionId: "q", revisionId: "r" }] } },
           answers: {}, crops: {},
         };
+        if (command === "worksheet_answer_documents_load") return args.leafPartIds.map(() => ({ document: [0, 0], expected: "empty", plainText: null }));
         if (command === "worksheet_answer_document_load") return { document: [0, 0], expected: "empty", plainText: null };
         if (command === "get_content") return { state: [], updates: [], files: [] };
         return [];

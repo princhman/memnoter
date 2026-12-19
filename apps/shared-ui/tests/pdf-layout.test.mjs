@@ -67,3 +67,42 @@ test('PDF annotation badges, area actions and drawing tools stay inside narrow r
     assert.deepEqual(failures, []);
   } finally { await browser?.close(); await server.close(); }
 });
+
+test('Files starts one PDF read on press and hands it to the clicked viewer', async () => {
+  const { createServer, webkit } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage();
+    await page.addInitScript(() => {
+      window.reads = [];
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command === 'modules') return [{ id: 'math', name: 'Math' }];
+        if (command === 'list_documents') return ['one', 'two'].map(id => ({
+          id, name: id + '.pdf', moduleId: 'math', moduleName: 'Math', kind: 'pdf',
+          size: 100, available: true, pageCount: 2, contentId: id, createdAt: 0,
+        }));
+        if (command === 'document_path') {
+          window.reads.push(args.id);
+          return '/' + args.id + '.pdf';
+        }
+        return [];
+      } } });
+    });
+    await page.route('**/two.pdf', route => route.fulfill({ contentType: 'application/pdf', body: textPdfBytes() }));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
+    const row = page.locator('[data-files-view]').getByRole('button', { name: /^two/ });
+    await row.hover();
+    assert.deepEqual(await page.evaluate(() => window.reads), []);
+    await page.mouse.down();
+    await page.waitForFunction(() => window.reads.length > 0);
+    await page.mouse.up();
+    await page.locator('[data-pdf-page="1"] .textLayer span').filter({ hasText: 'Page 1 first line' }).first().waitFor();
+    assert.deepEqual(await page.evaluate(() => window.reads), ['two']);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
