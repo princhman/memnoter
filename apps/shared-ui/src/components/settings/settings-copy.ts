@@ -13,6 +13,11 @@ function setting(id: string, label: string, description?: string, keywords?: str
 
 const syncActions = "Sign in Sign out Email Send code Send new code Forgot your passphrase Turn on sync Retry Delete cloud data Delete account Delete sync account Enable PDF moves between modules Resume PDF move upgrade";
 
+export const backupReviewCopy = {
+  conflict: "Both the note and the backup file changed.",
+  recentActivity: "Automatic apply paused because of recent activity in Memnoter.",
+};
+
 export const settingsCopy = {
   numbering: setting("numbering", "Chapter numbering",
     "Number headings (1, 1.1, 2 …) in a module's notes and outline. The numbers are only shown on screen and never added to the note text."),

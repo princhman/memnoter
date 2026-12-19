@@ -7,7 +7,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -502,119 +502,208 @@ test("applying a backup file persists safe edits, supports undo, and keeps card 
   }, { mac: true }).finally(() => rm(folder, { recursive: true, force: true }));
 });
 
-test("Windows scheduled backup notices deduplicate file contents and Review applies an edit", async () => {
-  const folder = await mkdtemp(join(await realpath(tmpdir()), "memnoter-backup-"));
-  const backupFolder = join(folder, "Memnoter Backup");
-  let scans = 0;
-  let splitByHeading = false;
-  try {
-    await withCore(async ({ page, source, call, editor, open }) => {
-      await call("rename_module", { moduleId: source, name: "NUL.txt" });
-      const original = "Review the maps on Friday.";
-      const firstEdit = "Review the maps on Monday.";
-      const secondEdit = "Review the maps on Tuesday.";
-      const doc = new Y.Doc();
-      const block = (value, level) => {
-        const node = new Y.XmlElement(level ? "heading" : "paragraph");
-        if (level) {
-          node.setAttribute("level", level);
-          node.setAttribute("data-toc-id", value.toLowerCase());
+for (const splitByHeading of [false, true]) {
+  test(`desktop applies a file-only edit and shows conflicts and missing files (${splitByHeading ? "headings" : "whole note"})`, async () => {
+    const folder = await mkdtemp(join(await realpath(tmpdir()), "memnoter-backup-"));
+    const root = join(folder, "Memnoter Backup");
+    let applied = 0;
+    let lastBackupWrite;
+    let writes = 0;
+    try {
+      await withCore(async ({ page, source, call, editor, open, schedules, reviewAll, log }) => {
+        const original = "Review the maps on Friday.";
+        const firstEdit = "Review the maps on Monday.";
+        const local = "Review the maps on Saturday.";
+        const external = "Review the maps on Sunday.";
+        const doc = new Y.Doc();
+        const cardId = "00000000-0000-0000-0000-000000000431";
+        const fragment = doc.getXmlFragment("default");
+        if (splitByHeading) {
+          const heading = new Y.XmlElement("heading");
+          fragment.insert(0, [heading]);
+          heading.setAttribute("level", 1);
+          heading.setAttribute("data-toc-id", "maps");
+          const text = new Y.XmlText();
+          heading.insert(0, [text]);
+          text.insert(0, "Maps");
         }
+        for (const [value, id] of [[original], ["Capital of France? :: Paris", cardId]]) {
+          const paragraph = new Y.XmlElement("paragraph");
+          fragment.insert(fragment.length, [paragraph]);
+          if (id) paragraph.setAttribute("cardId", id);
+          const text = new Y.XmlText();
+          paragraph.insert(0, [text]);
+          text.insert(0, value);
+        }
+        await call("add_update", { moduleId: source, bytes: Array.from(Y.encodeStateAsUpdate(doc)) });
+        doc.destroy();
+        await open(source);
+        const [reviewed] = await reviewAll(source, 1);
+        const history = log.all(cardId);
+        assert.equal(history.length, 1);
+
+        const filename = splitByHeading ? `geography - ${source}/0001 - Maps.md` : `geography - ${source}.md`;
+        const path = join(root, filename);
+        const dialog = page.getByRole("dialog", { name: "Backup edits" });
+        const until = async predicate => {
+          for (let attempt = 0; attempt < 100 && !await predicate(); attempt++) await delay(50);
+          assert.ok(await predicate());
+        };
+        await until(() => writes > 0);
+        const exported = await readFile(path, "utf8");
+        await writeFile(path, exported.replace(original, firstEdit));
+        await editor.getByText(firstEdit, { exact: true }).waitFor();
+        await until(() => writes > 1);
+        assert.equal(applied, 1);
+        assert.equal(await dialog.count(), 0);
+        assert.equal(await editor.evaluate(el => el === document.activeElement), true);
+
+        await editor.evaluate((el, { original, local }) => {
+          const { state, view } = el.editor;
+          state.doc.forEach((block, pos) => {
+            if (block.textContent === original) {
+              view.dispatch(state.tr.insertText(local, pos + 1, pos + block.nodeSize - 1));
+            }
+          });
+        }, { original: firstEdit, local });
+        await page.evaluate(async () => {
+          const { flushSaves } = await import("/src/lib/saves.ts");
+          if (!await flushSaves()) throw new Error("Failed to save local edit");
+        });
+        await writeFile(path, exported.replace(original, external));
+        await dialog.getByText("Both the note and the backup file changed.").waitFor();
+        assert.equal(applied, 1);
+        assert.equal(await editor.getByText(local, { exact: true }).count(), 1);
+        await dialog.getByText(`− ${local}`, { exact: true }).waitFor();
+        await dialog.getByText(`+ ${external}`, { exact: true }).waitFor();
+        await dialog.getByRole("button", { name: `Apply ${filename}`, exact: true }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await editor.getByText(external, { exact: true }).waitFor();
+
+        const moved = join(root, "Renamed in Obsidian.md");
+        await rename(path, moved);
+        await writeFile(join(root, "New in Obsidian.md"), "Independent note");
+        await dialog.getByText(/This file was deleted or moved/).waitFor();
+        assert.equal(await dialog.getByText("Renamed in Obsidian.md", { exact: true }).count(), 0);
+        assert.equal(await dialog.getByText("New in Obsidian.md", { exact: true }).count(), 0);
+        await call("write_local_backup", lastBackupWrite);
+        await assert.rejects(readFile(path), { code: "ENOENT" });
+        assert.equal(await readFile(moved, "utf8"), exported.replace(original, external));
+        assert.equal(await editor.getByText(external, { exact: true }).count(), 1);
+        assert.deepEqual((await schedules(source, 1))[0], reviewed);
+        assert.deepEqual(log.all(cardId), history);
+      }, async (command, args, call) => {
+        if (command === "local_backup_settings") return { folder, enabled: true, splitByHeading };
+        if (command === "local_backup_image_types") return {};
+        const result = await call(command, args);
+        if (command === "apply_local_backup_edits") applied++;
+        if (command === "write_local_backup") {
+          lastBackupWrite = args;
+          writes++;
+        }
+        return result;
+      }, { mac: true });
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const [name, kind] of [
+  ["a recent local edit requires review even when the backup includes it", "recent"],
+  ["an empty backup file requires review", "empty"],
+  ["a truncated backup file requires review", "truncated"],
+  ["a truncated backup file that keeps most of the note requires review", "prefix"],
+  ["a heading title that changes the backup path requires review", "heading"],
+]) {
+  test(name, async () => {
+    const folder = await mkdtemp(join(await realpath(tmpdir()), "memnoter-backup-"));
+    const root = join(folder, "Memnoter Backup");
+    const splitByHeading = kind === "heading";
+    let imports = 0;
+    let finishExport;
+    const exported = new Promise(resolve => { finishExport = resolve; });
+    try {
+      await withCore(async ({ page, source, call, editor, open }) => {
+        const original = "Keep the detailed notes about the original map and its landmarks.";
+        const doc = new Y.Doc();
+        const fragment = doc.getXmlFragment("default");
+        if (splitByHeading) {
+          const heading = new Y.XmlElement("heading");
+          fragment.insert(0, [heading]);
+          heading.setAttribute("level", 1);
+          heading.setAttribute("data-toc-id", "maps");
+          const title = new Y.XmlText();
+          heading.insert(0, [title]);
+          title.insert(0, "Maps");
+        }
+        const paragraph = new Y.XmlElement("paragraph");
+        fragment.insert(fragment.length, [paragraph]);
         const text = new Y.XmlText();
-        text.insert(0, value);
-        node.insert(0, [text]);
-        return node;
-      };
-      doc.getXmlFragment("default").insert(0, [
-        block("Map notes"), block("Maps", 1), block("Keep the first section."),
-        block("Routes", 2), block("Dates", 3), block(original), block("Travel", 1),
-      ]);
-      await call("add_update", { moduleId: source, bytes: Array.from(Y.encodeStateAsUpdate(doc)) });
-      doc.destroy();
-
-      await page.clock.install();
-      await page.emulateMedia({ colorScheme: "light" });
-      const pace = () => process.env.PROOF_DIR ? delay(1050) : Promise.resolve();
-      const scan = async (count, startup = false) => {
-        if (!startup) await page.clock.fastForward(10 * 60 * 1000);
-        for (let attempt = 0; scans < count && attempt < 100; attempt++) await delay(50);
-        assert.equal(scans, count);
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      };
-      const notice = page.locator("[data-sonner-toast]").filter({ hasText: "Edits found in the backup: 1 file" });
-      const dialog = page.getByRole("dialog", { name: "Backup edits" });
-      await open(source);
-      await scan(1, true);
-      const filename = `note-nul.txt - ${source}.md`;
-      assert.ok((await readdir(backupFolder)).includes(filename));
-      assert.ok((await readFile(join(backupFolder, filename), "utf8")).includes(original));
-      await page.getByRole("link", { name: "Settings", exact: true }).click();
-      const split = page.getByRole("switch", { name: "Split notes into files at top-level (H1) headings" });
-      await split.scrollIntoViewIfNeeded();
-      await pace();
-      await split.click();
-      await scan(2, true);
-      const noteFolder = join(backupFolder, filename.slice(0, -3));
-      assert.deepEqual((await readdir(noteFolder)).sort(), ["0000 - Preamble.md", "0001 - Maps.md", "0002 - Travel.md"]);
-      assert.equal(await readFile(join(noteFolder, "0000 - Preamble.md"), "utf8"), "Map notes\n");
-      assert.equal(await readFile(join(noteFolder, "0002 - Travel.md"), "utf8"), "# Travel\n");
-      const path = join(noteFolder, "0001 - Maps.md");
-      const exported = await readFile(path, "utf8");
-      assert.equal(exported, `# Maps\n\nKeep the first section.\n\n## Routes\n\n### Dates\n\n${original}\n`);
-      const switchNote = page.getByRole("link", { name: "NUL.txt", exact: true });
-      await switchNote.click();
-      await editor.click();
-
-      await pace();
-      await writeFile(path, exported.replace(original, firstEdit));
-      await scan(3);
-      await notice.waitFor();
-      assert.equal(await dialog.count(), 0);
-      assert.equal(await editor.evaluate(el => el === document.activeElement), true);
-      await pace();
-      if (process.env.PROOF_DIR) await page.screenshot({ path: join(process.env.PROOF_DIR, "backup-toast-light.png") });
-      await notice.getByRole("button", { name: "Close toast" }).click();
-      await notice.waitFor({ state: "hidden" });
-      await scan(4);
-      assert.equal(await notice.count(), 0);
-
-      await page.reload();
-      await scan(5, true);
-      assert.equal(await notice.count(), 0);
-
-      await writeFile(path, exported.replace(original, secondEdit));
-      if (process.env.PROOF_DIR) await page.emulateMedia({ colorScheme: "dark" });
-      await page.reload();
-      await scan(6, true);
-      await notice.waitFor();
-      await pace();
-      if (process.env.PROOF_DIR) await page.screenshot({ path: join(process.env.PROOF_DIR, "backup-toast-dark.png") });
-      await notice.getByRole("button", { name: "Review", exact: true }).click();
-      const relativePath = `${filename.slice(0, -3)}/0001 - Maps.md`;
-      await dialog.getByText(relativePath, { exact: true }).waitFor();
-      if (process.env.PROOF_DIR) await dialog.screenshot({ path: join(process.env.PROOF_DIR, "backup-split-dark.png") });
-      await pace();
-      await dialog.getByRole("button", { name: `Apply ${relativePath}`, exact: true }).click();
-      await editor.getByText(secondEdit, { exact: true }).waitFor();
-      assert.equal(await editor.getByText("Keep the first section.", { exact: true }).count(), 1);
-      await dialog.waitFor({ state: "hidden" });
-      assert.deepEqual(await call("read_local_backup_edits", { folder }), []);
-
-      await pace();
-    }, async (command, args, call) => {
-      if (command === "set_local_backup_layout") splitByHeading = args.splitByHeading;
-      if (["local_backup_settings", "set_local_backup_layout"].includes(command)) {
-        return { folder, enabled: true, splitByHeading };
-      }
-      if (command === "local_backup_image_types") return {};
-      const result = await call(command, args);
-      if (command === "read_local_backup_edits") scans++;
-      return result;
-    }, { windows: true });
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
-});
+        paragraph.insert(0, [text]);
+        text.insert(0, original);
+        await call("add_update", { moduleId: source, bytes: Array.from(Y.encodeStateAsUpdate(doc)) });
+        doc.destroy();
+        await open(source);
+        const backup = await exported;
+        let expected = original;
+        if (kind === "recent") {
+          await page.clock.setFixedTime(new Date());
+          await editor.evaluate(el => el.editor.commands.setTextSelection(el.editor.state.doc.content.size - 1));
+          await page.keyboard.type(" Recently revised.");
+          expected += " Recently revised.";
+          await editor.getByText(expected, { exact: true }).waitFor();
+          await page.evaluate(async () => {
+            const { flushSaves } = await import("/src/lib/saves.ts");
+            if (!await flushSaves()) throw new Error("Failed to save local edit");
+          });
+          const content = await call("get_content", { moduleId: source });
+          const saved = new Y.Doc();
+          for (const bytes of [content.state, ...content.updates.map(update => update.bytes)]) {
+            if (bytes.length) Y.applyUpdate(saved, Uint8Array.from(bytes));
+          }
+          backup.snapshot.modules[source].markdown = expected + "\n";
+          backup.snapshot.modules[source].note_revision = Buffer.from(Y.encodeSnapshot(Y.snapshot(saved))).toString("hex");
+          saved.destroy();
+          assert.deepEqual(await call("write_local_backup", backup), []);
+        }
+        const filename = splitByHeading ? `geography - ${source}/0001 - Maps.md` : `geography - ${source}.md`;
+        const path = join(root, filename);
+        const baseline = await readFile(path, "utf8");
+        assert.ok(baseline.includes(expected));
+        const external = kind === "empty" ? ""
+          : kind === "truncated" ? "Keep\n"
+          : kind === "prefix" ? original.slice(0, original.lastIndexOf(" and ")) + "\r\n"
+          : kind === "heading" ? baseline.replace("# Maps", "# Travel")
+          : baseline.replace("original map", "updated map");
+        if (kind === "prefix") assert.ok(external.trimEnd().length > baseline.trimEnd().length / 2);
+        await writeFile(path, external);
+        const dialog = page.getByRole("dialog", { name: "Backup edits" });
+        await dialog.getByRole("button", { name: `Apply ${filename}`, exact: true }).waitFor({ timeout: 12_000 });
+        if (kind === "recent") {
+          await dialog.getByText("Automatic apply paused because of recent activity in Memnoter.").waitFor();
+          assert.equal(await dialog.getByText("Both the note and the backup file changed.").count(), 0);
+        }
+        assert.equal(imports, 0);
+        assert.equal(await editor.getByText(expected, { exact: true }).count(), 1);
+        assert.equal(await readFile(path, "utf8"), external);
+        if (splitByHeading) {
+          assert.equal(await editor.evaluate(el => el.editor.state.doc.firstChild.textContent), "Maps");
+          await assert.rejects(readFile(join(root, `geography - ${source}/0001 - Travel.md`)), { code: "ENOENT" });
+        }
+      }, async (command, args, call) => {
+        if (command === "local_backup_settings") return { folder, enabled: true, splitByHeading };
+        if (command === "local_backup_image_types") return {};
+        if (command === "apply_local_backup_edits") imports++;
+        const result = await call(command, args);
+        if (command === "write_local_backup") finishExport(args);
+        return result;
+      }, { mac: true });
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const [name, change] of [
   ["a split backup edit applies to an unchanged note with a unique heading ID", "unchanged"],

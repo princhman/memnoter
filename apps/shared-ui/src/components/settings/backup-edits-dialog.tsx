@@ -1,13 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { createStore, useSelector } from "@tanstack/react-store";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { toast } from "sonner";
+import * as Y from "yjs";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useActiveEditor } from "@/lib/active-editor-context";
-import { applyBackupHunks, buildBackupReview, readBackupEdits, recheckBackupFiles, type BackupReviewFile } from "@/lib/backup-edit-review";
-import { localBackupSettings, resolveBackupFiles } from "@/lib/local-backup";
+import { applyAutomaticBackupEdits, applyBackupHunks, buildBackupReview, readBackupEdits, recheckBackupFiles, type BackupReviewFile, type NoteFile } from "@/lib/backup-edit-review";
+import { backupNoteRevision, localBackupSettings, resolveBackupFiles, runBackupTask } from "@/lib/local-backup";
 import { queryClient } from "@/lib/query-client";
+import { isSecondaryWindow } from "@/lib/backend";
+import { lastNoteEditAt, saveQueue } from "@/lib/saves";
+import { backupReviewCopy } from "./settings-copy";
 
 const backupReview = createStore<{ folder: string; files: BackupReviewFile[] } | null>(null);
 const toastId = "local-backup-edits";
@@ -47,7 +53,7 @@ export async function openBackupEdits(folder: string) {
 }
 
 export async function notifyOfBackupEdits(folder: string, isActive: () => boolean) {
-  const edited = await readBackupEdits(folder);
+  const edited = (await readBackupEdits(folder)).filter(file => file.path.startsWith("attachments/"));
   if (!isActive()) return;
   const shown = shownEdits(folder);
   const fresh = edited.filter(file => shown.get(file.path) !== file.hash);
@@ -70,9 +76,95 @@ export async function notifyOfBackupEdits(folder: string, isActive: () => boolea
   });
 }
 
-type NoteFile = Extract<BackupReviewFile, { kind: "note" }>;
+function useAutomaticBackupEdits() {
+  const { data } = useQuery(localBackupSettings);
+  const folder = data?.enabled ? data.folder : null;
+  const splitByHeading = data?.splitByHeading ?? false;
+  const { activeEditor } = useActiveEditor();
+  const reasonToReview = useEffectEvent(({ moduleId, revision }: NoteFile) => {
+    if (saveQueue.pending(moduleId).length) return "recent-activity";
+    if (activeEditor?.moduleId !== moduleId) return;
+    const doc: unknown = ySyncPluginKey.getState(activeEditor.editor.state)?.doc;
+    if (!(doc instanceof Y.Doc)) return "revision";
+    if (Date.now() - (lastNoteEditAt(doc) ?? -Infinity) < 5_000) return "recent-activity";
+    if (backupNoteRevision(doc) !== revision) return "revision";
+  });
+
+  useEffect(() => {
+    if (!folder || isSecondaryWindow()) return;
+    let active = true;
+    let timer: number | undefined;
+    let seen = new Map<string, string>();
+    const offered = new Map<string, string>();
+    const isActive = () => active && !backupReview.state;
+    const poll = async () => {
+      try {
+        if (!isActive()) return;
+        const edits = await readBackupEdits(folder, true);
+        if (!isActive()) return;
+        const current = new Map(edits.map(file => [file.path, file.hash]));
+        for (const path of offered.keys()) if (current.get(path) !== offered.get(path)) offered.delete(path);
+        const stable = (file: { path: string; hash: string }) => seen.get(file.path) === file.hash;
+        // Require the same bytes in two polls so editor saves have time to settle.
+        const ready = edits.filter(file => stable(file) && offered.get(file.path) !== file.hash &&
+          !edits.some(other => other.moduleId && other.moduleId === file.moduleId && !stable(other)));
+        seen = current;
+        const review = await buildBackupReview(ready);
+        if (!isActive() || !review.length) return;
+        const eligible = new Map(review.filter(canApplyAutomatically).map(file => [file.path, file]));
+        const groups = new Map<string, NoteFile[]>();
+        const blockedModules = new Set<string>();
+        for (const edit of edits) {
+          if (edit.moduleId && !eligible.has(edit.path)) blockedModules.add(edit.moduleId);
+        }
+        for (const file of eligible.values()) {
+          if (blockedModules.has(file.moduleId)) continue;
+          const group = groups.get(file.moduleId) ?? [];
+          group.push(file);
+          groups.set(file.moduleId, group);
+        }
+        const recentlyEdited = new Set<string>();
+        for (const files of groups.values()) {
+          if (!isActive()) return;
+          const canCommit = () => {
+            if (!isActive()) return false;
+            const reason = reasonToReview(files[0]);
+            if (reason === "recent-activity") recentlyEdited.add(files[0].moduleId);
+            return !reason;
+          };
+          try {
+            if (await runBackupTask(async () => isActive() && applyAutomaticBackupEdits(folder, splitByHeading, files, canCommit))) {
+              await resolveBackupFiles(folder, files, true);
+            }
+          } catch (error) {
+            console.warn("Could not apply the backup automatically.", error);
+          }
+        }
+        if (!isActive()) return;
+        const remaining = (await readBackupEdits(folder, true)).filter(file => ready.some(candidate =>
+          candidate.path === file.path && candidate.hash === file.hash));
+        const files = (await buildBackupReview(remaining)).map(file =>
+          file.kind === "note" && recentlyEdited.has(file.moduleId) ? { ...file, recentActivity: true } : file);
+        if (files.length && isActive()) {
+          for (const file of files) offered.set(file.path, file.hash);
+          backupReview.setState(() => ({ folder, files }));
+        }
+      } catch (error) {
+        if (active) console.warn("Could not check the local backup for edits.", error);
+      } finally {
+        if (active) timer = window.setTimeout(() => void poll(), 2_000);
+      }
+    };
+    void poll();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [folder, splitByHeading]);
+}
 
 export function BackupEditsDialog() {
+  useAutomaticBackupEdits();
   const review = useSelector(backupReview, state => state);
   return review && <Review {...review} />;
 }
@@ -172,6 +264,10 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
                   candidate.input.section?.revision === section.revision && !applied.includes(candidate.path) && applicableCount(candidate) > 0)
                 : [file];
               const discardsEdits = batch[0] === file && batch.some(note => applicableCount(note) < note.hunks.length);
+              const missing = file.kind === "read-only" && file.missing;
+              const conflict = file.kind === "note" && file.conflict;
+              const reviewReason = conflict ? backupReviewCopy.conflict
+                : file.kind === "note" && file.recentActivity ? backupReviewCopy.recentActivity : null;
               const status = alreadyApplied ? "Note edits applied. The backup still needs updating."
                 : file.kind === "read-only" ? file.reason
                 : !file.hunks.length ? "The Markdown content already matches the note."
@@ -183,6 +279,8 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
                   <div className="min-w-0 flex-1 basis-48">
                     {file.title !== file.path && <div className="wrap-anywhere font-medium">{file.title}</div>}
                     <div className={file.title === file.path ? "wrap-anywhere font-medium" : "wrap-anywhere text-xs text-muted-foreground"}>{file.path}</div>
+                    {reviewReason && confirming !== file.path &&
+                      <p className="mt-1 text-sm text-muted-foreground">{reviewReason}</p>}
                     {status && confirming !== file.path && <p className={discardsEdits ? "mt-1 text-sm text-destructive" : "mt-1 text-sm text-muted-foreground"}>{status}</p>}
                   </div>
                   <div className={confirming === file.path ? "hidden" : "flex min-w-0 flex-wrap gap-1"}>
@@ -190,27 +288,43 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
                       <Button size="sm" variant="outline" disabled={busy || confirming !== null}
                         onClick={() => void updateBackup([file], true)}>Retry backup update</Button>
                     ) : (
-                      <Button size="sm" variant="ghost" aria-label={`Reset backup ${file.path}`}
+                      <Button size="sm" variant="ghost" aria-label={`${missing ? "Restore" : "Reset"} backup ${file.path}`}
                         disabled={busy || confirming !== null} onClick={() => setConfirming(file.path)}>
-                        Reset backup
+                        {missing ? "Restore backup" : conflict ? "Keep Memnoter" : "Reset backup"}
                       </Button>
                     )}
                     {batch[0] === file && (
                       <Button size="sm"
                         aria-label={batch.length === 1 ? `Apply ${file.path}` : `Apply all ${batch.length} files for ${file.title}`}
                         disabled={busy || confirming !== null} onClick={() => void apply(batch)}>
-                        {batch.length === 1 ? "Apply" : `Apply all ${batch.length}`}
+                        {batch.length === 1 ? conflict ? "Use backup edits" : "Apply" : `Apply all ${batch.length}`}
                       </Button>
                     )}
                   </div>
+                  {file.kind === "note" && !!file.hunks.length && confirming !== file.path && (
+                    <details className="w-full text-sm" open={conflict || undefined}>
+                      <summary className="cursor-pointer">Show changes</summary>
+                      {file.hunks.map((hunk, index) => (
+                        <div key={index} className="mt-2 flex flex-col gap-1">
+                          {hunk.before && <pre aria-label="In Memnoter" className="whitespace-pre-wrap break-words">− {hunk.before}</pre>}
+                          {hunk.after && <pre aria-label="In the backup" className="whitespace-pre-wrap break-words">+ {hunk.after}</pre>}
+                          {hunk.reason && <p className="text-muted-foreground">{hunk.reason}</p>}
+                        </div>
+                      ))}
+                    </details>
+                  )}
                   {confirming === file.path && (
                     <div className="flex w-full flex-wrap items-center justify-end gap-2 pt-1">
                       <p role="alert" className="min-w-0 flex-1 basis-48 text-sm">
-                        Discard edits to this file? Memnoter will replace it or remove it if it no longer belongs in the backup.
+                        {missing
+                          ? "Restore this backup file from Memnoter if the note still uses this path?"
+                          : "Discard edits to this file? Memnoter will replace it or remove it if it no longer belongs in the backup."}
                       </p>
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>Cancel</Button>
                       <Button size="sm" variant="destructive" disabled={busy}
-                        onClick={() => void updateBackup([file])}>Confirm reset</Button>
+                        onClick={() => void updateBackup([file])}>
+                        {missing ? "Confirm restore" : "Confirm reset"}
+                      </Button>
                     </div>
                   )}
                 </li>
@@ -222,6 +336,10 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
       </DialogContent>
     </Dialog>
   );
+}
+
+function canApplyAutomatically(file: BackupReviewFile): file is NoteFile {
+  return file.kind === "note" && !file.conflict && file.hunks.length > 0 && file.hunks.every(hunk => !hunk.reason);
 }
 
 function applicableCount(note: NoteFile) {

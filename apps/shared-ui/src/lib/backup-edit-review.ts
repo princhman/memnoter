@@ -1,20 +1,22 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { orderedNoteJSON } from "./section-order";
 import { ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
-import type { Editor } from "@tiptap/core";
+import { Editor, type JSONContent } from "@tiptap/core";
 import * as Y from "yjs";
 import { call } from "./backend";
 import { backupChangeTransaction, diffBackupNote, protectBackupHunks, type BackupHunk } from "./backup-edit-diff";
-import { applySavedContent, readNoteContent } from "./content";
+import { applySavedContent, readNoteContent, type ContentUpdate } from "./content";
 import { listDocuments } from "./documents";
-import { isNoteFromNewerVersion, noteSchema } from "./editor-schema";
+import { isNoteFromNewerVersion, noteExtensions, noteSchema } from "./editor-schema";
 import { isSchemaReadOnly } from "./guarded-collaboration";
-import { backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
+import { backupOutlineRevision, backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionFilename, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
+import { jsonToMarkdown } from "./markdown-export";
+import { onRemote } from "./sync/apply-remote";
 import { applyPendingSaves, saveQueue } from "./saves";
 import type { Module } from "./types";
-import { assertWritable } from "./write-lifecycle";
+import { assertWritable, writeOperation, type WritePermit } from "./write-lifecycle";
 
-type EditedFile = {
+export type EditedFile = {
   path: string;
   moduleId: string | null;
   noteName: string | null;
@@ -24,15 +26,17 @@ type EditedFile = {
   headingId?: string | null;
   baselineHash?: string | null;
   noteRevisionHash?: string | null;
+  outlineHash?: string | null;
+  missing?: boolean;
 };
 
 type SectionRef = { index: number; headingId: string | null };
 
-type DiffInput = Pick<Parameters<typeof diffBackupNote>[0], "imagePath" | "pdfAppendix"> & { edited: string; section?: SectionRef & { layout: BackupSectionLayout; original: string; baselineHash: string; revision: string; revisionHash: string } };
+type DiffInput = Pick<Parameters<typeof diffBackupNote>[0], "imagePath" | "pdfAppendix"> & { edited: string; section?: SectionRef & { outlineHash: string | null; layout: BackupSectionLayout; original: string; baselineHash: string; revision: string; revisionHash: string } };
 
 export type BackupReviewFile = { path: string; title: string; hash: string } & (
-  | { kind: "read-only"; reason: string }
-  | { kind: "note"; moduleId: string; hunks: BackupHunk[]; input: DiffInput }
+  | { kind: "read-only"; reason: string; missing?: boolean }
+  | { kind: "note"; moduleId: string; hunks: BackupHunk[]; input: DiffInput; conflict: boolean; revision: string; recentActivity?: boolean }
 );
 
 function ownsNote(file: EditedFile, module: Module) {
@@ -68,8 +72,8 @@ function reviewedHunks(doc: ProseMirrorNode, input: DiffInput) {
   })) };
 }
 
-export function readBackupEdits(folder: string) {
-  return call<EditedFile[]>("read_local_backup_edits", { folder });
+export function readBackupEdits(folder: string, markdownOnly = false) {
+  return call<EditedFile[]>(markdownOnly ? "poll_local_backup_edits" : "read_local_backup_edits", { folder });
 }
 
 export async function buildBackupReview(edited: EditedFile[]): Promise<BackupReviewFile[]> {
@@ -81,7 +85,10 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
   return Promise.all(edited.map(async (file): Promise<BackupReviewFile> => {
     const module = modules.find(module => module.id === file.moduleId);
     const title = file.noteName ?? module?.name ?? file.path;
-    const readOnly = (reason: string): BackupReviewFile => ({ kind: "read-only", path: file.path, hash: file.hash, title, reason });
+    const readOnly = (reason: string): BackupReviewFile => ({
+      kind: "read-only", path: file.path, hash: file.hash, title, reason, missing: file.missing,
+    });
+    if (file.missing) return readOnly("This file was deleted or moved. Restore the backup here to recreate it if the note still uses this path.");
     if (file.path.startsWith("attachments/")) return readOnly("Attachment edits can only be reset.");
     if (!module) return readOnly("The original note was deleted or could not be identified.");
     if (!ownsNote(file, module)) return readOnly("The original note was renamed.");
@@ -97,6 +104,8 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
       if (yDoc.store.pendingStructs || yDoc.store.pendingDs || isNoteFromNewerVersion(yDoc)) {
         return readOnly("This note is still syncing or requires a newer version of Memnoter.");
       }
+      const revision = backupNoteRevision(yDoc);
+      if (!revision) return readOnly("This note is still syncing.");
       const doc = noteSchema().nodeFromJSON(orderedNoteJSON(yDoc));
       const prefix = file.section == null ? "" : "../";
       const input: DiffInput = {
@@ -104,36 +113,42 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
         imagePath: id => Object.prototype.hasOwnProperty.call(images, id) ? `${prefix}attachments/${id}.${backupImageExtension(images[id])}` : "",
         pdfAppendix: file.section == null ? backupPdfAppendix(pdfs, module.id) : "",
       };
+      const hasRevision = !!file.noteRevisionHash;
+      const matchesRevision = hasRevision &&
+        await call<string>("local_backup_markdown_hash", { markdown: revision }) === file.noteRevisionHash;
+      let conflict = hasRevision ? !matchesRevision : true;
       if (file.section != null) {
-        const revision = backupNoteRevision(yDoc);
-        if (!revision || !file.noteRevisionHash ||
-          await call<string>("local_backup_markdown_hash", { markdown: revision }) !== file.noteRevisionHash) {
+        const usesH1 = !!file.outlineHash;
+        if (!matchesRevision && (!file.outlineHash ||
+          await call<string>("local_backup_markdown_hash", { markdown: backupOutlineRevision(yDoc) }) !== file.outlineHash)) {
           return readOnly("The note no longer matches its backup snapshot. The edit is still in the backup file.");
         }
         const ref = { index: file.section, headingId: file.headingId ?? null };
         const baselineHash = file.baselineHash;
-        let foundHeading = false;
-        for (const layout of ["h1", "all-headings"] satisfies BackupSectionLayout[]) {
+        const revisionHash = file.noteRevisionHash;
+        if (!baselineHash || !revisionHash) return readOnly("The original heading backup could not be verified.");
+        const layouts: BackupSectionLayout[] = usesH1 ? ["h1"] : ["h1", "all-headings"];
+        for (const layout of layouts) {
           const section = findSection(doc, ref, layout);
           if (!section) continue;
-          foundHeading = true;
-          if (!baselineHash) break;
           const original = backupSectionMarkdown(section.content, input.imagePath);
-          if ((layout === "h1" && original === file.markdown) ||
-            await call<string>("local_backup_markdown_hash", { markdown: original }) === baselineHash) {
-            input.section = { ...ref, layout, original, baselineHash, revision, revisionHash: file.noteRevisionHash };
+          const matchesSection = await call<string>("local_backup_markdown_hash", { markdown: original }) === baselineHash;
+          if (usesH1 || matchesSection || (layout === "h1" && original === file.markdown)) {
+            conflict ||= !matchesSection;
+            input.section = { ...ref, outlineHash: file.outlineHash ?? null, layout, original, baselineHash, revision, revisionHash };
             break;
           }
         }
         if (!input.section) {
-          if (!foundHeading) {
-            return readOnly("The original heading could not be identified. The edit is still in the backup file.");
-          }
-          return readOnly("This section has changed in Memnoter since it was backed up.");
+          return readOnly("The original heading could not be identified. The edit is still in the backup file.");
         }
+      } else if (!hasRevision) {
+        // Flat exports made before automatic backup tracked only the rendered Markdown.
+        const original = [jsonToMarkdown(doc.toJSON(), input.imagePath), input.pdfAppendix].filter(Boolean).join("\n\n") + "\n";
+        conflict = await call<string>("local_backup_markdown_hash", { markdown: original }) !== file.baselineHash;
       }
       const { hunks } = reviewedHunks(doc, input);
-      return { kind: "note", path: file.path, title, moduleId: module.id, hash: file.hash, hunks, input };
+      return { kind: "note", path: file.path, title, moduleId: module.id, hash: file.hash, hunks, input, conflict, revision };
     } catch (error) {
       return readOnly(error instanceof Error ? error.message : "This note could not be loaded.");
     } finally {
@@ -142,7 +157,7 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
   }));
 }
 
-type NoteFile = Extract<BackupReviewFile, { kind: "note" }>;
+export type NoteFile = Extract<BackupReviewFile, { kind: "note" }>;
 
 export async function recheckBackupFiles(folder: string, notes: readonly NoteFile[]) {
   const [files, modules, pdfs] = await Promise.all([
@@ -154,15 +169,15 @@ export async function recheckBackupFiles(folder: string, notes: readonly NoteFil
     if (!file || !module || !ownsNote(file, module) ||
       (note.input.section
         ? file.section !== note.input.section.index || (file.headingId ?? null) !== note.input.section.headingId ||
-          file.baselineHash !== note.input.section.baselineHash || file.noteRevisionHash !== note.input.section.revisionHash
+          (file.outlineHash ?? null) !== note.input.section.outlineHash || file.baselineHash !== note.input.section.baselineHash || file.noteRevisionHash !== note.input.section.revisionHash
         : file.section != null || backupPdfAppendix(pdfs, note.moduleId) !== note.input.pdfAppendix)) {
       throw new Error("The backup file or note changed. Check for edits again.");
     }
   }
 }
 
-export function applyBackupHunks(editor: Editor, notes: readonly NoteFile[]) {
-  assertWritable();
+export function applyBackupHunks(editor: Editor, notes: readonly NoteFile[], permit?: WritePermit) {
+  assertWritable(permit);
   if (editor.isDestroyed || !editor.isEditable || isSchemaReadOnly(editor)) {
     throw new Error("This note is currently read-only.");
   }
@@ -206,4 +221,71 @@ export function applyBackupHunks(editor: Editor, notes: readonly NoteFile[]) {
   if (editor.state.doc.eq(current)) {
     throw new Error("The editor could not apply the selected changes.");
   }
+}
+
+export async function applyAutomaticBackupEdits(
+  folder: string, splitByHeading: boolean, notes: readonly NoteFile[], canCommit: () => boolean,
+) {
+  const moduleId = notes[0].moduleId;
+  return writeOperation(async permit => {
+    const doc = new Y.Doc();
+    let editor: Editor | undefined;
+    try {
+      const content = await readNoteContent(moduleId);
+      applySavedContent(doc, content);
+      const revision = backupNoteRevision(doc);
+      if (!canCommit() || notes.some(note => note.revision !== revision)) return false;
+      const before = Y.encodeStateVector(doc);
+      const expectedSnapshot = Array.from(Y.encodeSnapshot(Y.snapshot(doc)));
+      await new Promise<void>(resolve => {
+        editor = new Editor({
+          element: document.createElement("div"),
+          extensions: noteExtensions({ document: doc, onFirstRender: resolve }),
+        });
+      });
+      if (!editor || revision !== backupNoteRevision(doc)) return false;
+      const original = editor.getJSON();
+      applyBackupHunks(editor, notes, permit);
+      const current = editor.getJSON();
+      for (const { path, input } of notes) {
+        if (!!input.section !== splitByHeading) return false;
+        let updated: JSONContent[] | undefined = current.content;
+        if (input.section) {
+          const sections = backupSections(current);
+          const section = findSection(editor.state.doc, input.section, "h1");
+          if (!section) return false;
+          const index = input.section.index === 0 ? 0 : sections.findIndex(candidate => candidate.headingId === section.headingId);
+          if (backupSectionFilename(index, sections.length, section.content[0]) !== path.split("/").pop()) return false;
+          updated = section.content;
+        }
+        const prose = jsonToMarkdown({ type: "doc", content: updated }, input.imagePath);
+        const originalMarkdown = input.section?.original ?? jsonToMarkdown(original, input.imagePath);
+        const exported = [originalMarkdown, input.pdfAppendix].filter(Boolean).join("\n\n").trimEnd();
+        const edited = input.edited.replace(/\r\n?/g, "\n");
+        const trimmed = edited.trimEnd();
+        // A paused in-place write can leave a valid prefix, even if most of
+        // the exported content is still present.
+        if (!trimmed || prose.trim().length <= originalMarkdown.trim().length / 2 ||
+          (trimmed.length < exported.length && exported.startsWith(trimmed))) return false;
+        const markdown = [prose, input.pdfAppendix].filter(Boolean).join("\n\n");
+        if (markdown !== edited.replace(/\n+$/, "")) return false;
+      }
+      const bytes = Array.from(Y.encodeStateAsUpdate(doc, before));
+      // Check the live editor immediately before IPC. The native write also
+      // checks the persisted snapshot under the database lock.
+      if (!canCommit()) return false;
+      const update = await call<ContentUpdate>("apply_local_backup_edits", {
+        folder, splitByHeading, moduleId, expectedSnapshot, bytes,
+        reviewed: notes.map(({ path, hash }) => ({ path, hash })),
+      });
+      onRemote({
+        updates: [{ moduleId, update }], modulesChanged: false, deleted: [],
+        reviewsChanged: false, filesChanged: false,
+      });
+      return true;
+    } finally {
+      editor?.destroy();
+      doc.destroy();
+    }
+  });
 }
