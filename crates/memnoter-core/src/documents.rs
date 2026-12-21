@@ -686,7 +686,7 @@ pub struct EditableKind {
     pub mime: &'static str,
     pub extension: &'static str,
     pub vault_map: &'static str,
-    pub zip_entry: &'static str,
+    pub zip_entry: Option<&'static str>,
 }
 
 pub static EDITABLE_KINDS: &[EditableKind] = &[
@@ -695,17 +695,23 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         mime: DOCX_MIME,
         extension: "docx",
         vault_map: "wordDocuments",
-        zip_entry: "word/document.xml",
+        zip_entry: Some("word/document.xml"),
     },
     EditableKind {
         kind: "pptx",
         mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         extension: "pptx",
         vault_map: "presentationDocuments",
-        zip_entry: "ppt/presentation.xml",
+        zip_entry: Some("ppt/presentation.xml"),
     },
-    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: "memnoter-latex.json" },
-
+    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: Some("memnoter-latex.json") },
+    EditableKind {
+        kind: "handwriting",
+        mime: "application/vnd.memnoter.handwriting",
+        extension: "memink",
+        vault_map: "handwritingDocuments",
+        zip_entry: None,
+    },
 ];
 
 pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
@@ -771,7 +777,59 @@ pub(crate) fn migrate_word_recovery(conn: &Connection) -> CommandResult<()> {
         alter table word_document_recoveries rename to word_document_conflicts;").map_err(db_err)
 }
 
+const HANDWRITING_MAGIC: &[u8; 8] = b"MNINK001";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandwritingManifest {
+    layout: String,
+    paper: String,
+    origin_x: f64,
+    origin_y: f64,
+}
+
+// The ink bytes are a native PencilKit payload. Validate the container here,
+// and let PencilKit validate that payload before the editor enables input.
+pub(crate) fn validate_handwriting(bytes: &[u8]) -> CommandResult<()> {
+    let invalid = || "Invalid handwriting document".to_owned();
+    validate_size(bytes.len() as u64)?;
+    if !bytes.starts_with(HANDWRITING_MAGIC) {
+        return Err(invalid());
+    }
+    let size_at = |offset| {
+        bytes.get(offset..offset + 4)
+            .map(|size| u32::from_le_bytes(size.try_into().unwrap()) as usize)
+            .ok_or_else(invalid)
+    };
+    let manifest_size = size_at(8)?;
+    let preview_size = size_at(12)?;
+    if !(1..=4096).contains(&manifest_size) || preview_size > 256 * 1024 {
+        return Err(invalid());
+    }
+    let manifest_end = 16 + manifest_size;
+    let preview_end = manifest_end + preview_size;
+    if preview_end >= bytes.len() {
+        return Err(invalid());
+    }
+    let manifest: HandwritingManifest =
+        serde_json::from_slice(&bytes[16..manifest_end]).map_err(|_| invalid())?;
+    if !matches!(manifest.layout.as_str(), "continuous" | "whiteboard")
+        || !matches!(manifest.paper.as_str(), "blank" | "lined" | "grid")
+        || !manifest.origin_x.is_finite()
+        || !manifest.origin_y.is_finite()
+        || (manifest.layout == "continuous" && (manifest.origin_x != 0.0 || manifest.origin_y != 0.0))
+        || (preview_size > 0 && !bytes[manifest_end..preview_end].starts_with(b"\x89PNG\r\n\x1a\n"))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
+    if bytes.starts_with(HANDWRITING_MAGIC) {
+        validate_handwriting(bytes)?;
+        return Ok("handwriting");
+    }
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
     }
@@ -786,16 +844,13 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
     if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
         if zip.by_name("memnoter-latex.json").is_ok() { crate::latex_archive::validate(bytes)?; return Ok("latex"); }
         for entry in EDITABLE_KINDS {
-            if zip
-                .by_name(entry.zip_entry)
-                .is_ok_and(|file| !file.is_dir())
-            {
+            if entry.zip_entry.is_some_and(|path| zip.by_name(path).is_ok_and(|file| !file.is_dir())) {
                 if entry.kind == "latex" { crate::latex_archive::validate(bytes)?; }
                 return Ok(entry.kind);
             }
         }
     }
-    Err("This file is not a supported PDF, DOCX, PPTX or LaTeX file".into())
+    Err("This file is not a supported PDF, DOCX, PPTX, LaTeX or handwriting file".into())
 }
 
 pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {

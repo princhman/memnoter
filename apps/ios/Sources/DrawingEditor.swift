@@ -221,7 +221,18 @@ final class DrawingCanvas: PKCanvasView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         overToolPalette(point) ? nil : super.hitTest(point, with: event)
     }
+    static let whiteboardExtent: CGFloat = 8192
+    var libraryHandwriting = false
+    var handwritingWhiteboard = false {
+        didSet {
+            paper.isHidden = handwritingWhiteboard
+            backgroundColor = handwritingWhiteboard ? .systemBackground : .clear
+        }
+    }
+    private var whiteboardViewportSize = CGSize.zero
     private let paper = UIView()
+    private var paperTileStyle: String?
+    private var paperTileSpacing: CGFloat?
     private var paperSpacing: CGFloat = 28
     private var updatingViewport = false
     private var pendingTop: CGFloat?
@@ -229,15 +240,19 @@ final class DrawingCanvas: PKCanvasView {
     var paperStyle = "blank" { didSet { updatePaper() } }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        paperTileStyle = nil
         updatePaper()
 
     }
     func updatePaper() {
         let scale = max(1, traitCollection.displayScale)
         paperSpacing = max(1, (28 * zoomScale * scale).rounded()) / scale
+        defer { positionPaper() }
+        guard paperTileStyle != paperStyle || paperTileSpacing != paperSpacing else { return }
+        paperTileStyle = paperStyle
+        paperTileSpacing = paperSpacing
         guard paperStyle != "blank" else {
             paper.backgroundColor = .systemBackground
-            positionPaper()
             return
         }
         let spacing = paperSpacing
@@ -256,7 +271,6 @@ final class DrawingCanvas: PKCanvasView {
             path.stroke()
         }
         paper.backgroundColor = UIColor(patternImage: tile)
-        positionPaper()
     }
 
     func positionPaper() {
@@ -264,7 +278,8 @@ final class DrawingCanvas: PKCanvasView {
         // Fit a viewport-sized tile field on the document's grid origin.
         let x = floor(bounds.minX / paperSpacing) * paperSpacing
         let y = floor(bounds.minY / paperSpacing) * paperSpacing
-        paper.frame = CGRect(x: x, y: y, width: bounds.width + paperSpacing, height: bounds.height + paperSpacing)
+        let frame = CGRect(x: x, y: y, width: bounds.width + paperSpacing, height: bounds.height + paperSpacing)
+        if paper.frame != frame { paper.frame = frame }
     }
     var toolsEnabled = false { didSet { updateTools() } }
     override init(frame: CGRect) { super.init(frame: frame); configureViewport() }
@@ -312,11 +327,11 @@ final class DrawingCanvas: PKCanvasView {
         documentSize.height = max(documentSize.height, size.height)
         setNeedsLayout()
     }
-    func keepWritingRoom() {
-        guard bounds.height > 0, zoomScale > 0 else { return }
+    func keepWritingRoom(includeInk: Bool = true) {
+        guard !handwritingWhiteboard, bounds.height > 0, zoomScale > 0 else { return }
         if abs(contentOffset.x) > 0.01 { contentOffset.x = 0 }
         let screenHeight = bounds.height / zoomScale
-        let ink = drawing.bounds
+        let ink = includeInk ? drawing.bounds : .null
         let inkBottom = !ink.isNull && !ink.isInfinite && ink.maxY.isFinite ? ink.maxY : 0
         let bottom = max((max(0, contentOffset.y) + bounds.height) / zoomScale, inkBottom)
         if bottom > documentSize.height - screenHeight * 0.5 {
@@ -324,8 +339,9 @@ final class DrawingCanvas: PKCanvasView {
             setNeedsLayout()
         }
     }
-    func restoreView(_ state: DrawingViewState) {
-        guard state.isValid else { return }
+    func restoreView(_ state: DrawingViewState, maximumHeight: CGFloat = 1_000_000) {
+        guard state.top.isFinite, state.height.isFinite, state.top >= 0, state.height > state.top,
+              state.height <= maximumHeight else { return }
         documentSize.height = max(documentSize.height, state.height)
         pendingTop = state.top
         setNeedsLayout()
@@ -336,6 +352,10 @@ final class DrawingCanvas: PKCanvasView {
         defer {
             updatingViewport = false
             imageLayer?.keepControlsInFront()
+        }
+        if handwritingWhiteboard {
+            layoutWhiteboard()
+            return
         }
         // Fit the same document coordinates to each real viewport, including
         // rotation. Only the viewing scale changes; stored strokes never move.
@@ -349,7 +369,7 @@ final class DrawingCanvas: PKCanvasView {
         }
         minimumZoomScale = fit; maximumZoomScale = fit
         if pendingTop != nil { documentSize.height = max(documentSize.height, top + bounds.height / fit + 800) }
-        keepWritingRoom()
+        keepWritingRoom(includeInk: !libraryHandwriting)
         let size = CGSize(width: bounds.width, height: documentSize.height * fit)
         if contentSize != size { contentSize = size }
         super.layoutSubviews()
@@ -361,6 +381,21 @@ final class DrawingCanvas: PKCanvasView {
         if contentOffset.x != 0 { contentOffset.x = 0 }
         updatePaper()
     }
+
+    private func layoutWhiteboard() {
+        let extent = Self.whiteboardExtent
+        // Keep the viewport smaller than the moving workspace even in
+        // landscape and at minimum zoom.
+        if whiteboardViewportSize != bounds.size {
+            let firstLayout = whiteboardViewportSize == .zero
+            whiteboardViewportSize = bounds.size
+            minimumZoomScale = max(0.25, max(bounds.width, bounds.height) * 3 / extent)
+            maximumZoomScale = 4
+            if firstLayout { contentSize = CGSize(width: extent * zoomScale, height: extent * zoomScale) }
+        }
+        super.layoutSubviews()
+    }
+
 }
 
 @MainActor @Observable final class DrawingModel: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate {
@@ -681,15 +716,7 @@ final class DrawingCanvas: PKCanvasView {
     }
 
     private func updateTool() {
-        let color: UIColor = ink.color
-        canvas.tool = switch tool {
-        case .pen: PKInkingTool(.monoline, color: color, width: inkWidth)
-        case .pencil: PKInkingTool(.pencil, color: color, width: inkWidth)
-        case .marker: PKInkingTool(.marker, color: color, width: inkWidth * 5)
-        case .eraser: PKEraserTool(.bitmap, width: eraserWidth)
-        case .objectEraser: PKEraserTool(.vector)
-        case .lasso: PKLassoTool()
-        }
+        canvas.tool = tool.pencilKitTool(ink: ink, inkWidth: inkWidth, eraserWidth: eraserWidth)
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { pencilAction(UIPencilInteraction.preferredTapAction) }

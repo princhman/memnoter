@@ -104,7 +104,7 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
           <DialogDescription>“{doc.name}” will be removed from every device. This cannot be undone.</DialogDescription>
         </DialogHeader>
         {mutation.error && <p role="alert" className="py-2 text-sm text-destructive">{mutation.error.message}</p>}
-        <DialogFooter><DialogClose render={<Button variant="outline" disabled={mutation.isPending}>Cancel</Button>} /><Button type="submit" variant="destructive" disabled={mutation.isPending}>{mutation.isPending ? "Deleting…" : documentKinds[doc.kind].editable ? "Delete document" : "Delete PDF"}</Button></DialogFooter>
+        <DialogFooter><DialogClose render={<Button variant="outline" disabled={mutation.isPending}>Cancel</Button>} /><Button type="submit" variant="destructive" disabled={mutation.isPending}>{mutation.isPending ? "Deleting…" : doc.kind === "pdf" ? "Delete PDF" : "Delete document"}</Button></DialogFooter>
       </form>
     </DialogContent></Dialog>
   </>;
