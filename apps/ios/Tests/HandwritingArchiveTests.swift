@@ -4,7 +4,7 @@ import XCTest
 
 final class HandwritingArchiveTests: XCTestCase {
     func testInkOnlyReaderRejectsUnknownAndMissingVersions() throws {
-        let archive = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing())
+        let archive = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [])
         let bytes = try archive.encoded(includePreview: false)
         XCTAssertEqual(try HandwritingArchive.decode(bytes).layout, .whiteboard)
 
@@ -12,6 +12,10 @@ final class HandwritingArchiveTests: XCTestCase {
         let range = try XCTUnwrap(bytes.range(of: key))
         var future = bytes
         future[range.upperBound - 1] = UInt8(ascii: "2")
+        XCTAssertThrowsError(try HandwritingArchive.decode(future, maximumSupportedVersion: .inkOnly)) { error in
+            XCTAssertEqual(error as? HandwritingArchive.Failure, .unsupportedVersion)
+        }
+        future[range.upperBound - 1] = UInt8(ascii: "3")
         XCTAssertThrowsError(try HandwritingArchive.decode(future)) { error in
             XCTAssertEqual(error as? HandwritingArchive.Failure, .unsupportedVersion)
         }

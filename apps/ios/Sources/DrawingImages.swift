@@ -72,19 +72,19 @@ struct DrawingImage: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case invalidImage, imageLimit
+        case invalidImage, imageLimit, fileLimit
         var errorDescription: String? {
             switch self {
             case .invalidImage: "The image format couldn't be read."
             case .imageLimit: "This document has reached its image limit."
+            case .fileLimit: "This image would exceed the 50 MB handwriting file limit."
             }
         }
     }
 }
 
-/// Optional section immediately before the PencilKit payload. Its own marker
-/// makes an image-bearing document fail to open for ink-only readers. They can
-/// still store, sync and preview the file through its unchanged outer header.
+/// Version 2 places this section before the PencilKit payload. Readers must
+/// check the outer manifest version before passing any bytes to PencilKit.
 enum DrawingImageSection {
     private static let magic = Data("MNIMAGE1".utf8)
     private static let maximumIndexBytes = 32 * 1024
@@ -95,20 +95,39 @@ enum DrawingImageSection {
         let length: Int
     }
 
-    static func append(_ images: [DrawingImage], to output: inout Data) throws {
-        guard !images.isEmpty else { return }
-        let entries = images.map { Entry(id: $0.id, frame: $0.frame, length: $0.bytes.count) }
-        let index = try JSONEncoder().encode(entries)
-        guard index.count <= maximumIndexBytes else { throw DrawingImage.Failure.imageLimit }
-        output.append(magic)
-        var length = UInt32(index.count).littleEndian
-        withUnsafeBytes(of: &length) { output.append(contentsOf: $0) }
-        output.append(index)
-        for image in images { output.append(image.bytes) }
+    struct Encoded {
+        private let images: [DrawingImage]
+        private let index: Data
+        let byteCount: Int
+
+        init(_ images: [DrawingImage]) throws {
+            self.images = images
+            if images.isEmpty {
+                index = Data()
+                byteCount = 0
+                return
+            }
+            let entries = images.map { Entry(id: $0.id, frame: $0.frame, length: $0.bytes.count) }
+            index = try JSONEncoder().encode(entries)
+            let assets = images.reduce(0) { $0 + $1.bytes.count }
+            guard index.count <= maximumIndexBytes, images.count <= DrawingImage.maximumCount,
+                  assets <= DrawingImage.maximumBytes else { throw DrawingImage.Failure.imageLimit }
+            byteCount = magic.count + 4 + index.count + assets
+        }
+
+        func append(to output: inout Data) {
+            guard !images.isEmpty else { return }
+            output.append(magic)
+            var length = UInt32(index.count).littleEndian
+            withUnsafeBytes(of: &length) { output.append(contentsOf: $0) }
+            output.append(index)
+            for image in images { output.append(image.bytes) }
+        }
     }
 
-    static func read(in bytes: Data, at start: Int) throws -> (images: [DrawingImage], inkOffset: Int) {
-        guard bytes[start...].starts(with: magic) else { return ([], start) }
+    static func read(in bytes: Data, at start: Int, expectingImages: Bool) throws -> (images: [DrawingImage], inkOffset: Int) {
+        guard bytes[start...].starts(with: magic) == expectingImages else { throw CocoaError(.fileReadCorruptFile) }
+        guard expectingImages else { return ([], start) }
         let lengthOffset = start + magic.count
         let indexStart = lengthOffset + 4
         guard indexStart < bytes.endIndex else { throw CocoaError(.fileReadCorruptFile) }

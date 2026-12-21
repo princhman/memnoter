@@ -176,8 +176,10 @@ struct DrawingJSONDocument: FileDocument {
 final class DrawingCanvas: PKCanvasView {
     private(set) var imageLayer: DrawingImageLayer?
 
-    func installImages(history: UndoManager, changed: @escaping () -> Void, reportError: @escaping (Error) -> Void) -> DrawingImageLayer {
-        let images = DrawingImageLayer(canvas: self, history: history, changed: changed, reportError: reportError)
+    func installImages(history: UndoManager, validatePaste: @escaping DrawingImageLayer.ValidatePaste,
+                       changed: @escaping () -> Void, reportError: @escaping (Error) -> Void) -> DrawingImageLayer {
+        let images = DrawingImageLayer(canvas: self, history: history, validatePaste: validatePaste,
+                                       changed: changed, reportError: reportError)
         imageLayer = images
         insertSubview(images.content, aboveSubview: paper)
         return images

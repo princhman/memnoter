@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 /// world coordinates and adjusted only when the PencilKit workspace recentres.
 @MainActor
 final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcurrency UIEditMenuInteractionDelegate, UIDropInteractionDelegate {
+    // The file model checks its current revision and calls the commit in the
+    // same main-actor turn. A changed revision retries with a fresh candidate.
+    typealias ValidatePaste = ([DrawingImage], () -> Void) async throws -> Bool
+
     let content = UIView()
     private let outline = UIView()
     private let handle = UIView()
@@ -13,6 +17,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     private weak var history: UndoManager?
     private let changed: () -> Void
     private let reportError: (Error) -> Void
+    private let validatePaste: ValidatePaste
     var canEdit: () -> Bool = { true }
     var acceptsLongPress: () -> Bool = { true }
     var didPaste: () -> Void = {}
@@ -39,9 +44,11 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         }
     }
 
-    init(canvas: DrawingCanvas, history: UndoManager, changed: @escaping () -> Void, reportError: @escaping (Error) -> Void) {
+    init(canvas: DrawingCanvas, history: UndoManager, validatePaste: @escaping ValidatePaste,
+         changed: @escaping () -> Void, reportError: @escaping (Error) -> Void) {
         self.canvas = canvas
         self.history = history
+        self.validatePaste = validatePaste
         self.changed = changed
         self.reportError = reportError
         super.init()
@@ -215,7 +222,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
                     }
                 }
                 try Task.checkCancellation()
-                try self?.insert(image, at: centre, visibleSize: CGSize(width: visible.width / scale, height: visible.height / scale))
+                try await self?.insert(image, at: centre, visibleSize: CGSize(width: visible.width / scale, height: visible.height / scale))
             } catch is CancellationError {
                 return
             } catch {
@@ -224,12 +231,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         }
     }
 
-    private func insert(_ image: DrawingImage, at centre: CGPoint, visibleSize: CGSize) throws {
-        guard images.count < DrawingImage.maximumCount,
-              images.reduce(image.bytes.count, { $0 + $1.bytes.count }) <= DrawingImage.maximumBytes,
-              images.reduce(image.pixelCount, { $0 + $1.pixelCount }) <= DrawingImage.maximumPixels else {
-            throw DrawingImage.Failure.imageLimit
-        }
+    private func insert(_ image: DrawingImage, at centre: CGPoint, visibleSize: CGSize) async throws {
         let pixelWidth = CGFloat(image.bitmap.width)
         let pixelHeight = CGFloat(image.bitmap.height)
         let edge = max(pixelWidth, pixelHeight)
@@ -240,8 +242,20 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         var placed = image
         placed.frame = constrained(CGRect(x: centre.x - size.width / 2, y: centre.y - size.height / 2,
                                            width: size.width, height: size.height))
-        didPaste()
-        replaceImages(images + [placed], selecting: placed.id)
+        while true {
+            try Task.checkCancellation()
+            let proposed = images + [placed]
+            guard proposed.count <= DrawingImage.maximumCount,
+                  proposed.reduce(0, { $0 + $1.bytes.count }) <= DrawingImage.maximumBytes,
+                  proposed.reduce(0, { $0 + $1.pixelCount }) <= DrawingImage.maximumPixels else {
+                throw DrawingImage.Failure.imageLimit
+            }
+            let accepted = try await validatePaste(proposed) {
+                didPaste()
+                replaceImages(proposed, selecting: placed.id)
+            }
+            if accepted { return }
+        }
     }
 
     private func constrained(_ frame: CGRect) -> CGRect {

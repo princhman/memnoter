@@ -117,7 +117,7 @@ final class HandwritingTests: XCTestCase {
         XCTAssertGreaterThan(zoom.intervals.count, 30)
 
         let archive = HandwritingArchive(layout: .whiteboard, paper: .blank,
-                                         origin: CGPoint(x: -4096, y: -4096), drawing: canvas.drawing)
+                                         origin: CGPoint(x: -4096, y: -4096), drawing: canvas.drawing, images: [])
         let attachment = XCTAttachment(data: try archive.encoded(), uniformTypeIdentifier: "public.data")
         attachment.name = "Dense whiteboard.memink"
         attachment.lifetime = .keepAlways

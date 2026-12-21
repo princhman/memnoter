@@ -12,7 +12,7 @@ enum HandwritingLayout: String, Codable, CaseIterable, Identifiable, Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("Untitled \(self == .continuous ? "handwriting" : "whiteboard").memink")
-        let archive = HandwritingArchive(layout: self, paper: .blank, origin: .zero, drawing: PKDrawing())
+        let archive = HandwritingArchive(layout: self, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [])
         try archive.encoded(includePreview: false).write(to: url)
         let document: LibraryDocument = try await client.call("add_document", DocumentPathArgs(moduleId: moduleId, path: url.path))
         NotificationCenter.default.post(name: .coreDidWrite, object: nil)
@@ -24,8 +24,15 @@ struct HandwritingArchive: Sendable {
     // MNINK001 + two little-endian UInt32 section lengths, then the JSON
     // manifest, optional PNG, optional image section, then PencilKit to EOF.
     private static let magic = Data("MNINK001".utf8)
+    private static let headerBytes = 16
     static let maxBytes = 50 * 1024 * 1024 - 29
+    private static let maxManifestBytes = 4096
     private static let maxPreviewBytes = 256 * 1024
+
+    enum Version: UInt32 {
+        case inkOnly = 1
+        case images = 2
+    }
 
     private struct Manifest: Codable {
         let version: UInt32
@@ -41,37 +48,54 @@ struct HandwritingArchive: Sendable {
     let origin: CGPoint
     let drawing: PKDrawing
     var viewport: HandwritingViewport? = nil
-    var images: [DrawingImage] = []
+    let images: [DrawingImage]
 
     func encoded(includePreview: Bool = true) throws -> Data {
         let native = drawing.dataRepresentation()
-        let manifest = try JSONEncoder().encode(Manifest(version: 1, layout: layout, paper: paper, originX: origin.x, originY: origin.y, viewport: viewport))
+        let version: Version = images.isEmpty ? .inkOnly : .images
+        let manifest = try JSONEncoder().encode(Manifest(version: version.rawValue, layout: layout, paper: paper,
+                                                         originX: origin.x, originY: origin.y, viewport: viewport))
         let preview = includePreview ? thumbnail() ?? Data() : Data()
+        let imageSection = try DrawingImageSection.Encoded(images)
+        try Self.checkSize(ink: native.count, manifest: manifest.count, preview: preview.count, imageSection: imageSection.byteCount)
         var bytes = Self.magic
+        bytes.reserveCapacity(Self.headerBytes + manifest.count + preview.count + imageSection.byteCount + native.count)
         for length in [manifest.count, preview.count] {
             var littleEndian = UInt32(length).littleEndian
             withUnsafeBytes(of: &littleEndian) { bytes.append(contentsOf: $0) }
         }
         bytes.append(manifest)
         bytes.append(preview)
-        try DrawingImageSection.append(images, to: &bytes)
-        guard bytes.count + native.count <= Self.maxBytes else { throw Failure.tooLarge }
+        imageSection.append(to: &bytes)
         bytes.append(native)
         return bytes
     }
 
-    static func decode(_ bytes: Data) throws -> Self {
+    /// Reserve the manifest budget because the viewport can change while a
+    /// paste is loading. Measure the prospective ink, thumbnail and image bytes.
+    func checkPasteSize() throws {
+        let imageSection = try DrawingImageSection.Encoded(images)
+        try Self.checkSize(ink: drawing.dataRepresentation().count, manifest: Self.maxManifestBytes,
+                           preview: thumbnail()?.count ?? 0, imageSection: imageSection.byteCount)
+    }
+
+    static func checkSize(ink: Int, manifest: Int, preview: Int, imageSection: Int) throws {
+        guard Self.headerBytes + ink + manifest + preview + imageSection <= maxBytes else { throw Failure.tooLarge }
+    }
+
+    static func decode(_ bytes: Data, maximumSupportedVersion: Version = .images) throws -> Self {
         guard bytes.count <= maxBytes else { throw Failure.tooLarge }
-        let sections = try sectionLengths(bytes.prefix(16))
-        let start = 16 + sections.manifest + sections.preview
+        let sections = try sectionLengths(bytes.prefix(headerBytes))
+        let start = headerBytes + sections.manifest + sections.preview
         guard start < bytes.count else { throw CocoaError(.fileReadCorruptFile) }
-        let manifest = try JSONDecoder().decode(Manifest.self, from: bytes[16..<16 + sections.manifest])
-        guard manifest.version == 1 else { throw Failure.unsupportedVersion }
+        let manifest = try JSONDecoder().decode(Manifest.self, from: bytes[headerBytes..<headerBytes + sections.manifest])
+        guard let version = Version(rawValue: manifest.version),
+              version.rawValue <= maximumSupportedVersion.rawValue else { throw Failure.unsupportedVersion }
         guard manifest.originX.isFinite, manifest.originY.isFinite,
               manifest.layout == .whiteboard || (manifest.originX == 0 && manifest.originY == 0) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let imageSection = try DrawingImageSection.read(in: bytes, at: start)
+        let imageSection = try DrawingImageSection.read(in: bytes, at: start, expectingImages: version == .images)
         if manifest.layout == .continuous {
             guard imageSection.images.allSatisfy({ $0.frame.minX >= 0 && $0.frame.minY >= 0 }) else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -87,21 +111,21 @@ struct HandwritingArchive: Sendable {
     static func readThumbnail(at path: String) throws -> Data? {
         let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
         defer { try? file.close() }
-        let sections = try sectionLengths(file.read(upToCount: 16) ?? Data())
+        let sections = try sectionLengths(file.read(upToCount: headerBytes) ?? Data())
         guard sections.preview > 0 else { return nil }
-        try file.seek(toOffset: UInt64(16 + sections.manifest))
+        try file.seek(toOffset: UInt64(headerBytes + sections.manifest))
         guard let bytes = try file.read(upToCount: sections.preview), bytes.count == sections.preview else { return nil }
         return bytes
     }
 
     private static func sectionLengths(_ header: Data) throws -> (manifest: Int, preview: Int) {
-        guard header.count == 16, header.starts(with: magic) else { throw CocoaError(.fileReadCorruptFile) }
+        guard header.count == headerBytes, header.starts(with: magic) else { throw CocoaError(.fileReadCorruptFile) }
         func readLength(at offset: Int) -> Int {
             Int(header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) })
         }
         let manifest = readLength(at: 8)
         let preview = readLength(at: 12)
-        guard (1...4096).contains(manifest), preview <= maxPreviewBytes else { throw CocoaError(.fileReadCorruptFile) }
+        guard (1...maxManifestBytes).contains(manifest), preview <= maxPreviewBytes else { throw CocoaError(.fileReadCorruptFile) }
         return (manifest, preview)
     }
 

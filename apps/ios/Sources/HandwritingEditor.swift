@@ -83,7 +83,10 @@ import SwiftUI
         canvas.isUserInteractionEnabled = false
         history.levelsOfUndo = 24
         history.groupsByEvent = false
-        let images = canvas.installImages(history: history, changed: { [weak self] in
+        let images = canvas.installImages(history: history, validatePaste: { [weak self] proposed, commit in
+            guard let self else { throw CancellationError() }
+            return try await acceptPaste(proposed, commit: commit)
+        }, changed: { [weak self] in
             self?.changed()
             self?.refreshHistory()
         }, reportError: { [weak self] in self?.imageError = $0.localizedDescription })
@@ -321,6 +324,28 @@ import SwiftUI
         }
     }
 
+    private func acceptPaste(_ proposed: [DrawingImage], commit: () -> Void) async throws -> Bool {
+        guard let layout else { throw CancellationError() }
+        if usingTool {
+            try await Task.sleep(for: .milliseconds(50))
+            return false
+        }
+        let generation = revision
+        let archive = snapshot(layout, images: proposed)
+        let result = await Task.detached(priority: .userInitiated) { Result { try archive.checkPasteSize() } }.value
+        try Task.checkCancellation()
+        guard generation == revision, origin == archive.origin, !usingTool else { return false }
+        do { try result.get() }
+        catch HandwritingArchive.Failure.tooLarge { throw DrawingImage.Failure.fileLimit }
+        commit()
+        return true
+    }
+
+    private func snapshot(_ layout: HandwritingLayout, images: [DrawingImage]) -> HandwritingArchive {
+        HandwritingArchive(layout: layout, paper: paper, origin: origin, drawing: canvas.drawing,
+                           viewport: viewport(), images: images)
+    }
+
     func flush() async throws {
         checkpointViewport()
         // Closing and backgrounding may overlap the debounce. Share the same
@@ -340,8 +365,7 @@ import SwiftUI
         defer { write = nil }
         if revision != savedRevision, let layout {
             let generation = revision
-            let archive = HandwritingArchive(layout: layout, paper: paper, origin: origin, drawing: canvas.drawing,
-                                             viewport: viewport(), images: canvas.imageLayer?.images ?? [])
+            let archive = snapshot(layout, images: canvas.imageLayer?.images ?? [])
             let base64 = try await Task.detached(priority: .utility) { try archive.encoded().base64EncodedString() }.value
             let args = Save(id: documentId, expectedContentId: contentId, bytesBase64: base64)
             let saved: LibraryDocument

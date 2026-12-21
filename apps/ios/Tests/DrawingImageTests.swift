@@ -4,7 +4,7 @@ import XCTest
 @testable import Memnoter
 
 final class DrawingImageTests: XCTestCase {
-    func testImageSectionRoundTripsAndInkOnlyReaderCannotSilentlyDiscardImages() throws {
+    func testImageSectionRoundTripsWithoutChangingInkBytes() throws {
         let native = PKDrawing().dataRepresentation()
         var bytes = Data("outer container".utf8)
         let sectionStart = bytes.count
@@ -12,11 +12,10 @@ final class DrawingImageTests: XCTestCase {
         first.frame = CGRect(x: -350, y: 9_000, width: 200, height: 100)
         var second = try DrawingImage.prepare(samplePNG())
         second.frame = CGRect(x: 100, y: -25, width: 100, height: 50)
-        try DrawingImageSection.append([first, second], to: &bytes)
+        try DrawingImageSection.Encoded([first, second]).append(to: &bytes)
         bytes.append(native)
 
-        XCTAssertThrowsError(try PKDrawing(data: bytes.subdata(in: sectionStart..<bytes.count)))
-        let decoded = try DrawingImageSection.read(in: bytes, at: sectionStart)
+        let decoded = try DrawingImageSection.read(in: bytes, at: sectionStart, expectingImages: true)
         XCTAssertEqual(decoded.images.map(\.id), [first.id, second.id])
         XCTAssertEqual(decoded.images.map(\.frame), [first.frame, second.frame])
         XCTAssertEqual(decoded.images.map(\.bytes), [first.bytes, second.bytes])
@@ -26,13 +25,46 @@ final class DrawingImageTests: XCTestCase {
     func testInkOnlyBytesKeepOriginalFormatAndTruncatedImagesFailClosed() throws {
         let native = PKDrawing().dataRepresentation()
         var bytes = Data()
-        try DrawingImageSection.append([], to: &bytes)
+        try DrawingImageSection.Encoded([]).append(to: &bytes)
         bytes.append(native)
         XCTAssertEqual(bytes, native)
-        let decoded = try DrawingImageSection.read(in: bytes, at: 0)
+        let decoded = try DrawingImageSection.read(in: bytes, at: 0, expectingImages: false)
         XCTAssertTrue(decoded.images.isEmpty)
         XCTAssertEqual(decoded.inkOffset, 0)
-        XCTAssertThrowsError(try DrawingImageSection.read(in: Data("MNIMAGE1".utf8), at: 0))
+        XCTAssertThrowsError(try DrawingImageSection.read(in: Data("MNIMAGE1".utf8), at: 0, expectingImages: true))
+    }
+
+    func testVersionOneDecoderRejectsVariedImageSectionsBeforeReadingThePayload() throws {
+        let template = try DrawingImage.prepare(samplePNG())
+        for index in 0..<128 {
+            let image = DrawingImage(id: UUID(), frame: CGRect(x: index * 31, y: index * index, width: 180, height: 90),
+                                     bytes: template.bytes, bitmap: template.bitmap)
+            let file = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [image])
+            var bytes = try file.encoded(includePreview: false)
+            XCTAssertThrowsError(try HandwritingArchive.decode(bytes, maximumSupportedVersion: .inkOnly)) { error in
+                XCTAssertEqual(error as? HandwritingArchive.Failure, .unsupportedVersion)
+            }
+            let section = try XCTUnwrap(bytes.range(of: Data("MNIMAGE1".utf8)))
+            bytes[section.lowerBound] = 0
+            // Even an invalid image section cannot change the old reader's error.
+            XCTAssertThrowsError(try HandwritingArchive.decode(bytes, maximumSupportedVersion: .inkOnly)) { error in
+                XCTAssertEqual(error as? HandwritingArchive.Failure, .unsupportedVersion)
+            }
+        }
+    }
+
+    func testWholeArchiveSizeIncludesImageIndexAndBytes() throws {
+        var image = try DrawingImage.prepare(samplePNG())
+        image.frame = CGRect(x: 12, y: 15, width: 100, height: 50)
+        let encoded = try DrawingImageSection.Encoded([image])
+        var section = Data()
+        encoded.append(to: &section)
+        let limit = HandwritingArchive.maxBytes
+        let ink = limit - 16 - 128 - 10 - section.count
+        XCTAssertEqual(encoded.byteCount, section.count)
+        XCTAssertGreaterThan(encoded.byteCount, image.bytes.count)
+        XCTAssertNoThrow(try HandwritingArchive.checkSize(ink: ink, manifest: 128, preview: 10, imageSection: encoded.byteCount))
+        XCTAssertThrowsError(try HandwritingArchive.checkSize(ink: ink + 1, manifest: 128, preview: 10, imageSection: encoded.byteCount))
     }
 
     func testLargeImageUsesBoundedBitmapAndKeepsTransparency() throws {
@@ -53,6 +85,23 @@ final class DrawingImageTests: XCTestCase {
 }
 
 extension DrawingImageTests {
+    @MainActor func testRefusedPasteLeavesTheCanvasAndUndoHistoryUnchanged() async throws {
+        let canvas = DrawingCanvas(frame: CGRect(x: 0, y: 0, width: 1000, height: 700))
+        let history = UndoManager()
+        var reported: Error?
+        let layer = canvas.installImages(history: history, validatePaste: { _, _ in
+            throw DrawingImage.Failure.fileLimit
+        }, changed: {
+            XCTFail("A rejected paste must not change the document")
+        }, reportError: { reported = $0 })
+        let provider = NSItemProvider(item: samplePNG() as NSData, typeIdentifier: UTType.png.identifier)
+        layer.importImage(from: [provider], at: CGPoint(x: 200, y: 200))
+        await layer.finishImport()
+        XCTAssertTrue(layer.images.isEmpty)
+        XCTAssertFalse(history.canUndo)
+        XCTAssertEqual(reported?.localizedDescription, DrawingImage.Failure.fileLimit.localizedDescription)
+    }
+
     @MainActor func testImagePasteDeleteAndUndoSurviveHandwritingPublication() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
