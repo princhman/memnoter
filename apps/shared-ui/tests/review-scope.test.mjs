@@ -106,9 +106,9 @@ test("cutoff reloads preserve the current answer, reviewed count and undo/redo",
             failedReads--;
             throw new Error("Queue read failed");
           }
-          // Enabling skip removes the currently displayed new card too.
+          // The core reserves the displayed card's slot across the cutoff.
           return structuredClone(cards.filter((c) => c.dueAt <= args.now &&
-            (args.createdAtCutoff == null || c.reps > 0)));
+            (args.createdAtCutoff == null || c.reps > 0 || c.id === args.retainedId)));
         }
         if (command === "card_schedules") return structuredClone(cards);
         if (command === "review_card" || command === "undo_review") {
