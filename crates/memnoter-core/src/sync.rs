@@ -3475,7 +3475,7 @@ mod tests {
             return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap();
         }
         if kind == "handwriting" {
-            let manifest = br#"{"layout":"whiteboard","paper":"grid","originX":0,"originY":0}"#;
+            let manifest = br#"{"version":1,"layout":"whiteboard","paper":"grid","originX":0,"originY":0}"#;
             let mut bytes = b"MNINK001".to_vec();
             bytes.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&0_u32.to_le_bytes());
@@ -4582,7 +4582,10 @@ mod tests {
         let mut invalid_layout = content.clone();
         let layout = invalid_layout.windows(10).position(|window| window == b"whiteboard").unwrap();
         invalid_layout[layout] = b'X';
-        for invalid in [content[..16].to_vec(), invalid_lengths, invalid_layout] {
+        let mut invalid_version = content.clone();
+        let version = invalid_version.windows(11).position(|window| window == b"\"version\":1").unwrap();
+        invalid_version[version + 10] = b'0';
+        for invalid in [content[..16].to_vec(), invalid_lengths, invalid_layout, invalid_version] {
             assert_eq!(
                 crate::save_document_content(
                     &dir, &core.db, doc.id.clone(),

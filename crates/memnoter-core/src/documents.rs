@@ -782,6 +782,7 @@ const HANDWRITING_MAGIC: &[u8; 8] = b"MNINK001";
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HandwritingManifest {
+    version: u32,
     layout: String,
     paper: String,
     origin_x: f64,
@@ -813,7 +814,10 @@ pub(crate) fn validate_handwriting(bytes: &[u8]) -> CommandResult<()> {
     }
     let manifest: HandwritingManifest =
         serde_json::from_slice(&bytes[16..manifest_end]).map_err(|_| invalid())?;
-    if !matches!(manifest.layout.as_str(), "continuous" | "whiteboard")
+    // Keep future payloads available for download. Only the native decoder
+    // can decide whether it understands a particular payload version.
+    if manifest.version == 0
+        || !matches!(manifest.layout.as_str(), "continuous" | "whiteboard")
         || !matches!(manifest.paper.as_str(), "blank" | "lined" | "grid")
         || !manifest.origin_x.is_finite()
         || !manifest.origin_y.is_finite()

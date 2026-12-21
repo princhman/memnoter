@@ -28,6 +28,7 @@ struct HandwritingArchive: Sendable {
     private static let maxPreviewBytes = 256 * 1024
 
     private struct Manifest: Codable {
+        let version: UInt32
         let layout: HandwritingLayout
         let paper: DrawingPaperStyle
         let originX: Double
@@ -44,7 +45,7 @@ struct HandwritingArchive: Sendable {
 
     func encoded(includePreview: Bool = true) throws -> Data {
         let native = drawing.dataRepresentation()
-        let manifest = try JSONEncoder().encode(Manifest(layout: layout, paper: paper, originX: origin.x, originY: origin.y, viewport: viewport))
+        let manifest = try JSONEncoder().encode(Manifest(version: 1, layout: layout, paper: paper, originX: origin.x, originY: origin.y, viewport: viewport))
         let preview = includePreview ? thumbnail() ?? Data() : Data()
         var bytes = Self.magic
         for length in [manifest.count, preview.count] {
@@ -65,6 +66,7 @@ struct HandwritingArchive: Sendable {
         let start = 16 + sections.manifest + sections.preview
         guard start < bytes.count else { throw CocoaError(.fileReadCorruptFile) }
         let manifest = try JSONDecoder().decode(Manifest.self, from: bytes[16..<16 + sections.manifest])
+        guard manifest.version == 1 else { throw Failure.unsupportedVersion }
         guard manifest.originX.isFinite, manifest.originY.isFinite,
               manifest.layout == .whiteboard || (manifest.originX == 0 && manifest.originY == 0) else {
             throw CocoaError(.fileReadCorruptFile)
@@ -128,8 +130,13 @@ struct HandwritingArchive: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case tooLarge
-        var errorDescription: String? { "This handwriting document has reached the 50 MB file limit. Its previous revision is saved. Undo recent edits, remove images, or erase ink to save again." }
+        case tooLarge, unsupportedVersion
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: "This handwriting document has reached the 50 MB file limit. Its previous revision is saved. Undo recent edits, remove images, or erase ink to save again."
+            case .unsupportedVersion: "This handwriting document requires a newer version of Memnoter."
+            }
+        }
     }
 }
 
