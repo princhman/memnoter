@@ -133,19 +133,32 @@ fn stale_note_compaction_preserves_unseen_answers_and_bank_edits() {
     // Core-side writes happen while a note editor still holds the old snapshot.
     let root = doc.get_or_insert_map(ROOT);
     let mut txn = doc.transact_mut();
-    let Out::YMap(questions) = root.get(&txn, "questions").unwrap() else { panic!() };
+    let Out::YMap(questions) = root.get(&txn, "questions").unwrap() else {
+        panic!()
+    };
     let question_id = bank.questions.keys().next().unwrap();
-    let Out::YMap(question) = questions.get(&txn, question_id).unwrap() else { panic!() };
+    let Out::YMap(question) = questions.get(&txn, question_id).unwrap() else {
+        panic!()
+    };
     question.insert(&mut txn, "title", "Renamed while answering");
     question.insert(&mut txn, "order", 42);
-    let Out::YMap(answers) = root.get(&txn, "answers").unwrap() else { panic!() };
+    let Out::YMap(answers) = root.get(&txn, "answers").unwrap() else {
+        panic!()
+    };
     let answer_id = bank.answers.keys().next().unwrap();
-    let Out::YMap(answer) = answers.get(&txn, answer_id).unwrap() else { panic!() };
+    let Out::YMap(answer) = answers.get(&txn, answer_id).unwrap() else {
+        panic!()
+    };
     let text = answer.insert(&mut txn, "text", XmlFragmentPrelim::default());
     use yrs::XmlFragment;
-    text.push_back(&mut txn, yrs::XmlTextPrelim::new("Saved while the note was open"));
+    text.push_back(
+        &mut txn,
+        yrs::XmlTextPrelim::new("Saved while the note was open"),
+    );
     drop(txn);
-    let watermark = content::add_update(&core.db, module.clone(), bytes(&doc)).unwrap().id;
+    let watermark = content::add_update(&core.db, module.clone(), bytes(&doc))
+        .unwrap()
+        .id;
     let expected = read(&doc).unwrap();
     // A further write must remain above the watermark and survive validation.
     question.insert(&mut doc.transact_mut(), "title", "Later rename");
@@ -153,14 +166,23 @@ fn stale_note_compaction_preserves_unseen_answers_and_bank_edits() {
     content::save_compaction(&core.db, module.clone(), stale.clone(), watermark).unwrap();
     let saved = content::get_content(&core.db, module.clone()).unwrap();
     let snapshot = Doc::new();
-    snapshot.transact_mut().apply_update(Update::decode_v1(&saved.state).unwrap()).unwrap();
+    snapshot
+        .transact_mut()
+        .apply_update(Update::decode_v1(&saved.state).unwrap())
+        .unwrap();
     assert_eq!(read(&snapshot).unwrap(), expected);
     assert_eq!(saved.updates.len(), 1);
     assert_eq!(saved.updates[0].id, later.id);
-    assert_eq!(read(&load(&core.db.lock().unwrap(), &module).unwrap()).unwrap(), read(&doc).unwrap());
+    assert_eq!(
+        read(&load(&core.db.lock().unwrap(), &module).unwrap()).unwrap(),
+        read(&doc).unwrap()
+    );
     // A second stale compaction must succeed too, rather than poison all retries.
     content::save_compaction(&core.db, module.clone(), stale, later.id).unwrap();
-    assert_eq!(read(&load(&core.db.lock().unwrap(), &module).unwrap()).unwrap(), read(&doc).unwrap());
+    assert_eq!(
+        read(&load(&core.db.lock().unwrap(), &module).unwrap()).unwrap(),
+        read(&doc).unwrap()
+    );
 }
 
 #[test]
@@ -704,14 +726,12 @@ fn question_bank_index_keeps_questions_during_compaction() {
         assert!(
             index["questions"]
                 .as_array()
-                .is_some_and(|questions| questions.contains(
-                    &json!({
-                        "id": id,
-                        "title": question.title,
-                        "order": question.order,
-                        "sourcePdfFileId": "00000000-0000-0000-0000-000000000015",
-                    })
-                )),
+                .is_some_and(|questions| questions.contains(&json!({
+                    "id": id,
+                    "title": question.title,
+                    "order": question.order,
+                    "sourcePdfFileId": "00000000-0000-0000-0000-000000000015",
+                }))),
             "question {id} disappeared during compaction: {index}"
         );
     }
@@ -741,7 +761,10 @@ fn question_bank_index_releases_database_before_replay() {
         })));
     });
     assert!(bank::index(&core, module).unwrap().is_some());
-    assert!(BEFORE_REPLAY.with(|hook| hook.take().is_none()), "index did not reach replay");
+    assert!(
+        BEFORE_REPLAY.with(|hook| hook.take().is_none()),
+        "index did not reach replay"
+    );
 }
 
 #[test]
@@ -752,56 +775,151 @@ fn finish_retains_answers_and_pins_and_rejects_further_writes() {
     impl Drop for Environment {
         fn drop(&mut self) {
             for (key, value) in &self.0 {
-                match value { Some(value) => std::env::set_var(key, value), None => std::env::remove_var(key) }
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
             }
         }
     }
-    let _environment = Environment(["MEMNOTER_DATA_DIR", "MEMNOTER_QUESTION_BANK_DEV"].into_iter().map(|key| (key, std::env::var_os(key))).collect());
+    let _environment = Environment(
+        ["MEMNOTER_DATA_DIR", "MEMNOTER_QUESTION_BANK_DEV"]
+            .into_iter()
+            .map(|key| (key, std::env::var_os(key)))
+            .collect(),
+    );
     std::env::set_var("MEMNOTER_DATA_DIR", &dir.0);
     std::env::set_var("MEMNOTER_QUESTION_BANK_DEV", "1");
-    std::fs::write(dir.0.join(bank::DEV_MARKER), dir.0.canonicalize().unwrap().to_string_lossy().as_bytes()).unwrap();
+    std::fs::write(
+        dir.0.join(bank::DEV_MARKER),
+        dir.0.canonicalize().unwrap().to_string_lossy().as_bytes(),
+    )
+    .unwrap();
     let value = fixture();
     let before: Bank = serde_json::from_value(value.clone()).unwrap();
     assets(&core, &module, &before);
     content::add_update(&core.db, module.clone(), bytes(&document(&value))).unwrap();
     let attempt = before.attempts.keys().next().unwrap().clone();
     let pin = &before.attempts[&attempt].questions[0];
-    let leaf = before.revisions[&pin.revision_id].parts.iter().find(|(id, _)| !before.revisions[&pin.revision_id].parts.values().any(|p| p.parent_id.as_ref() == Some(id))).unwrap().0.clone();
-    attempts::save_answer(&core, module.clone(), attempt.clone(), pin.revision_id.clone(), leaf.clone(), "Final answer".into()).unwrap();
+    let leaf = before.revisions[&pin.revision_id]
+        .parts
+        .iter()
+        .find(|(id, _)| {
+            !before.revisions[&pin.revision_id]
+                .parts
+                .values()
+                .any(|p| p.parent_id.as_ref() == Some(id))
+        })
+        .unwrap()
+        .0
+        .clone();
+    attempts::save_answer(
+        &core,
+        module.clone(),
+        attempt.clone(),
+        pin.revision_id.clone(),
+        leaf.clone(),
+        "Final answer".into(),
+    )
+    .unwrap();
     let saved = bank::get(&core, module.clone()).unwrap().unwrap();
-    let index: Value = serde_json::from_str(&crate::dispatch::dispatch(
-        &core, "question_bank_index", &json!({"moduleId": module}).to_string(),
-    ).unwrap()).unwrap();
-    let questions: Vec<_> = saved.questions.iter().filter(|(_, question)| !question.deleted)
-        .map(|(id, question)| json!({
-            "id": id,
-            "title": question.title,
-            "order": question.order,
-            "sourcePdfFileId": "00000000-0000-0000-0000-000000000015",
-        }))
+    let index: Value = serde_json::from_str(
+        &crate::dispatch::dispatch(
+            &core,
+            "question_bank_index",
+            &json!({"moduleId": module}).to_string(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let questions: Vec<_> = saved
+        .questions
+        .iter()
+        .filter(|(_, question)| !question.deleted)
+        .map(|(id, question)| {
+            json!({
+                "id": id,
+                "title": question.title,
+                "order": question.order,
+                "sourcePdfFileId": "00000000-0000-0000-0000-000000000015",
+            })
+        })
         .collect();
-    assert_eq!(index, json!({
-        "questions": questions,
-        "worksheets": [{"id": attempt, "title": saved.attempts[&attempt].title}],
-    }));
+    assert_eq!(
+        index,
+        json!({
+            "questions": questions,
+            "worksheets": [{"id": attempt, "title": saved.attempts[&attempt].title}],
+        })
+    );
     attempts::finish(&core, module.clone(), attempt.clone()).unwrap();
     let finished = bank::get(&core, module.clone()).unwrap().unwrap();
     assert!(finished.attempts[&attempt].finished);
-    assert_eq!(finished.attempts[&attempt].questions, saved.attempts[&attempt].questions);
+    assert_eq!(
+        finished.attempts[&attempt].questions,
+        saved.attempts[&attempt].questions
+    );
     assert_eq!(finished.answers, saved.answers);
     attempts::finish(&core, module.clone(), attempt.clone()).unwrap(); // retry is harmless
-    let loaded = attempts::load_answer_document(&core, module.clone(), attempt.clone(), pin.revision_id.clone(), leaf.clone()).unwrap();
-    assert!(attempts::save_answer(&core, module.clone(), attempt.clone(), pin.revision_id.clone(), leaf.clone(), "Changed".into()).err().unwrap().to_string().contains("read-only"));
+    let loaded = attempts::load_answer_document(
+        &core,
+        module.clone(),
+        attempt.clone(),
+        pin.revision_id.clone(),
+        leaf.clone(),
+    )
+    .unwrap();
+    assert!(attempts::save_answer(
+        &core,
+        module.clone(),
+        attempt.clone(),
+        pin.revision_id.clone(),
+        leaf.clone(),
+        "Changed".into()
+    )
+    .err()
+    .unwrap()
+    .to_string()
+    .contains("read-only"));
     let doc = Doc::new();
     doc.get_or_insert_xml_fragment("default");
-    let expected = serde_json::to_value(loaded).unwrap()["expected"].as_str().unwrap().to_owned();
-    assert!(attempts::save_answer_document(&core, module.clone(), attempt.clone(), pin.revision_id.clone(), leaf.clone(), bytes(&doc), expected).is_err());
-    assert!(attempts::save_canvas(&core, module.clone(), attempt, pin.revision_id.clone(), leaf, uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), None, 100.0, 100.0, false).is_err());
+    let expected = serde_json::to_value(loaded).unwrap()["expected"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(attempts::save_answer_document(
+        &core,
+        module.clone(),
+        attempt.clone(),
+        pin.revision_id.clone(),
+        leaf.clone(),
+        bytes(&doc),
+        expected
+    )
+    .is_err());
+    assert!(attempts::save_canvas(
+        &core,
+        module.clone(),
+        attempt,
+        pin.revision_id.clone(),
+        leaf,
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+        None,
+        100.0,
+        100.0,
+        false
+    )
+    .is_err());
     assert_eq!(bank::get(&core, module).unwrap().unwrap(), finished);
 }
 
 fn generation(core: &Core) -> String {
-    serde_json::to_value(sync::sync_status(&core.db).unwrap()).unwrap()["generation"].as_str().unwrap().to_owned()
+    serde_json::to_value(sync::sync_status(&core.db).unwrap()).unwrap()["generation"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 // Exercise production vault + module transport and the file download boundary.
@@ -814,17 +932,50 @@ fn replicate(source: &Core, peer: &Core, module: &str, seq: i64) {
     let peer_generation = generation(peer);
     // Deliver file metadata and bytes before the note, as real independent
     // upload/download queues can. Cleanup must be harmless in this interval.
-    sync::sync_apply(peer.data_dir(), &peer.db, serde_json::from_value(json!([entries[0]])).unwrap(), seq, peer_generation.clone()).unwrap();
-    let missing = serde_json::to_value(sync::sync_missing_files(&peer.db, peer_generation.clone()).unwrap()).unwrap();
+    sync::sync_apply(
+        peer.data_dir(),
+        &peer.db,
+        serde_json::from_value(json!([entries[0]])).unwrap(),
+        seq,
+        peer_generation.clone(),
+    )
+    .unwrap();
+    let missing =
+        serde_json::to_value(sync::sync_missing_files(&peer.db, peer_generation.clone()).unwrap())
+            .unwrap();
     for file in missing.as_array().unwrap() {
         let id = file["fileId"].as_str().unwrap();
         let data = std::fs::read(files::assets::path(source.data_dir(), id).unwrap()).unwrap();
-        sync::sync_store_file(peer.data_dir(), &peer.db, id.into(), file["moduleId"].as_str().unwrap().into(), file["fileType"].as_str().unwrap().into(), data.clone(), peer_generation.clone()).unwrap();
-        assert_eq!(std::fs::read(files::assets::path(peer.data_dir(), id).unwrap()).unwrap(), data);
-        assert!(cleanup(peer, file["moduleId"].as_str().unwrap(), id).is_empty(), "downloads must survive cleanup before publication");
+        sync::sync_store_file(
+            peer.data_dir(),
+            &peer.db,
+            id.into(),
+            file["moduleId"].as_str().unwrap().into(),
+            file["fileType"].as_str().unwrap().into(),
+            data.clone(),
+            peer_generation.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(files::assets::path(peer.data_dir(), id).unwrap()).unwrap(),
+            data
+        );
+        assert!(
+            cleanup(peer, file["moduleId"].as_str().unwrap(), id).is_empty(),
+            "downloads must survive cleanup before publication"
+        );
     }
-    sync::sync_apply(peer.data_dir(), &peer.db, serde_json::from_value(json!([entries[1]])).unwrap(), seq + 1, peer_generation.clone()).unwrap();
-    assert!(sync::sync_missing_files(&peer.db, peer_generation).unwrap().is_empty());
+    sync::sync_apply(
+        peer.data_dir(),
+        &peer.db,
+        serde_json::from_value(json!([entries[1]])).unwrap(),
+        seq + 1,
+        peer_generation.clone(),
+    )
+    .unwrap();
+    assert!(sync::sync_missing_files(&peer.db, peer_generation)
+        .unwrap()
+        .is_empty());
 }
 
 fn answer_doc(text: &str, image: Option<&str>, drawing_source: Option<&str>) -> Vec<u8> {
@@ -839,9 +990,17 @@ fn answer_doc(text: &str, image: Option<&str>, drawing_source: Option<&str>) -> 
         node.insert_attribute(&mut txn, "fileId", id);
         if let Some(source) = drawing_source {
             node.insert_attribute(&mut txn, "imageId", "09e5e8fc-b36d-4daa-a27a-067e5f421299");
-            node.insert_attribute(&mut txn, "drawing", Any::from_json(&json!({
-                "version": 1, "sourceId": source, "previewId": id
-            }).to_string()).unwrap());
+            node.insert_attribute(
+                &mut txn,
+                "drawing",
+                Any::from_json(
+                    &json!({
+                        "version": 1, "sourceId": source, "previewId": id
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            );
         }
     }
     drop(txn);
@@ -851,7 +1010,15 @@ fn answer_doc(text: &str, image: Option<&str>, drawing_source: Option<&str>) -> 
 fn cleanup(core: &Core, module: &str, id: &str) -> Vec<String> {
     let snapshot = content::get_content(&core.db, module.into()).unwrap();
     let watermark = snapshot.updates.iter().map(|u| u.id).max().unwrap_or(0);
-    files::cleanup_files(core.data_dir(), &core.db, module.into(), vec![id.into()], snapshot.state, watermark).unwrap()
+    files::cleanup_files(
+        core.data_dir(),
+        &core.db,
+        module.into(),
+        vec![id.into()],
+        snapshot.state,
+        watermark,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -862,28 +1029,73 @@ fn answer_upload_survives_cleanup_before_publication_and_releases_after_undo_ses
     assets(&core, &module, &bank);
     content::add_update(&core.db, module.clone(), bytes(&document(&value))).unwrap();
     let owner = bank.answers.values().next().unwrap();
-    let image = files::save_file(core.data_dir(), &core.db, module.clone(), b"pending answer image".to_vec(), "image/png".into()).unwrap().id;
-    assert!(cleanup(&core, &module, &image).is_empty(), "a note load must not collect an uncommitted answer image");
+    let image = files::save_file(
+        core.data_dir(),
+        &core.db,
+        module.clone(),
+        b"pending answer image".to_vec(),
+        "image/png".into(),
+    )
+    .unwrap()
+    .id;
+    assert!(
+        cleanup(&core, &module, &image).is_empty(),
+        "a note load must not collect an uncommitted answer image"
+    );
     drop(core);
     let core = Core::open(&dir.0).unwrap();
-    assert!(cleanup(&core, &module, &image).is_empty(), "pending draft assets survive restart");
+    assert!(
+        cleanup(&core, &module, &image).is_empty(),
+        "pending draft assets survive restart"
+    );
     let save = |document| {
-        let loaded = attempts::load_answer_document(&core, module.clone(), owner.attempt_id.clone(), owner.revision_id.clone(), owner.leaf_part_id.clone()).unwrap();
-        let expected = serde_json::to_value(loaded).unwrap()["expected"].as_str().unwrap().into();
-        attempts::save_answer_document(&core, module.clone(), owner.attempt_id.clone(), owner.revision_id.clone(), owner.leaf_part_id.clone(), document, expected).unwrap();
+        let loaded = attempts::load_answer_document(
+            &core,
+            module.clone(),
+            owner.attempt_id.clone(),
+            owner.revision_id.clone(),
+            owner.leaf_part_id.clone(),
+        )
+        .unwrap();
+        let expected = serde_json::to_value(loaded).unwrap()["expected"]
+            .as_str()
+            .unwrap()
+            .into();
+        attempts::save_answer_document(
+            &core,
+            module.clone(),
+            owner.attempt_id.clone(),
+            owner.revision_id.clone(),
+            owner.leaf_part_id.clone(),
+            document,
+            expected,
+        )
+        .unwrap();
     };
     save(answer_doc("Published", Some(&image), None));
     assert!(cleanup(&core, &module, &image).is_empty());
     save(answer_doc("Image deliberately removed", None, None));
     let state = load(&core.db.lock().unwrap(), &module).unwrap();
     content::save_compaction(&core.db, module.clone(), bytes(&state), i64::MAX).unwrap();
-    assert!(cleanup(&core, &module, &image).is_empty(), "live undo retains published assets through compaction");
+    assert!(
+        cleanup(&core, &module, &image).is_empty(),
+        "live undo retains published assets through compaction"
+    );
     drop(core);
     let core = Core::open(&dir.0).unwrap();
-    assert_eq!(cleanup(&core, &module, &image), vec![image.clone()], "published leases end after the undo session when no current reference remains");
-    assert!(!files::assets::path(core.data_dir(), &image).unwrap().exists());
+    assert_eq!(
+        cleanup(&core, &module, &image),
+        vec![image.clone()],
+        "published leases end after the undo session when no current reference remains"
+    );
+    assert!(!files::assets::path(core.data_dir(), &image)
+        .unwrap()
+        .exists());
     for id in bank.assets() {
-        assert!(files::assets::path(core.data_dir(), &id).unwrap().is_file(), "pinned crop and drawing history must stay available");
+        assert!(
+            files::assets::path(core.data_dir(), &id).unwrap().is_file(),
+            "pinned crop and drawing history must stay available"
+        );
     }
 }
 
@@ -893,8 +1105,19 @@ fn offline_answer_replacements_converge_without_losing_either_devices_text_or_im
         let (_dir, core, module) = core();
         let (_peer_dir, peer, _) = self::core();
         let mut value = fixture();
-        let owner: Answer = serde_json::from_value(value["answers"].as_object().unwrap().values().next().unwrap().clone()).unwrap();
-        if first_answer { value["answers"] = json!({}); }
+        let owner: Answer = serde_json::from_value(
+            value["answers"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        if first_answer {
+            value["answers"] = json!({});
+        }
         let bank: Bank = serde_json::from_value(value.clone()).unwrap();
         assets(&core, &module, &bank);
         content::add_update(&core.db, module.clone(), bytes(&document(&value))).unwrap();
@@ -903,63 +1126,169 @@ fn offline_answer_replacements_converge_without_losing_either_devices_text_or_im
         replicate(&core, &peer, &module, 1);
         let mut image_ids = Vec::new();
         for (device, text) in [(&core, "Device A answer"), (&peer, "Device B answer")] {
-            let loaded = attempts::load_answer_document(device, module.clone(), owner.attempt_id.clone(), owner.revision_id.clone(), owner.leaf_part_id.clone()).unwrap();
-            let expected = serde_json::to_value(loaded).unwrap()["expected"].as_str().unwrap().into();
-            let image = files::save_file(device.data_dir(), &device.db, module.clone(), text.as_bytes().to_vec(), "image/png".into()).unwrap().id;
-            let source = files::save_file(device.data_dir(), &device.db, module.clone(), include_bytes!("../../../../apps/ios/Tests/Fixtures/portable-drawing.json").to_vec(), "application/vnd.memnoter.drawing+json".into()).unwrap().id;
-            attempts::save_answer_document(device, module.clone(), owner.attempt_id.clone(), owner.revision_id.clone(), owner.leaf_part_id.clone(), answer_doc(text, Some(&image), Some(&source)), expected).unwrap();
-            assert!(sync::sync_pending_uploads(&device.db, generation(device)).unwrap().contains(&source));
+            let loaded = attempts::load_answer_document(
+                device,
+                module.clone(),
+                owner.attempt_id.clone(),
+                owner.revision_id.clone(),
+                owner.leaf_part_id.clone(),
+            )
+            .unwrap();
+            let expected = serde_json::to_value(loaded).unwrap()["expected"]
+                .as_str()
+                .unwrap()
+                .into();
+            let image = files::save_file(
+                device.data_dir(),
+                &device.db,
+                module.clone(),
+                text.as_bytes().to_vec(),
+                "image/png".into(),
+            )
+            .unwrap()
+            .id;
+            let source = files::save_file(
+                device.data_dir(),
+                &device.db,
+                module.clone(),
+                include_bytes!("../../../../apps/ios/Tests/Fixtures/portable-drawing.json")
+                    .to_vec(),
+                "application/vnd.memnoter.drawing+json".into(),
+            )
+            .unwrap()
+            .id;
+            attempts::save_answer_document(
+                device,
+                module.clone(),
+                owner.attempt_id.clone(),
+                owner.revision_id.clone(),
+                owner.leaf_part_id.clone(),
+                answer_doc(text, Some(&image), Some(&source)),
+                expected,
+            )
+            .unwrap();
+            assert!(sync::sync_pending_uploads(&device.db, generation(device))
+                .unwrap()
+                .contains(&source));
             image_ids.push(source);
-            assert!(sync::sync_pending_uploads(&device.db, generation(device)).unwrap().contains(&image));
+            assert!(sync::sync_pending_uploads(&device.db, generation(device))
+                .unwrap()
+                .contains(&image));
             image_ids.push(image);
         }
         replicate(&core, &peer, &module, 3);
         replicate(&peer, &core, &module, 5);
         let merged = bank::get(&core, module.clone()).unwrap().unwrap();
         let without_display = |mut bank: Bank| {
-            for answer in bank.answers.values_mut() { answer.text.clear(); }
+            for answer in bank.answers.values_mut() {
+                answer.text.clear();
+            }
             bank
         };
         // XML display strings do not canonicalize Any-map attribute ordering.
         // Compare the typed answer token and the remaining metadata separately.
         let answer_token = |device: &Core| {
-            let loaded = attempts::load_answer_document(device, module.clone(), owner.attempt_id.clone(), owner.revision_id.clone(), owner.leaf_part_id.clone()).unwrap();
-            serde_json::to_value(loaded).unwrap()["expected"].as_str().unwrap().to_owned()
+            let loaded = attempts::load_answer_document(
+                device,
+                module.clone(),
+                owner.attempt_id.clone(),
+                owner.revision_id.clone(),
+                owner.leaf_part_id.clone(),
+            )
+            .unwrap();
+            serde_json::to_value(loaded).unwrap()["expected"]
+                .as_str()
+                .unwrap()
+                .to_owned()
         };
         let drawing_ids = |device: &Core| {
             use yrs::{Xml, XmlFragment, XmlOut};
-            let loaded = attempts::load_answer_document(device, module.clone(), owner.attempt_id.clone(), owner.revision_id.clone(), owner.leaf_part_id.clone()).unwrap();
+            let loaded = attempts::load_answer_document(
+                device,
+                module.clone(),
+                owner.attempt_id.clone(),
+                owner.revision_id.clone(),
+                owner.leaf_part_id.clone(),
+            )
+            .unwrap();
             let doc = Doc::new();
             let fragment = doc.get_or_insert_xml_fragment("default");
             let loaded = serde_json::to_value(loaded).unwrap();
             let update: Vec<u8> = serde_json::from_value(loaded["document"].clone()).unwrap();
-            doc.transact_mut().apply_update(Update::decode_v1(&update).unwrap()).unwrap();
+            doc.transact_mut()
+                .apply_update(Update::decode_v1(&update).unwrap())
+                .unwrap();
             let txn = doc.transact();
-            fragment.children(&txn).filter_map(|node| {
-                let XmlOut::Element(node) = node else { return None; };
-                let Some(Out::Any(Any::String(id))) = node.get_attribute(&txn, "imageId") else { return None; };
-                Some(id.to_string())
-            }).collect::<Vec<_>>()
+            fragment
+                .children(&txn)
+                .filter_map(|node| {
+                    let XmlOut::Element(node) = node else {
+                        return None;
+                    };
+                    let Some(Out::Any(Any::String(id))) = node.get_attribute(&txn, "imageId")
+                    else {
+                        return None;
+                    };
+                    Some(id.to_string())
+                })
+                .collect::<Vec<_>>()
         };
         let ids = drawing_ids(&core);
-        assert_eq!(ids, drawing_ids(&peer), "drawings must keep the same identities across devices and reloads");
+        assert_eq!(
+            ids,
+            drawing_ids(&peer),
+            "drawings must keep the same identities across devices and reloads"
+        );
         assert_eq!(ids.len(), 2);
-        assert_ne!(ids[0], ids[1], "both versions must be independently editable");
+        assert_ne!(
+            ids[0], ids[1],
+            "both versions must be independently editable"
+        );
         let merged_token = answer_token(&core);
         assert_eq!(answer_token(&peer), merged_token);
-        assert_eq!(without_display(merged.clone()), without_display(bank::get(&peer, module.clone()).unwrap().unwrap()));
-        let answer = &merged.answers[&serde_json::to_string(&[&owner.attempt_id, &owner.revision_id, &owner.leaf_part_id]).unwrap()];
-        assert!(answer.text.contains("Device A answer") && answer.text.contains("Device B answer"), "offline first={first_answer}: {}", answer.text);
+        assert_eq!(
+            without_display(merged.clone()),
+            without_display(bank::get(&peer, module.clone()).unwrap().unwrap())
+        );
+        let answer = &merged.answers[&serde_json::to_string(&[
+            &owner.attempt_id,
+            &owner.revision_id,
+            &owner.leaf_part_id,
+        ])
+        .unwrap()];
+        assert!(
+            answer.text.contains("Device A answer") && answer.text.contains("Device B answer"),
+            "offline first={first_answer}: {}",
+            answer.text
+        );
         let current = document_assets(&load(&core.db.lock().unwrap(), &module).unwrap()).unwrap();
-        for image in image_ids { assert!(current.contains(&image)); assert!(cleanup(&core, &module, &image).is_empty()); }
+        for image in image_ids {
+            assert!(current.contains(&image));
+            assert!(cleanup(&core, &module, &image).is_empty());
+        }
         // A stale same-device editor must still get a conflict, keeping its draft.
-        assert!(attempts::save_answer_document(&core, module.clone(), owner.attempt_id.clone(), owner.revision_id.clone(), owner.leaf_part_id.clone(), answer_doc("stale", None, None), "[]".into()).err().unwrap().to_string().contains("changed elsewhere"));
+        assert!(attempts::save_answer_document(
+            &core,
+            module.clone(),
+            owner.attempt_id.clone(),
+            owner.revision_id.clone(),
+            owner.leaf_part_id.clone(),
+            answer_doc("stale", None, None),
+            "[]".into()
+        )
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("changed elsewhere"));
         attempts::finish(&core, module.clone(), owner.attempt_id.clone()).unwrap();
         replicate(&core, &peer, &module, 7);
         let finished = bank::get(&peer, module.clone()).unwrap().unwrap();
         assert!(finished.attempts[&owner.attempt_id].finished);
         assert_eq!(answer_token(&peer), merged_token);
-        assert_eq!(without_display(finished).answers, without_display(merged).answers);
+        assert_eq!(
+            without_display(finished).answers,
+            without_display(merged).answers
+        );
     }
 }
 
@@ -972,13 +1301,21 @@ fn first_bank_questions_created_offline_on_two_devices_both_survive_sync() {
     replicate(&core, &peer, &module, 1);
     let mut question_ids = HashSet::new();
     for (device, title) in [(&core, "From Mac"), (&peer, "From iPad")] {
-        let receipt = bank::edit(device, module.clone(), serde_json::from_value(json!({"kind":"newQuestion", "title":title})).unwrap()).unwrap();
+        let receipt = bank::edit(
+            device,
+            module.clone(),
+            serde_json::from_value(json!({"kind":"newQuestion", "title":title})).unwrap(),
+        )
+        .unwrap();
         question_ids.insert(receipt.question_id);
     }
     replicate(&core, &peer, &module, 3);
     replicate(&peer, &core, &module, 5);
     let merged = bank::get(&core, module.clone()).unwrap().unwrap();
-    assert_eq!(merged.questions.keys().cloned().collect::<HashSet<_>>(), question_ids);
+    assert_eq!(
+        merged.questions.keys().cloned().collect::<HashSet<_>>(),
+        question_ids
+    );
     assert_eq!(bank::get(&peer, module).unwrap(), Some(merged));
 }
 
@@ -991,10 +1328,16 @@ fn note_writes_continue_while_synced_worksheet_files_are_still_downloading() {
     let doc = document(&value);
     content::add_update(&core.db, module.clone(), bytes(&doc)).unwrap();
     // Like a peer that received the content but not yet the files.
-    core.db.lock().unwrap().execute("delete from files", []).unwrap();
+    core.db
+        .lock()
+        .unwrap()
+        .execute("delete from files", [])
+        .unwrap();
     use yrs::XmlFragment;
-    doc.get_or_insert_xml_fragment("default")
-        .push_back(&mut doc.transact_mut(), yrs::XmlTextPrelim::new("Typed in the note"));
+    doc.get_or_insert_xml_fragment("default").push_back(
+        &mut doc.transact_mut(),
+        yrs::XmlTextPrelim::new("Typed in the note"),
+    );
     content::add_update(&core.db, module.clone(), bytes(&doc)).unwrap();
     content::save_compaction(&core.db, module.clone(), bytes(&doc), i64::MAX).unwrap();
 }

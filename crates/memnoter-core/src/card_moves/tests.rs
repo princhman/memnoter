@@ -34,7 +34,12 @@ impl Device {
             .execute_batch("insert into modules (id, name) values ('m1', 'A'), ('m2', 'B'); insert into contents values ('m1', X''), ('m2', X'');")
             .unwrap();
         let notes = NOTES.iter().map(|m| (m.to_string(), Doc::new())).collect();
-        Device { dir, db, cursor: 0, notes }
+        Device {
+            dir,
+            db,
+            cursor: 0,
+            notes,
+        }
     }
 
     fn new() -> Self {
@@ -60,11 +65,19 @@ impl Device {
     // another device renews its id at the same time, as in a Yjs document.
     fn text(&self, module: &str, card: &str, present: bool) {
         let known = entries(&self.notes[module], "blocks");
-        let block = known.iter().find(|(_, id)| *id == card).map(|(block, _)| block.clone());
+        let block = known
+            .iter()
+            .find(|(_, id)| *id == card)
+            .map(|(block, _)| block.clone());
         if block.is_none() {
             self.set(module, "blocks", card, card);
         }
-        self.set(module, "removed", &block.unwrap_or(card.into()), if present { "" } else { "1" });
+        self.set(
+            module,
+            "removed",
+            &block.unwrap_or(card.into()),
+            if present { "" } else { "1" },
+        );
     }
 
     fn in_text(&self, module: &str) -> Vec<String> {
@@ -81,15 +94,29 @@ impl Device {
             let cards: Vec<CardContent> = self
                 .in_text(module)
                 .iter()
-                .map(|id| serde_json::from_value(json!({"id": id, "kind": "cloze", "front": id, "back": id, "section": []})).unwrap())
+                .map(|id| {
+                    serde_json::from_value(
+                        json!({"id": id, "kind": "cloze", "front": id, "back": id, "section": []}),
+                    )
+                    .unwrap()
+                })
                 .collect();
             let conflicts = sync_cards(&self.db, module.into(), cards, None).unwrap();
             if conflicts.is_empty() {
                 return;
             }
             for card in conflicts {
-                let block = entries(&self.notes[module], "blocks").into_iter().find(|(_, id)| *id == card).unwrap().0;
-                self.set(module, "blocks", &block, &format!("{}:c1", uuid::Uuid::new_v4()));
+                let block = entries(&self.notes[module], "blocks")
+                    .into_iter()
+                    .find(|(_, id)| *id == card)
+                    .unwrap()
+                    .0;
+                self.set(
+                    module,
+                    "blocks",
+                    &block,
+                    &format!("{}:c1", uuid::Uuid::new_v4()),
+                );
             }
         }
     }
@@ -111,7 +138,10 @@ impl Device {
         .unwrap();
         let row = conn.last_insert_rowid();
         sync::record_review(&conn, card, Some(row), None).unwrap();
-        conn.query_row("select sync_id from review_log where id = ?1", [row], |r| r.get(0)).unwrap()
+        conn.query_row("select sync_id from review_log where id = ?1", [row], |r| {
+            r.get(0)
+        })
+        .unwrap()
     }
 
     fn undo(&self, card: &str) -> Option<String> {
@@ -158,7 +188,15 @@ impl Device {
             if entry.bytes.is_empty() {
                 server.log.retain(|(_, doc, _)| *doc != entry.doc);
             } else {
-                assert!(entry.doc.len() <= 64 && entry.doc.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{}", entry.doc);
+                assert!(
+                    entry.doc.len() <= 64
+                        && entry
+                            .doc
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                    "{}",
+                    entry.doc
+                );
                 server.head += 1;
                 server.log.push((server.head, entry.doc, entry.bytes));
             }
@@ -171,7 +209,13 @@ impl Device {
             .into_iter()
             .map(|(seq, doc, bytes)| RemoteEntry { seq, doc, bytes })
             .collect();
-        let result = sync::apply_remote(&mut self.db.lock().unwrap(), &self.dir.join("files"), entries, cursor).unwrap();
+        let result = sync::apply_remote(
+            &mut self.db.lock().unwrap(),
+            &self.dir.join("files"),
+            entries,
+            cursor,
+        )
+        .unwrap();
         self.cursor = cursor;
         for update in result.updates {
             if let Some(doc) = self.notes.get(&update.module_id) {
@@ -183,7 +227,12 @@ impl Device {
     }
 
     fn pull(&mut self, server: &Server) {
-        let entries = server.log.iter().filter(|(seq, ..)| *seq > self.cursor).cloned().collect();
+        let entries = server
+            .log
+            .iter()
+            .filter(|(seq, ..)| *seq > self.cursor)
+            .cloned()
+            .collect();
         self.receive(entries, server.head);
         for note in NOTES {
             self.index(note);
@@ -194,8 +243,15 @@ impl Device {
     // The app's background check of notes that are not indexed.
     fn background(&self) {
         for _ in 0..4 {
-            let pending = serde_json::to_value(crate::cards::unindexed_card_modules(&self.db).unwrap()).unwrap();
-            let pending: Vec<String> = pending.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+            let pending =
+                serde_json::to_value(crate::cards::unindexed_card_modules(&self.db).unwrap())
+                    .unwrap();
+            let pending: Vec<String> = pending
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect();
             if pending.is_empty() {
                 return;
             }
@@ -216,7 +272,9 @@ impl Device {
 
     fn logs(&self, card: &str) -> BTreeSet<String> {
         let conn = self.db.lock().unwrap();
-        let mut stmt = conn.prepare("select sync_id from review_log where card_id = ?1").unwrap();
+        let mut stmt = conn
+            .prepare("select sync_id from review_log where card_id = ?1")
+            .unwrap();
         let rows = stmt.query_map([card], |r| r.get(0)).unwrap();
         rows.collect::<rusqlite::Result<_>>().unwrap()
     }
@@ -257,7 +315,9 @@ impl Device {
             log.insert(&mut txn, id, row.to_string());
         }
         server.head += 1;
-        server.log.push((server.head, review_doc_id(module), encode(&doc)));
+        server
+            .log
+            .push((server.head, review_doc_id(module), encode(&doc)));
     }
 }
 
@@ -307,7 +367,10 @@ fn a_move_keeps_every_field_and_log_row_with_sync_on_or_off() {
             device.review("sibling", 9);
             let (state, logs) = (device.state("old"), device.logs("old"));
             let sibling = (device.state("sibling"), device.logs("sibling"));
-            assert_eq!(device.cut_paste(("m1", "old"), (destination, "new"), &op(1)), Transfer::Moved);
+            assert_eq!(
+                device.cut_paste(("m1", "old"), (destination, "new"), &op(1)),
+                Transfer::Moved
+            );
             assert_eq!(device.state("new"), state);
             assert_eq!(device.logs("new"), logs);
             assert_eq!(device.logs("old").len(), 0);
@@ -315,10 +378,22 @@ fn a_move_keeps_every_field_and_log_row_with_sync_on_or_off() {
             assert_eq!((device.state("sibling"), device.logs("sibling")), sibling);
             // Replaying the call changes nothing; a second claim is refused.
             let before = device.dump();
-            assert_eq!(device.transfer_as(&op(1), "old", "new", destination), Transfer::Moved);
-            assert_eq!(device.transfer_as(&op(2), "old", "other", destination), Transfer::SourceMissing);
-            assert_eq!(device.transfer_as(&op(3), "new", "sibling", destination), Transfer::DestinationTaken);
-            assert_eq!(device.transfer_as(&op(4), "absent", "x", destination), Transfer::SourceMissing);
+            assert_eq!(
+                device.transfer_as(&op(1), "old", "new", destination),
+                Transfer::Moved
+            );
+            assert_eq!(
+                device.transfer_as(&op(2), "old", "other", destination),
+                Transfer::SourceMissing
+            );
+            assert_eq!(
+                device.transfer_as(&op(3), "new", "sibling", destination),
+                Transfer::DestinationTaken
+            );
+            assert_eq!(
+                device.transfer_as(&op(4), "absent", "x", destination),
+                Transfer::SourceMissing
+            );
             assert_eq!(device.dump(), before);
             device.review("new", 3000);
             assert_eq!((device.reps("new"), device.logs("new").len()), (3, 3));
@@ -330,7 +405,13 @@ fn a_move_keeps_every_field_and_log_row_with_sync_on_or_off() {
 
 #[test]
 fn a_failed_write_leaves_the_card_where_it_was() {
-    for table in ["card_moves", "card_move_ends", "cards", "review_log", "sync_outbox"] {
+    for table in [
+        "card_moves",
+        "card_move_ends",
+        "cards",
+        "review_log",
+        "sync_outbox",
+    ] {
         let device = Device::new();
         device.text("m1", "old", true);
         device.index("m1");
@@ -339,10 +420,20 @@ fn a_failed_write_leaves_the_card_where_it_was() {
         for event in ["insert", "update"] {
             device.db.lock().unwrap().execute_batch(&format!("create trigger fail_{event} before {event} on {table} begin select raise(abort, 'no'); end;")).unwrap();
         }
-        assert!(transfer_card(&device.db, op(1), "old".into(), "new".into(), "m2".into()).is_err(), "{table}");
-        device.db.lock().unwrap().execute_batch("drop trigger fail_insert; drop trigger fail_update;").unwrap();
+        assert!(
+            transfer_card(&device.db, op(1), "old".into(), "new".into(), "m2".into()).is_err(),
+            "{table}"
+        );
+        device
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("drop trigger fail_insert; drop trigger fail_update;")
+            .unwrap();
         assert_eq!(device.dump(), before, "{table}");
-        assert!(component(&device.db.lock().unwrap(), "old").unwrap().is_empty());
+        assert!(component(&device.db.lock().unwrap(), "old")
+            .unwrap()
+            .is_empty());
     }
 }
 
@@ -353,12 +444,19 @@ fn undo_and_redo_hand_the_history_back_and_forth() {
     a.cut_paste(("m1", "old"), ("m2", "new"), &op(1));
     a.review("new", 3000);
     settle(&mut server, &mut [&mut a, &mut b]);
-    for (gone, back) in [(("m2", "new"), ("m1", "old")), (("m1", "old"), ("m2", "new")), (("m2", "new"), ("m1", "old"))] {
+    for (gone, back) in [
+        (("m2", "new"), ("m1", "old")),
+        (("m1", "old"), ("m2", "new")),
+        (("m2", "new"), ("m1", "old")),
+    ] {
         a.text(gone.0, gone.1, false);
         a.index(gone.0);
         a.text(back.0, back.1, true);
         a.index(back.0);
-        assert_eq!((a.reps(back.1), a.logs(back.1).len(), a.logs(gone.1).len()), (3, 3, 0));
+        assert_eq!(
+            (a.reps(back.1), a.logs(back.1).len(), a.logs(gone.1).len()),
+            (3, 3, 0)
+        );
         settle(&mut server, &mut [&mut a, &mut b]);
         assert_eq!((b.reps(back.1), b.logs(back.1).len()), (3, 3));
     }
@@ -381,22 +479,46 @@ fn undoing_only_the_cut_makes_the_restored_card_new() {
 #[test]
 fn every_delivery_order_gives_one_owner() {
     // Which of the move, the destination text and the source text come first.
-    let orders: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let orders: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
     for order in orders {
         let (mut server, mut a, mut b) = pair();
         let start = server.head;
         a.cut_paste(("m1", "old"), ("m2", "new"), &op(1));
         a.push(&mut server);
-        let kind = |doc: &str| if doc.starts_with(PREFIX) { 0 } else if doc == "m2" { 1 } else { 2 };
+        let kind = |doc: &str| {
+            if doc.starts_with(PREFIX) {
+                0
+            } else if doc == "m2" {
+                1
+            } else {
+                2
+            }
+        };
         for step in order {
-            let entries = server.log.iter().filter(|(seq, doc, _)| *seq > start && kind(doc) == step).cloned().collect();
+            let entries = server
+                .log
+                .iter()
+                .filter(|(seq, doc, _)| *seq > start && kind(doc) == step)
+                .cloned()
+                .collect();
             b.receive(entries, start);
             for note in NOTES {
                 b.index(note);
             }
         }
         b.cursor = server.head;
-        assert_eq!((b.reps("new"), b.logs("new").len(), b.logs("old").len()), (2, 2, 0), "{order:?}");
+        assert_eq!(
+            (b.reps("new"), b.logs("new").len(), b.logs("old").len()),
+            (2, 2, 0),
+            "{order:?}"
+        );
         settle(&mut server, &mut [&mut a, &mut b]);
     }
 }
@@ -410,7 +532,9 @@ fn a_fresh_device_and_a_compacted_vault_have_the_history() {
     a.review("new", 3000);
     settle(&mut server, &mut [&mut a, &mut b]);
     let doc = format!("{PREFIX}{}", op(1));
-    let bytes = sync::snapshot(&a.db.lock().unwrap(), &doc).unwrap().unwrap();
+    let bytes = sync::snapshot(&a.db.lock().unwrap(), &doc)
+        .unwrap()
+        .unwrap();
     server.log.retain(|(_, name, _)| *name != doc);
     server.head += 1;
     server.log.push((server.head, doc, bytes));
@@ -463,7 +587,13 @@ fn late_reviews_and_undos_of_the_old_card_arrive() {
             let logs = 2 + i64::from(reviewed_after) + if undo { -1 } else { 1 };
             assert_eq!(a.logs("new").len() as i64, logs);
             // A review in the new place decides; until then the late one does.
-            let reps = if reviewed_after { 3 } else if undo { 1 } else { 3 };
+            let reps = if reviewed_after {
+                3
+            } else if undo {
+                1
+            } else {
+                3
+            };
             assert_eq!(a.reps("new"), reps);
         }
     }
@@ -518,19 +648,32 @@ fn deleting_the_source_note_keeps_the_history() {
                 device.push(&mut server);
             }
             for device in [&mut a, &mut b] {
-                let entries = server.log.iter().filter(|(seq, ..)| *seq > device.cursor).cloned().collect();
+                let entries = server
+                    .log
+                    .iter()
+                    .filter(|(seq, ..)| *seq > device.cursor)
+                    .cloned()
+                    .collect();
                 device.receive(entries, server.head);
                 device.index("m2");
             }
         }
         let mut fresh = Device::offline();
         sync::enable(&mut fresh.db.lock().unwrap(), "{}").unwrap();
-        fresh.db.lock().unwrap().execute("delete from sync_outbox", []).unwrap();
+        fresh
+            .db
+            .lock()
+            .unwrap()
+            .execute("delete from sync_outbox", [])
+            .unwrap();
         fresh.receive(server.log.clone(), server.head);
         fresh.index("m2");
         let logs = if deleted_first { 2 } else { 3 };
         for device in [&a, &b, &fresh] {
-            assert!(device.logs("new").len() >= logs, "deleted first: {deleted_first}");
+            assert!(
+                device.logs("new").len() >= logs,
+                "deleted first: {deleted_first}"
+            );
             assert!(device.reps("new") >= 2);
         }
         assert_eq!(a.state("new"), fresh.state("new"));
@@ -576,7 +719,10 @@ impl Random {
 
 #[test]
 fn random_moves_reviews_and_delivery_converge() {
-    let seeds = std::env::var("MOVE_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+    let seeds = std::env::var("MOVE_SEEDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(40);
     let only: Option<u64> = std::env::var("MOVE_SEED").ok().and_then(|n| n.parse().ok());
     for seed in 1..=seeds {
         if only.is_some_and(|only| only != seed) {
@@ -607,7 +753,11 @@ fn random_moves_reviews_and_delivery_converge() {
             let device = &mut devices[random.next(3)];
             let module = NOTES[random.next(2)];
             let other = NOTES[random.next(2)];
-            let cards: Vec<_> = device.in_text(module).into_iter().filter(|c| c != "witness").collect();
+            let cards: Vec<_> = device
+                .in_text(module)
+                .into_iter()
+                .filter(|c| c != "witness")
+                .collect();
             match random.next(9) {
                 0 if !cards.is_empty() => {
                     let card = &cards[random.next(cards.len())];
@@ -626,7 +776,10 @@ fn random_moves_reviews_and_delivery_converge() {
                 }
                 // Undo and redo of earlier cuts, pastes and deletions.
                 4 | 5 => {
-                    let blocks: Vec<_> = entries(&device.notes[module], "blocks").into_values().filter(|c| c != "witness").collect();
+                    let blocks: Vec<_> = entries(&device.notes[module], "blocks")
+                        .into_values()
+                        .filter(|c| c != "witness")
+                        .collect();
                     if !blocks.is_empty() {
                         let card = &blocks[random.next(blocks.len())];
                         let present = device.in_text(module).contains(card);
@@ -636,7 +789,12 @@ fn random_moves_reviews_and_delivery_converge() {
                 }
                 6 | 7 => device.push(&mut server),
                 8 if random.next(2) == 0 => {
-                    let entries = server.log.iter().filter(|(seq, ..)| *seq > device.cursor).cloned().collect();
+                    let entries = server
+                        .log
+                        .iter()
+                        .filter(|(seq, ..)| *seq > device.cursor)
+                        .cloned()
+                        .collect();
                     device.receive(entries, server.head);
                     if random.next(2) == 0 {
                         device.index(module);
@@ -673,6 +831,167 @@ fn random_moves_reviews_and_delivery_converge() {
 }
 
 #[test]
+fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
+    use crate::{card_state, cards, study};
+    use serde_json::Value;
+
+    fn edit(device: &Device, card: &str, edits: Value) {
+        card_state::edit(
+            &device.db,
+            vec![card.into()],
+            serde_json::from_value(edits).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn history(device: &Device, card: &str) -> Value {
+        serde_json::to_value(cards::history(&device.db, card.into()).unwrap()).unwrap()
+    }
+
+    fn grade(device: &Device, at: i64) {
+        let before = history(device, "moved")["schedule"].clone();
+        let mut after = before.clone();
+        after["dueAt"] = json!(at + 60_000);
+        after["lastReviewAt"] = json!(at);
+        after["state"] = json!(2);
+        after["scheduleStatus"] = json!("review");
+        after["reps"] = json!(before["reps"].as_i64().unwrap() + 1);
+        let mut log = before.clone();
+        log["rating"] = json!(3);
+        log["reviewTime"] = json!(at);
+        log["fsrsModel"] = json!("fsrs-7");
+        cards::grade(
+            &device.db,
+            "moved".into(),
+            before
+                .get("storedReps")
+                .unwrap_or(&before["reps"])
+                .as_i64()
+                .unwrap(),
+            serde_json::from_value(after).unwrap(),
+            serde_json::from_value(log).unwrap(),
+            Some(cards::GradeGuard {
+                schedule: serde_json::from_value(before.clone()).unwrap(),
+                revision: serde_json::from_value(before["scheduleRevision"].clone()).unwrap(),
+                replay_effects: None,
+            }),
+        )
+        .unwrap();
+    }
+
+    for seed in 1u64..=24 {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (mut server, mut a, mut b) = pair();
+        let mut c = Device::new();
+        let a_edits = json!([
+            {"field":"flag","value":random.next(7)+1},
+            {"field":"tags","value":{"add":["a"]}},
+            {"field":"resetAt","value":5000}
+        ]);
+        let b_edits = json!([
+            {"field":"flag","value":random.next(7)+1},
+            {"field":"tags","value":{"add":["late"]}}
+        ]);
+        if random.next(2) == 0 {
+            edit(&a, "old", a_edits);
+            edit(&b, "old", b_edits);
+        } else {
+            edit(&b, "old", b_edits);
+            edit(&a, "old", a_edits);
+        }
+        sync::disable(&b.db.lock().unwrap()).unwrap();
+        edit(
+            &b,
+            "old",
+            json!([{"field":"tags","value":{"add":["offline"]}}]),
+        );
+        assert_eq!(
+            a.cut_paste(("m1", "old"), ("m2", "moved"), &op(4)),
+            Transfer::Moved
+        );
+        a.push(&mut server);
+        a.pull(&server);
+        c.pull(&server);
+        let offset = (random.next(100) + 1) as i64;
+        grade(&a, 10_000 + offset);
+        grade(&c, 10_000 + (101 - offset));
+        edit(
+            &c,
+            "moved",
+            json!([{"field":"tags","value":{"add":["destination"]}}]),
+        );
+        study::set(
+            &c.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(4))]),
+            vec![],
+        )
+        .unwrap();
+
+        {
+            let mut conn = a.db.lock().unwrap();
+            sync::record_module(&conn, "m1", sync::VaultChange::Deleted).unwrap();
+            crate::delete_module_data(&mut conn, &a.dir.join("files"), "m1").unwrap();
+        }
+        if random.next(2) == 0 {
+            a.push(&mut server);
+            c.push(&mut server);
+        } else {
+            c.push(&mut server);
+            a.push(&mut server);
+        }
+        a.pull(&server);
+        let docs: BTreeSet<_> = server
+            .log
+            .iter()
+            .map(|(_, doc, _)| doc.clone())
+            .filter(|doc| doc == "vault" || doc.starts_with("r-"))
+            .collect();
+        for doc in docs {
+            let snapshot = sync::snapshot(&a.db.lock().unwrap(), &doc)
+                .unwrap()
+                .unwrap();
+            server.log.retain(|(_, old, _)| *old != doc);
+            server.head += 1;
+            server.log.push((server.head, doc, snapshot));
+        }
+        sync::enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        b.cursor = 0;
+        b.push(&mut server);
+
+        let mut fresh = Device::new();
+        // Notes still follow server order. The independent review documents
+        // can arrive on either side of compaction and note deletion.
+        let (mut shuffled, vault_and_notes): (Vec<_>, Vec<_>) = server
+            .log
+            .iter()
+            .cloned()
+            .partition(|(_, doc, _)| doc.starts_with("r-"));
+        fresh.receive(vault_and_notes, server.head);
+        for i in (1..shuffled.len()).rev() {
+            shuffled.swap(i, random.next(i + 1));
+        }
+        for batch in shuffled.chunks(random.next(4) + 1) {
+            fresh.receive(batch.to_vec(), server.head);
+        }
+        fresh.pull(&server);
+        settle(&mut server, &mut [&mut a, &mut b, &mut c, &mut fresh]);
+        let expected = history(&a, "moved");
+        assert_eq!(
+            expected["schedule"]["metadata"]["tags"],
+            json!(["a", "destination", "late", "offline"]),
+            "seed {seed}"
+        );
+        assert_eq!(expected["logs"].as_array().unwrap().len(), 4, "seed {seed}");
+        assert!(expected["schedule"].get("scheduleRevision").is_none());
+        for device in [&b, &c, &fresh] {
+            assert_eq!(history(device, "moved"), expected, "seed {seed}");
+            assert_eq!(device.dump(), a.dump(), "seed {seed}");
+        }
+    }
+}
+
+#[test]
 fn a_move_made_with_sync_off_is_published_when_it_is_turned_on() {
     let (mut server, mut a, mut b) = pair();
     a.push(&mut server);
@@ -687,7 +1006,10 @@ fn a_move_made_with_sync_off_is_published_when_it_is_turned_on() {
     }
     a.cursor = 0;
     settle(&mut server, &mut [&mut a, &mut b]);
-    assert_eq!((b.reps("new"), b.logs("new").len(), b.logs("old").len()), (3, 3, 0));
+    assert_eq!(
+        (b.reps("new"), b.logs("new").len(), b.logs("old").len()),
+        (3, 3, 0)
+    );
     assert!(server.log.iter().any(|(_, doc, _)| doc.starts_with(PREFIX)));
 }
 
@@ -708,7 +1030,9 @@ fn an_undone_review_stays_undone_after_its_review_document_is_dropped() {
     settle(&mut server, &mut [&mut a, &mut b]);
     a.undo("new");
     a.push(&mut server);
-    server.log.retain(|(_, doc, _)| doc != "r-m2" && doc != "r-m1");
+    server
+        .log
+        .retain(|(_, doc, _)| doc != "r-m2" && doc != "r-m1");
     b.pull(&server);
     assert_eq!((b.reps("new"), b.logs("new").len()), (1, 1));
 }
@@ -732,17 +1056,27 @@ fn a_malformed_move_does_not_stop_sync() {
         "meta",
         json!({"from": "loop", "from_module": "m1", "to": "loop", "to_module": "m1", "at": 2, "state": state}).to_string(),
     );
-    for (n, bytes) in [(7, vec![1, 2, 3]), (8, encode(&bad_state)), (9, encode(&cyclic))] {
+    for (n, bytes) in [
+        (7, vec![1, 2, 3]),
+        (8, encode(&bad_state)),
+        (9, encode(&cyclic)),
+    ] {
         server.head += 1;
-        server.log.push((server.head, format!("{PREFIX}{}", op(n)), bytes));
+        server
+            .log
+            .push((server.head, format!("{PREFIX}{}", op(n)), bytes));
     }
     let bad = Doc::new();
     for map in ["state", "pred"] {
-        bad.get_or_insert_map(map).insert(&mut bad.transact_mut(), "state", "{}");
+        bad.get_or_insert_map(map)
+            .insert(&mut bad.transact_mut(), "state", "{}");
     }
-    bad.get_or_insert_map("own").insert(&mut bad.transact_mut(), "row", "{}");
+    bad.get_or_insert_map("own")
+        .insert(&mut bad.transact_mut(), "row", "{}");
     server.head += 1;
-    server.log.push((server.head, format!("{PREFIX}{}", op(1)), encode(&bad)));
+    server
+        .log
+        .push((server.head, format!("{PREFIX}{}", op(1)), encode(&bad)));
     b.text("m1", "loop", true);
     b.index("m1");
     settle(&mut server, &mut [&mut a, &mut b]);
@@ -781,7 +1115,8 @@ fn the_source_note_survives_deleting_the_destination_note() {
     let (_, a, _) = pair();
     a.cut_paste(("m1", "old"), ("m2", "new"), &op(1));
     a.review("new", 3000);
-    crate::content::delete_module_data(&mut a.db.lock().unwrap(), &a.dir.join("files"), "m2").unwrap();
+    crate::content::delete_module_data(&mut a.db.lock().unwrap(), &a.dir.join("files"), "m2")
+        .unwrap();
     a.text("m1", "old", true);
     a.index("m1");
     assert_eq!((a.reps("old"), a.logs("old").len()), (3, 3));
@@ -826,10 +1161,21 @@ fn a_copy_in_another_note_does_not_take_a_paste_that_is_not_indexed_yet() {
     let (mut server, a, mut b) = pair();
     a.cut_paste(("m1", "old"), ("m2", "new"), &op(1));
     a.push(&mut server);
-    let entries = server.log.iter().filter(|(_, doc, _)| doc.starts_with(PREFIX)).cloned().collect();
+    let entries = server
+        .log
+        .iter()
+        .filter(|(_, doc, _)| doc.starts_with(PREFIX))
+        .cloned()
+        .collect();
     b.receive(entries, server.head);
-    let copy = serde_json::from_value(json!({"id": "new", "kind": "cloze", "front": "x", "back": "x", "section": []})).unwrap();
-    assert_eq!(sync_cards(&b.db, "m1".into(), vec![copy], None).unwrap(), vec!["new"]);
+    let copy = serde_json::from_value(
+        json!({"id": "new", "kind": "cloze", "front": "x", "back": "x", "section": []}),
+    )
+    .unwrap();
+    assert_eq!(
+        sync_cards(&b.db, "m1".into(), vec![copy], None).unwrap(),
+        vec!["new"]
+    );
 }
 
 #[test]
@@ -895,7 +1241,8 @@ fn undoing_a_late_review_takes_its_schedule_back() {
     assert_eq!(a.reps("new"), 3);
     {
         let conn = b.db.lock().unwrap();
-        conn.execute("delete from review_log where sync_id = ?1", [&late]).unwrap();
+        conn.execute("delete from review_log where sync_id = ?1", [&late])
+            .unwrap();
         set_state(&conn, "old", &before.to_string()).unwrap();
         sync::record_review(&conn, "old", None, Some(&late)).unwrap();
     }
@@ -952,9 +1299,19 @@ fn ratings_made_before_an_undo_follow_the_next_move() {
 fn an_index_of_older_text_does_not_settle_who_holds_the_history() {
     let (_, a, _) = pair();
     a.cut_paste(("m1", "old"), ("m2", "new"), &op(1));
-    let last = |a: &Device| a.db.lock().unwrap().query_row("select max(id) from contents_updates", [], |r| r.get::<_, i64>(0)).unwrap();
+    let last = |a: &Device| {
+        a.db.lock()
+            .unwrap()
+            .query_row("select max(id) from contents_updates", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
     let before = last(&a);
-    let captured: CardContent = serde_json::from_value(json!({"id": "new", "kind": "cloze", "front": "x", "back": "x", "section": []})).unwrap();
+    let captured: CardContent = serde_json::from_value(
+        json!({"id": "new", "kind": "cloze", "front": "x", "back": "x", "section": []}),
+    )
+    .unwrap();
     a.text("m2", "new", false);
     sync_cards(&a.db, "m2".into(), vec![captured], Some(before)).unwrap();
     a.text("m1", "old", true);
@@ -1065,10 +1422,15 @@ fn upgrading_reads_the_moves_an_older_app_stored() {
         let conn = b.db.lock().unwrap();
         let name = format!("{PREFIX}{}", op(1));
         let bytes = snapshot(&a.db.lock().unwrap(), &op(1)).unwrap().unwrap();
-        conn.execute("insert into sync_docs (doc, state) values (?1, ?2)", params![name, bytes]).unwrap();
+        conn.execute(
+            "insert into sync_docs (doc, state) values (?1, ?2)",
+            params![name, bytes],
+        )
+        .unwrap();
         conn.execute_batch("drop trigger card_stale_on_update; drop table card_moves; drop table card_move_ends; drop table card_stale_modules;").unwrap();
         conn.execute("insert into cards (id, module_id, kind, front, back, due_at, created_at, updated_at) values ('new', 'm2', 'cloze', '1', '1', 0, 0, 0)", []).unwrap();
-        conn.execute("update cards set deleted_at = 1 where id = 'old'", []).unwrap();
+        conn.execute("update cards set deleted_at = 1 where id = 'old'", [])
+            .unwrap();
         // These later foreign keys would follow the documents rename in migration 13.
         conn.execute_batch("drop table document_assets; drop table word_document_conflicts;")
             .unwrap();
@@ -1103,7 +1465,8 @@ fn deleting_a_stale_destination_returns_the_history_at_once() {
     a.set("m2", "other", "text", "x");
     a.text("m1", "old", true);
     a.index("m1");
-    crate::content::delete_module_data(&mut a.db.lock().unwrap(), &a.dir.join("files"), "m2").unwrap();
+    crate::content::delete_module_data(&mut a.db.lock().unwrap(), &a.dir.join("files"), "m2")
+        .unwrap();
     assert_eq!((a.reps("old"), a.logs("old").len()), (3, 3));
 }
 
@@ -1149,7 +1512,10 @@ fn a_restored_card_can_be_cut_again_before_the_first_paste_is_indexed_away() {
     a.text("m2", "new", false);
     a.text("m1", "old", true);
     a.index("m1");
-    assert_eq!(a.cut_paste(("m1", "old"), ("m1", "again"), &op(2)), Transfer::Moved);
+    assert_eq!(
+        a.cut_paste(("m1", "old"), ("m1", "again"), &op(2)),
+        Transfer::Moved
+    );
     a.index("m2");
     settle(&mut server, &mut [&mut a, &mut b]);
     assert_eq!((b.reps("again"), b.logs("again").len()), (2, 2));
@@ -1162,11 +1528,21 @@ fn upgrading_does_not_renew_a_card_before_its_notes_are_indexed() {
     settle(&mut server, &mut [&mut a, &mut b]);
     {
         let conn = b.db.lock().unwrap();
-        conn.execute("insert into sync_docs (doc, state) select ?1 || op, doc from card_moves", [PREFIX]).unwrap();
+        conn.execute(
+            "insert into sync_docs (doc, state) select ?1 || op, doc from card_moves",
+            [PREFIX],
+        )
+        .unwrap();
         conn.execute_batch("drop trigger card_stale_on_update; drop table card_moves; drop table card_move_ends; drop table card_stale_modules;").unwrap();
     }
-    b.notes["m2"].get_or_insert_map("removed").insert(&mut b.notes["m2"].transact_mut(), "new", "1");
-    b.notes["m1"].get_or_insert_map("removed").insert(&mut b.notes["m1"].transact_mut(), "old", "");
+    b.notes["m2"].get_or_insert_map("removed").insert(
+        &mut b.notes["m2"].transact_mut(),
+        "new",
+        "1",
+    );
+    b.notes["m1"]
+        .get_or_insert_map("removed")
+        .insert(&mut b.notes["m1"].transact_mut(), "old", "");
     {
         let conn = b.db.lock().unwrap();
         // These later foreign keys would follow the documents rename in migration 13.
@@ -1193,7 +1569,9 @@ fn malformed_moves_leave_cards_alone() {
             json!({"from": from, "from_module": "m1", "to": to, "to_module": "m1", "at": 1, "state": state}).to_string(),
         );
         server.head += 1;
-        server.log.push((server.head, format!("{PREFIX}{}", op(n)), encode(&doc)));
+        server
+            .log
+            .push((server.head, format!("{PREFIX}{}", op(n)), encode(&doc)));
     }
     b.pull(&server);
     assert_eq!((b.reps("old"), b.reps("sibling")), (2, 1));
@@ -1226,7 +1604,7 @@ fn card_state_limits_and_reset_survive_a_released_writer_and_sync_undo() {
         |d: &Device| serde_json::to_value(cards::history(&d.db, "graded".into()).unwrap()).unwrap();
     let queue = |d: &Device, module: Option<&str>| {
         serde_json::to_value(
-            cards::study_queue(&d.db, module.map(str::to_owned), now, false, None).unwrap(),
+            cards::study_queue(&d.db, module.map(str::to_owned), now, false, None, None).unwrap(),
         )
         .unwrap()
     };

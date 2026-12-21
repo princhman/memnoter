@@ -20,7 +20,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, Upload, FileText, House, Files, CircleHelp, Layers, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, FileText, House, Files, CircleHelp, Layers, PanelsTopLeft, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -227,6 +227,7 @@ const AppSidebar = () => {
     { id: "files", label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
     { id: "review", label: "Review", icon: Layers, active: !moduleId && !!matchRoute({ to: "/review" }) },
+    { id: "cards", label: "Cards", icon: PanelsTopLeft, active: !moduleId && !!matchRoute({ to: "/cards" }) },
   ];
 
   const router = useRouter();

@@ -1134,7 +1134,11 @@ mod tests {
         fs::write(&absent, b"created meanwhile").unwrap();
         assert!(write_unless_changed_since(&absent, b"new export", Some(None)).is_err());
         assert_eq!(fs::read(&absent).unwrap(), b"created meanwhile");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no staged file is left behind");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            2,
+            "no staged file is left behind"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1576,7 +1580,10 @@ mod tests {
         let occupied = backup.root.join("Note/0002.md");
         fs::write(&occupied, "Second section").unwrap();
 
-        let warnings = backup.run(reset_layout_snapshot(Some(("First section", "Second section"))));
+        let warnings = backup.run(reset_layout_snapshot(Some((
+            "First section",
+            "Second section",
+        ))));
         assert!(backup.run(with_modules([])).is_empty());
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "Second section");
         assert_eq!(warnings.len(), 1);
@@ -2107,8 +2114,14 @@ mod tests {
         assert_eq!(fs::read_to_string(&deleted).unwrap(), "User replacement");
         let edits = edited_files(&backup.source, &backup.destination).unwrap();
         assert_eq!(
-            edits.iter().map(|file| (file.path.as_str(), file.note_name.as_deref())).collect::<Vec<_>>(),
-            vec![("Delete.md", Some("Delete")), ("Original.md", Some("Original"))],
+            edits
+                .iter()
+                .map(|file| (file.path.as_str(), file.note_name.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Delete.md", Some("Delete")),
+                ("Original.md", Some("Original"))
+            ],
         );
         assert_eq!(
             fs::read_to_string(backup.root.join("Renamed.md")).unwrap(),
@@ -2122,11 +2135,20 @@ mod tests {
         let image_id = Uuid::new_v4().to_string();
         let image_name = format!("{image_id}.png");
         let snapshot = |markdown| {
-            with_modules([("owner", ready("Course", markdown, BTreeMap::from([
-                (image_name.clone(), image_id.clone()),
-            ])))])
+            with_modules([(
+                "owner",
+                ready(
+                    "Course",
+                    markdown,
+                    BTreeMap::from([(image_name.clone(), image_id.clone())]),
+                ),
+            )])
         };
-        fs::write(backup.source.join("files").join(&image_id), "original image").unwrap();
+        fs::write(
+            backup.source.join("files").join(&image_id),
+            "original image",
+        )
+        .unwrap();
         assert!(backup.run(snapshot("Original")).is_empty());
         fs::write(backup.root.join("Course.md"), "Outside edit").unwrap();
         let image_path = format!("attachments/{image_name}");
@@ -2247,7 +2269,10 @@ mod tests {
             .unwrap();
         }
         assert!(backup
-            .run(with_modules([("other", ready("Other", "No image", BTreeMap::new()))]))
+            .run(with_modules([(
+                "other",
+                ready("Other", "No image", BTreeMap::new())
+            )]))
             .is_empty());
         assert_eq!(fs::read_to_string(edited_path).unwrap(), edited);
         assert_eq!(

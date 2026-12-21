@@ -7,7 +7,7 @@ import type { ReviewLog, StoredCard } from './fsrs';
 
 export type CardFlag = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
-/** Epoch milliseconds. A subsequent review supersedes this override. */
+/** Epoch milliseconds. A review that used this override supersedes it. */
 export type DueOverride = { due: number; setAt: number };
 
 export type CardMetadata = {
@@ -26,7 +26,8 @@ export type CardStateEdit =
   | { field: 'flag'; value: CardFlag | null }
   | { field: 'tags'; value: { add?: string[]; remove?: string[]; clear?: boolean } }
   | { field: 'resetAt'; value: number | null }
-  | { field: 'dueOverride'; value: DueOverride | null };
+  | { field: 'dueOverride'; value: DueOverride | null }
+  | { field: 'dueRange'; value: { dates: number[]; setAt: number } };
 
 declare const undoToken: unique symbol;
 /** Pass the returned token back unchanged. Undo returns the token for redo. */
@@ -49,11 +50,22 @@ export type StudyOptionsSnapshot = {
   global: GlobalStudyOptions;
   overrides: Record<string, Partial<StudyOptions>>;
 };
-export type StudyDay = { label: string; start: number; end: number };
+export type StudyDay = { label: string; start: number; end: number; hour: number };
 
-export type BrowserCardState = 'new' | 'learning' | 'review' | 'suspended' | 'buried' | 'leech' | 'flagged';
+export type BrowserCardState = 'new' | 'learning' | 'review' | 'suspended' | 'buried' | 'leech' | 'flagged' | 'due';
+export type BrowseCardSort = 'question' | 'answer' | 'module' | 'state' | 'due' | 'interval' | 'lapses' | 'reviews' | 'difficulty' | 'tags' | 'flag' | 'created';
+export type BrowseCardTerm = (
+  | { kind: 'text' | 'tag' | 'module'; value: string }
+  | { kind: 'state'; value: BrowserCardState }
+  | { kind: 'flag'; value: CardFlag }
+  | { kind: 'property'; property: 'lapses' | 'interval' | 'due'; comparison: 'lt' | 'le' | 'eq' | 'ne' | 'ge' | 'gt'; value: number }
+) & { negate?: boolean };
+
 export type BrowseCardsQuery = {
   text?: string;
+  terms?: BrowseCardTerm[];
+  includeIds?: boolean;
+  cardIds?: string[];
   moduleId?: string;
   /** A card can match more than one state. The filters are combined with OR. */
   states?: BrowserCardState[];
@@ -64,13 +76,13 @@ export type BrowseCardsQuery = {
   dueTo?: number;
   minLapses?: number;
   maxLapses?: number;
-  sort?: 'due' | 'created' | 'interval' | 'difficulty' | 'lapses' | 'module';
+  sort?: BrowseCardSort;
   descending?: boolean;
   limit?: number;
   offset?: number;
 };
 export type BrowseCard = StoredCard & { createdAt: number; metadata: CardMetadata };
-export type BrowseCardsPage = { cards: BrowseCard[]; nextOffset: number | null };
+export type BrowseCardsPage = { cards: BrowseCard[]; nextOffset: number | null; total: number; ids?: string[]; scopeTotal?: number };
 export type TagCount = { tag: string; count: number };
 export type CardHistory = { schedule: StoredCard & { metadata: CardMetadata }; logs: ReviewLog[] };
 
@@ -79,11 +91,18 @@ export type StudySelection = {
   tag?: string[];
   flag?: CardFlag;
   moduleIds?: string[];
+  cardIds?: string[];
   forgottenDays?: number;
   dueWithinDays?: number;
   random?: boolean;
 };
 
+/**
+ * A selection crams by default. Opting into rescheduling bypasses queue
+ * admission limits for this selection, but written grades still count that
+ * study day: new grades use a new slot, review grades use a review slot,
+ * and learning or relearning grades use neither. Undo gives the slot back.
+ */
 export type ReviewSource =
   | { moduleId?: string; selection?: undefined; reschedule?: true }
   | { moduleId?: string; selection: StudySelection; reschedule?: boolean };

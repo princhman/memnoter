@@ -31,7 +31,7 @@ export function FilesPanelButton() {
   const matchRoute = useMatchRoute();
   const questions = !!matchRoute({ to: "/questions" });
   const scope = useRouterState({ select: state => (state.location.search as { module?: string }).module });
-  const isPage = questions || !!matchRoute({ to: "/settings" }) || !!matchRoute({ to: "/review" }) || !!matchRoute({ to: "/files", fuzzy: true });
+  const isPage = questions || !!matchRoute({ to: "/settings" }) || !!matchRoute({ to: "/cards" }) || !!matchRoute({ to: "/review" }) || !!matchRoute({ to: "/files", fuzzy: true });
   const note = isPage ? false : matchRoute({ to: "/$moduleId" });
   if (questions && scope) return <PanelToggle moduleId={scope} />;
   return note ? <PanelToggle moduleId={note.moduleId} /> : null;

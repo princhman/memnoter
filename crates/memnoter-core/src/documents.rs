@@ -88,8 +88,19 @@ pub fn add_document(
 ) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
     if path.is_dir() {
-        let name = format!("{}.tex", path.file_name().and_then(|name|name.to_str()).ok_or("Invalid project name")?);
-        return add_document_bytes(data_dir, db, module_id, name, crate::latex_archive::import_folder(path)?);
+        let name = format!(
+            "{}.tex",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("Invalid project name")?
+        );
+        return add_document_bytes(
+            data_dir,
+            db,
+            module_id,
+            name,
+            crate::latex_archive::import_folder(path)?,
+        );
     }
     let file = std::fs::File::open(path).map_err(db_err)?;
     validate_size(file.metadata().map_err(db_err)?.len())?;
@@ -387,12 +398,14 @@ pub(crate) fn ownership_moves_enabled(db: &Db, conn: &Connection) -> CommandResu
         #[cfg(debug_assertions)]
         {
             let marker = db.data_dir.join(sync::OFFLINE_PREVIEW_MARKER);
-            return Ok(std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file())
-                && std::fs::read_to_string(&marker).is_ok_and(|path| {
-                    db.data_dir
-                        .canonicalize()
-                        .is_ok_and(|dir| dir == Path::new(path.trim_end_matches(['\r', '\n'])))
-                }));
+            return Ok(
+                std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file())
+                    && std::fs::read_to_string(&marker).is_ok_and(|path| {
+                        db.data_dir
+                            .canonicalize()
+                            .is_ok_and(|dir| dir == Path::new(path.trim_end_matches(['\r', '\n'])))
+                    }),
+            );
         }
         #[cfg(not(debug_assertions))]
         return Ok(false);
@@ -704,8 +717,13 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         vault_map: "presentationDocuments",
         zip_entry: "ppt/presentation.xml",
     },
-    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: "memnoter-latex.json" },
-
+    EditableKind {
+        kind: "latex",
+        mime: "application/vnd.memnoter.latex+zip",
+        extension: "tex",
+        vault_map: "latexDocuments",
+        zip_entry: "memnoter-latex.json",
+    },
 ];
 
 pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
@@ -784,13 +802,18 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
         .into());
     }
     if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
-        if zip.by_name("memnoter-latex.json").is_ok() { crate::latex_archive::validate(bytes)?; return Ok("latex"); }
+        if zip.by_name("memnoter-latex.json").is_ok() {
+            crate::latex_archive::validate(bytes)?;
+            return Ok("latex");
+        }
         for entry in EDITABLE_KINDS {
             if zip
                 .by_name(entry.zip_entry)
                 .is_ok_and(|file| !file.is_dir())
             {
-                if entry.kind == "latex" { crate::latex_archive::validate(bytes)?; }
+                if entry.kind == "latex" {
+                    crate::latex_archive::validate(bytes)?;
+                }
                 return Ok(entry.kind);
             }
         }

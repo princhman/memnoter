@@ -211,7 +211,14 @@ fn delete_module_data_inner(
             if local {
                 crate::documents::queue_deletion(&tx, id)?;
             }
-        } else if !tx.query_row("select exists(select 1 from document_assets where content_id=?1)",[id],|r|r.get::<_,bool>(0)).map_err(db_err)? {
+        } else if !tx
+            .query_row(
+                "select exists(select 1 from document_assets where content_id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+        {
             sync::record_file_deleted(&tx, id)?;
         }
         remove.push(id);
@@ -371,11 +378,15 @@ pub fn save_compaction(
             .apply_update(Update::decode_v1(&new_state).map_err(db_err)?)
             .map_err(db_err)?;
     }
-    let new_state = after.transact().encode_state_as_update_v1(&StateVector::default());
+    let new_state = after
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
     // Validate against the full current document, including rows above the watermark.
     {
         use yrs::{updates::decoder::Decode, Update};
-        before.transact_mut().apply_update(Update::decode_v1(&new_state).map_err(db_err)?)
+        before
+            .transact_mut()
+            .apply_update(Update::decode_v1(&new_state).map_err(db_err)?)
             .map_err(db_err)?;
     }
     crate::worksheets::admit(&tx, &module_id, old_bank, &admitted, &before)?;
@@ -422,10 +433,21 @@ fn storage_key(conn: &rusqlite::Connection, module_id: &str) -> CommandResult<St
     .map_err(db_err)
 }
 
-pub(crate) fn remember_snapshot(db: &Db, conn: &rusqlite::Connection, module_id: &str, doc: &yrs::Doc) -> CommandResult<()> {
+pub(crate) fn remember_snapshot(
+    db: &Db,
+    conn: &rusqlite::Connection,
+    module_id: &str,
+    doc: &yrs::Doc,
+) -> CommandResult<()> {
     use yrs::{ReadTxn, Transact};
-    let stored = StoredSnapshot { key: storage_key(conn, module_id)?, snapshot: doc.transact().snapshot() };
-    db.note_snapshots.lock().map_err(db_err)?.insert(module_id.to_owned(), stored);
+    let stored = StoredSnapshot {
+        key: storage_key(conn, module_id)?,
+        snapshot: doc.transact().snapshot(),
+    };
+    db.note_snapshots
+        .lock()
+        .map_err(db_err)?
+        .insert(module_id.to_owned(), stored);
     Ok(())
 }
 
@@ -440,7 +462,13 @@ pub(crate) fn check_note_snapshot(
     use yrs::{updates::decoder::Decode, Snapshot};
     let expected = Snapshot::decode_v1(snapshot).map_err(db_err)?;
     let key = storage_key(conn, module_id)?;
-    let cached = db.note_snapshots.lock().map_err(db_err)?.get(module_id).filter(|s| s.key == key).cloned();
+    let cached = db
+        .note_snapshots
+        .lock()
+        .map_err(db_err)?
+        .get(module_id)
+        .filter(|s| s.key == key)
+        .cloned();
     let actual = match cached {
         Some(stored) => stored.snapshot,
         None => {
@@ -451,5 +479,9 @@ pub(crate) fn check_note_snapshot(
             snapshot
         }
     };
-    if expected == actual { Ok(()) } else { Err(STALE_NOTE.into()) }
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(STALE_NOTE.into())
+    }
 }
