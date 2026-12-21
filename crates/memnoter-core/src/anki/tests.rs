@@ -264,7 +264,7 @@ fn reads_a_legacy_package() {
             ("collection.anki21", std::fs::read(&db).unwrap()),
             (
                 "media",
-                br#"{"0":"pic one.png","1":"set1-ao-O.svg"}"#.to_vec(),
+                br#"{"0":"pic one.png","1":"set1-ao-O.svg","2":"missing.png"}"#.to_vec(),
             ),
             ("0", b"PNG".to_vec()),
             ("1", ENHANCED_SVG.as_bytes().to_vec()),
@@ -273,6 +273,7 @@ fn reads_a_legacy_package() {
     let archive = AnkiArchive::open(&path).unwrap();
     assert_package(&read_package(&archive).unwrap());
     assert_eq!(archive.read_media("pic one.png").unwrap(), b"PNG");
+    assert!(!archive.has_media("missing.png"));
     assert!(archive.read_media("missing.png").is_err());
 }
 

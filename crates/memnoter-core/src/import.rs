@@ -133,6 +133,39 @@ mod tests {
         }
     }
     #[test]
+    fn imported_card_images_are_retained_by_note_cleanup() {
+        use yrs::{ReadTxn, Transact, Xml, XmlElementPrelim, XmlFragment};
+
+        let (dir, core) = fixture();
+        let front = image();
+        let back = image();
+        let unused = image();
+        let ids = vec![front.id.clone(), back.id.clone(), unused.id.clone()];
+        let note = yrs::Doc::new();
+        let root = note.get_or_insert_xml_fragment("default");
+        let mut txn = note.transact_mut();
+        let card = root.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+        for (index, file) in [&front, &back].into_iter().enumerate() {
+            let image = card.insert(&mut txn, index as u32, XmlElementPrelim::empty("inlineImage"));
+            image.insert_attribute(&mut txn, "fileId", file.id.clone());
+        }
+        let state = txn.encode_state_as_update_v1(&yrs::StateVector::default());
+        let module = import_module(
+            &dir.0,
+            &core.db,
+            "Media".into(),
+            state.clone(),
+            vec![front, back, unused],
+        )
+        .unwrap();
+        let removed = cleanup_files(&dir.0, &core.db, module, ids.clone(), state, 0).unwrap();
+        assert_eq!(removed, ids[2..]);
+        for id in &ids[..2] {
+            assert!(dir.0.join("files").join(id).is_file());
+        }
+    }
+
+    #[test]
     fn import_commits_complete_content_assets_and_sync_together() {
         let (dir, core) = fixture();
         let image = image();

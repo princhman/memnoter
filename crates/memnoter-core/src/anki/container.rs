@@ -74,7 +74,7 @@ impl AnkiArchive {
         };
         let listing = read_entry(&mut zip, "media", MAX_COLLECTION_BYTES)?
             .ok_or("This Anki package has no media list")?;
-        let media = match version {
+        let mut media: HashMap<String, String> = match version {
             Version::Legacy => {
                 let map: HashMap<String, String> =
                     serde_json::from_slice(&listing).map_err(unzip_err)?;
@@ -106,6 +106,9 @@ impl AnkiArchive {
                 media
             }
         };
+        // A manifest can list files absent from the ZIP. Expose only actual
+        // entries so a missing picture is reported while planning the import.
+        media.retain(|_, entry| zip.index_for_name(entry).is_some());
         Ok(Self {
             path: path.to_owned(),
             version,

@@ -40,12 +40,13 @@ test("decks sort naturally and missing parent decks are filled in", () => {
 });
 
 test("HTML flattens to lines, math nodes and links without losing text", () => {
-  const { lines, images } = htmlToLines(
+  const { lines, images, sounds } = htmlToLines(
     '<b>Bold</b> and <i>it</i>&nbsp;\\(x &lt; y\\)<br><ol><li>One</li><li>Two<ul><li>Sub</li></ul></li></ol>' +
     '<pre><code class="language-c">int a;\n  return a;</code></pre><img src="a b.png" alt="pic"> [sound:x.mp3]<a href="https://x.dev">link</a>');
   const plain = lines.map(line => line.map(node => node.type === "inlineMath" ? `$${node.content[0].text}$` : node.text).join("").replace(/ /g, "~"));
   assert.deepEqual(plain, ["Bold and it $x < y$", "1. One", "2. Two", "~~- Sub", "int a;", "  return a;", "link"]);
   assert.deepEqual(images, [{ src: "a b.png", alt: "pic" }]);
+  assert.deepEqual(sounds, ["x.mp3"]);
   assert.deepEqual(lines[0][0].marks, [{ type: "bold" }]);
   assert.deepEqual(lines[4][0].marks, [{ type: "code" }]);
   assert.deepEqual(lines[6][0].marks, [{ type: "link", attrs: { href: "https://x.dev" } }]);
@@ -104,9 +105,10 @@ test("modules convert to documents the real editor accepts, with the cards that 
     assert.equal(text(map.back), "1. Applies f\n2. to each");
     assert.deepEqual(cards.filter(card => card.id.endsWith(":reverse")).length, 1);
     const images = [];
-    c0002.state.doc.descendants(node => { if (node.type.name === "image") images.push(node.attrs.fileId); });
-    assert.deepEqual(images, ["pic.png"], "an image-only answer keeps its picture beside the card");
-    assert.equal(text(cards[1].back), "(image)");
+    c0002.state.doc.descendants(node => { if (node.type.name === "inlineImage") images.push(node.attrs.fileId); });
+    assert.deepEqual(images, ["pic.png"]);
+    assert.equal(text(cards[1].back).trimEnd(), "(image)");
+    assert.deepEqual(cards[1].back.at(-1), { type: "image", fileId: "pic.png", alt: "" });
   } finally { c0002.destroy(); }
 
   const c0003 = editorFor(plan.modules[1].document);
@@ -127,7 +129,6 @@ test("warnings explain what could not come across and unselected decks stay out"
   const plan = prepareAnkiImport(pkg, selection);
   assert.deepEqual(plan.warnings, [
     "1 note of type Lonely can't be imported.",
-    "Images inside cards are placed below the card. (2)",
     "Images in SVG format can't be imported.",
     "An image the notes refer to is missing from the package.",
     "A card with an empty front or back was skipped.",
@@ -230,12 +231,42 @@ test("images in Notes, Header and Back Extra survive even without accompanying t
   const plan = prepareAnkiImport(source, defaultSelection(source.decks));
   const module = plan.modules[0];
   assert.deepEqual(plan.images, source.media);
-  assert.deepEqual(module.document.content.filter(node => node.type === "image").map(node => node.attrs.fileId), source.media);
+  assert.deepEqual(module.document.content.filter(node => node.type === "image").map(node => node.attrs.fileId), source.media.slice(1));
   const editor = editorFor(module.document);
   try {
     const cards = extractCards(editor.state.doc);
     assert.equal(cards.length, 2);
+    assert.deepEqual(cards[0].back.at(-1), { type: "image", fileId: "notes.png", alt: "" });
     assert.equal(cards[1].id, module.histories[0].cardId);
+  } finally { editor.destroy(); }
+});
+
+test("basic imports keep pictures in order on both faces and warn about omitted media", () => {
+  const decks = [{ id: 1, name: "Media", cardCount: 2 }];
+  const front = 'Look at <img src="front%20view.png" alt="Front view"> [sound:front.mp3] and name it.';
+  const back = 'Answer <img src="back.jpg" alt="Back view"><img src="missing.png"> [sound:missing.mp3]';
+  const source = { decks, media: ["front view.png", "back.jpg", "front.mp3"], warnings: [], items: [
+    { noteId: 1, deckId: 1, kind: "basic", front, back, extra: "", reversed: true },
+  ] };
+  const plan = prepareAnkiImport(source, defaultSelection(decks));
+  assert.deepEqual(plan.images, ["front view.png", "back.jpg"]);
+  assert.deepEqual(plan.warnings, [
+    "An image the notes refer to is missing from the package.",
+    "Audio in Anki notes can't be imported.",
+    "An audio file the notes refer to is missing from the package.",
+  ]);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const [forward, reverse] = extractCards(editor.state.doc);
+    assert.deepEqual(forward.front, [
+      { type: "text", text: "Look at " },
+      { type: "image", fileId: "front view.png", alt: "Front view" },
+      { type: "text", text: " and name it." },
+    ]);
+    assert.deepEqual(forward.back.at(-1), { type: "image", fileId: "back.jpg", alt: "Back view" });
+    assert.deepEqual(reverse.front, forward.back);
+    assert.deepEqual(reverse.back, forward.front);
+    assert.deepEqual(plan.modules[0].document.content.map(block => block.type), ["paragraph"]);
   } finally { editor.destroy(); }
 });
 

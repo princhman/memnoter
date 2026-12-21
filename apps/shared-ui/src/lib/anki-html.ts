@@ -1,13 +1,12 @@
 import type { JSONContent } from "@tiptap/core";
 
 // A card is one paragraph of inline content (cards.ts), so Anki's block markup
-// is flattened into lines: lists become "- " / "1. " lines, code blocks become
-// code-marked lines, images are returned separately for the caller to place
-// beside the card.
+// is flattened into lines: lists become "- " / "1. " lines and code blocks
+// become code-marked lines.
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 export type AnkiImageRef = { src: string; alt: string };
-export type AnkiInline = { lines: JSONContent[][]; images: AnkiImageRef[] };
+export type AnkiInline = { lines: JSONContent[][]; images: AnkiImageRef[]; sounds: string[] };
 
 const BLOCK_TAGS = new Set(["div", "p", "ul", "ol", "li", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "table", "tr", "hr"]);
 const MARK_TAGS: Record<string, string> = { b: "bold", strong: "bold", i: "italic", em: "italic", u: "underline", s: "strike", strike: "strike", del: "strike", code: "code" };
@@ -61,9 +60,10 @@ function trimLine(line: JSONContent[]) {
   return line.filter(node => node.type !== "text" || node.text);
 }
 
-export function htmlToLines(html: string): AnkiInline {
+export function htmlToLines(html: string, inlineImage?: (image: AnkiImageRef) => JSONContent | undefined): AnkiInline {
   const lines: JSONContent[][] = [];
   const images: AnkiImageRef[] = [];
+  const sounds: string[] = [];
   let line: JSONContent[] = [];
   const marks: Mark[] = [];
   const lists: { ordered: boolean; count: number }[] = [];
@@ -73,10 +73,13 @@ export function htmlToLines(html: string): AnkiInline {
     if (line.length || force) lines.push(trimLine(line));
     line = [];
   };
-  const source = html.replace(/\[sound:[^\]]*\]/g, "").replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "");
+  const source = html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "");
   for (const token of source.match(/<[^>]*>|[^<]+|</g) ?? []) {
     if (token[0] !== "<" || token === "<") {
-      const text = decodeEntities(token === "<" ? "<" : token);
+      const text = decodeEntities(token).replace(/\[sound:([^\]]*)\]/gi, (_, name: string) => {
+        if (name.trim()) sounds.push(name.trim());
+        return "";
+      });
       if (pre) {
         text.split("\n").forEach((part, index) => {
           if (index) endLine(true);
@@ -91,7 +94,13 @@ export function htmlToLines(html: string): AnkiInline {
     if (name === "br") { endLine(true); continue; }
     if (name === "img") {
       const src = attribute(token, "src");
-      if (src) images.push({ src, alt: attribute(token, "alt") ?? "" });
+      if (src) {
+        const ref = { src, alt: attribute(token, "alt") ?? "" };
+        if (inlineImage) {
+          const image = inlineImage(ref);
+          if (image) line.push(image);
+        } else images.push(ref);
+      }
       continue;
     }
     if (name === "pre") pre += closing ? (pre ? -1 : 0) : 1;
@@ -131,7 +140,7 @@ export function htmlToLines(html: string): AnkiInline {
     result.push(entry);
   }
   while (result.length && !result[result.length - 1].length) result.pop();
-  return { lines: result, images };
+  return { lines: result, images, sounds };
 }
 
 export const hasContent = (lines: JSONContent[][]) => lines.some(line => line.some(node => node.type === "inlineMath" || node.text?.trim()));

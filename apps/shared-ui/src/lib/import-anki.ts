@@ -40,7 +40,9 @@ export async function importAnki(session: AnkiSession, plan: AnkiImportPlan, pro
           const normalized = editor.getJSON();
           const refs = new Set<string>();
           function visit(node: JSONContent, fn: (node: JSONContent) => void) { fn(node); node.content?.forEach(n => visit(n, fn)); }
-          visit(normalized, node => { if (node.type === "image" && typeof node.attrs?.fileId === "string") refs.add(node.attrs.fileId); });
+          visit(normalized, node => {
+            if ((node.type === "image" || node.type === "inlineImage") && typeof node.attrs?.fileId === "string") refs.add(node.attrs.fileId);
+          });
           const images: (Awaited<ReturnType<typeof bakeAnkiLabels>> & { id: string })[] = [];
           const ids = new Map<string, string>();
           const imageRefs = [...refs];

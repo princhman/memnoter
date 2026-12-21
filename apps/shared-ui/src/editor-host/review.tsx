@@ -1,6 +1,7 @@
 import { isWriteAdmitted, registerFlusher } from "../lib/write-lifecycle";
 import { createRoot } from "react-dom/client";
 import { useEffect, useRef, useState } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { ReviewStatus, UnindexedNotes } from "../components/review-status";
 import { CardFace } from "../components/card-face";
 import { Button } from "../components/ui/button";
@@ -9,6 +10,7 @@ import { postNativeEvent } from "../lib/backend";
 import { syncedFileArrived } from "../lib/sync/file-requests";
 import { useReviewSession } from "../lib/use-review-session";
 import { reviewCountsLabel } from "../lib/review-palette";
+import { queryClient } from "../lib/query-client";
 import { BRIDGE_VERSION, type ReviewApi } from "./protocol";
 import "../App.css";
 import "./review.css";
@@ -88,4 +90,4 @@ function ReviewHost() {
     {!card && state.skipped > 0 && <Button className="mt-5 min-h-11 w-full" variant="secondary" onClick={session.retrySkipped}>Retry skipped cards ({state.skipped})</Button>}
   </main>;
 }
-createRoot(document.getElementById("root")!).render(<ReviewHost />);
+createRoot(document.getElementById("root")!).render(<QueryClientProvider client={queryClient}><ReviewHost /></QueryClientProvider>);

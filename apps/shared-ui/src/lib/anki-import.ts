@@ -127,22 +127,38 @@ function mediaName(context: Context, src: string): string | undefined {
   return candidates.find(name => context.media.has(name));
 }
 
-function imageBlock(context: Context, name: string, masks: Mask[] = []): JSONContent {
-  context.images.add(name);
-  return { type: "image", attrs: { fileId: name, imageId: crypto.randomUUID(), src: null, alt: "", width: null, masks } };
+function imageNode(type: "image" | "inlineImage", fileId: string, alt = "", masks: Mask[] = []): JSONContent {
+  return { type, attrs: { fileId, imageId: crypto.randomUUID(), src: null, alt, width: null, masks } };
 }
 
-/** Images found in a card's text, placed after the card since a card holds only text. */
+function imageBlock(context: Context, name: string, masks: Mask[] = [], alt = ""): JSONContent {
+  context.images.add(name);
+  return imageNode("image", name, alt, masks);
+}
+
+function resolveImage(context: Context, src: string) {
+  if (/^(?:https?:|data:)/i.test(src)) { warn(context, "An image from the web couldn't be imported."); return; }
+  const name = mediaName(context, src);
+  if (!name) { warn(context, "An image the notes refer to is missing from the package."); return; }
+  if (!imageMime(name)) { warn(context, `Images in ${name.split(".").pop()?.toUpperCase()} format can't be imported.`); return; }
+  return name;
+}
+
 function imagesAfter(context: Context, refs: AnkiImageRef[]): JSONContent[] {
   const blocks: JSONContent[] = [];
-  for (const { src } of refs) {
-    if (/^(?:https?:|data:)/i.test(src)) { warn(context, "An image from the web couldn't be imported."); continue; }
-    const name = mediaName(context, src);
-    if (!name) { warn(context, "An image the notes refer to is missing from the package."); continue; }
-    if (!imageMime(name)) { warn(context, `Images in ${name.split(".").pop()?.toUpperCase()} format can't be imported.`); continue; }
-    blocks.push(imageBlock(context, name));
+  for (const { src, alt } of refs) {
+    const name = resolveImage(context, src);
+    if (name) blocks.push(imageBlock(context, name, [], alt));
   }
   return blocks;
+}
+
+function warnAboutSounds(context: Context, ...fields: ReturnType<typeof htmlToLines>[]) {
+  for (const { sounds } of fields) {
+    for (const name of sounds) {
+      warn(context, mediaName(context, name) ? "Audio in Anki notes can't be imported." : "An audio file the notes refer to is missing from the package.");
+    }
+  }
 }
 
 const IMAGE_ONLY = "(image)";
@@ -150,20 +166,33 @@ const IMAGE_ONLY = "(image)";
 type Blocks = { blocks: JSONContent[]; cards: number; owners?: { n: number; id: string }[] };
 
 function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }>): Blocks {
-  const front = htmlToLines(item.front);
-  const back = htmlToLines(item.back);
-  const extra = htmlToLines(item.extra);
-  if (hasContent(extra.lines)) back.lines.push([], ...extra.lines);
-  back.images.push(...extra.images);
-  const side = (inline: ReturnType<typeof htmlToLines>) => hasContent(inline.lines) ? joinLines(inline.lines) : inline.images.length ? [text(IMAGE_ONLY)] : undefined;
-  const question = side(front), answer = side(back);
+  const images = new Set<string>();
+  const inlineImage = ({ src, alt }: AnkiImageRef) => {
+    const name = resolveImage(context, src);
+    if (!name) return;
+    images.add(name);
+    return imageNode("inlineImage", name, alt);
+  };
+  const front = htmlToLines(item.front, inlineImage);
+  const back = htmlToLines(item.back, inlineImage);
+  const extra = htmlToLines(item.extra, inlineImage);
+  warnAboutSounds(context, front, back, extra);
+  if (extra.lines.length) {
+    if (back.lines.length) back.lines.push([]);
+    back.lines.push(...extra.lines);
+  }
+  const side = (lines: JSONContent[][]) => {
+    if (hasContent(lines)) return joinLines(lines);
+    // Released editors ignore inline images for card detection. Keep a text
+    // fallback so they still recognize imported cards with image-only faces.
+    if (lines.some(line => line.some(node => node.type === "inlineImage"))) return joinLines([[text(IMAGE_ONLY)], ...lines]);
+  };
+  const question = side(front.lines), answer = side(back.lines);
   if (!question || !answer) { warn(context, "A card with an empty front or back was skipped."); return { blocks: [], cards: 0 }; }
-  const cardImages = [...front.images, ...back.images];
-  if (cardImages.length) warn(context, "Images inside cards are placed below the card.");
+  for (const name of images) context.images.add(name);
   return {
     blocks: [
       paragraph([...defuse(question, { clozes: true, separators: true }), text(item.reversed ? " ::: " : " :: "), ...defuse(answer, { clozes: true, separators: false })]),
-      ...imagesAfter(context, cardImages),
     ],
     cards: item.reversed ? 2 : 1,
   };
@@ -171,11 +200,12 @@ function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }
 
 function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }>): Blocks {
   const body = htmlToLines(clozeToHtml(item.text));
+  const extra = htmlToLines(item.extra);
+  warnAboutSounds(context, body, extra);
   const joined = joinLines(body.lines);
   const clozes = joined.filter(node => node.type === "text" && !node.marks?.some(mark => mark.type === "code")).map(node => node.text).join("\u0000").match(/\{\{[\s\S]+?\}\}/g)?.length ?? 0;
   if (!hasContent(body.lines)) { warn(context, "A card with no text was skipped."); return { blocks: [], cards: 0 }; }
   if (!clozes) warn(context, "Some cloze notes have no blanks that could be read; they were imported as plain text.");
-  const extra = htmlToLines(item.extra);
   if (body.images.length) warn(context, "Images inside cards are placed below the card.");
   // Blanks with no text (an image only) vanish in conversion; skip their numbers so histories stay aligned.
   const numbers = [...item.text.matchAll(/\{\{c(\d+)::([\s\S]*?)(?:::[^{}<>]*?)?\}\}/g)].filter(m => hasContent(htmlToLines(m[2]).lines)).map(m => Number(m[1]));
@@ -204,6 +234,7 @@ function occlusionBlocks(context: Context, item: Extract<AnkiItem, { kind: "occl
   if (item.labels?.length) image.attrs = { ...image.attrs, fileId: item.image + "#" + item.noteId };
   const header = htmlToLines(item.header);
   const extra = htmlToLines(item.extra);
+  warnAboutSounds(context, header, extra);
   return {
     blocks: [
       ...(hasContent(header.lines) ? [paragraph(defuse(joinLines(header.lines)))] : []),

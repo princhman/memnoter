@@ -320,6 +320,28 @@ test('group cards extract one schedule, preserve literal answer syntax, nesting 
   for (const blocks of [[p('Q ::list', 'x'), list], [p('Q ::list', 'x'), p('Not a list'), p('::end')], [p('Q `::block`', 'x'), p('Answer'), p('::end')]]) assert.deepEqual(extractCards(doc.create(null, blocks)), []);
 });
 
+test("inline images follow the separator without changing the existing card IDs", () => {
+  const image = (fileId, alt) => schema.nodes.inlineImage.create({ fileId, alt });
+  const card = paragraph.create({ cardId: "pair" }, [
+    schema.text("Question "), image("front", "Front image"), schema.text(" ::: Answer "), image("back", "Back image"),
+  ]);
+  const original = p("Question ::: Answer", "pair");
+  const outside = schema.nodes.image.create({ fileId: "unattached" });
+  const cards = extractCards(doc.create(null, [card, outside]));
+  assert.deepEqual(cards.map(c => c.id), extractCards(doc.create(null, [original])).map(c => c.id));
+  assert.deepEqual(cards[0].front, [text("Question "), { type: "image", fileId: "front", alt: "Front image" }]);
+  assert.deepEqual(cards[0].back, [text("Answer "), { type: "image", fileId: "back", alt: "Back image" }]);
+  assert.deepEqual(cards[1].front, cards[0].back);
+  assert.deepEqual(cards[1].back, cards[0].front);
+});
+
+test("a block card can have an image-only answer", () => {
+  const image = schema.nodes.image.create({ fileId: "diagram", alt: "Diagram" });
+  const cards = extractCards(doc.create(null, [p("What does it look like? ::block", "diagram-card"), image, p("::end")]));
+  assert.deepEqual(cards.map(c => c.id), ["diagram-card"]);
+  assert.deepEqual(cards[0].back, [{ type: "block", children: [{ type: "image", fileId: "diagram", alt: "Diagram" }] }]);
+});
+
 test('group compatibility sentinel is unknown to the previous persisted schema', async () => {
   const Y = await import('yjs');
   const { Schema } = await import('@tiptap/pm/model');

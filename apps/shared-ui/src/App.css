@@ -1912,6 +1912,11 @@ body {
     font-size: 1.1em;
 }
 
+/* Reserve room for both faces, the review controls and the surrounding UI. */
+.review-face-image {
+  max-height: clamp(4rem, calc((100dvh - 27rem) / 2), 21rem);
+}
+
 /* A cloze note reviews block by block; list items keep their marker. */
 .card-face .cloze-note-block + .cloze-note-block {
     margin-top: 0.5em;

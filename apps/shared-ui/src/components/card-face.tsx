@@ -9,6 +9,8 @@ import type { CardKind, Segment, CardPayload } from "@/lib/cards";
 import { cn } from "@/lib/utils";
 import { useSelector } from "@tanstack/react-store";
 import { requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
+import { useSyncedImageUrl } from "@/lib/synced-image";
+import { ImagePreviewDialog } from "@/components/image-actions-menu";
 
 const MARK_TAGS: Record<string, keyof HTMLElementTagNameMap> = {
   bold: "strong",
@@ -51,6 +53,8 @@ function Segments({ segments }: { segments: Segment[] }) {
         return <span key={index} className={segment.highlightColor ? "note-highlight" : undefined} data-color={segment.highlightColor ? highlightColor(segment.highlightColor) : undefined}><TexMath tex={segment.tex} display={segment.display} /></span>;
       case "break":
         return <br key={index} />;
+      case "image":
+        return <ReviewImage key={`${index}:${segment.fileId}`} fileId={segment.fileId} alt={segment.alt} />;
       case "block":
         return (
           <div
@@ -94,6 +98,22 @@ function Segments({ segments }: { segments: Segment[] }) {
       }
     }
   });
+}
+
+function ReviewImage({ fileId, alt }: { fileId: string; alt: string }) {
+  const image = useSyncedImageUrl("review-image", fileId);
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (image.isError || failed) return <span role="status" className="block text-sm text-muted-foreground">Image unavailable</span>;
+  if (!image.data) return <span role="status" className="block text-sm text-muted-foreground">Loading image…</span>;
+  const label = alt || "Card image";
+  return <>
+    <button type="button" className="my-1 block max-w-full cursor-zoom-in rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+      aria-label={`Open image full screen: ${label}`} onClick={() => setOpen(true)}>
+      <img src={image.data} alt={label} className="review-face-image block max-w-full object-contain" onError={() => setFailed(true)} />
+    </button>
+    {open && <ImagePreviewDialog open={open} onOpenChange={setOpen} src={image.data} alt={label} />}
+  </>;
 }
 
 // Renders one side of a card. Each kind decides what its front and back hold;
