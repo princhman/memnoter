@@ -2065,6 +2065,33 @@ mod tests {
         assert_eq!((cards, logs, other), (0, 0, 1));
     }
     #[test]
+    fn guarded_review_round_trips_every_float_in_the_schedule() {
+        let f = Fixture::new();
+        f.sync("a", &[basic("1", "Q", "A")], 10);
+        let value = 0.11100008820619403_f64;
+        f.db.lock().unwrap().execute(
+            "update cards set stability=?1,stability_fast=?1,difficulty=?1,scheduled_days=?1 where id='1'",
+            [value],
+        ).unwrap();
+        let history = crate::dispatch(&f, "card_history", r#"{"cardId":"1"}"#).unwrap();
+        let raw = history.strip_prefix(r#"{"schedule":"#).unwrap().split_once(r#","logs":"#).unwrap().0;
+        let args = format!(
+            r#"{{"cardId":"1","expectedReps":0,"expectedSchedule":{raw},"card":{},"log":{}}}"#,
+            serde_json::to_string(&reviewed(5_000, 1)).unwrap(),
+            serde_json::to_string(&log(3)).unwrap(),
+        );
+
+        // A real one-ULP edit still invalidates the prior schedule.
+        f.db.lock().unwrap().execute(
+            "update cards set stability=?1 where id='1'",
+            [f64::from_bits(value.to_bits() + 1)],
+        ).unwrap();
+        assert!(crate::dispatch(&f, "review_card", &args).unwrap_err().to_string().contains("changed elsewhere"));
+        f.db.lock().unwrap().execute("update cards set stability=?1 where id='1'", [value]).unwrap();
+        crate::dispatch(&f, "review_card", &args).unwrap();
+    }
+
+    #[test]
     fn reset_grade_undo_and_redo_keep_history_and_restore_sibling_availability() {
         let f = Fixture::new();
         let now = study::now();
