@@ -8,9 +8,9 @@ import { fileURLToPath } from "node:url";
 const { createServer, webkit } = browserHarness(import.meta.url);
 let server, browser, child;
 const pending = [];
-const schedule = { ord: 0, kind: "review", suspended: false, intervalDays: 3, ease: 2.5, reps: 2, lapses: 0, due: 1800000000000, reviews: [{ time: 1700000000000, rating: 3 }, { time: 1700086400000, rating: 4 }] };
+const schedule = { guid: "guid", tags: ["med::heart", "leech"], flag: 4, ord: 0, kind: "review", suspended: false, intervalDays: 3, ease: 2.5, reps: 2, lapses: 0, due: 1800000000000, reviews: [{ time: 1700000000000, rating: 3 }, { time: 1700086400000, rating: 4 }] };
 const pkg = { decks: [{ id: 1, name: "Course", cardCount: 0 }, { id: 2, name: "Course::A", cardCount: 1 }, { id: 3, name: "Course::B", cardCount: 1 }],
-  media: [], warnings: [], items: [2, 3].map(deckId => ({ noteId: deckId, deckId, notetype: "Basic", kind: "basic", front: "Q", back: "A", extra: "", reversed: false, cards: [schedule] })) };
+  media: [], warnings: [], items: [2, 3].map(deckId => ({ noteId: deckId, deckId, notetype: "Basic", kind: "basic", front: "Q", back: "A", extra: "", reversed: false, cards: [{ ...schedule, guid: `guid-${deckId}` }] })) };
 const session = { sourceId: "test-source", fileName: "test.apkg", package: pkg };
 before(async () => {
   const workspace = fileURLToPath(new URL("../../..", import.meta.url));
@@ -30,7 +30,7 @@ async function open(failAt = 0, pickedSession = session) {
   let imports = 0;
   const page = await browser.newPage({ viewport: { width: 500, height: 750 } });
   await page.exposeFunction("rustCall", async (command, args = {}) => {
-    if (command === "import_module" && ++imports === failAt) throw new Error("Disk write failed");
+    if (command === "import_card_module" && ++imports === failAt) throw new Error("Disk write failed");
     const result = await new Promise(resolve => { pending.push(resolve); child.stdin.write(JSON.stringify({ command, args }) + "\n"); });
     if (result.error) throw new Error(result.error.message ?? result.error);
     return result.value;
@@ -46,7 +46,8 @@ async function open(failAt = 0, pickedSession = session) {
   });
   await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/anki-dialog.html`);
   await page.getByRole("button", { name: "Import Anki", exact: true }).click();
-  await page.getByRole("dialog").waitFor();
+  await page.getByRole("button", { name: /Anki package/ }).click();
+  await page.getByRole("heading", { name: "Choose decks" }).waitFor();
   return page;
 }
 test("deck roles, name validation, cancellation and session release save nothing before Import", async () => {
@@ -80,10 +81,10 @@ test("real commit creates modules, reuses sidebar folder, imports review history
   try {
     await page.getByRole("button", { name: "Next", exact: true }).click();
     await page.getByRole("button", { name: "Next", exact: true }).click();
-    await page.getByRole("button", { name: "Import", exact: true }).click();
+    await page.getByRole("button", { name: "Import 2 cards", exact: true }).click();
     await page.getByText("Imported 2 modules and 2 cards.", { exact: true }).waitFor();
-    // The result is a real Sonner toast, not a hand-made popup.
-    assert.equal(await page.locator("[data-sonner-toast]", { hasText: "Imported 2 modules and 2 cards." }).count(), 1);
+    await page.getByRole("heading", { name: "Import complete" }).waitFor();
+    assert.match(await page.getByRole("dialog").innerText(), /2 tagged cards, 2 flagged cards, 2 schedules, 4 reviews/);
     const stored = await page.evaluate(async () => {
       const modules = await call("modules");
       const cards = await call("due_cards", { moduleId: null, now: 2000000000000, createdBefore: null });
@@ -96,9 +97,17 @@ test("real commit creates modules, reuses sidebar folder, imports review history
     assert.equal(folders.length, 1);
     assert.equal(folders[0].name, "Course");
     assert.ok(stored.sidebar.filter(i => i.name === null).every(i => i.folder_id === folders[0].id));
+    const options = await page.evaluate(() => call("study_options"));
+    assert.deepEqual([options.global.newPerDay, options.global.reviewsPerDay, options.global.dayStartHour, options.global.wholeDayAtOnce, options.global.burySiblings], [20, 200, 4, true, true]);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Import Anki", exact: true }).click();
+    await page.getByRole("button", { name: /Anki package/ }).click();
+    await page.getByText("There are no new cards in the selected decks.").waitFor();
+    assert.equal(await page.getByRole("checkbox", { name: /Skip cards already here/ }).isChecked(), true);
+    assert.equal(await page.getByRole("button", { name: "Next", exact: true }).isDisabled(), true);
     const names = await page.evaluate(async session => {
       const plan = prepareAnkiImport(session.package, defaultSelection(session.package.decks));
-      const result = await importAnki(session, plan, () => {});
+      const result = await importAnki(session, plan, () => {}, { skipExisting: false });
       return result.modules.map(m => m.name);
     }, session);
     assert.deepEqual(names, ["A 2", "B 2"]);
@@ -139,25 +148,38 @@ test("canvas preserves text labels, leaves unlabelled bytes untouched and warns 
 });
 
 test("a partial failure reports saved modules without replaying their writes", async () => {
-  const page = await open(2);
+  const partial = { ...session, package: { ...session.package, items: session.package.items.map(item => ({
+    ...item, cards: item.cards.map(card => ({ ...card, guid: `partial-${card.guid}` })),
+  })) } };
+  const page = await open(2, partial);
   try {
     const result = await page.evaluate(async session => {
       const plan = prepareAnkiImport(session.package, defaultSelection(session.package.decks));
       plan.modules[0].name = "Partial A"; plan.modules[1].name = "Partial B";
       let error = "";
       try { await importAnki(session, plan, () => {}); } catch (e) { error = String(e); }
-      return { error, modules: await call("modules") };
-    }, session);
+      const keys = plan.modules.flatMap(module => module.histories.map(({ anki }) => JSON.stringify(["anki", anki.guid, 0])));
+      const existing = await call("imported_card_sources", { keys });
+      const retryPlan = prepareAnkiImport(session.package, {
+        ...defaultSelection(session.package.decks), skipSourceKeys: existing,
+        names: { "Course::A": "Partial A", "Course::B": "Partial B" },
+      });
+      const before = await call("modules");
+      const retried = await importAnki(session, retryPlan, () => {});
+      return { error, modules: before, retried: retried.modules, existing };
+    }, partial);
     assert.match(result.error, /Saved modules: Partial A/);
     assert.ok(result.modules.some(m => m.name === "Partial A"));
     assert.ok(!result.modules.some(m => m.name === "Partial B"));
+    assert.deepEqual(result.retried.map(module => module.name), ["Partial B"]);
+    assert.equal(result.existing.length, 1);
   } finally { await page.close(); }
 });
 
 test("split appears for selected decks over 2,000 cards and remembers the choice for this file", async () => {
   const decks = [{ id: 1, name: "constructor", cardCount: 2001 }, { id: 2, name: "toString", cardCount: 2000 }];
   const items = decks.flatMap(({ id, cardCount }) => Array.from({ length: cardCount }, (_, index) => ({
-    ...pkg.items[0], noteId: id * 10000 + index, deckId: id,
+    ...pkg.items[0], noteId: id * 10000 + index, deckId: id, cards: [{ ...schedule, guid: `large-${id}-${index}` }],
   })));
   const page = await open(0, { ...session, package: { ...pkg, decks, items } });
   try {
@@ -190,6 +212,7 @@ test("split appears for selected decks over 2,000 cards and remembers the choice
     await page.getByRole("button", { name: "Close", exact: true }).click();
     await page.waitForFunction(() => window.closedSessions.length === 1);
     await page.getByRole("button", { name: "Import Anki", exact: true }).click();
+    await page.getByRole("button", { name: /Anki package/ }).click();
     await split.waitFor();
     assert.ok(await split.isChecked());
   } finally { await page.close(); }

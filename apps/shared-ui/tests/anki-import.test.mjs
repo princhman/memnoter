@@ -338,3 +338,27 @@ test("audio-only and cloze Anki fields keep playable media on the right side", (
     assert.deepEqual(sources(clozeCard.back), ["one.mp3", "three.ogg", "four.wav", "diagram.png"]);
   } finally { editor.destroy(); }
 });
+
+test("only unimported siblings enter the plan, and extra fields and hints stay readable", () => {
+  const decks = [{ id: 1, name: "Study", cardCount: 4 }];
+  const state = { kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [] };
+  const items = [
+    { noteId: 1, deckId: 1, kind: "basic", reversed: true, front: "Question", back: "Answer",
+      extra: "Sources: <b>chapter four</b>", cards: [{ ...state, guid: "qa", ord: 0 }, { ...state, guid: "qa", ord: 1 }] },
+    { noteId: 2, deckId: 1, kind: "cloze", text: "The {{c1::P wave::<i>first wave</i>}} precedes {{c2::QRS}}",
+      extra: "Notes: ECG lead II", cards: [{ ...state, guid: "ecg", ord: 0 }, { ...state, guid: "ecg", ord: 1 }] },
+  ];
+  const plan = prepareAnkiImport({ decks, items, media: [], warnings: [] }, {
+    ...defaultSelection(decks), skipSourceKeys: [JSON.stringify(["anki", "qa", 0])],
+  });
+  assert.equal(plan.duplicateCards, 1);
+  assert.equal(plan.cards, 3);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    assert.match(editor.state.doc.textContent, /Sources: chapter four/);
+    assert.match(editor.state.doc.textContent, /Blank 1 hint: first wave.*Notes: ECG lead II/);
+    const [reverse, cloze] = extractCards(editor.state.doc);
+    assert.equal(reverse.front[0].text, "Answer");
+    assert.equal(cloze.back.find(segment => segment.type === "cloze").children[0].text, "P wave");
+  } finally { editor.destroy(); }
+});

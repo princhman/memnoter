@@ -1,29 +1,31 @@
 import { audioInline, audioMime, backMediaAlt } from "./card-audio.ts";
 import { occlusionCardId } from "./card-id.ts";
+import type { StudyOptions } from "./card-state.ts";
 import type { AnkiLabel } from "./anki-labels.ts";
 import type { JSONContent } from "@tiptap/core";
-import { clozeToHtml, defuse, hasContent, htmlToLines, joinLines, type AnkiImageRef } from "./anki-html.ts";
+import { replaceAnkiClozes, defuse, hasContent, htmlToLines, joinLines, type AnkiImageRef } from "./anki-html.ts";
 import { imageMime } from "./folder-import.ts";
 import { maskCards, validMasks, type Mask } from "./occlusion.ts";
 
 // The contract with `memnoter-core`'s anki module: decks and notes as Anki
 // stores them, field values being Anki's HTML.
-export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number }[] };
+export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; buried?: boolean; flag?: number; guid?: string; sourceKey?: string; tags?: string[]; originalOrd?: number; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number; durationMs?: number }[] };
 export type CardMapping = { cardId: string; anki: AnkiCard };
-export type AnkiDeck = { id: number; name: string; cardCount: number };
+export type AnkiDeck = { id: number; name: string; cardCount: number; options?: Partial<StudyOptions> };
 export type AnkiContent =
-  | { kind: "basic"; front: string; back: string; extra: string; reversed: boolean }
+  | { kind: "basic"; front: string; back: string; extra: string; reversed: boolean; typeIn?: boolean }
   | { kind: "cloze"; text: string; extra: string }
   | { kind: "occlusion"; image: string; masks: Mask[]; labels?: AnkiLabel[]; header: string; extra: string }
   | { kind: "unsupported"; notetype: string };
 export type AnkiItem = { noteId: number; deckId: number; notetype: string; cards?: AnkiCard[] } & AnkiContent;
-export type AnkiPackage = { decks: AnkiDeck[]; items: AnkiItem[]; media: string[]; warnings: string[] };
+export type AnkiPackage = { decks: AnkiDeck[]; items: AnkiItem[]; media: string[]; warnings: string[]; omittedReviews?: number };
 
 /** What a deck becomes: a module, a heading in its module, part of its parent's section, or nothing. */
 export type DeckRole = "module" | "heading" | "merge" | "skip";
 export type AnkiSelection = {
   roles: Record<string, DeckRole>;
   splitLargeDecks?: boolean;
+  skipSourceKeys?: string[];
   /** Module names; a deck's own name by default. */
   names?: Record<string, string>;
   /** The sidebar folder of each module, by deck; none by default. */
@@ -103,6 +105,8 @@ export type PlannedModule = {
   document: JSONContent;
   cards: number;
   histories: CardMapping[];
+  studyOptions?: Partial<StudyOptions>;
+  mergedStudyOptions?: boolean;
 };
 export type AnkiImportPlan = {
   modules: PlannedModule[];
@@ -113,11 +117,18 @@ export type AnkiImportPlan = {
   warnings: string[];
   labels: Record<string, AnkiLabel[]>;
   hasLargeDeck: boolean;
+  skippedCards?: number;
+  duplicateCards?: number;
+  omittedReviews?: number;
+  adapted?: string[];
+  unusedMedia?: number;
 };
 
-const text = (value: string): JSONContent => ({ type: "text", text: value });
-const paragraph = (content: JSONContent[]): JSONContent => ({ type: "paragraph", attrs: { cardId: crypto.randomUUID() }, ...(content.length ? { content } : {}) });
-const heading = (title: string, level: number): JSONContent => ({ type: "heading", attrs: { level: Math.min(6, level) }, content: [text(title)] });
+export const importText = (value: string): JSONContent => ({ type: "text", text: value });
+export const importParagraph = (content: JSONContent[]): JSONContent => ({ type: "paragraph", attrs: { cardId: crypto.randomUUID() }, ...(content.length ? { content } : {}) });
+export const importHeading = (title: string, level: number): JSONContent => ({ type: "heading", attrs: { level: Math.min(6, level) }, content: [importText(title)] });
+
+const text = importText, paragraph = importParagraph, heading = importHeading;
 
 type Context = { media: Set<string>; images: Set<string>; warnings: Map<string, number>; labels: Record<string, AnkiLabel[]> };
 const warn = (context: Context, message: string) => context.warnings.set(message, (context.warnings.get(message) ?? 0) + 1);
@@ -182,7 +193,7 @@ function inlineMedia(context: Context, assets: Set<string>, backOnly = false) {
 const IMAGE_ONLY = "(image)";
 const hasImage = (lines: JSONContent[][]) => lines.some(line => line.some(node => node.type === "inlineImage"));
 
-type Blocks = { blocks: JSONContent[]; cards: number; owners?: { n: number; id: string }[] };
+type Blocks = { blocks: JSONContent[]; cards: number; hints?: number; owners?: { n: number; id: string }[] };
 
 function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }>): Blocks {
   const assets = new Set<string>();
@@ -190,7 +201,7 @@ function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }
   const front = htmlToLines(item.front, image, audio);
   const back = htmlToLines(item.back, image, audio);
   const extra = htmlToLines(item.extra, image, audio);
-  if (extra.lines.length) {
+  if (!item.reversed && extra.lines.length) {
     if (back.lines.length) back.lines.push([]);
     back.lines.push(...extra.lines);
   }
@@ -206,6 +217,7 @@ function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }
   return {
     blocks: [
       paragraph([...defuse(question, { clozes: true, separators: true }), text(item.reversed ? " ::: " : " :: "), ...defuse(answer, { clozes: true, separators: false })]),
+      ...(item.reversed && extra.lines.length ? [paragraph(defuse(joinLines(extra.lines)))] : []),
     ],
     cards: item.reversed ? 2 : 1,
   };
@@ -226,10 +238,14 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
     })) numbers.push(n);
     return imageOnly ? IMAGE_ONLY + answer : answer;
   };
-  const body = htmlToLines(clozeToHtml(item.text, inspectAnswer), image, audio);
+  const hints = new Set<string>();
+  const body = htmlToLines(replaceAnkiClozes(item.text, (answer, number, hint) => {
+    if (hint?.trim()) hints.add(`<div>Blank ${number} hint: ${hint}</div>`);
+    return `{{${inspectAnswer(answer, number)}}}`;
+  }), image, audio);
   const back = inlineMedia(context, context.images, true);
   const extraMedia: JSONContent[] = [];
-  const extra = htmlToLines(item.extra, ref => {
+  const extra = htmlToLines([...hints].join("") + item.extra, ref => {
     const image = back.image(ref);
     if (image) extraMedia.push(image);
     return undefined;
@@ -248,6 +264,7 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
   const owners = [...groups].map(([n, ids]) => ({ n, id: ids[0] }));
   return {
     owners,
+    hints: hints.size,
     blocks: [
       block,
       ...(hasContent(extra.lines) ? [paragraph(defuse(joinLines(extra.lines)))] : []),
@@ -285,8 +302,7 @@ function ownValue<T>(values: Record<string, T> | undefined, key: string): T | un
 // live in different decks. Keep just the prompts and schedules of each deck.
 function itemsByCardDeck(item: AnkiItem): AnkiItem[] {
   if (!item.cards?.length) return [item];
-  const singleDirection = item.kind === "basic" && item.reversed && item.cards.every(card => card.ord === 1);
-  if (!singleDirection && item.cards.every(card => (card.deckId ?? item.deckId) === item.deckId)) return [item];
+  if (item.kind === "unsupported") return [item];
   const decks = new Map<number, AnkiCard[]>();
   for (const card of item.cards) {
     const id = card.deckId ?? item.deckId;
@@ -294,32 +310,51 @@ function itemsByCardDeck(item: AnkiItem): AnkiItem[] {
     if (group) group.push(card);
     else decks.set(id, [card]);
   }
-  return Array.from(decks, ([deckId, cards]): AnkiItem => {
+  return Array.from(decks).flatMap(([deckId, cards]): AnkiItem | AnkiItem[] => {
     const ordinals = new Set(cards.map(card => card.ord));
-    if (item.kind === "basic" && item.reversed) {
+    if (item.kind === "basic") {
       const reverseOnly = ordinals.has(1) && !ordinals.has(0);
+      if (cards.length > ordinals.size) {
+        // Each source template owns its own schedule, even when several
+        // templates ask in the same direction.
+        return cards.map(card => ({ ...item, deckId, cards: [card], reversed: false,
+          front: card.ord === 1 ? item.back : item.front, back: card.ord === 1 ? item.front : item.back }));
+      }
       return { ...item, deckId, cards, reversed: ordinals.has(0) && ordinals.has(1),
         front: reverseOnly ? item.back : item.front, back: reverseOnly ? item.front : item.back };
     }
     if (item.kind === "cloze") {
-      const text = item.text.replace(/\{\{c(\d+)::([\s\S]*?)(?:::[^{}<>]*?)?\}\}/g,
-        (match, number, answer) => ordinals.has(Number(number) - 1) ? match : answer);
+      const text = replaceAnkiClozes(item.text,
+        (answer, number, _hint, raw) => ordinals.has(number - 1) ? raw ?? answer : answer);
       return { ...item, deckId, cards, text };
     }
-    if (item.kind === "occlusion") {
-      const owners = new Set(cards.map(card => card.mask));
-      return { ...item, deckId, cards, masks: item.masks.filter(mask => owners.has(mask.group ?? mask.id)) };
-    }
-    return { ...item, deckId, cards };
+    const owners = new Set(cards.map(card => card.mask));
+    return { ...item, deckId, cards, masks: owners.has(undefined) ? item.masks : item.masks.filter(mask => owners.has(mask.group ?? mask.id)) };
   });
+}
+
+export const ankiSourceKey = (card: AnkiCard): string | undefined =>
+  card.sourceKey ?? (card.guid ? JSON.stringify(["anki", card.guid, card.originalOrd ?? card.ord]) : undefined);
+
+export function ankiSourceKeys(pkg: AnkiPackage): string[] {
+  return [...new Set(pkg.items.flatMap(item => (item.cards ?? []).flatMap(card => ankiSourceKey(card) ?? [])))];
 }
 
 /** Builds the module documents for the chosen decks; nothing is stored. */
 export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): AnkiImportPlan {
   const roots = deckTree(pkg.decks);
   const idToKey = new Map(pkg.decks.map(deck => [deck.id, deck.name]));
+  const optionsByKey = new Map(pkg.decks.map(deck => [deck.name, deck.options]));
+  const skip = new Set(selection.skipSourceKeys);
+  let duplicateCards = 0;
+  const unimported = pkg.items.flatMap(item => {
+    if (!item.cards?.length || !skip.size) return [item];
+    const cards = item.cards.filter(card => !skip.has(ankiSourceKey(card) ?? ""));
+    duplicateCards += item.cards.length - cards.length;
+    return cards.length ? [{ ...item, cards }] : [];
+  });
   const itemsByDeck = new Map<string, AnkiItem[]>();
-  for (const item of pkg.items.flatMap(itemsByCardDeck)) {
+  for (const item of unimported.flatMap(itemsByCardDeck)) {
     const key = idToKey.get(item.deckId);
     if (key === undefined) continue;
     const items = itemsByDeck.get(key);
@@ -328,12 +363,15 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
   }
   const context: Context = { media: new Set(pkg.media), images: new Set(), warnings: new Map(), labels: {} };
   const role = (node: DeckNode): DeckRole => ownValue(selection.roles, node.key) ?? "skip";
-  let notes = 0, cards = 0;
+  const notesMade = new Set<number>();
+  let cards = 0, typed = 0, buried = 0, hints = 0;
   function makeItem(item: AnkiItem) {
     if (item.kind === "unsupported") return undefined;
     const histories: CardMapping[] = [];
     const made = item.kind === "basic" ? basicBlocks(context, item) : item.kind === "cloze" ? clozeBlocks(context, item) : occlusionBlocks(context, item);
-    if (made.cards) notes++;
+    if (made.cards) notesMade.add(item.noteId);
+    hints += made.hints ?? 0;
+    if (item.kind === "basic" && item.typeIn) typed += made.cards;
     for (const anki of item.cards ?? []) {
       let cardId: string | undefined;
       if (item.kind === "basic" && made.cards) cardId = made.blocks[0].attrs?.cardId + (item.reversed && anki.ord === 1 ? ":reverse" : "");
@@ -346,7 +384,10 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
         const group = maskCards(validMasks(item.masks)).find(g => g.members.some(m => m.id === anki.mask));
         if (image && group) cardId = occlusionCardId(image.attrs?.imageId, group.owner.id);
       }
-      if (cardId) histories.push({ cardId, anki });
+      if (cardId) {
+        histories.push({ cardId, anki });
+        if (anki.buried) buried++;
+      }
     }
     return { ...made, histories };
   }
@@ -359,8 +400,12 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
     let chunk = { blocks: [] as JSONContent[], cards: 0, histories: [] as CardMapping[] };
     chunks.push(chunk);
     let count = 0;
+    const moduleOptions = optionsByKey.get(node.key);
+    let subdeckSettings = false;
 
     function section(sectionNode: DeckNode, headings: JSONContent[]) {
+      const sectionOptions = optionsByKey.get(sectionNode.key);
+      if (sectionNode !== node && sectionNode.own && sectionOptions && JSON.stringify(sectionOptions) !== JSON.stringify(moduleOptions)) subdeckSettings = true;
       for (const item of itemsByDeck.get(sectionNode.key) ?? []) {
         const made = makeItem(item);
         if (!made) continue;
@@ -386,7 +431,10 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
     }
 
     section(node, []);
-    if (!count) { warn(context, `${node.name} has no cards that could be imported, so it was left out.`); continue; }
+    if (!count) {
+      if (!skip.size) warn(context, `${node.name} has no cards that could be imported, so it was left out.`);
+      continue;
+    }
     cards += count;
     hasLargeDeck ||= count > ANKI_CARDS_PER_MODULE;
     chunks.forEach((built, index) => {
@@ -403,14 +451,24 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
         document: { type: "doc", content: built.blocks },
         cards: built.cards,
         histories: built.histories,
+        studyOptions: moduleOptions,
+        mergedStudyOptions: subdeckSettings,
       });
     });
   }
-  const suspended = modules.flatMap(m => m.histories).filter(h => h.anki.suspended).length;
+  const adapted = [
+    ...(typed ? [`${typed} type-in ${typed === 1 ? "card became" : "cards became"} basic cards.`] : []),
+    ...(buried ? [`${buried} ${buried === 1 ? "card’s temporary burial was cleared." : "cards’ temporary burials were cleared."}`] : []),
+    ...(hints ? [`${hints} cloze ${hints === 1 ? "hint was kept" : "hints were kept"} beneath the cards.`] : []),
+  ];
   const warnings = [
-    ...(suspended ? [`${suspended} suspended cards were imported as new`] : []),
     ...pkg.warnings,
     ...[...context.warnings].map(([message, count]) => count > 1 ? `${message} (${count})` : message),
   ];
-  return { modules, images: [...context.images], notes, cards, warnings, labels: context.labels, hasLargeDeck };
+  const mappedCards = modules.reduce((sum, module) => sum + module.histories.length, 0);
+  const packageCards = pkg.decks.reduce((sum, deck) => sum + deck.cardCount, 0);
+  const skippedCards = Math.max(0, packageCards - duplicateCards - mappedCards);
+  return { modules, images: [...context.images], notes: notesMade.size, cards, warnings, labels: context.labels,
+    hasLargeDeck, duplicateCards, skippedCards, omittedReviews: pkg.omittedReviews, adapted,
+    unusedMedia: pkg.media.filter(name => !context.images.has(name)).length };
 }

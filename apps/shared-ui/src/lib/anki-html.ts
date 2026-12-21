@@ -183,8 +183,8 @@ export function defuse(inline: JSONContent[], { clozes = true, separators = true
   });
 }
 
-/** Anki cloze `{{c1::answer::hint}}` as `{{answer}}`; the hint is dropped. */
-export function clozeToHtml(html: string, convert = (answer: string, _number: number) => answer) {
-  return html.replace(/\{\{c(\d+)::([\s\S]*?)(?:::[^{}<>]*?)?\}\}/g,
-    (_, number: string, answer: string) => `{{${convert(answer, Number(number))}}}`);
+/** Visit clozes in source order, including formatted hints. */
+export function replaceAnkiClozes(html: string, convert: (answer: string, number: number, hint?: string, raw?: string) => string) {
+  return html.replace(/\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g,
+    (raw, number: string, answer: string, hint?: string) => convert(answer, Number(number), hint, raw));
 }

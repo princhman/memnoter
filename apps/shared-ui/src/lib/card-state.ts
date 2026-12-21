@@ -2,6 +2,7 @@ import { call } from './backend';
 import { writeCards } from './card-writes';
 import { dueCountsKey } from './card-events';
 import { queryClient } from './query-client';
+import type { WritePermit } from './write-lifecycle';
 import type { ReviewLog, StoredCard } from './fsrs';
 
 export type CardFlag = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -87,8 +88,8 @@ export type ReviewSource =
   | { moduleId?: string; selection?: undefined; reschedule?: true }
   | { moduleId?: string; selection: StudySelection; reschedule?: boolean };
 
-async function writeStudyData<T>(command: string, args: Record<string, unknown>) {
-  const result = await writeCards<T>(command, args);
+async function writeStudyData<T>(command: string, args: Record<string, unknown>, permit?: WritePermit) {
+  const result = await writeCards<T>(command, args, permit);
   void queryClient.invalidateQueries({ queryKey: dueCountsKey });
   return result;
 }
@@ -128,8 +129,8 @@ export function setStudyOptions(moduleId: string | null, patch: Partial<GlobalSt
   return writeStudyData<void>('set_study_options', { moduleId, patch, inherit });
 }
 
-export function applyAnkiStudyDefaults() {
-  return writeStudyData<void>('apply_anki_study_defaults', {});
+export function applyAnkiStudyDefaults(permit?: WritePermit) {
+  return writeStudyData<void>('apply_anki_study_defaults', {}, permit);
 }
 
 export function studyDay(now = Date.now()) {

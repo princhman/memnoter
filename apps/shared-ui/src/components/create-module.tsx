@@ -22,7 +22,7 @@ export function CreateModuleButton({ onNewFolder, folderPending }: { onNewFolder
     <DropdownMenuContent side="right">
       <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(NEW_MODULE_EVENT))}><Plus />New module</DropdownMenuItem>
       {onNewFolder && <DropdownMenuItem disabled={folderPending} onClick={onNewFolder}><FolderPlus />New folder</DropdownMenuItem>}
-      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_ANKI_EVENT))}><Layers />Import Anki deck…</DropdownMenuItem>}
+      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_ANKI_EVENT))}><Layers />Import cards…</DropdownMenuItem>}
       {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_FOLDER_EVENT))}><FolderUp />Import folder…</DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
@@ -58,7 +58,7 @@ const CreateModule = () => {
   useEffect(() => capabilities.folderImport ? registerCommand({ id: "module.import", icon: FolderUp, title: "Import folder…", keywords: ["obsidian", "markdown"], run: openImport }) : undefined, []);
 
 
-  useEffect(() => capabilities.folderImport ? registerCommand({ id: "module.importAnki", icon: Layers, title: "Import Anki deck…", keywords: ["apkg", "flashcards"], run: () => { window.dispatchEvent(new Event(IMPORT_ANKI_EVENT)); } }) : undefined, []);
+  useEffect(() => capabilities.folderImport ? registerCommand({ id: "module.importAnki", icon: Layers, title: "Import cards…", keywords: ["anki", "apkg", "colpkg", "flashcards", "quizlet", "remnote", "csv", "tsv"], run: () => { window.dispatchEvent(new Event(IMPORT_ANKI_EVENT)); } }) : undefined, []);
 
   return (
     <>

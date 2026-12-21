@@ -21,7 +21,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "navigation.all.review", title: "Go to Review in all modules", keys: "Alt-Shift-r" },
   { id: "settings.open", title: "Settings", keys: "Mod-,", menuId: "settings" },
   { id: "module.new", title: "New module", keys: "Mod-n", menuId: "new-module" },
-  { id: "module.importAnki", title: "Import Anki deck…", keys: "", menuId: "import-anki" },
+  { id: "module.importAnki", title: "Import cards…", keys: "", menuId: "import-anki" },
   { id: "module.import", title: "Import folder…", keys: "", menuId: "import-folder" },
   { id: "find.open", title: "Find in note", keys: "Mod-f", menuId: "find" },
   { id: "sidebar.toggle", title: "Toggle sidebar", keys: "Mod-d", menuId: "toggle-sidebar" },
