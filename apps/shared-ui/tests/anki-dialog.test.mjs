@@ -40,6 +40,12 @@ async function open(failAt = 0, pickedSession = session) {
     window.closedSessions = [];
     window.installTestBridge({ tauri: { invoke: (command, args) => {
       if (command === "pick_anki_package") return window.pickAnki();
+      if (command === "open_anki_bytes") {
+        const view = new DataView(args);
+        const name = new TextDecoder().decode(new Uint8Array(args, 4, view.getUint32(0, true)));
+        if (name === "placeholder.colpkg") return Promise.reject(new Error("This package contains only Anki's update message. Export it again."));
+        return window.pickAnki().then(session => ({ ...session, fileName: name }));
+      }
       if (command === "close_anki_package") { window.closedSessions.push(args.sourceId); return Promise.resolve(); }
       return window.rustCall(command, args);
     } } });
@@ -215,5 +221,23 @@ test("split appears for selected decks over 2,000 cards and remembers the choice
     await page.getByRole("button", { name: /Anki package/ }).click();
     await split.waitFor();
     assert.ok(await split.isChecked());
+  } finally { await page.close(); }
+});
+
+test("a dropped collection opens the shared dialog and a placeholder gives a recovery message", async () => {
+  const page = await open();
+  try {
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await page.waitForFunction(() => window.closedSessions.length === 1);
+    const drop = name => page.evaluate(name => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["Anki data"], name));
+      window.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+    }, name);
+    await drop("placeholder.colpkg");
+    await page.getByRole("alert").filter({ hasText: "Export it again." }).waitFor();
+    await drop("Biology.colpkg");
+    await page.getByRole("heading", { name: "Choose decks" }).waitFor();
+    assert.equal(await page.getByText("Biology.colpkg", { exact: true }).isVisible(), true);
   } finally { await page.close(); }
 });
