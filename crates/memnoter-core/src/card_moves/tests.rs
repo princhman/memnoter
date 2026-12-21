@@ -673,6 +673,132 @@ fn random_moves_reviews_and_delivery_converge() {
 }
 
 #[test]
+fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
+    use crate::{card_state, cards, study};
+    use serde_json::Value;
+
+    fn edit(device: &Device, card: &str, edits: Value) {
+        card_state::edit(&device.db, vec![card.into()], serde_json::from_value(edits).unwrap()).unwrap();
+    }
+
+    fn history(device: &Device, card: &str) -> Value {
+        serde_json::to_value(cards::history(&device.db, card.into()).unwrap()).unwrap()
+    }
+
+    fn grade(device: &Device, at: i64) {
+        let before = history(device, "moved")["schedule"].clone();
+        let mut after = before.clone();
+        after["dueAt"] = json!(at + 60_000);
+        after["lastReviewAt"] = json!(at);
+        after["state"] = json!(2);
+        after["scheduleStatus"] = json!("review");
+        after["reps"] = json!(before["reps"].as_i64().unwrap() + 1);
+        let mut log = before.clone();
+        log["rating"] = json!(3);
+        log["reviewTime"] = json!(at);
+        log["fsrsModel"] = json!("fsrs-7");
+        cards::grade(
+            &device.db, "moved".into(),
+            before.get("storedReps").unwrap_or(&before["reps"]).as_i64().unwrap(),
+            serde_json::from_value(after).unwrap(), serde_json::from_value(log).unwrap(),
+            Some(cards::GradeGuard {
+                schedule: serde_json::from_value(before.clone()).unwrap(),
+                revision: serde_json::from_value(before["scheduleRevision"].clone()).unwrap(),
+                replay_effects: None,
+            }),
+        ).unwrap();
+    }
+
+    for seed in 1u64..=24 {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (mut server, mut a, mut b) = pair();
+        let mut c = Device::new();
+        let a_edits = json!([
+            {"field":"flag","value":random.next(7)+1},
+            {"field":"tags","value":{"add":["a"]}},
+            {"field":"resetAt","value":5000}
+        ]);
+        let b_edits = json!([
+            {"field":"flag","value":random.next(7)+1},
+            {"field":"tags","value":{"add":["late"]}}
+        ]);
+        if random.next(2) == 0 {
+            edit(&a, "old", a_edits);
+            edit(&b, "old", b_edits);
+        } else {
+            edit(&b, "old", b_edits);
+            edit(&a, "old", a_edits);
+        }
+        sync::disable(&b.db.lock().unwrap()).unwrap();
+        edit(&b, "old", json!([{"field":"tags","value":{"add":["offline"]}}]));
+        assert_eq!(a.cut_paste(("m1", "old"), ("m2", "moved"), &op(4)), Transfer::Moved);
+        a.push(&mut server);
+        a.pull(&server);
+        c.pull(&server);
+        let offset = (random.next(100) + 1) as i64;
+        grade(&a, 10_000 + offset);
+        grade(&c, 10_000 + (101 - offset));
+        edit(&c, "moved", json!([{"field":"tags","value":{"add":["destination"]}}]));
+        study::set(&c.db, None, BTreeMap::from([("newPerDay".into(), json!(4))]), vec![]).unwrap();
+
+        {
+            let mut conn = a.db.lock().unwrap();
+            sync::record_module(&conn, "m1", sync::VaultChange::Deleted).unwrap();
+            crate::delete_module_data(&mut conn, &a.dir.join("files"), "m1").unwrap();
+        }
+        if random.next(2) == 0 {
+            a.push(&mut server);
+            c.push(&mut server);
+        } else {
+            c.push(&mut server);
+            a.push(&mut server);
+        }
+        a.pull(&server);
+        let docs: BTreeSet<_> = server.log.iter().map(|(_, doc, _)| doc.clone())
+            .filter(|doc| doc == "vault" || doc.starts_with("r-")).collect();
+        for doc in docs {
+            let snapshot = sync::snapshot(&a.db.lock().unwrap(), &doc).unwrap().unwrap();
+            server.log.retain(|(_, old, _)| *old != doc);
+            server.head += 1;
+            server.log.push((server.head, doc, snapshot));
+        }
+        sync::enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        b.cursor = 0;
+        b.push(&mut server);
+
+        let mut fresh = Device::new();
+        // Notes still follow server order. The independent review documents
+        // can arrive on either side of compaction and note deletion.
+        let (mut shuffled, vault_and_notes): (Vec<_>, Vec<_>) = server
+            .log
+            .iter()
+            .cloned()
+            .partition(|(_, doc, _)| doc.starts_with("r-"));
+        fresh.receive(vault_and_notes, server.head);
+        for i in (1..shuffled.len()).rev() {
+            shuffled.swap(i, random.next(i + 1));
+        }
+        for batch in shuffled.chunks(random.next(4) + 1) {
+            fresh.receive(batch.to_vec(), server.head);
+        }
+        fresh.pull(&server);
+        settle(&mut server, &mut [&mut a, &mut b, &mut c, &mut fresh]);
+        let expected = history(&a, "moved");
+        assert_eq!(
+            expected["schedule"]["metadata"]["tags"],
+            json!(["a", "destination", "late", "offline"]),
+            "seed {seed}"
+        );
+        assert_eq!(expected["logs"].as_array().unwrap().len(), 4, "seed {seed}");
+        assert!(expected["schedule"].get("scheduleRevision").is_none());
+        for device in [&b, &c, &fresh] {
+            assert_eq!(history(device, "moved"), expected, "seed {seed}");
+            assert_eq!(device.dump(), a.dump(), "seed {seed}");
+        }
+    }
+}
+
+#[test]
 fn a_move_made_with_sync_off_is_published_when_it_is_turned_on() {
     let (mut server, mut a, mut b) = pair();
     a.push(&mut server);

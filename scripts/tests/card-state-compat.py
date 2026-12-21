@@ -204,8 +204,9 @@ def legacy_grade(current, legacy):
 
 
 if __name__ == "__main__":
-    legacy_move_and_delete(*sys.argv[1:])
-    print("v0.2.1 move, deletion, opaque compaction and late metadata passed")
+    for _ in range(24):
+        legacy_move_and_delete(*sys.argv[1:])
+    print("24 v0.2.1 move, deletion, opaque compaction and late metadata passed")
     stale_seed(*sys.argv[1:])
     print("32 stale sign-in trials passed for metadata and study options")
     legacy_grade(*sys.argv[1:])
