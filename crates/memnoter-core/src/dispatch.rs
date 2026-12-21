@@ -131,6 +131,9 @@ commands! { core;
     card_schedules(module_id: String) => crate::cards::card_schedules(&core.db, module_id);
     home_activity() => crate::activity::history(&core.db);
     due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::study_counts(&core.db, now, day_end, created_at_cutoff);
+    import_card_module(name: String, bytes: Vec<u8>, cards: crate::import::CardImport) => crate::import::import_card_module(core, name, bytes, cards);
+    imported_card_sources(keys: Vec<String>) => crate::import::import_sources(&core.db, keys);
+    has_reviewed_cards() => crate::import::has_reviewed_cards(&core.db);
     import_card_history(histories: Vec<crate::cards::CardHistory>) => crate::cards::import_card_history(&core.db, histories);
     review_card(card_id: String, expected_reps: i64, card: ReviewedCard, log: ReviewLog, expected_schedule: Option<ReviewedCard>) => {
         let guarded = expected_schedule.is_some();

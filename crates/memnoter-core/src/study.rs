@@ -227,7 +227,7 @@ pub(crate) fn seed_options(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     Ok(())
 }
 
-fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandResult<()> {
+pub(crate) fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandResult<()> {
     let mut update = Vec::new();
     for (field, value) in fields {
         if !valid_option(scope, &field, &value) {

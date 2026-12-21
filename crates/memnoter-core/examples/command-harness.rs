@@ -14,12 +14,38 @@ fn main() {
         std::env::set_var("MEMNOTER_DATA_DIR", &path);
         std::env::set_var("MEMNOTER_QUESTION_BANK_DEV", "1");
     }
+    let mut anki = memnoter_core::anki::Sessions::default();
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let request: serde_json::Value = serde_json::from_str(&line).unwrap();
         let command = request["command"].as_str().unwrap();
         let args = &request["args"];
         let result = match command {
+            "pick_anki_package" => anki
+                .open(std::path::Path::new(args["path"].as_str().unwrap()))
+                .map(|package| serde_json::json!(package))
+                .map_err(serde_json::Value::String),
+            "open_anki_bytes" => anki
+                .open_binary(&serde_json::from_value::<Vec<u8>>(args.clone()).unwrap())
+                .map(|package| serde_json::json!(package))
+                .map_err(serde_json::Value::String),
+            "read_anki_media" => anki
+                .read_media_packed(
+                    args["sourceId"].as_str().unwrap(),
+                    &serde_json::from_value::<Vec<String>>(args["names"].clone()).unwrap(),
+                )
+                .map(|bytes| serde_json::json!(bytes))
+                .map_err(serde_json::Value::String),
+            "close_anki_package" => {
+                anki.close(args["sourceId"].as_str().unwrap());
+                Ok(serde_json::Value::Null)
+            }
+            "import_anki_module" => memnoter_core::import_binary_module(
+                &core,
+                &serde_json::from_value::<Vec<u8>>(args.clone()).unwrap(),
+            )
+            .map(|id| serde_json::json!(id))
+            .map_err(serde_json::Value::String),
             "local_backup_markdown_hash" => Ok(serde_json::json!(
                 memnoter_core::markdown_backup::markdown_hash(args["markdown"].as_str().unwrap())
             )),

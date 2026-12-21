@@ -1181,6 +1181,54 @@ pub fn record_review(
     Ok(true)
 }
 
+/// Records an imported module in one update using the existing review maps.
+pub(crate) fn record_imported_reviews<'a>(
+    conn: &Connection,
+    module_id: &str,
+    card_ids: impl Iterator<Item = &'a str>,
+    log_ids: &[i64],
+) -> CommandResult<()> {
+    let mut card_ids = card_ids.peekable();
+    if card_ids.peek().is_none() || !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc_id = review_doc_id(module_id);
+    let doc = load_doc(conn, &doc_id)?;
+    let cards = doc.get_or_insert_map(REVIEW_CARDS_MAP);
+    let logs = doc.get_or_insert_map(REVIEW_LOG_MAP);
+    let mut card_state = conn
+        .prepare(&format!(
+            "select {} from cards where id = ?1",
+            card_state_json()
+        ))
+        .map_err(db_err)?;
+    let mut review_log = conn
+        .prepare(&format!(
+            "select sync_id, {} from review_log where id = ?1",
+            log_json()
+        ))
+        .map_err(db_err)?;
+    let update = {
+        let mut txn = doc.transact_mut();
+        for id in card_ids {
+            let state: String = card_state
+                .query_row([id], |row| row.get(0))
+                .map_err(db_err)?;
+            cards.insert(&mut txn, id, state);
+        }
+        for id in log_ids {
+            let (key, value): (String, String) = review_log
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(db_err)?;
+            logs.insert(&mut txn, key, value);
+        }
+        txn.encode_update_v1()
+    };
+    save_doc(conn, &doc_id, &doc)?;
+    push_outbox(conn, &doc_id, &update)?;
+    Ok(())
+}
+
 pub(crate) fn load_doc(conn: &Connection, doc_id: &str) -> CommandResult<Doc> {
     let doc = Doc::new();
     let state: Option<Vec<u8>> = conn

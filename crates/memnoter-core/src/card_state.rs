@@ -115,6 +115,15 @@ pub struct TagEdit {
     clear: bool,
 }
 
+impl TagEdit {
+    pub(crate) fn add_many(tags: Vec<String>) -> Self {
+        Self {
+            add: tags,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
@@ -493,8 +502,21 @@ pub(crate) fn edit_in(
     ids: &[String],
     edits: &[Edit],
 ) -> CommandResult<UndoToken> {
+    edit_each_in(
+        conn,
+        ids.iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|id| (id.as_str(), edits)),
+    )
+}
+
+pub(crate) fn edit_each_in<'a>(
+    conn: &Connection,
+    edits_by_card: impl IntoIterator<Item = (&'a str, &'a [Edit])>,
+) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
-    for id in ids.iter().collect::<BTreeSet<_>>() {
+    for (id, edits) in edits_by_card {
         let module = live_module(conn, id)?;
         let prior = lineage_entries(conn, id)?;
         let mut fields = BTreeMap::new();

@@ -211,6 +211,18 @@ fn sync_module_cards(
     now: i64,
 ) -> CommandResult<Vec<String>> {
     let tx = conn.transaction().map_err(db_err)?;
+    let conflicts = sync_module_cards_in(&tx, module_id, cards, update_id, now)?;
+    tx.commit().map_err(db_err)?;
+    Ok(conflicts)
+}
+
+pub(crate) fn sync_module_cards_in(
+    tx: &rusqlite::Transaction,
+    module_id: &str,
+    cards: &[CardContent],
+    update_id: Option<i64>,
+    now: i64,
+) -> CommandResult<Vec<String>> {
     // A final editor sync may arrive after the module was deleted.
     if !tx
         .query_row(
@@ -256,7 +268,7 @@ fn sync_module_cards(
             .prepare("select exists(select 1 from cards where id = ?1 and module_id <> ?2 and deleted_at is null)")
             .map_err(db_err)?;
         for card in cards {
-            if crate::card_moves::renews(&tx, module_id, &card.id, &snapshot)? {
+            if crate::card_moves::renews(tx, module_id, &card.id, &snapshot)? {
                 conflicts.push(card.id.clone());
                 continue;
             }
@@ -310,7 +322,7 @@ fn sync_module_cards(
         params![module_id, now, kept],
     )
     .map_err(db_err)?;
-    crate::search::invalidate_indexes(&tx, module_id)?;
+    crate::search::invalidate_indexes(tx, module_id)?;
     if conflicts.is_empty() {
         tx.execute(
             "insert or ignore into card_indexed_modules (module_id) values (?1)",
@@ -318,10 +330,9 @@ fn sync_module_cards(
         )
         .map_err(db_err)?;
     }
-    crate::card_moves::indexed(&tx, module_id, update_id)?;
+    crate::card_moves::indexed(tx, module_id, update_id)?;
     // Cards first indexed here may have been reviewed on another device.
-    crate::sync::apply_reviews(&tx, module_id)?;
-    tx.commit().map_err(db_err)?;
+    crate::sync::apply_reviews(tx, module_id)?;
     Ok(conflicts)
 }
 
@@ -807,34 +818,34 @@ fn write_card_state(
     fsrs_model: Option<&str>,
 ) -> CommandResult<()> {
     let fsrs = &card.fsrs;
-    let updated = tx
-        .execute(
-            &format!(
-                "update cards set {} where id = ?1 and reps = ?2 and deleted_at is null",
-                CARD_STATE_FIELDS
-                    .iter()
-                    .enumerate()
-                    .map(|(index, field)| format!("{field} = ?{}", index + 3))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            params![
-                card_id,
-                expected_reps,
-                fsrs.due_at,
-                fsrs.stability,
-                fsrs.stability_fast,
-                fsrs.difficulty,
-                fsrs.scheduled_days,
-                fsrs.learning_step,
-                fsrs.state,
-                fsrs.schedule_status,
-                fsrs.last_review_at,
-                card.reps,
-                card.lapses,
-                fsrs_model
-            ],
-        )
+    let mut stmt = tx
+        .prepare_cached(&format!(
+            "update cards set {} where id = ?1 and reps = ?2 and deleted_at is null",
+            CARD_STATE_FIELDS
+                .iter()
+                .enumerate()
+                .map(|(index, field)| format!("{field} = ?{}", index + 3))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .map_err(db_err)?;
+    let updated = stmt
+        .execute(params![
+            card_id,
+            expected_reps,
+            fsrs.due_at,
+            fsrs.stability,
+            fsrs.stability_fast,
+            fsrs.difficulty,
+            fsrs.scheduled_days,
+            fsrs.learning_step,
+            fsrs.state,
+            fsrs.schedule_status,
+            fsrs.last_review_at,
+            card.reps,
+            card.lapses,
+            fsrs_model
+        ])
         .map_err(db_err)?;
     if updated == 0 {
         let exists: Option<i64> = tx
@@ -996,17 +1007,31 @@ fn grade_effects(
     Ok((effects, reload))
 }
 
-fn insert_review_log(tx: &rusqlite::Transaction, card_id: &str, log: &ReviewLog) -> CommandResult<()> {
+fn insert_review_log(
+    tx: &rusqlite::Transaction,
+    card_id: &str,
+    log: &ReviewLog,
+) -> CommandResult<()> {
+    let log_id = insert_review_row(tx, card_id, log)?;
+    crate::sync::record_review(tx, card_id, Some(log_id), None)?;
+    Ok(())
+}
+
+fn insert_review_row(
+    tx: &rusqlite::Transaction,
+    card_id: &str,
+    log: &ReviewLog,
+) -> CommandResult<i64> {
     if !(1..=4).contains(&log.rating) {
         return Err("Review rating must be between 1 and 4".into());
     }
     let before = &log.before;
-    tx.execute(
+    tx.prepare_cached(
         "insert into review_log (card_id, rating, review_time, duration_ms, fsrs_model,
              state, schedule_status, due_at, last_review_at, stability, stability_fast,
              difficulty, scheduled_days, learning_step, sync_id)
          values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, lower(hex(randomblob(16))))",
-        params![
+    ).map_err(db_err)?.execute(params![
             card_id,
             log.rating,
             log.review_time,
@@ -1021,12 +1046,8 @@ fn insert_review_log(tx: &rusqlite::Transaction, card_id: &str, log: &ReviewLog)
             before.difficulty,
             before.scheduled_days,
             before.learning_step
-        ],
-    )
-    .map_err(db_err)?;
-    let log_id = tx.last_insert_rowid();
-    crate::sync::record_review(tx, card_id, Some(log_id), None)?;
-    Ok(())
+        ]).map_err(db_err)?;
+    Ok(tx.last_insert_rowid())
 }
 
 #[derive(serde::Deserialize)]
@@ -1060,6 +1081,37 @@ pub fn import_card_history(db: &Db, histories: Vec<CardHistory>) -> CommandResul
     }
     tx.commit().map_err(db_err)?;
     Ok(skipped)
+}
+
+pub(crate) fn import_module_history(
+    tx: &rusqlite::Transaction,
+    module_id: &str,
+    histories: &[CardHistory],
+) -> CommandResult<()> {
+    let mut log_ids = Vec::new();
+    let mut mark_imported = tx
+        .prepare_cached("insert into imported_review_rows(id) values (?1)")
+        .map_err(db_err)?;
+    for history in histories {
+        write_card_state(
+            tx,
+            &history.card_id,
+            0,
+            &history.card,
+            Some(&history.fsrs_model),
+        )?;
+        for log in &history.logs {
+            let id = insert_review_row(tx, &history.card_id, log)?;
+            mark_imported.execute([id]).map_err(db_err)?;
+            log_ids.push(id);
+        }
+    }
+    crate::sync::record_imported_reviews(
+        tx,
+        module_id,
+        histories.iter().map(|history| history.card_id.as_str()),
+        &log_ids,
+    )
 }
 
 // Takes back a card's latest review, made at `review_time`: the card returns
