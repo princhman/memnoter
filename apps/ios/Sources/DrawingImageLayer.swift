@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcurrency UIEditMenuInteractionDelegate, UIDropInteractionDelegate {
     // The file model checks its current revision and calls the commit in the
     // same main-actor turn. A changed revision retries with a fresh candidate.
-    typealias ValidatePaste = ([DrawingImage], () -> Void) async throws -> Bool
+    typealias ValidatePaste = @MainActor ([DrawingImage], @MainActor () -> Void) async throws -> Bool
 
     let content = UIView()
     private let outline = UIView()

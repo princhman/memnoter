@@ -413,7 +413,7 @@ import SwiftUI
         }
     }
 
-    private func acceptPaste(_ proposed: [DrawingImage], commit: () -> Void) async throws -> Bool {
+    private func acceptPaste(_ proposed: [DrawingImage], commit: @MainActor () -> Void) async throws -> Bool {
         guard let layout else { throw CancellationError() }
         if usingTool {
             try await Task.sleep(for: .milliseconds(50))
