@@ -22,7 +22,7 @@ enum HandwritingLayout: String, Codable, CaseIterable, Identifiable, Sendable {
 
 struct HandwritingArchive: Sendable {
     // MNINK001 + two little-endian UInt32 section lengths, then the JSON
-    // manifest, optional PNG, and a lossless PencilKit archive to EOF.
+    // manifest, optional PNG, optional image section, then PencilKit to EOF.
     private static let magic = Data("MNINK001".utf8)
     static let maxBytes = 50 * 1024 * 1024 - 29
     private static let maxPreviewBytes = 256 * 1024
@@ -40,14 +40,12 @@ struct HandwritingArchive: Sendable {
     let origin: CGPoint
     let drawing: PKDrawing
     var viewport: HandwritingViewport? = nil
+    var images: [DrawingImage] = []
 
     func encoded(includePreview: Bool = true) throws -> Data {
         let native = drawing.dataRepresentation()
         let manifest = try JSONEncoder().encode(Manifest(layout: layout, paper: paper, originX: origin.x, originY: origin.y, viewport: viewport))
         let preview = includePreview ? thumbnail() ?? Data() : Data()
-        guard native.count + manifest.count + preview.count + 16 <= Self.maxBytes else {
-            throw Failure.tooLarge
-        }
         var bytes = Self.magic
         for length in [manifest.count, preview.count] {
             var littleEndian = UInt32(length).littleEndian
@@ -55,6 +53,8 @@ struct HandwritingArchive: Sendable {
         }
         bytes.append(manifest)
         bytes.append(preview)
+        try DrawingImageSection.append(images, to: &bytes)
+        guard bytes.count + native.count <= Self.maxBytes else { throw Failure.tooLarge }
         bytes.append(native)
         return bytes
     }
@@ -69,10 +69,16 @@ struct HandwritingArchive: Sendable {
               manifest.layout == .whiteboard || (manifest.originX == 0 && manifest.originY == 0) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let drawing = try PKDrawing(data: bytes.subdata(in: start..<bytes.count))
+        let imageSection = try DrawingImageSection.read(in: bytes, at: start)
+        if manifest.layout == .continuous {
+            guard imageSection.images.allSatisfy({ $0.frame.minX >= 0 && $0.frame.minY >= 0 }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        let drawing = try PKDrawing(data: bytes.subdata(in: imageSection.inkOffset..<bytes.count))
         return Self(layout: manifest.layout, paper: manifest.paper,
                     origin: CGPoint(x: manifest.originX, y: manifest.originY), drawing: drawing,
-                    viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil })
+                    viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil }, images: imageSection.images)
     }
 
     // The Files list only reads the prefix and thumbnail, even for a large board.
@@ -98,13 +104,18 @@ struct HandwritingArchive: Sendable {
     }
 
     private func thumbnail() -> Data? {
-        let bounds = drawing.bounds
+        let offset = CGPoint(x: -origin.x, y: -origin.y)
+        let bounds = images.reduce(drawing.bounds) { bounds, image in
+            bounds.union(image.frame.offsetBy(dx: offset.x, dy: offset.y))
+        }
         guard !bounds.isNull, !bounds.isEmpty, bounds.isFinite else { return nil }
         // A distant mark should never make the thumbnail microscopic or turn
         // preview generation into a raster job spanning the entire board.
         let rect: CGRect
         if max(bounds.width, bounds.height) <= 1280 {
             rect = bounds.insetBy(dx: -24, dy: -24)
+        } else if let image = images.last {
+            rect = image.frame.offsetBy(dx: offset.x, dy: offset.y).insetBy(dx: -24, dy: -24)
         } else if let stroke = drawing.strokes.last {
             let ink = stroke.renderBounds
             rect = CGRect(x: ink.midX - 420, y: ink.midY - 280, width: 840, height: 560)
@@ -112,13 +123,13 @@ struct HandwritingArchive: Sendable {
             return nil
         }
         guard let preview = DrawingSnapshot(drawing: drawing, size: rect.size, paperStyle: paper.rawValue)
-            .preview(in: rect, maxPixels: 176), preview.count <= Self.maxPreviewBytes else { return nil }
+            .preview(in: rect, maxPixels: 176, images: images, imageOffset: offset), preview.count <= Self.maxPreviewBytes else { return nil }
         return preview
     }
 
     enum Failure: LocalizedError {
         case tooLarge
-        var errorDescription: String? { "This handwriting document has reached the 50 MB file limit. Its previous revision is saved. Undo recent edits or erase ink to save again." }
+        var errorDescription: String? { "This handwriting document has reached the 50 MB file limit. Its previous revision is saved. Undo recent edits, remove images, or erase ink to save again." }
     }
 }
 

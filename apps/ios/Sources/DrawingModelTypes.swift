@@ -24,11 +24,11 @@ struct DrawingSnapshot: Sendable {
         return (bytes, CGSize(width: bitmap.width, height: bitmap.height))
     }
 
-    func preview(in rect: CGRect, maxPixels: CGFloat) -> Data? {
-        previewImage(in: rect, maxPixels: maxPixels)?.pngData()
+    func preview(in rect: CGRect, maxPixels: CGFloat, images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> Data? {
+        previewImage(in: rect, maxPixels: maxPixels, images: images, imageOffset: imageOffset)?.pngData()
     }
 
-    private func previewImage(in rect: CGRect, maxPixels: CGFloat) -> UIImage? {
+    private func previewImage(in rect: CGRect, maxPixels: CGFloat, images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> UIImage? {
         guard rect.width.isFinite, rect.height.isFinite else { return nil }
         let scale = min(2, maxPixels / max(rect.width, rect.height))
         var image: UIImage!
@@ -38,6 +38,7 @@ struct DrawingSnapshot: Sendable {
             image = UIGraphicsImageRenderer(size: rect.size, format: format).image { context in
                 UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: rect.size))
                 drawPaper(in: rect)
+                for image in images { image.draw(in: rect, offset: imageOffset) }
                 ink.draw(in: CGRect(origin: .zero, size: rect.size))
             }
         }

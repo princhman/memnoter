@@ -8,7 +8,9 @@ import SwiftUI
     private let preferences: UserDefaults
     private var documentId: String
     private var contentId = ""
-    private var origin = CGPoint.zero
+    private var origin = CGPoint.zero {
+        didSet { canvas.imageLayer?.origin = origin }
+    }
     private var placing = false
     private var pendingViewport: HandwritingViewport?
     private var autosave: Task<Void, Never>?
@@ -38,6 +40,7 @@ import SwiftUI
     private(set) var canRedo = false
     private(set) var recoveredCopy = false
     var error: String?
+    var imageError: String?
     var tool: DrawingTool = .pen { didSet { updateInput() } }
     var ink: DrawingInk = .black { didSet { updateInput() } }
     var inkWidth: CGFloat = 3 { didSet { updateInput() } }
@@ -49,6 +52,12 @@ import SwiftUI
         }
     }
     var navigating = false { didSet { updateInput() } }
+    var selectingImages = false {
+        didSet {
+            canvas.imageLayer?.isSelecting = selectingImages
+            updateInput()
+        }
+    }
     var fingerDrawing = false {
         didSet {
             preferences.set(fingerDrawing, forKey: "handwriting.fingerDrawing")
@@ -74,14 +83,32 @@ import SwiftUI
         canvas.isUserInteractionEnabled = false
         history.levelsOfUndo = 24
         history.groupsByEvent = false
+        let images = canvas.installImages(history: history, changed: { [weak self] in
+            self?.changed()
+            self?.refreshHistory()
+        }, reportError: { [weak self] in self?.imageError = $0.localizedDescription })
+        images.canEdit = { [weak self] in
+            guard let self else { return false }
+            return canvas.toolsEnabled && !loading && !usingTool
+        }
+        images.acceptsLongPress = { [weak self] in
+            guard let self else { return false }
+            return !fingerDrawing || navigating || selectingImages
+        }
+        images.didPaste = { [weak self] in
+            guard let self, canvas.toolsEnabled, !usingTool else { return }
+            navigating = false
+            selectingImages = true
+        }
         updateInput()
     }
 
     private func updateInput() {
         canvas.tool = tool.pencilKitTool(ink: ink, inkWidth: inkWidth, eraserWidth: eraserWidth)
         canvas.drawingPolicy = fingerDrawing ? .anyInput : .pencilOnly
-        canvas.drawingGestureRecognizer.isEnabled = !navigating
-        canvas.panGestureRecognizer.minimumNumberOfTouches = navigating || !fingerDrawing ? 1 : 2
+        let handsOnly = navigating || selectingImages
+        canvas.drawingGestureRecognizer.isEnabled = !handsOnly
+        canvas.panGestureRecognizer.minimumNumberOfTouches = handsOnly || !fingerDrawing ? 1 : 2
     }
 
     func load() async {
@@ -105,11 +132,14 @@ import SwiftUI
             canvas.showsVerticalScrollIndicator = !canvas.handwritingWhiteboard
             canvas.isDirectionalLockEnabled = !canvas.handwritingWhiteboard
             setDrawing(archive.drawing)
+            canvas.imageLayer?.pageWidth = canvas.handwritingWhiteboard ? nil : DrawingModel.page.width
+            canvas.imageLayer?.restore(archive.images)
             if canvas.handwritingWhiteboard {
                 pendingViewport = validViewport ?? HandwritingViewport(x: 0, y: 0, zoom: 1)
             } else {
                 let inkBounds = archive.drawing.bounds
-                let bottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : inkBounds.maxY
+                let inkBottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : inkBounds.maxY
+                let bottom = archive.images.reduce(inkBottom) { max($0, $1.frame.maxY) }
                 let top = max(0, validViewport?.y ?? 0)
                 canvas.restoreView(DrawingViewState(top: top, height: max(1440, max(top, bottom) + 900)),
                                    maximumHeight: .greatestFiniteMagnitude)
@@ -174,7 +204,8 @@ import SwiftUI
     }
 
     private func settleViewport() {
-        guard !placing, !loading, !usingTool, !canvas.isZooming, !canvas.isDragging, !canvas.isDecelerating else { return }
+        guard !placing, !loading, !usingTool, canvas.imageLayer?.isDragging != true,
+              !canvas.isZooming, !canvas.isDragging, !canvas.isDecelerating else { return }
         if layout == .whiteboard {
             let inset = min(canvas.bounds.width, canvas.bounds.height) * 0.75
             if canvas.contentOffset.x < inset || canvas.contentOffset.y < inset
@@ -198,6 +229,7 @@ import SwiftUI
         if !decelerate { settleViewport() }
     }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settleViewport() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { canvas.imageLayer?.keepControlsInFront() }
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { settleViewport() }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
@@ -262,8 +294,16 @@ import SwiftUI
         canRedo = history.canRedo
     }
 
-    func undo() { guard !usingTool else { return }; history.undo(); refreshHistory() }
-    func redo() { guard !usingTool else { return }; history.redo(); refreshHistory() }
+    func undo() {
+        guard !usingTool, canvas.imageLayer?.isDragging != true else { return }
+        history.undo()
+        refreshHistory()
+    }
+    func redo() {
+        guard !usingTool, canvas.imageLayer?.isDragging != true else { return }
+        history.redo()
+        refreshHistory()
+    }
 
     private func changed() {
         canvas.keepWritingRoom()
@@ -301,7 +341,7 @@ import SwiftUI
         if revision != savedRevision, let layout {
             let generation = revision
             let archive = HandwritingArchive(layout: layout, paper: paper, origin: origin, drawing: canvas.drawing,
-                                             viewport: viewport())
+                                             viewport: viewport(), images: canvas.imageLayer?.images ?? [])
             let base64 = try await Task.detached(priority: .utility) { try archive.encoded().base64EncodedString() }.value
             let args = Save(id: documentId, expectedContentId: contentId, bytesBase64: base64)
             let saved: LibraryDocument
@@ -393,6 +433,10 @@ struct HandwritingEditor: View {
             Button("Retry") { Task { await save() } }
             Button("Keep editing", role: .cancel) {}
         } message: { Text(model.error ?? "") }
+        .alert("Couldn't paste image", isPresented: Binding(get: { model.imageError != nil },
+                                                           set: { if !$0 { model.imageError = nil } })) {
+            Button("OK") { model.imageError = nil }
+        } message: { Text(model.imageError ?? "") }
     }
 
     private var toolbar: some View {
@@ -401,12 +445,20 @@ struct HandwritingEditor: View {
                 toolButton("Undo", "arrow.uturn.backward", action: model.undo).disabled(!model.canUndo)
                 toolButton("Redo", "arrow.uturn.forward", action: model.redo).disabled(!model.canRedo)
                 ForEach(DrawingTool.allCases) { tool in
-                    toolButton(tool.title, tool.symbol, selected: !model.navigating && model.tool == tool) {
+                    toolButton(tool.title, tool.symbol, selected: !model.navigating && !model.selectingImages && model.tool == tool) {
                         model.tool = tool
                         model.navigating = false
+                        model.selectingImages = false
                     }
                 }
-                toolButton("Pan", "hand.raised", selected: model.navigating) { model.navigating.toggle() }
+                toolButton("Pan", "hand.raised", selected: model.navigating) {
+                    model.selectingImages = false
+                    model.navigating.toggle()
+                }
+                toolButton("Select images", "photo.on.rectangle", selected: model.selectingImages) {
+                    model.navigating = false
+                    model.selectingImages.toggle()
+                }
                 toolButton("Ink options", "slider.horizontal.3") { inkOptions = true }
                     .popover(isPresented: $inkOptions) { inkSettings }
                 Menu {
@@ -415,6 +467,8 @@ struct HandwritingEditor: View {
                             ForEach(DrawingPaperStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                         }
                     }
+                    Button("Paste image", systemImage: "clipboard") { model.canvas.imageLayer?.paste() }
+                        .disabled(model.canvas.imageLayer?.canPaste != true)
                     Toggle("Draw with finger", isOn: $model.fingerDrawing)
                 } label: {
                     Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
@@ -434,6 +488,7 @@ struct HandwritingEditor: View {
                 model.ink = $0
                 if !model.tool.usesInk { model.tool = .pen }
                 model.navigating = false
+                model.selectingImages = false
             }
             if model.tool == .eraser {
                 Text("Eraser size").font(.headline)
@@ -465,10 +520,13 @@ struct HandwritingEditor: View {
 
     private func close() {
         closing = true
+        model.canvas.toolsEnabled = false
         Task {
             defer { closing = false }
+            await model.canvas.imageLayer?.finishImport()
             await save()
             if model.error == nil || model.layout == nil { dismiss() }
+            else { model.canvas.toolsEnabled = true }
         }
     }
 }

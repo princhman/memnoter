@@ -50,3 +50,27 @@ final class DrawingImageTests: XCTestCase {
         }
     }
 }
+
+extension DrawingImageTests {
+    func testImageOnlyHandwritingPublishesPreviewAndRestoresWorldCoordinates() throws {
+        var photo = try DrawingImage.prepare(samplePNG())
+        for layout in HandwritingLayout.allCases {
+            let origin = layout == .whiteboard ? CGPoint(x: -11_000, y: 4_000) : .zero
+            photo.frame = CGRect(x: origin.x + 100, y: origin.y + 400, width: 300, height: 150)
+            let archive = HandwritingArchive(layout: layout, paper: .grid, origin: origin, drawing: PKDrawing(),
+                                             images: [photo])
+            let bytes = try archive.encoded()
+            let decoded = try HandwritingArchive.decode(bytes)
+            XCTAssertEqual(decoded.layout, layout)
+            XCTAssertEqual(decoded.origin, origin)
+            XCTAssertTrue(decoded.drawing.strokes.isEmpty)
+            XCTAssertEqual(decoded.images.first?.frame, photo.frame)
+            XCTAssertEqual(decoded.images.first?.bytes, photo.bytes)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try bytes.write(to: url)
+            let png = try XCTUnwrap(HandwritingArchive.readThumbnail(at: url.path))
+            XCTAssertEqual(UIImage(data: png)?.size.width, 176)
+        }
+    }
+}
