@@ -40,7 +40,7 @@ function cardFace(face: ReturnType<typeof cardSnapshot>[number]["front"]): strin
       case "text": return segment.text;
       case "break": return "\n";
       case "math": return segment.tex;
-      case "image": return audioLabel(segment.alt) ? "Audio" : "Image";
+      case "image": return audioLabel(segment.alt) ? " [Audio] " : " [Image] ";
       case "cloze": return cardFace(segment.children);
       case "blank":
       case "hidden": return "[…]";
@@ -69,7 +69,8 @@ export async function importAnki(
   importing = true;
   const saved: { id: string; name: string }[] = [];
   const warnings = [...plan.warnings];
-  const counts = { cards: 0, attachments: 0, suspended: 0, tagged: 0, flagged: 0, scheduled: 0, reviews: 0 };
+  const counts = { cards: 0, suspended: 0, tagged: 0, flagged: 0, scheduled: 0, reviews: 0 };
+  const savedAttachments = new Set<string>();
   let settingsModules = 0;
   try {
     return await writeOperation(async permit => {
@@ -173,7 +174,7 @@ export async function importAnki(
             : await call<string>("import_card_module", { name, bytes: Array.from(bytes), cards: cardData });
           saved.push({ id, name });
           counts.cards += cards.length;
-          counts.attachments += images.length;
+          for (const ref of ids.keys()) savedAttachments.add(sourceName(ref));
           counts.suspended += metadata.filter(card => card.suspended).length;
           counts.tagged += metadata.filter(card => card.tags.length).length;
           counts.flagged += metadata.filter(card => card.flag).length;
@@ -184,7 +185,7 @@ export async function importAnki(
           catch (error) { console.error("Could not refresh search for imported cards", error); }
         } finally { persisted.destroy(); }
       }
-      return { modules: saved, ...counts, warnings, settingsModules };
+      return { modules: saved, ...counts, attachments: savedAttachments.size, warnings, settingsModules };
     });
   } catch (error) {
     const completed = saved.length ? ` Saved modules: ${saved.map(m => m.name).join(", ")}.` : "";
