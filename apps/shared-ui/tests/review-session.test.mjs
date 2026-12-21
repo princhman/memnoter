@@ -89,3 +89,27 @@ test('a failed sibling read reloads the delayed reverse without grading twice', 
   assert.equal(state.reviewed, 1);
   assert.equal(writes.length, 1);
 });
+
+test('cram reviews each selected card once and undo and redo stay in the session', async () => {
+  const writes = [];
+  mockIPC((_command, { command }) => {
+    if (command === 'due_cards') return [{ ...card('first'), state: 2 }, card('second')];
+    if (command === 'review_card' || command === 'undo_review') writes.push(command);
+    return [];
+  });
+  const session = new ReviewSession();
+  await session.loadSource({ selection: { random: true }, reschedule: false });
+  assert.equal(session.getSnapshot().card.id, 'first');
+  session.reveal();
+  await session.rate(3);
+  assert.equal(session.getSnapshot().card.id, 'second');
+  await session.undo();
+  assert.equal(session.getSnapshot().card.id, 'first');
+  await session.redo();
+  assert.equal(session.getSnapshot().card.id, 'second');
+  session.reveal();
+  await session.rate(1);
+  assert.equal(session.getSnapshot().card, undefined);
+  assert.equal(session.getSnapshot().reviewed, 2);
+  assert.deepEqual(writes, []);
+});

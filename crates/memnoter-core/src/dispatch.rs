@@ -114,13 +114,29 @@ commands! { core;
     search_notes(query: String, limit: i64) => crate::search_notes(&core.db, query, limit);
     sync_cards(module_id: String, cards: Vec<CardContent>, update_id: Option<i64>, note_snapshot: Option<Vec<u8>>) => crate::cards::sync_cards_at_snapshot(&core.db, module_id, cards, update_id, note_snapshot);
     transfer_card(op: String, from: String, to: String, to_module: String) => crate::card_moves::transfer_card(&core.db, op, from, to, to_module);
-    due_cards(module_id: Option<String>, now: i64, created_at_cutoff: Option<i64>) => crate::cards::due_cards(&core.db, module_id, now, created_at_cutoff);
+    due_cards(module_id: Option<String>, now: i64, created_at_cutoff: Option<i64>, study_now: Option<i64>, selection: Option<crate::study::Selection>) =>
+        if let Some(study_now) = study_now { crate::cards::study_queue(&core.db, module_id, study_now, created_at_cutoff.is_some(), selection) }
+        else { crate::cards::legacy_due_cards(&core.db, module_id, now, created_at_cutoff) };
+    browse_cards(query: crate::card_browser::BrowseQuery, now: Option<i64>) => crate::card_browser::browse(&core.db, query, now);
+    card_history(card_id: String) => crate::cards::history(&core.db, card_id);
+    list_tags(module_id: Option<String>) => crate::card_browser::list_tags(&core.db, module_id);
+    set_card_state(card_ids: Vec<String>, edits: Vec<crate::card_state::Edit>) => crate::card_state::edit(&core.db, card_ids, edits);
+    undo_card_state(token: crate::card_state::UndoToken) => crate::card_state::revert(&core.db, token);
+    copy_card_tags(copies: std::collections::BTreeMap<String, String>) => crate::card_state::copy_tags(&core.db, copies);
+    study_options() => crate::study::get(&core.db);
+    set_study_options(module_id: Option<String>, patch: std::collections::BTreeMap<String, serde_json::Value>, inherit: Option<Vec<String>>) => crate::study::set(&core.db, module_id, patch, inherit.unwrap_or_default());
+    apply_anki_study_defaults() => crate::study::apply_anki_defaults(&core.db);
+    study_day(now: i64) => crate::study::current_day(&core.db, now);
+    extend_new_cards(module_id: Option<String>, count: u32, now: i64) => crate::study::extend_new(&core.db, module_id, count, now);
     card_schedules(module_id: String) => crate::cards::card_schedules(&core.db, module_id);
     home_activity() => crate::activity::history(&core.db);
-    due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::due_counts(&core.db, now, day_end, created_at_cutoff);
+    due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::study_counts(&core.db, now, day_end, created_at_cutoff);
     import_card_history(histories: Vec<crate::cards::CardHistory>) => crate::cards::import_card_history(&core.db, histories);
-    review_card(card_id: String, expected_reps: i64, card: ReviewedCard, log: ReviewLog) => crate::cards::review_card(&core.db, card_id, expected_reps, card, log);
-    undo_review(card_id: String, expected_reps: i64, previous: ReviewedCard, previous_fsrs_model: Option<String>, review_time: i64) => crate::cards::undo_review(&core.db, card_id, expected_reps, previous, previous_fsrs_model, review_time);
+    review_card(card_id: String, expected_reps: i64, card: ReviewedCard, log: ReviewLog, expected_schedule: Option<ReviewedCard>) => {
+        let guarded = expected_schedule.is_some();
+        crate::cards::grade(&core.db, card_id, expected_reps, card, log, expected_schedule).map(|receipt| guarded.then_some(receipt))
+    };
+    undo_review(card_id: String, expected_reps: i64, previous: ReviewedCard, previous_fsrs_model: Option<String>, review_time: i64, effects: Option<crate::card_state::UndoToken>) => crate::cards::undo_grade(&core.db, card_id, expected_reps, previous, previous_fsrs_model, review_time, effects);
     unindexed_card_modules() => crate::cards::unindexed_card_modules(&core.db);
     list_backups() => crate::backups::list_backups(core.data_dir());
     backup_now() => crate::backups::backup_now(core.data_dir(), &core.db);

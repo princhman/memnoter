@@ -15,6 +15,7 @@ yrs = "0.24"
 aes-gcm = "0.10"
 pbkdf2 = "0.12"
 sha2 = "0.10"
+unicode-casefold = "0.2"
 unicode-normalization = "0.1"
 base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }

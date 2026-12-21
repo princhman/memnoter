@@ -1211,6 +1211,34 @@ fn save_doc(conn: &Connection, doc_id: &str, doc: &Doc) -> CommandResult<()> {
     .map_err(db_err)
 }
 
+pub(crate) fn write_map(
+    conn: &Connection,
+    name: &str,
+    map_name: &str,
+    rows: Vec<(String, String)>,
+) -> CommandResult<()> {
+    let vault = name == VAULT_DOC;
+    let doc = if vault {
+        load_vault(conn)?
+    } else {
+        load_doc(conn, name)?
+    };
+    let map = doc.get_or_insert_map(map_name);
+    let update = {
+        let mut txn = doc.transact_mut();
+        for (key, value) in rows {
+            map.insert(&mut txn, key, value);
+        }
+        txn.encode_update_v1()
+    };
+    if vault {
+        save_vault(conn, &doc)?;
+    } else {
+        save_doc(conn, name, &doc)?;
+    }
+    push_outbox(conn, name, &update)
+}
+
 pub(crate) fn string_entries(doc: &Doc, map_name: &str) -> Vec<(String, String)> {
     let map = doc.get_or_insert_map(map_name);
     let txn = doc.transact();
@@ -1253,15 +1281,17 @@ fn apply_review_doc(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
     }
     for (sync_id, row) in string_entries(doc, REVIEW_LOG_MAP) {
         if row.is_empty() {
-            conn.execute("delete from review_log where sync_id = ?1", [&sync_id])
-                .map_err(db_err)?;
+            changed |= conn
+                .execute("delete from review_log where sync_id = ?1", [&sync_id])
+                .map_err(db_err)?
+                > 0;
             continue;
         }
         let Some(card_id) = crate::card_moves::card_of(&row) else {
             continue;
         };
         if !crate::card_moves::involved(conn, &card_id)? {
-            insert_log(conn, &sync_id, &row, &card_id)?;
+            changed |= insert_log(conn, &sync_id, &row, &card_id)? > 0;
         }
     }
     Ok(changed)
@@ -1294,6 +1324,7 @@ pub(crate) fn insert_log(
 // After a note's cards were (re)indexed, gives new card rows their synced
 // review state.
 pub fn apply_reviews(conn: &Connection, module_id: &str) -> CommandResult<()> {
+    crate::card_state::project_module(conn, module_id)?;
     let moved = crate::card_moves::cards_in(conn, module_id)?;
     crate::card_moves::materialize(conn, moved)?;
     if !is_enabled(conn)? {
@@ -1308,7 +1339,9 @@ pub fn apply_reviews(conn: &Connection, module_id: &str) -> CommandResult<()> {
         .map_err(db_err)?
         .is_some();
     if exists {
-        apply_review_doc(conn, &load_doc(conn, &doc_id)?)?;
+        let doc = load_doc(conn, &doc_id)?;
+        apply_review_doc(conn, &doc)?;
+        crate::card_state::apply_doc(conn, &doc_id, &doc)?;
     }
     Ok(())
 }
@@ -1643,6 +1676,7 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
         [scoped_deletes.is_some()],
     ).map_err(db_err)?;
     crate::pdf_annotations::seed(conn, &doc, scoped_deletes)?;
+    crate::study::seed_options(conn, &doc)?;
     save_vault(conn, &doc)?;
     let state = doc
         .transact()
@@ -1701,11 +1735,12 @@ fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResul
                 .map_err(db_err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
         };
-        if states.is_empty() && logs.is_empty() {
-            continue;
-        }
         let doc_id = review_doc_id(module_id);
         let doc = Doc::new();
+        let has_metadata = crate::card_state::seed_doc(conn, &doc_id, &doc)?;
+        if states.is_empty() && logs.is_empty() && !has_metadata {
+            continue;
+        }
         let cards = doc.get_or_insert_map(REVIEW_CARDS_MAP);
         let log = doc.get_or_insert_map(REVIEW_LOG_MAP);
         {
@@ -2194,6 +2229,7 @@ pub(crate) fn apply_remote(
         // Remote file tombstones leave local bytes intact: note/card references
         // and undo leases remain authoritative. Normal cleanup reclaims them.
         save_vault(&tx, &doc)?;
+        result.reviews_changed |= crate::study::apply_options(&tx, &doc)?;
     }
     let (changed, deleted) = reconcile(&tx, &doc)?;
     result.annotations_changed = crate::pdf_annotations::reconcile(&tx, &doc)?;
@@ -2254,7 +2290,9 @@ pub(crate) fn apply_remote(
     let mut moved_cards = HashSet::new();
     let mut received = HashSet::new();
     for (op, updates) in moves {
-        received.extend(crate::card_moves::receive(&tx, &op, &updates)?);
+        let (card, changed) = crate::card_moves::receive(&tx, &op, &updates)?;
+        received.extend(card);
+        result.reviews_changed |= changed;
     }
     let mut reviews: BTreeMap<String, Vec<RemoteEntry>> = BTreeMap::new();
     for entry in review_entries {
@@ -2275,6 +2313,7 @@ pub(crate) fn apply_remote(
         }
         save_doc(&tx, &doc_id, &doc)?;
         result.reviews_changed |= apply_review_doc(&tx, &doc)?;
+        result.reviews_changed |= crate::card_state::apply_doc(&tx, &doc_id, &doc)?;
         for card in crate::card_moves::cards_in(&tx, module_id)? {
             crate::card_moves::fold(&tx, &card)?;
             moved_cards.insert(card);

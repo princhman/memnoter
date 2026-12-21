@@ -7,7 +7,17 @@ struct NoteModule: Codable, Identifiable, Hashable, Sendable {
     let heading_numbering: Bool
 }
 struct SearchHit: Codable, Sendable { let module_id: String; let name: String; let snippet: String }
-struct DueCount: Codable, Sendable { let moduleId: String; let count: Int; let new: Int; let learning: Int; let review: Int }
+struct DueCount: Codable, Sendable {
+    struct Split: Codable, Sendable { let new: Int; let learning: Int; let review: Int }
+    let moduleId: String
+    let count: Int
+    let new: Int
+    let learning: Int
+    let review: Int
+    let all: Split?
+
+    var allModules: Split { all ?? Split(new: new, learning: learning, review: review) }
+}
 struct Backup: Codable, Identifiable, Sendable { let id: String; let created_at: Int64 }
 struct SavedFile: Codable, Sendable { let id: String; let path: String; let file_type: String }
 struct Empty: Encodable, Sendable {}
@@ -17,6 +27,8 @@ struct RenameArgs: Encodable, Sendable { let moduleId: String; let name: String 
 struct NumberingArgs: Encodable, Sendable { let moduleId: String; let enabled: Bool }
 struct SearchArgs: Encodable, Sendable { let query: String; let limit: Int = 50 }
 struct CountArgs: Encodable, Sendable { let now: Int64; let dayEnd: Int64; var createdAtCutoff: Int64? = nil }
+struct StudyDayArgs: Encodable, Sendable { let now: Int64 }
+struct StudyDayEnd: Decodable, Sendable { let end: Int64 }
 struct FileArgs: Encodable, Sendable { let moduleId: String; let bytes: [UInt8]; let mimeType: String }
 struct DocumentPathArgs: Encodable, Sendable { let moduleId: String; let path: String }
 struct PdfChunkArgs: Codable, Sendable { let documentId: String; let offset: Int; let length: Int }

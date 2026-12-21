@@ -223,7 +223,8 @@ pub fn announce(
         | "save_sidebar_items"
         | "set_module_numbering" => ("desktop-library-changed", serde_json::Value::Null),
         "index_note" => ("desktop-search-changed", serde_json::Value::Null),
-        "review_card" | "undo_review" | "sync_cards" => {
+        "review_card" | "undo_review" | "sync_cards" | "set_card_state" | "undo_card_state"
+        | "copy_card_tags" | "set_study_options" | "apply_anki_study_defaults" | "extend_new_cards" => {
             ("desktop-cards-changed", serde_json::Value::Null)
         }
         "question_bank_edit"
