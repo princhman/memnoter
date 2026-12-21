@@ -12,6 +12,8 @@
 //!   `sync_docs`. Map "cards" holds each reviewed card's FSRS state as JSON
 //!   (the latest write wins); map "log" holds review log rows by `sync_id`, with
 //!   "" marking a review that was undone.
+//! - Card metadata lives in 256 identity-based "r-card-state-<hex>" shards.
+//!   Card moves project metadata across lineage without copying it into notes.
 //! - Images: the vault's "files" map records each file's module and type, and
 //!   `sync_file_uploads` queues files to upload. Other devices download what
 //!   they are missing; the bytes go to R2, encrypted, not through the log.
@@ -1341,7 +1343,6 @@ pub fn apply_reviews(conn: &Connection, module_id: &str) -> CommandResult<()> {
     if exists {
         let doc = load_doc(conn, &doc_id)?;
         apply_review_doc(conn, &doc)?;
-        crate::card_state::apply_doc(conn, &doc_id, &doc)?;
     }
     Ok(())
 }
@@ -1695,6 +1696,7 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
     )
     .map_err(db_err)?;
     seed_reviews(conn, &modules)?;
+    crate::card_state::seed(conn)?;
     crate::card_moves::seed(conn)
 }
 
@@ -1737,8 +1739,7 @@ fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResul
         };
         let doc_id = review_doc_id(module_id);
         let doc = Doc::new();
-        let has_metadata = crate::card_state::seed_doc(conn, &doc_id, &doc)?;
-        if states.is_empty() && logs.is_empty() && !has_metadata {
+        if states.is_empty() && logs.is_empty() {
             continue;
         }
         let cards = doc.get_or_insert_map(REVIEW_CARDS_MAP);
@@ -2290,9 +2291,7 @@ pub(crate) fn apply_remote(
     let mut moved_cards = HashSet::new();
     let mut received = HashSet::new();
     for (op, updates) in moves {
-        let (card, changed) = crate::card_moves::receive(&tx, &op, &updates)?;
-        received.extend(card);
-        result.reviews_changed |= changed;
+        received.extend(crate::card_moves::receive(&tx, &op, &updates)?);
     }
     let mut reviews: BTreeMap<String, Vec<RemoteEntry>> = BTreeMap::new();
     for entry in review_entries {
@@ -2300,7 +2299,8 @@ pub(crate) fn apply_remote(
     }
     for (doc_id, entries) in reviews {
         let module_id = &doc_id[REVIEW_PREFIX.len()..];
-        if vault.get(module_id).is_some_and(|module| module.deleted) {
+        let state_shard = doc_id.starts_with(crate::card_state::PREFIX);
+        if !state_shard && vault.get(module_id).is_some_and(|module| module.deleted) {
             continue;
         }
         let doc = load_doc(&tx, &doc_id)?;
@@ -2312,8 +2312,11 @@ pub(crate) fn apply_remote(
             }
         }
         save_doc(&tx, &doc_id, &doc)?;
+        if state_shard {
+            result.reviews_changed |= crate::card_state::apply_doc(&tx, &doc_id, &doc)?;
+            continue;
+        }
         result.reviews_changed |= apply_review_doc(&tx, &doc)?;
-        result.reviews_changed |= crate::card_state::apply_doc(&tx, &doc_id, &doc)?;
         for card in crate::card_moves::cards_in(&tx, module_id)? {
             crate::card_moves::fold(&tx, &card)?;
             moved_cards.insert(card);

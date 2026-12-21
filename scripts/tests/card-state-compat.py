@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Run with command-harness binaries built from HEAD and the v0.2.1 tag.
+
+In each checkout: CARGO_BUILD_JOBS=4 cargo build -p memnoter-core --example command-harness
+Usage: python3 scripts/tests/card-state-compat.py CURRENT_HARNESS V0_2_1_HARNESS
+"""
+
+import contextlib
+import json
+import subprocess
+import sys
+import uuid
+
+
+class Peer:
+    def __init__(self, binary, stack):
+        self.child = stack.enter_context(
+            subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        )
+        stack.callback(self.child.stdin.close)
+        self.call("sync_enable", account="{}")
+
+    def call(self, command, **args):
+        self.child.stdin.write(json.dumps(dict(command=command, args=args)) + "\n")
+        self.child.stdin.flush()
+        line = self.child.stdout.readline()
+        assert line, f"{command}: harness exited"
+        response = json.loads(line)
+        assert "error" not in response, (command, response)
+        return response["value"]
+
+    def generation(self):
+        return self.call("sync_status")["generation"]
+
+    def drain(self):
+        generation = self.generation()
+        entries = self.call("sync_outbox", generation=generation, limitBytes=12_000_000)
+        if entries:
+            self.call("sync_ack", generation=generation, maxId=entries[-1]["id"])
+        return entries
+
+    def receive(self, entries):
+        cursor = self.call("sync_status")["cursor"]
+        payload = []
+        for entry in entries:
+            # Empty entries represent a server drop. The vault tombstone
+            # travels separately and is what deletes a note at the receiver.
+            if entry["bytes"]:
+                cursor += 1
+                payload.append(dict(doc=entry["doc"], bytes=entry["bytes"], seq=cursor))
+        self.call("sync_apply", generation=self.generation(), cursor=cursor, entries=payload)
+
+    def snapshot(self, doc):
+        return dict(doc=doc, bytes=self.call("sync_snapshot", generation=self.generation(), doc=doc))
+
+    def index(self, module, card):
+        self.call("sync_cards", moduleId=module, cards=[dict(id=card, kind="basic", front=[], back=[])])
+
+    def schedule(self, card):
+        return self.call("card_history", cardId=card)["schedule"]
+
+
+def legacy_move_and_delete(current, legacy):
+    with contextlib.ExitStack() as stack:
+        writer, released, receiver = (
+            Peer(current, stack), Peer(legacy, stack), Peer(current, stack)
+        )
+        source = writer.call("create_module", name="Source")
+        target = writer.call("create_module", name="Target")
+        initial = writer.drain()
+        for peer in (released, receiver):
+            peer.receive(initial)
+        for peer in (writer, released, receiver):
+            peer.index(source, "before")
+        writer.call("set_card_state", cardIds=["before"], edits=[dict(field="flag", value=4)])
+        metadata = writer.drain()
+        released.receive(metadata)
+        assert [card["id"] for card in released.call("due_cards", now=1 << 50)] == ["before"]
+        assert {item["id"] for item in released.call("modules")} == {source, target}
+        assert len(metadata) == 1
+        shard = metadata[0]["doc"]
+        opaque_snapshot = released.snapshot(shard)
+        assert opaque_snapshot["bytes"]
+        receiver.receive([opaque_snapshot])
+        released.call(
+            "transfer_card", op=str(uuid.uuid4()), **{"from": "before"},
+            to="after", toModule=target
+        )
+        released.index(target, "after")
+        move = released.drain()
+        writer.call("set_card_state", cardIds=["before"], edits=[dict(field="flag", value=7)])
+        late = writer.drain()
+        released.call("delete_module", moduleId=source)
+        deleted = released.drain()
+        assert f"r-{source}" in {item["doc"] for item in deleted if not item["bytes"]}
+        assert shard not in {item["doc"] for item in deleted}
+        fresh = Peer(current, stack)
+        fresh.receive([released.snapshot("vault"), opaque_snapshot, *move])
+        fresh.index(target, "after")
+        assert fresh.schedule("after")["metadata"]["flag"] == 4
+        receiver.receive(move + deleted)
+        receiver.index(target, "after")
+        assert receiver.schedule("after")["metadata"]["flag"] == 4
+        for peer in (fresh, receiver):
+            peer.receive(late)
+            assert peer.schedule("after")["metadata"]["flag"] == 7
+
+
+if __name__ == "__main__":
+    legacy_move_and_delete(*sys.argv[1:])
+    print("v0.2.1 move, deletion, opaque compaction and late metadata passed")

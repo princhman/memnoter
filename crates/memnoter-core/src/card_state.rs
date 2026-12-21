@@ -6,20 +6,50 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
-use yrs::{Doc, Map, Transact};
+use yrs::Doc;
 
 use crate::{db_err, sync, CommandResult, Db};
 
-pub(crate) const MAP: &str = "card_state";
+pub(crate) const PREFIX: &str = "r-card-state-";
+const MAP: &str = "card_state";
+
+fn shard(id: &str) -> u8 {
+    // Stable FNV-1a, independent of the note and of Rust's hash implementation.
+    let hash = id.bytes().fold(0x811c9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
+    });
+    hash as u8
+}
+
+fn doc_name(shard: u8) -> String {
+    format!("{PREFIX}{shard:02x}")
+}
+
+pub(crate) fn next_version(previous: Option<&str>) -> String {
+    let prior_clock = previous
+        .and_then(|version| version.split_once(':')?.0.parse::<i64>().ok())
+        .unwrap_or(0);
+    let clock = Utc::now()
+        .timestamp_millis()
+        .max(prior_clock.saturating_add(1));
+    format!("{clock:019}:{}", uuid::Uuid::new_v4().simple())
+}
+
+pub(crate) fn valid_version(version: &str) -> bool {
+    version.split_once(':').is_some_and(|(clock, id)| {
+        clock.len() == 19 && clock.parse::<i64>().is_ok_and(|n| n > 0)
+            && id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     conn.execute_batch(
         "create table if not exists card_state_entries (
-            doc text not null, card_id text not null, field text not null,
+            shard integer not null, card_id text not null, field text not null,
             version text not null, origin text not null, value text not null,
-            primary key(doc, card_id, field)
+            primary key(card_id, field)
          ) without rowid;
-         create index if not exists card_state_identity on card_state_entries(card_id, field, version);
+         create index if not exists card_state_shard on card_state_entries(shard);
          create table if not exists card_metadata (
             card_id text primary key references cards(id) on delete cascade,
             suspended integer not null, buried_until integer, flag integer not null,
@@ -40,35 +70,6 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
             primary key(scope, field)
          ) without rowid;",
     ).map_err(db_err)?;
-    let docs = conn
-        .prepare("select doc from sync_docs where doc glob 'r-*'")
-        .map_err(db_err)?
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(db_err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_err)?;
-    for name in docs {
-        apply_doc(conn, &name, &sync::load_doc(conn, &name)?)?;
-    }
-    let moves = conn
-        .prepare("select op from card_moves")
-        .map_err(db_err)?
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(db_err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_err)?;
-    for op in moves {
-        let name = format!("{}{op}", crate::card_moves::PREFIX);
-        if let Some(bytes) = crate::card_moves::snapshot(conn, &op)? {
-            use yrs::{updates::decoder::Decode, Update};
-            let doc = Doc::new();
-            doc.transact_mut()
-                .apply_update(Update::decode_v1(&bytes).map_err(db_err)?)
-                .map_err(db_err)?;
-            apply_doc(conn, &name, &doc)?;
-        }
-    }
-    crate::study::apply_options(conn, &sync::load_vault(conn)?)?;
     Ok(())
 }
 
@@ -181,29 +182,56 @@ fn valid_field(field: &str, value: &Value) -> bool {
 
 fn store(
     conn: &Connection,
-    doc: &str,
+    bucket: u8,
     id: &str,
     field: &str,
     entry: &Entry,
 ) -> CommandResult<bool> {
     Ok(conn.execute(
-        "insert into card_state_entries(doc, card_id, field, version, origin, value) values (?1, ?2, ?3, ?4, ?5, ?6)
-         on conflict(doc,card_id,field) do update set version=excluded.version, origin=excluded.origin, value=excluded.value
-         where version<>excluded.version or origin<>excluded.origin or value<>excluded.value",
-        params![doc, id, field, entry.version, entry.origin, entry.value.to_string()],
+        "insert into card_state_entries(shard, card_id, field, version, origin, value) values (?1, ?2, ?3, ?4, ?5, ?6)
+         on conflict(card_id,field) do update set version=excluded.version, origin=excluded.origin, value=excluded.value
+         where version<excluded.version",
+        params![bucket, id, field, entry.version, entry.origin, entry.value.to_string()],
     ).map_err(db_err)? > 0)
+}
+
+// A version is part of the Yjs key. A stale seed can reintroduce a value,
+// but cannot hide a newer revision behind Yjs's map conflict resolution.
+fn wire_entry(id: &str, field: &str, entry: &Entry) -> (String, String) {
+    let key = json!([id, field, entry.version]).to_string();
+    let value = if entry.origin == entry.version {
+        json!([entry.value])
+    } else {
+        json!([entry.value, entry.origin])
+    };
+    (key, value.to_string())
 }
 
 pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResult<bool> {
     let mut changed = BTreeSet::new();
     for (key, value) in sync::string_entries(doc, MAP) {
-        let Ok((id, field)) = serde_json::from_str::<(String, String)>(&key) else {
+        let Ok((id, field, version)) = serde_json::from_str::<(String, String, String)>(&key) else {
             continue;
         };
-        let Ok(entry) = serde_json::from_str::<Entry>(&value) else {
+        let bucket = shard(&id);
+        if doc_name(bucket) != name || !valid_version(&version) {
+            continue;
+        }
+        let Ok(mut parts) = serde_json::from_str::<Vec<Value>>(&value) else {
             continue;
         };
-        if valid_field(&field, &entry.value) && store(conn, name, &id, &field, &entry)? {
+        let origin = match parts.len() {
+            1 => version.clone(),
+            2 => match parts.pop().and_then(|part| part.as_str().map(str::to_owned)) {
+                Some(origin) if origin.is_empty() || valid_version(&origin) => origin,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let value = parts.pop().unwrap();
+        if valid_field(&field, &value)
+            && store(conn, bucket, &id, &field, &Entry { version, origin, value })?
+        {
             changed.insert(id);
         }
     }
@@ -213,28 +241,27 @@ pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResu
     Ok(!changed.is_empty())
 }
 
-pub(crate) fn seed_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResult<bool> {
-    let mut stmt = conn
-        .prepare(
-            "select card_id, field, version, origin, value from card_state_entries where doc=?1",
-        )
-        .map_err(db_err)?;
-    let mut rows = stmt.query([name]).map_err(db_err)?;
-    let map = doc.get_or_insert_map(MAP);
-    let mut txn = doc.transact_mut();
-    let mut any = false;
+pub(crate) fn seed(conn: &Connection) -> CommandResult<()> {
+    let mut stmt = conn.prepare(
+        "select shard, card_id, field, version, origin, value from card_state_entries order by shard",
+    ).map_err(db_err)?;
+    let mut rows = stmt.query([]).map_err(db_err)?;
+    let mut current = None;
+    let mut updates = Vec::new();
     while let Some(row) = rows.next().map_err(db_err)? {
-        let id: String = row.get(0).map_err(db_err)?;
-        let field: String = row.get(1).map_err(db_err)?;
-        let entry = read_entry(row, 2).map_err(db_err)?;
-        map.insert(
-            &mut txn,
-            wire_key(&id, &field),
-            serde_json::to_string(&entry).map_err(db_err)?,
-        );
-        any = true;
+        let bucket: u8 = row.get(0).map_err(db_err)?;
+        if let Some(prior) = current.filter(|prior| *prior != bucket) {
+            sync::write_map(conn, &doc_name(prior), MAP, std::mem::take(&mut updates))?;
+        }
+        current = Some(bucket);
+        let id: String = row.get(1).map_err(db_err)?;
+        let field: String = row.get(2).map_err(db_err)?;
+        updates.push(wire_entry(&id, &field, &read_entry(row, 3).map_err(db_err)?));
     }
-    Ok(any)
+    if let Some(last) = current {
+        sync::write_map(conn, &doc_name(last), MAP, updates)?;
+    }
+    Ok(())
 }
 
 fn read_entry(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Entry> {
@@ -246,31 +273,18 @@ fn read_entry(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Entry> {
     })
 }
 
-fn wire_key(id: &str, field: &str) -> String {
-    json!([id, field]).to_string()
-}
-
-fn entries(conn: &Connection, ids: &[&str], lineage: bool) -> CommandResult<Entries> {
-    let mut stmt = conn
-        .prepare_cached(
-            "select field, version, origin, value from card_state_entries
-         where card_id=?1 and (?2 or doc not glob 'r-lineage-*')
-         order by field, version desc, doc",
-        )
-        .map_err(db_err)?;
+fn entries(conn: &Connection, ids: &[String]) -> CommandResult<Entries> {
+    let mut stmt = conn.prepare_cached(
+        "select field, version, origin, value from card_state_entries where card_id=?1",
+    ).map_err(db_err)?;
     let mut found = Entries::new();
     for id in ids {
-        let rows = stmt
-            .query_map(params![id, lineage], |r| {
-                Ok((r.get::<_, String>(0)?, read_entry(r, 1)?))
-            })
-            .map_err(db_err)?;
+        let rows = stmt.query_map([id], |r| {
+            Ok((r.get::<_, String>(0)?, read_entry(r, 1)?))
+        }).map_err(db_err)?;
         for row in rows {
             let (field, entry) = row.map_err(db_err)?;
-            if found
-                .get(&field)
-                .is_none_or(|prior| prior.version < entry.version)
-            {
+            if found.get(&field).is_none_or(|prior| prior.version < entry.version) {
                 found.insert(field, entry);
             }
         }
@@ -278,25 +292,9 @@ fn entries(conn: &Connection, ids: &[&str], lineage: bool) -> CommandResult<Entr
     Ok(found)
 }
 
-pub(crate) fn carried(conn: &Connection, card: &str) -> CommandResult<Vec<(String, String)>> {
-    entries(conn, &[card], false)?
-        .into_iter()
-        .map(|(field, value)| {
-            Ok((
-                wire_key(card, &field),
-                serde_json::to_string(&value).map_err(db_err)?,
-            ))
-        })
-        .collect()
-}
-
 fn lineage_entries(conn: &Connection, id: &str) -> CommandResult<Entries> {
     let path = crate::card_moves::metadata_path(conn, id)?;
-    entries(
-        conn,
-        &path.iter().map(String::as_str).collect::<Vec<_>>(),
-        true,
-    )
+    entries(conn, &path)
 }
 
 pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
@@ -358,11 +356,11 @@ pub(crate) fn project_module(conn: &Connection, module: &str) -> CommandResult<(
     Ok(())
 }
 
-fn live_module(conn: &Connection, id: &str) -> CommandResult<String> {
+fn require_live(conn: &Connection, id: &str) -> CommandResult<()> {
     conn.query_row(
-        "select module_id from cards where id=?1 and deleted_at is null",
+        "select 1 from cards where id=?1 and deleted_at is null",
         [id],
-        |r| r.get(0),
+        |_| Ok(()),
     )
     .optional()
     .map_err(db_err)?
@@ -403,7 +401,7 @@ fn edit_values(edit: &Edit, previous: &Entries) -> CommandResult<Vec<(String, Va
     }
 }
 
-type Writes = BTreeMap<String, Vec<(String, String, Entry)>>;
+type Writes = BTreeMap<u8, Vec<(String, String, Entry)>>;
 
 #[derive(Default)]
 struct WriteBatch {
@@ -415,7 +413,6 @@ impl WriteBatch {
     fn stage(
         &mut self,
         id: &str,
-        module: &str,
         field: String,
         value: Value,
         previous: Option<&Entry>,
@@ -433,13 +430,7 @@ impl WriteBatch {
         if *prior == value && restore_origin.is_none() {
             return Ok(());
         }
-        let prior_clock = previous
-            .and_then(|entry| entry.version.split_once(':')?.0.parse::<i64>().ok())
-            .unwrap_or(0);
-        let clock = Utc::now()
-            .timestamp_millis()
-            .max(prior_clock.saturating_add(1));
-        let version = format!("{clock:019}:{}", uuid::Uuid::new_v4());
+        let version = next_version(previous.map(|entry| entry.version.as_str()));
         let origin = restore_origin.unwrap_or_else(|| version.clone());
         self.token.0.push(Change {
             card_id: id.into(),
@@ -447,7 +438,7 @@ impl WriteBatch {
             expected_origin: origin.clone(),
             previous: previous.cloned(),
         });
-        self.writes.entry(module.into()).or_default().push((
+        self.writes.entry(shard(id)).or_default().push((
             id.into(),
             field,
             Entry {
@@ -462,27 +453,19 @@ impl WriteBatch {
     fn commit(self, conn: &Connection) -> CommandResult<UndoToken> {
         let synced = sync::is_enabled(conn)?;
         let mut changed = BTreeSet::new();
-        for (module, rows) in self.writes {
-            let name = sync::review_doc_id(&module);
+        for (bucket, rows) in self.writes {
             let mut updates = Vec::new();
             for (id, field, entry) in rows {
-                store(conn, &name, &id, &field, &entry)?;
-                updates.push((
-                    wire_key(&id, &field),
-                    serde_json::to_string(&entry).map_err(db_err)?,
-                ));
+                store(conn, bucket, &id, &field, &entry)?;
+                updates.push(wire_entry(&id, &field, &entry));
                 changed.insert(id);
             }
             if synced {
-                sync::write_map(conn, &name, MAP, updates)?;
+                sync::write_map(conn, &doc_name(bucket), MAP, updates)?;
             }
         }
         for id in &changed {
-            project(conn, id)?;
-            if crate::card_moves::involved(conn, id)? {
-                crate::card_moves::fold(conn, id)?;
-                crate::card_moves::materialize_metadata(conn, id)?;
-            }
+            crate::card_moves::materialize_metadata(conn, id)?;
         }
         Ok(self.token)
     }
@@ -495,7 +478,7 @@ pub(crate) fn edit_in(
 ) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
     for id in ids.iter().collect::<BTreeSet<_>>() {
-        let module = live_module(conn, id)?;
+        require_live(conn, id)?;
         let prior = lineage_entries(conn, id)?;
         let mut fields = BTreeMap::new();
         for edit in edits {
@@ -503,7 +486,7 @@ pub(crate) fn edit_in(
         }
         for (field, value) in fields {
             let previous = prior.get(&field);
-            batch.stage(id, &module, field, value, previous, None)?;
+            batch.stage(id, field, value, previous, None)?;
         }
     }
     batch.commit(conn)
@@ -524,12 +507,12 @@ pub(crate) fn revert_in(
 ) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
     for change in token.0 {
-        let Ok(module) = live_module(conn, &change.card_id) else {
+        if require_live(conn, &change.card_id).is_err() {
             if strict {
                 return Err("The card no longer exists".into());
             }
             continue;
-        };
+        }
         let found = lineage_entries(conn, &change.card_id)?;
         let prior = found.get(&change.field);
         if prior.is_none_or(|entry| entry.origin != change.expected_origin) {
@@ -545,7 +528,6 @@ pub(crate) fn revert_in(
             });
         batch.stage(
             &change.card_id,
-            &module,
             change.field,
             value,
             prior,
@@ -571,11 +553,11 @@ pub fn copy_tags(db: &Db, copies: BTreeMap<String, String>) -> CommandResult<()>
         if from == to {
             continue;
         }
-        let module = live_module(&tx, &to)?;
+        require_live(&tx, &to)?;
         let target = lineage_entries(&tx, &to)?;
         for (field, entry) in lineage_entries(&tx, &from)? {
             if field.starts_with("tag:") && !entry.value.is_null() && !target.contains_key(&field) {
-                batch.stage(&to, &module, field, entry.value, None, None)?;
+                batch.stage(&to, field, entry.value, None, None)?;
             }
         }
     }
