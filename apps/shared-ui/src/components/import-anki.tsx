@@ -177,7 +177,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
               <Input value={foldersByKey.get(module.key) ?? module.folder ?? ""} placeholder="No folder" onChange={e => setFolders(new Map(foldersByKey).set(module.key, e.target.value))} /></label>
           </section>)}
           {step === 2 && plan && <>
-            <p className="text-muted-foreground">{countLabel(modules.length, "module")}, {countLabel(plan.cards, "card")} and {countLabel(plan.images.length, "image")}</p>
+            <p className="text-muted-foreground">{countLabel(modules.length, "module")}, {countLabel(plan.cards, "card")} and {countLabel(plan.images.length, "attachment")}</p>
             <ul>{modules.map(m => <li key={m.key} className="flex items-baseline justify-between gap-3 py-1">
               <span className="min-w-0">{m.name}{m.folder && <span className="text-muted-foreground"> in {m.folder}</span>}</span>
               <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{countLabel(m.cards, "card")}</span>

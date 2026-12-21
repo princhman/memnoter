@@ -1,3 +1,5 @@
+import { AudioControl } from "./audio-control";
+import { audioLabel, backMediaAlt, isBackMedia, mediaAlt } from "@/lib/card-audio";
 import { MENU_PANEL_OVERLAP } from "./ui/surface";
 import { TAP_DURATION_MS, TAP_MOVEMENT_PX, DOUBLE_TAP_MS, DOUBLE_TAP_DISTANCE_PX } from "@/lib/pointer-gestures";
 import { useEditorHost } from "@/lib/editor-host-context";
@@ -323,7 +325,7 @@ export function SavedImageView(props: NodeViewProps) {
 
   useLayoutEffect(() => {
     if (!image.current) return;
-    image.current.alt = node.attrs.alt ?? "";
+    image.current.alt = mediaAlt(node.attrs.alt ?? "");
     image.current.title = node.attrs.title ?? "";
     const previewWidth = width || (macDrawing && picture?.naturalWidth);
     const previewHeight = height || (macDrawing && picture?.naturalHeight);
@@ -645,7 +647,10 @@ export function SavedImageView(props: NodeViewProps) {
           </ImageActionsMenu>
           {describing && (
             <ImageDescriptionPanel anchor={controlsAnchor ?? host.current?.parentElement ?? null}>
-              <label>Alt text<input key={`alt-${node.attrs.alt}`} defaultValue={node.attrs.alt ?? ""} placeholder="Describe the image" onBlur={(event) => { if (event.target.value !== (node.attrs.alt ?? "")) updateAttributes({ alt: event.target.value }); }} /></label>
+              <label>Alt text<input key={`alt-${node.attrs.alt}`} defaultValue={mediaAlt(node.attrs.alt ?? "")} placeholder="Describe the image" onBlur={event => {
+                const alt = node.attrs.alt ?? "";
+                if (event.target.value !== mediaAlt(alt)) updateAttributes({ alt: isBackMedia(alt) ? backMediaAlt(event.target.value) : event.target.value });
+              }} /></label>
               <label>Title<input key={`title-${node.attrs.title}`} defaultValue={node.attrs.title ?? ""} placeholder="Image title" onBlur={(event) => { if (event.target.value !== (node.attrs.title ?? "")) updateAttributes({ title: event.target.value }); }} /></label>
             </ImageDescriptionPanel>
           )}
@@ -663,7 +668,7 @@ export function SavedImageView(props: NodeViewProps) {
           // Keep the node outline without requesting text input on return.
           finalFocus={environment.isNative ? false : () => editor.isDestroyed ? null : editor.view.dom}
           src={displayedImage && (drawing || displayedImage.source === src) && displayedImage.url ? displayedImage.url : undefined}
-          alt={node.attrs.alt || node.attrs.title || "Image"}
+          alt={mediaAlt(node.attrs.alt ?? "") || node.attrs.title || "Image"}
         />
       )}
     </NodeViewWrapper>
@@ -776,6 +781,15 @@ export function imageStopEvent({ event }: { event: Event }) {
 export const SavedImage = ImageSchema.extend({
   addNodeView() { return ReactNodeViewRenderer(SavedImageView, { stopEvent: imageStopEvent }); },
 });
+function InlineMediaView(props: NodeViewProps) {
+  const { fileId, alt } = props.node.attrs;
+  const audio = audioLabel(alt);
+  if (!audio || !fileId) return <SavedImageView {...props} />;
+  return <NodeViewWrapper as="span" contentEditable={false}>
+    <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />
+  </NodeViewWrapper>;
+}
+
 export const InlineImage = InlineImageSchema.extend({
-  addNodeView() { return ReactNodeViewRenderer(SavedImageView, { stopEvent: imageStopEvent }); },
+  addNodeView() { return ReactNodeViewRenderer(InlineMediaView, { stopEvent: imageStopEvent }); },
 });

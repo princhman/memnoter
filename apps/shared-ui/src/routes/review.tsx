@@ -129,6 +129,7 @@ function Review() {
             <CardFace
               // A card graded and shown again starts with its clozes hidden.
               key={`${card.id}:${card.reps}`}
+              reviewAudio
               kind={card.kind}
               front={card.front}
               back={card.back}

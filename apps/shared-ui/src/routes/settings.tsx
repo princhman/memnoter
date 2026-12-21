@@ -46,7 +46,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
-    review: [copy.learnAhead, copy.skipToday],
+    review: [copy.autoplayAudio, copy.learnAhead, copy.skipToday],
     about: [copy.about],
   };
 }

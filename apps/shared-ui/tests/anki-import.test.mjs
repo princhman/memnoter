@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Editor } from "@tiptap/core";
 import { editorExtensions } from "./support/editor.mjs";
+import { audioLabel, AUDIO_FALLBACK } from "../src/lib/card-audio.ts";
 import { extractCards } from "../src/lib/cards.ts";
 import { htmlToLines, joinLines } from "../src/lib/anki-html.ts";
 import { defaultSelection, deckTree, prepareAnkiImport } from "../src/lib/anki-import.ts";
@@ -177,7 +178,14 @@ test("a cloze blank holding only an image does not shift the other blanks' histo
     { noteId: 1, deckId: 1, notetype: "Cloze", kind: "cloze", text: '{{c1::<img src="pic.png">}} and {{c2::text answer}}', extra: "", cards: [{ ...schedule, ord: 0 }, { ...schedule, ord: 1 }] },
   ] };
   const module = prepareAnkiImport(source, defaultSelection(source.decks)).modules[0];
-  assert.deepEqual(module.histories.map(h => h.anki.ord), [1]);
+  assert.deepEqual(module.histories.map(h => h.anki.ord), [0, 1]);
+  const editor = editorFor(module.document);
+  try {
+    const cards = extractCards(editor.state.doc);
+    assert.deepEqual(cards.map(card => card.id), module.histories.map(history => history.cardId));
+    const answer = cards[0].back.find(segment => segment.type === "cloze");
+    assert.equal(answer.children.find(segment => segment.type === "image").fileId, "pic.png");
+  } finally { editor.destroy(); }
 });
 
 test("large modules split at card boundaries and keep their headings and review histories", () => {
@@ -241,7 +249,7 @@ test("images in Notes, Header and Back Extra survive even without accompanying t
   } finally { editor.destroy(); }
 });
 
-test("basic imports keep pictures in order on both faces and warn about omitted media", () => {
+test("basic imports keep pictures and sound in order on both faces and warn about missing media", () => {
   const decks = [{ id: 1, name: "Media", cardCount: 2 }];
   const front = 'Look at <img src="front%20view.png" alt="Front view"> [sound:front.mp3] and name it.';
   const back = 'Answer <img src="back.jpg" alt="Back view"><img src="missing.png"> [sound:missing.mp3]';
@@ -249,10 +257,9 @@ test("basic imports keep pictures in order on both faces and warn about omitted 
     { noteId: 1, deckId: 1, kind: "basic", front, back, extra: "", reversed: true },
   ] };
   const plan = prepareAnkiImport(source, defaultSelection(decks));
-  assert.deepEqual(plan.images, ["front view.png", "back.jpg"]);
+  assert.deepEqual(plan.images, ["front view.png", "front.mp3", "back.jpg"]);
   assert.deepEqual(plan.warnings, [
     "An image the notes refer to is missing from the package.",
-    "Audio in Anki notes can't be imported.",
     "An audio file the notes refer to is missing from the package.",
   ]);
   const editor = editorFor(plan.modules[0].document);
@@ -261,6 +268,8 @@ test("basic imports keep pictures in order on both faces and warn about omitted 
     assert.deepEqual(forward.front, [
       { type: "text", text: "Look at " },
       { type: "image", fileId: "front view.png", alt: "Front view" },
+      { type: "text", text: " " },
+      { type: "image", fileId: "front.mp3", alt: "memnoter-audio:mpeg:front.mp3" },
       { type: "text", text: " and name it." },
     ]);
     assert.deepEqual(forward.back.at(-1), { type: "image", fileId: "back.jpg", alt: "Back view" });
@@ -299,4 +308,33 @@ test("a selected deck imports only its own directions, blanks and masks with the
       assert.equal(module.document.content.at(-1).attrs.masks.length, target.id);
     } finally { editor.destroy(); }
   }
+});
+
+test("audio-only and cloze Anki fields keep playable media on the right side", () => {
+  const decks = [{ id: 1, name: "Listening", cardCount: 2 }];
+  const plan = prepareAnkiImport({
+    decks, warnings: [], media: ["one.mp3", "two.m4a", "three.ogg", "four.wav", "diagram.png"],
+    items: [
+      { noteId: 1, deckId: 1, kind: "basic", front: "[sound:one.mp3]",
+        back: '<audio><source src="missing.mp3"><source src="two.m4a"></audio>', extra: "", reversed: false },
+      { noteId: 2, deckId: 1, kind: "cloze", text: "[sound:one.mp3] {{c1::[sound:three.ogg]}}",
+        extra: '[sound:four.wav]<img src="diagram.png">' },
+    ],
+  }, defaultSelection(decks));
+  assert.deepEqual(plan.warnings, []);
+  assert.deepEqual(plan.images, ["one.mp3", "two.m4a", "three.ogg", "four.wav", "diagram.png"]);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const [basicCard, clozeCard] = extractCards(editor.state.doc);
+    const sources = segments => segments.flatMap(segment => segment.type === "image" ? [segment.fileId]
+      : segment.type === "cloze" ? sources(segment.children) : []);
+    assert.deepEqual(sources(basicCard.front), ["one.mp3"]);
+    assert.deepEqual(sources(basicCard.back), ["two.m4a"]);
+    assert.equal(audioLabel(basicCard.back[0].alt).mime, "audio/mp4");
+    assert.equal(basicCard.front.length, 1, "the released fallback never appears on the new face");
+    assert.ok(editor.state.doc.textContent.includes(AUDIO_FALLBACK + " :: " + AUDIO_FALLBACK),
+      "both faces still have text in a released editor");
+    assert.deepEqual(sources(clozeCard.front), ["one.mp3"]);
+    assert.deepEqual(sources(clozeCard.back), ["one.mp3", "three.ogg", "four.wav", "diagram.png"]);
+  } finally { editor.destroy(); }
 });

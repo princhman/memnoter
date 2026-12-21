@@ -60,7 +60,11 @@ function trimLine(line: JSONContent[]) {
   return line.filter(node => node.type !== "text" || node.text);
 }
 
-export function htmlToLines(html: string, inlineImage?: (image: AnkiImageRef) => JSONContent | undefined): AnkiInline {
+export function htmlToLines(
+  html: string,
+  inlineImage?: (image: AnkiImageRef) => JSONContent | undefined,
+  inlineSound?: (sources: string[]) => JSONContent[],
+): AnkiInline {
   const lines: JSONContent[][] = [];
   const images: AnkiImageRef[] = [];
   const sounds: string[] = [];
@@ -74,23 +78,38 @@ export function htmlToLines(html: string, inlineImage?: (image: AnkiImageRef) =>
     line = [];
   };
   const source = html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "");
-  for (const token of source.match(/<[^>]*>|[^<]+|</g) ?? []) {
+  const sound = (sources: string[]) => {
+    if (!sources.length) return;
+    sounds.push(...sources);
+    if (inlineSound) line.push(...inlineSound(sources));
+  };
+  const tokens = source.match(/<audio\b[^>]*>[\s\S]*?<\/audio\s*>|<[^>]*>|[^<]+|</gi) ?? [];
+  for (const token of tokens) {
     if (token[0] !== "<" || token === "<") {
-      const text = decodeEntities(token).replace(/\[sound:([^\]]*)\]/gi, (_, name: string) => {
-        if (name.trim()) sounds.push(name.trim());
-        return "";
-      });
-      if (pre) {
-        text.split("\n").forEach((part, index) => {
-          if (index) endLine(true);
-          pushText(line, part, [...marks.filter(mark => mark.type !== "code"), { type: "code" }]);
-        });
-      } else pushWithMath(line, text.replace(/[\s ]+/g, " "), marks);
+      const parts = decodeEntities(token).split(/\[sound:([^\]]*)\]/gi);
+      for (const [index, text] of parts.entries()) {
+        if (index % 2) {
+          if (text.trim()) sound([text.trim()]);
+        } else if (pre) {
+          text.split("\n").forEach((part, index) => {
+            if (index) endLine(true);
+            pushText(line, part, [...marks.filter(mark => mark.type !== "code"), { type: "code" }]);
+          });
+        } else pushWithMath(line, text.replace(/[\s ]+/g, " "), marks);
+      }
       continue;
     }
     const closing = token[1] === "/";
     const name = /^<\/?\s*([a-z0-9]+)/i.exec(token)?.[1]?.toLowerCase();
     if (!name) continue;
+    if (name === "audio" && !closing) {
+      const tags = token.match(/^<audio\b[^>]*>|<source\b[^>]*>/gi) ?? [];
+      sound(tags.flatMap(tag => {
+        const src = attribute(tag, "src")?.trim();
+        return src ? [src] : [];
+      }));
+      continue;
+    }
     if (name === "br") { endLine(true); continue; }
     if (name === "img") {
       const src = attribute(token, "src");
@@ -165,6 +184,7 @@ export function defuse(inline: JSONContent[], { clozes = true, separators = true
 }
 
 /** Anki cloze `{{c1::answer::hint}}` as `{{answer}}`; the hint is dropped. */
-export function clozeToHtml(html: string) {
-  return html.replace(/\{\{c\d+::([\s\S]*?)(?:::[^{}<>]*?)?\}\}/g, "{{$1}}");
+export function clozeToHtml(html: string, convert = (answer: string, _number: number) => answer) {
+  return html.replace(/\{\{c(\d+)::([\s\S]*?)(?:::[^{}<>]*?)?\}\}/g,
+    (_, number: string, answer: string) => `{{${convert(answer, Number(number))}}}`);
 }

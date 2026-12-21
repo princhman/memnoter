@@ -81,7 +81,7 @@ function ReviewHost() {
     )}
     {card ? <>
       {source.length > 0 && <p className="mb-8 text-xs text-muted-foreground">{source.join(" / ")}</p>}
-      <CardFace kind={card.kind} front={card.front} back={card.back} revealed={revealed} revealedSteps={state.revealedSteps} onImageReady={ready => session.setImageReady(card, ready)} />
+      <CardFace reviewAudio kind={card.kind} front={card.front} back={card.back} revealed={revealed} revealedSteps={state.revealedSteps} onImageReady={ready => session.setImageReady(card, ready)} />
       {!state.cardReady && <Button variant="secondary" className="mt-5 min-h-11 w-full" disabled={state.loading || state.busy} onClick={session.skipImage}>Skip this card</Button>}
     </>
       : (state.loading || state.queue === null) && !state.error ? <p role="status" className="text-center text-muted-foreground">Loading cards…</p>

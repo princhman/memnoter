@@ -1,3 +1,4 @@
+import { audioInline } from "../src/lib/card-audio.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { schema } from "./support/editor.mjs";
@@ -359,4 +360,27 @@ test('group compatibility sentinel is unknown to the previous persisted schema',
   const source = new Y.XmlText(); source.insert(0,'Question ::list'); opener.insert(0,[source]); root.insert(0,[opener]);
   assert.equal(hasUnknownContent(root,previous),true);
   assert.equal(hasUnknownContent(root,schema),false);
+});
+
+test("cloze audio at the edges of an answer keeps the original text range and card ID", () => {
+  const clip = schema.nodeFromJSON(audioInline("clip", "answer.wav", "audio/wav")[0]);
+  const block = paragraph.create({
+    cardId: "listening",
+    clozeIds: [{ from: 3, to: 9, id: "existing", answer: "answer" }],
+  }, [schema.text("{{"), clip, schema.text("answer"), clip, schema.text("}}")]);
+  const [card] = extractCards(doc.create(null, block));
+  assert.equal(card.id, "listening:existing");
+  assert.deepEqual(card.front, [{ type: "blank" }]);
+  assert.deepEqual(card.back[0].children.map(segment => segment.type), ["image", "text", "image"]);
+});
+
+test("list cards keep audio in the question and in the step that contains it", () => {
+  const clip = id => audioInline(id, `${id}.m4a`, "audio/mp4").map(json => schema.nodeFromJSON(json));
+  const question = paragraph.create({ cardId: "listening-list" }, [...clip("front"), schema.text(" ::list")]);
+  const items = schema.nodes.bulletList.create(null, ["first", "second"].map(id =>
+    schema.nodes.listItem.create(null, paragraph.create(null, clip(id)))));
+  const [card] = extractCards(doc.create(null, [question, items, p("::end")]));
+  assert.equal(card.kind, "list");
+  assert.equal(card.front[0].fileId, "front");
+  assert.deepEqual(card.back.map(step => step.children[0].children[0].fileId), ["first", "second"]);
 });

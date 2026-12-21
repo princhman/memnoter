@@ -1054,3 +1054,66 @@ fn home_counts_reviews_by_local_day() {
     f.call("delete_module", json!({"moduleId":id}));
     assert_eq!(f.call("home_activity", json!({})), json!([]));
 }
+
+#[test]
+fn inline_audio_keeps_its_file_and_review_history_even_if_a_legacy_index_hides_it() {
+    use yrs::{ReadTxn, Transact, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+
+    let f = Fixture::new();
+    let module = f.call("create_module", json!({"name":"Listening"}));
+    let mime = "image/x-memnoter-audio+mpeg";
+    let bytes = json!([73, 68, 51, 0, 127, 255]);
+    let file = f.call("save_file", json!({"moduleId":module,"bytes":bytes,"mimeType":mime}));
+    let alt = "memnoter-audio:mpeg:listen.mp3";
+    let doc = yrs::Doc::new();
+    let root = doc.get_or_insert_xml_fragment("default");
+    let mut txn = doc.transact_mut();
+    let paragraph = root.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+    let audio = paragraph.push_back(&mut txn, XmlElementPrelim::empty("inlineImage"));
+    audio.insert_attribute(&mut txn, "fileId", file["id"].as_str().unwrap());
+    audio.insert_attribute(&mut txn, "alt", alt);
+    paragraph.push_back(&mut txn, XmlTextPrelim::new("\u{2063} :: Listen"));
+    let initial = txn.encode_state_as_update_v1(&yrs::StateVector::default());
+    drop(txn);
+    let update = f.call("add_update", json!({"moduleId":module,"bytes":initial}));
+    let lookup = json!({"moduleId":module,"fileId":file["id"]});
+
+    let card = json!({"id":"listening-card","kind":"basic",
+        "front":[{"type":"image","fileId":file["id"],"alt":alt}],
+        "back":[{"type":"text","text":"Listen"}]});
+    let index = || f.call("sync_cards", json!({"moduleId":module,"cards":[card]}));
+    index();
+    assert_eq!(
+        f.call("import_card_history", json!({"histories":[{"card_id":"listening-card","fsrs_model":"fsrs-7",
+            "card":{"dueAt":5000,"stability":4.0,"stabilityFast":0.0,"difficulty":5.0,"scheduledDays":4.0,
+                    "learningStep":0,"state":2,"scheduleStatus":"review","lastReviewAt":100,"reps":2,"lapses":0},
+            "logs":[{"dueAt":10,"stability":0.0,"stabilityFast":0.0,"difficulty":0.0,"scheduledDays":0.0,
+                    "learningStep":0,"state":0,"scheduleStatus":"new","lastReviewAt":null,
+                    "rating":3,"reviewTime":100,"durationMs":420,"fsrsModel":"fsrs-7"}]}]})),
+        json!([])
+    );
+    let due = || f.call("due_cards", json!({"moduleId":module,"now":i64::MAX - 1}));
+    let before = due();
+    assert_eq!(before[0]["reps"], 2);
+    assert_eq!(before[0]["dueAt"], 5000);
+
+    // A release that misses both the inline node and its fallback can hide
+    // the card when the note is indexed. Its review state must still survive.
+    f.call("sync_cards", json!({"moduleId":module,"cards":[]}));
+    assert_eq!(due(), json!([]));
+    let content = f.call("get_content", json!({"moduleId":module}));
+    f.call("cleanup_files", json!({"moduleId":module,"fileIds":[],
+        "expectedState":content["state"],"expectedUpdateId":update["id"]}));
+    assert_eq!(f.call("read_file", lookup.clone()), json!({"bytes":bytes,"file_type":mime}));
+    assert_eq!(
+        memnoter_core::markdown_backup::image_types(&f.core.db).unwrap()[file["id"].as_str().unwrap()],
+        mime
+    );
+
+    let backup = f.call("backup_now", json!({}));
+    f.call("delete_module", json!({"moduleId":module}));
+    f.call("restore_backup", json!({"id":backup["id"]}));
+    assert_eq!(f.call("read_file", lookup), json!({"bytes":bytes,"file_type":mime}));
+    index();
+    assert_eq!(due(), before);
+}
