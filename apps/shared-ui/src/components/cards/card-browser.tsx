@@ -228,7 +228,6 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       if (!token.length) return;
       redoStack.length = 0;
       undoStack.push(token);
-      if (undoStack.length > 20) undoStack.shift();
       toast(label, { id: changeToast, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
     });
   }
@@ -346,7 +345,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const empty = ids.length === 0 && !pending && !snapshot.isError;
   const closeEditor = () => { setEditing(undefined); requestAnimationFrame(() => scroll.current?.focus({ preventScroll: true })); };
 
-  return <section className="card-browser" aria-label="Cards">
+  return <section className="card-browser" aria-label="Cards" aria-busy={pending}>
     {(!noCards || filtered) && <CardBrowserToolbar search={search} text={text} onSearch={updateSearch}
       invalid={parsed.invalid} filters={filters} onFilters={updateFilters} tags={tags}
       columns={columns} onColumns={updateColumns} details={details} toggleDetails={toggleDetails} canPreview={!!ids.length} />}
