@@ -472,8 +472,24 @@ import SwiftUI
 
 private struct HandwritingCanvasSurface: UIViewRepresentable {
     let model: HandwritingModel
-    func makeUIView(context: Context) -> DrawingCanvas { model.canvas }
-    func updateUIView(_ view: DrawingCanvas, context: Context) {
+    func makeUIView(context: Context) -> UIView {
+        let surface = UIView()
+        let canvas = model.canvas
+        canvas.frame = surface.bounds
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.addSubview(canvas)
+        return surface
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let whiteboard = model.layout == .whiteboard
+        // PencilKit exposes a separate accessibility element for each visible
+        // stroke. Keep an accessible drawing surface with direct touch while
+        // avoiding a tree that has to be rebuilt as thousands of strokes pan.
+        view.isAccessibilityElement = whiteboard
+        view.accessibilityLabel = whiteboard ? model.canvas.accessibilityLabel : nil
+        view.accessibilityTraits = whiteboard ? .allowsDirectInteraction : []
+        model.canvas.accessibilityElementsHidden = whiteboard
         // The first size pass can follow the read on a fast local file.
         DispatchQueue.main.async { model.placeInitialViewport() }
     }
