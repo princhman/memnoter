@@ -1,3 +1,4 @@
+import MemnoterCore
 import PencilKit
 import SwiftUI
 
@@ -6,17 +7,24 @@ import SwiftUI
     let document: LibraryDocument
     private let client: CoreClient
     private let preferences: UserDefaults
+    private let directory: URL
+    private var draft: DrawingDraftStore
+    private let maximumSaveDelay: Duration
     private var documentId: String
     private var contentId = ""
     private var origin = CGPoint.zero {
         didSet { canvas.imageLayer?.origin = origin }
     }
     private var placing = false
+    @ObservationIgnored private var preparingRebase = false
     private var pendingViewport: HandwritingViewport?
-    private var autosave: Task<Void, Never>?
+    private var idleSave: Task<Void, Never>?
+    private var deadlineSave: Task<Void, Never>?
     private var write: Task<Void, any Error>?
     private var revision = 0
     private var savedRevision = 0
+    private var checkpointRevision: Int?
+    private var checkpointSerial = 0
     private var needsPublish = false
     private var lastDrawing = PKDrawing()
     private var useStart: InkState?
@@ -30,7 +38,10 @@ import SwiftUI
     }
 
     private struct DocumentId: Encodable, Sendable { let id: String }
-    private struct Content: Decodable, Sendable { let contentId, base64: String }
+    private struct Content: Decodable, Sendable {
+        let contentId, base64: String
+        let dirty: Bool
+    }
     private struct Save: Encodable, Sendable { let id, expectedContentId, bytesBase64: String }
     private struct Publish: Encodable, Sendable { let id, expectedContentId: String }
 
@@ -65,11 +76,16 @@ import SwiftUI
         }
     }
     var usingTool: Bool { useStart != nil }
+    var canCloseWithRecovery: Bool { checkpointRevision == revision }
 
-    init(document: LibraryDocument, client: CoreClient, preferences: UserDefaults) {
+    init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults,
+         maximumSaveDelay: Duration = .seconds(8)) {
         self.document = document
         self.client = client
         self.preferences = preferences
+        self.directory = directory
+        self.maximumSaveDelay = maximumSaveDelay
+        draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(document.id)")
         documentId = document.id
         #if targetEnvironment(simulator)
         fingerDrawing = preferences.object(forKey: "handwriting.fingerDrawing") == nil || preferences.bool(forKey: "handwriting.fingerDrawing")
@@ -118,12 +134,30 @@ import SwiftUI
         guard loading else { return }
         do {
             let content: Content = try await client.call("read_document_content", DocumentId(id: documentId))
-            let archive = try await Task.detached(priority: .userInitiated) {
+            let recoveryBytes = try await draft.load()
+            let (archive, recoveryBase) = try await Task.detached(priority: .userInitiated) {
                 guard let bytes = Data(base64Encoded: content.base64) else { throw CocoaError(.fileReadCorruptFile) }
-                return try HandwritingArchive.decode(bytes)
+                // A local draft cannot grant an older editor access to an
+                // unsupported managed archive.
+                let saved = try HandwritingArchive.decode(bytes)
+                guard let recoveryBytes else { return (saved, nil as String?) }
+                let recovered = try HandwritingArchive.decodeRecovery(recoveryBytes)
+                guard recovered.archive.layout == saved.layout else { throw CocoaError(.fileReadCorruptFile) }
+                let ink = recovered.archive
+                if ink.origin == saved.origin, ink.paper == saved.paper, ink.drawing == saved.drawing, ink.images == saved.images {
+                    return (saved, nil)
+                }
+                return (ink, recovered.base)
             }.value
             try Task.checkCancellation()
-            contentId = content.contentId
+            contentId = recoveryBase ?? content.contentId
+            needsPublish = content.dirty
+            if recoveryBase != nil {
+                revision = 1
+                checkpointRevision = 1
+            } else if recoveryBytes != nil {
+                try? await draft.remove(through: 0)
+            }
             origin = archive.origin
             paper = archive.paper
             let viewport = preferences.data(forKey: viewportKey).flatMap { try? JSONDecoder().decode(HandwritingViewport.self, from: $0) }
@@ -134,12 +168,25 @@ import SwiftUI
             canvas.alwaysBounceVertical = !canvas.handwritingWhiteboard
             canvas.showsVerticalScrollIndicator = !canvas.handwritingWhiteboard
             canvas.isDirectionalLockEnabled = !canvas.handwritingWhiteboard
-            setDrawing(archive.drawing)
             canvas.imageLayer?.pageWidth = canvas.handwritingWhiteboard ? nil : DrawingModel.page.width
             canvas.imageLayer?.restore(archive.images)
             if canvas.handwritingWhiteboard {
-                pendingViewport = validViewport ?? HandwritingViewport(x: 0, y: 0, zoom: 1)
+                let initial = validViewport ?? HandwritingViewport(x: 0, y: 0, zoom: 1)
+                let extent = DrawingCanvas.whiteboardExtent
+                let localCenter = CGPoint(x: initial.x - archive.origin.x, y: initial.y - archive.origin.y)
+                let inner = CGRect(x: extent / 4, y: extent / 4, width: extent / 2, height: extent / 2)
+                if inner.contains(localCenter) {
+                    setDrawing(archive.drawing)
+                } else {
+                    let next = Self.centeredOrigin(for: initial)
+                    let drawing = await Self.translate(archive.drawing, from: archive.origin, to: next)
+                    try Task.checkCancellation()
+                    origin = next
+                    setDrawing(drawing)
+                }
+                pendingViewport = initial
             } else {
+                setDrawing(archive.drawing)
                 let inkBounds = archive.drawing.bounds
                 let inkBottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : inkBounds.maxY
                 let bottom = archive.images.reduce(inkBottom) { max($0, $1.frame.maxY) }
@@ -160,35 +207,41 @@ import SwiftUI
             self.error = error.localizedDescription
         }
         loading = false
+        if layout != nil, revision != savedRevision { scheduleSave() }
     }
 
     func placeInitialViewport() {
         guard let viewport = pendingViewport, canvas.bounds.width > 0, canvas.bounds.height > 0 else { return }
         pendingViewport = nil
-        let extent = DrawingCanvas.whiteboardExtent
-        let local = CGPoint(x: viewport.x - origin.x, y: viewport.y - origin.y)
-        let safe = CGRect(x: extent / 4, y: extent / 4, width: extent / 2, height: extent / 2)
-        placeOnWhiteboard(viewport, recenter: !safe.contains(local))
+        placeOnWhiteboard(viewport)
     }
 
-    private func placeOnWhiteboard(_ viewport: HandwritingViewport, recenter: Bool) {
+    private static func centeredOrigin(for viewport: HandwritingViewport) -> CGPoint {
+        let half = DrawingCanvas.whiteboardExtent / 2
+        return CGPoint(x: viewport.x - half, y: viewport.y - half)
+    }
+
+    private static func translate(_ drawing: PKDrawing, from: CGPoint, to: CGPoint) async -> PKDrawing {
+        await Task.detached(priority: .userInitiated) {
+            let translated = drawing.transformed(using: CGAffineTransform(translationX: from.x - to.x, y: from.y - to.y))
+            // Resolve the native bounds alongside the transform before the
+            // canvas asks for them when installing the replacement drawing.
+            _ = translated.bounds
+            return translated
+        }.value
+    }
+
+    private func placeOnWhiteboard(_ viewport: HandwritingViewport, replacement: (drawing: PKDrawing, origin: CGPoint)? = nil) {
         placing = true
         defer { placing = false }
-        let extent = DrawingCanvas.whiteboardExtent
-        let center = CGPoint(x: viewport.x, y: viewport.y)
-        if recenter {
-            let next = CGPoint(x: center.x - extent / 2, y: center.y - extent / 2)
-            if origin != next {
-                let delta = CGAffineTransform(translationX: origin.x - next.x, y: origin.y - next.y)
-                setDrawing(canvas.drawing.transformed(using: delta))
-                origin = next
-            }
+        if let replacement {
+            origin = replacement.origin
+            setDrawing(replacement.drawing)
         }
         let zoom = min(canvas.maximumZoomScale, max(canvas.minimumZoomScale, viewport.zoom))
         if abs(canvas.zoomScale - zoom) > 0.0001 { canvas.setZoomScale(zoom, animated: false) }
-        canvas.setContentOffset(CGPoint(x: (center.x - origin.x) * zoom - canvas.bounds.width / 2,
-                                        y: (center.y - origin.y) * zoom - canvas.bounds.height / 2), animated: false)
-        canvas.positionPaper()
+        canvas.setContentOffset(CGPoint(x: (viewport.x - origin.x) * zoom - canvas.bounds.width / 2,
+                                        y: (viewport.y - origin.y) * zoom - canvas.bounds.height / 2), animated: false)
     }
 
     private func viewport() -> HandwritingViewport {
@@ -206,20 +259,45 @@ import SwiftUI
         if state.isValid, let data = try? JSONEncoder().encode(state) { preferences.set(data, forKey: viewportKey) }
     }
 
+    private var viewportIsIdle: Bool {
+        !placing && !loading && !usingTool && canvas.imageLayer?.isDragging != true
+            && !canvas.isZooming && !canvas.isDragging && !canvas.isDecelerating
+    }
+
+    private var nearWhiteboardEdge: Bool {
+        let inset = min(canvas.bounds.width, canvas.bounds.height) * 0.75
+        return canvas.contentOffset.x < inset || canvas.contentOffset.y < inset
+            || canvas.contentSize.width - canvas.bounds.maxX < inset
+            || canvas.contentSize.height - canvas.bounds.maxY < inset
+    }
+
     private func settleViewport() {
-        guard !placing, !loading, !usingTool, canvas.imageLayer?.isDragging != true,
-              !canvas.isZooming, !canvas.isDragging, !canvas.isDecelerating else { return }
-        if layout == .whiteboard {
-            let inset = min(canvas.bounds.width, canvas.bounds.height) * 0.75
-            if canvas.contentOffset.x < inset || canvas.contentOffset.y < inset
-                || canvas.contentSize.width - canvas.bounds.maxX < inset
-                || canvas.contentSize.height - canvas.bounds.maxY < inset {
-                // This is outside the scroll/zoom hot path. Rebase the drawing
-                // and viewport together, without changing world coordinates.
-                placeOnWhiteboard(viewport(), recenter: true)
-            }
-        }
+        guard viewportIsIdle else { return }
         checkpointViewport()
+        guard layout == .whiteboard, nearWhiteboardEdge, !preparingRebase else { return }
+        let state = viewport()
+        guard state.isValid else { return }
+        let next = Self.centeredOrigin(for: state)
+        let previous = origin
+        guard next != previous else { return }
+        let drawing = canvas.drawing
+        let generation = revision
+        preparingRebase = true
+        Task { [weak self] in
+            let translated = await Self.translate(drawing, from: previous, to: next)
+            guard let self else { return }
+            self.preparingRebase = false
+            guard self.viewportIsIdle, self.nearWhiteboardEdge else { return }
+            let current = self.viewport()
+            guard self.revision == generation, self.origin == previous,
+                  current.x == state.x, current.y == state.y, current.zoom == state.zoom else {
+                // An edit or another pan completed during preparation. Take a
+                // fresh snapshot so neither newer ink nor the viewport moves.
+                self.settleViewport()
+                return
+            }
+            self.placeOnWhiteboard(current, replacement: (translated, next))
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -236,7 +314,8 @@ import SwiftUI
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { settleViewport() }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        autosave?.cancel()
+        idleSave?.cancel()
+        idleSave = nil
         useStart = InkState(drawing: lastDrawing, origin: origin)
         updatedDuringTool = false
     }
@@ -252,6 +331,7 @@ import SwiftUI
             scheduleSave()
         }
         updatedDuringTool = false
+        if layout == .whiteboard && nearWhiteboardEdge { settleViewport() }
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
@@ -315,12 +395,21 @@ import SwiftUI
     }
 
     private func scheduleSave() {
-        autosave?.cancel()
-        autosave = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
-            guard let self, !self.usingTool else { return }
-            do { try await self.flush() }
-            catch { self.error = error.localizedDescription }
+        idleSave?.cancel()
+        idleSave = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            guard let self else { return }
+            self.idleSave = nil
+            if !self.usingTool { await self.checkpoint() }
+        }
+        if deadlineSave == nil {
+            deadlineSave = Task { [weak self] in
+                guard let delay = self?.maximumSaveDelay else { return }
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let self else { return }
+                self.deadlineSave = nil
+                await self.checkpoint()
+            }
         }
     }
 
@@ -342,54 +431,106 @@ import SwiftUI
     }
 
     private func snapshot(_ layout: HandwritingLayout, images: [DrawingImage]) -> HandwritingArchive {
-        HandwritingArchive(layout: layout, paper: paper, origin: origin, drawing: canvas.drawing,
+        HandwritingArchive(layout: layout, paper: paper, origin: origin, drawing: lastDrawing,
                            viewport: viewport(), images: images)
     }
 
-    func flush() async throws {
+    private func checkpoint() async {
+        do { try await flush() }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func flush(publish: Bool = false) async throws {
         checkpointViewport()
-        // Closing and backgrounding may overlap the debounce. Share the same
-        // write, then drain edits that arrived while it was running.
-        while layout != nil, !usingTool, revision != savedRevision || needsPublish {
+        let requestedRevision = revision
+        while layout != nil {
             if let write {
                 try await write.value
-            } else {
-                let write = Task { try await persist() }
-                self.write = write
-                try await write.value
+                if !publish && savedRevision >= requestedRevision { return }
+                continue
             }
+            guard revision != savedRevision || (publish && needsPublish) else { return }
+            let work = Task {
+                defer { write = nil }
+                if revision != savedRevision {
+                    try await persistDraft()
+                } else {
+                    try await publishRevision()
+                }
+            }
+            write = work
+            try await work.value
+            if !publish { return }
         }
     }
 
-    private func persist() async throws {
-        defer { write = nil }
-        if revision != savedRevision, let layout {
-            let generation = revision
-            let archive = snapshot(layout, images: canvas.imageLayer?.images ?? [])
-            let base64 = try await Task.detached(priority: .utility) { try archive.encoded().base64EncodedString() }.value
-            let args = Save(id: documentId, expectedContentId: contentId, bytesBase64: base64)
-            let saved: LibraryDocument
-            do {
-                saved = try await client.call("save_document_content", args)
-            } catch where error.localizedDescription.contains("STALE_DOCUMENT_CONTENT") {
-                saved = try await client.call("resolve_document_conflict", args)
-            }
-            if saved.id != documentId {
-                documentId = saved.id
-                recoveredCopy = true
-                checkpointViewport()
-            }
-            guard let revisionId = saved.contentId else { throw CocoaError(.coderReadCorrupt) }
-            contentId = revisionId
-            savedRevision = generation
-            needsPublish = true
+    private func persistDraft() async throws {
+        guard let layout else { return }
+        idleSave?.cancel()
+        idleSave = nil
+        deadlineSave?.cancel()
+        deadlineSave = nil
+        let generation = revision
+        checkpointSerial += 1
+        let serial = checkpointSerial
+        let base = contentId
+        let archive = snapshot(layout, images: canvas.imageLayer?.images ?? [])
+        // The first encode serves both the crash checkpoint and the library
+        // save. The checkpoint reaches disk before we try the size-limited save.
+        let ink = await Task.detached(priority: .utility) { archive.drawing.dataRepresentation() }.value
+        let recovery = try await Task.detached(priority: .utility) {
+            try archive.recoveryBytes(ink: ink, basedOn: base)
+        }.value
+        try await draft.save(recovery, revision: serial)
+        checkpointRevision = generation
+
+        let base64 = try await Task.detached(priority: .utility) {
+            try archive.encoded(ink: ink).base64EncodedString()
+        }.value
+        let args = Save(id: documentId, expectedContentId: base, bytesBase64: base64)
+        let saved: LibraryDocument
+        do {
+            saved = try await client.call("save_document_content", args)
+        } catch MemnoterError.Storage(message: "STALE_DOCUMENT_CONTENT") {
+            saved = try await client.call("resolve_document_conflict", args)
         }
-        if needsPublish {
-            try await client.write("publish_document", Publish(id: documentId, expectedContentId: contentId))
-            needsPublish = false
-            NotificationCenter.default.post(name: .coreDidWrite, object: nil)
+        try? await draft.remove(through: serial)
+        checkpointRevision = nil
+        if saved.id != documentId {
+            documentId = saved.id
+            draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(saved.id)")
+            recoveredCopy = true
+            checkpointViewport()
         }
+        guard let revisionId = saved.contentId else { throw CocoaError(.coderReadCorrupt) }
+        contentId = revisionId
+        savedRevision = generation
+        needsPublish = true
         error = nil
+        NotificationCenter.default.post(name: .coreDidWrite, object: nil)
+    }
+
+    private var errorForStalePublication: CocoaError {
+        CocoaError(.fileWriteUnknown, userInfo: [
+            NSLocalizedDescriptionKey: "This handwriting changed elsewhere. Retry to keep your edits.",
+        ])
+    }
+
+    private func publishRevision() async throws {
+        let published: LibraryDocument
+        do {
+            published = try await client.call("publish_document", Publish(id: documentId, expectedContentId: contentId))
+        } catch MemnoterError.Storage(message: "STALE_DOCUMENT_CONTENT") {
+            // Keep the canvas and its original receipt together. Saving the
+            // snapshot again lets core resolve it against the remote version.
+            savedRevision = -1
+            needsPublish = false
+            throw errorForStalePublication
+        }
+        if let id = published.contentId { contentId = id }
+        needsPublish = false
+        error = nil
+        NotificationCenter.default.post(name: .coreDidWrite, object: nil)
     }
 }
 
@@ -409,8 +550,8 @@ struct HandwritingEditor: View {
     @State private var closing = false
     @State private var inkOptions = false
 
-    init(document: LibraryDocument, client: CoreClient, preferences: UserDefaults) {
-        _model = State(initialValue: HandwritingModel(document: document, client: client, preferences: preferences))
+    init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults) {
+        _model = State(initialValue: HandwritingModel(document: document, client: client, directory: directory, preferences: preferences))
     }
 
     var body: some View {
@@ -449,12 +590,15 @@ struct HandwritingEditor: View {
             let token = UIApplication.shared.beginBackgroundTask(withName: "Save handwriting")
             Task {
                 defer { UIApplication.shared.endBackgroundTask(token) }
-                await save()
+                await save(publish: true)
             }
         }
         .alert("Couldn't save handwriting", isPresented: Binding(get: { model.layout != nil && model.error != nil },
                                                                  set: { if !$0 { model.error = nil } })) {
             Button("Retry") { Task { await save() } }
+            if model.canCloseWithRecovery {
+                Button("Close and keep draft") { dismiss() }
+            }
             Button("Keep editing", role: .cancel) {}
         } message: { Text(model.error ?? "") }
         .alert("Couldn't paste image", isPresented: Binding(get: { model.imageError != nil },
@@ -537,8 +681,8 @@ struct HandwritingEditor: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func save() async {
-        do { try await model.flush() }
+    private func save(publish: Bool = false) async {
+        do { try await model.flush(publish: publish) }
         catch { model.error = error.localizedDescription }
     }
 
@@ -548,7 +692,7 @@ struct HandwritingEditor: View {
         Task {
             defer { closing = false }
             await model.canvas.imageLayer?.finishImport()
-            await save()
+            await save(publish: true)
             if model.error == nil || model.layout == nil { dismiss() }
             else { model.canvas.toolsEnabled = true }
         }

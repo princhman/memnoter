@@ -28,7 +28,7 @@ export function DocumentViewer(props: ComponentProps<typeof PdfViewer>) {
   }, [props.doc]);
   const Viewer = kind.viewer;
   return <Suspense fallback={<p className="p-8 text-center text-sm text-muted-foreground">Loading document…</p>}>
-    {kind.kind === "pdf" ? <Viewer {...props} /> : <EditableDocumentViewer {...props} />}
+    {kind.editable ? <EditableDocumentViewer {...props} /> : <Viewer {...props} />}
   </Suspense>;
 }
 

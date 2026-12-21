@@ -4,7 +4,107 @@ import XCTest
 
 final class HandwritingTests: XCTestCase {
     private struct FileID: Encodable, Sendable { let id: String }
-    private struct FileContent: Decodable, Sendable { let base64: String }
+    private struct ImportFile: Encodable, Sendable { let name, path: String }
+
+    private struct Revision: Decodable, Sendable { let contentId: String; let dirty: Bool }
+
+    @MainActor func testDeadlineSavesCompletedInkWhileAnotherStrokeIsActive() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let document = try await HandwritingLayout.whiteboard.create(in: module, client: client)
+        let model = HandwritingModel(document: document, client: client, directory: root,
+                                     preferences: .standard, maximumSaveDelay: .milliseconds(60))
+        await model.load()
+        model.canvas.drawing = PKDrawing(strokes: [stroke(x: 4120, y: 4130)])
+        model.canvasViewDrawingDidChange(model.canvas)
+        model.canvasViewDidBeginUsingTool(model.canvas)
+        defer { model.canvasViewDidEndUsingTool(model.canvas) }
+
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline {
+            let saved: Revision = try await client.call("read_document_content", FileID(id: document.id))
+            if saved.contentId != document.contentId {
+                XCTAssertTrue(saved.dirty)
+                XCTAssertTrue(model.usingTool)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Completed ink did not reach durable storage while drawing continued")
+    }
+
+    @MainActor func testFailedSaveRecoversInkAfterReopening() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let document = try await HandwritingLayout.continuous.create(in: module, client: client)
+        let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await model.load()
+        let ink = PKDrawing(strokes: [stroke(x: 80, y: 140)])
+        model.canvas.drawing = ink
+        model.canvasViewDrawingDidChange(model.canvas)
+
+        // Keep the recovery folder writable while making the managed asset
+        // directory temporarily unwritable, including for a privileged runner.
+        let files = root.appendingPathComponent("files")
+        let parked = root.appendingPathComponent("parked-files")
+        try FileManager.default.moveItem(at: files, to: parked)
+        try Data().write(to: files)
+        do {
+            try await model.flush()
+            XCTFail("Saving to the blocked asset directory should fail")
+        } catch {
+            XCTAssertTrue(model.canCloseWithRecovery)
+        }
+        try FileManager.default.removeItem(at: files)
+        try FileManager.default.moveItem(at: parked, to: files)
+
+        let reopened = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await reopened.load()
+        XCTAssertEqual(reopened.canvas.drawing, ink)
+        try await reopened.flush()
+        let path: String = try await client.call("document_path", FileID(id: document.id))
+        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path))).drawing, ink)
+    }
+
+    @MainActor func testStalePublicationRetriesThroughConflictResolution() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let document = try await HandwritingLayout.whiteboard.create(in: module, client: client)
+        let first = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await first.load()
+        let firstInk = PKDrawing(strokes: [stroke(x: 4120, y: 4130)])
+        first.canvas.drawing = firstInk
+        first.canvasViewDrawingDidChange(first.canvas)
+        try await first.flush()
+
+        let second = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await second.load()
+        let secondInk = PKDrawing(strokes: [stroke(x: 4230, y: 4280), stroke(x: 4270, y: 4280)])
+        second.canvas.drawing = secondInk
+        second.canvasViewDrawingDidChange(second.canvas)
+        try await second.flush()
+
+        do {
+            try await first.flush(publish: true)
+            XCTFail("A stale editor must not publish another editor's revision")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("changed elsewhere"))
+        }
+        try await first.flush(publish: true)
+        XCTAssertTrue(first.recoveredCopy)
+        let files: [LibraryDocument] = try await client.call("list_documents", Empty())
+        let copy = try XCTUnwrap(files.first { $0.id != document.id })
+        let originalPath: String = try await client.call("document_path", FileID(id: document.id))
+        let copyPath: String = try await client.call("document_path", FileID(id: copy.id))
+        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: originalPath))).drawing, secondInk)
+        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: copyPath))).drawing, firstInk)
+    }
 
     @MainActor func testBothLayoutsRoundTripThroughFilesAndRestoreViewport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -17,7 +117,7 @@ final class HandwritingTests: XCTestCase {
 
         for layout in HandwritingLayout.allCases {
             let document = try await layout.create(in: moduleId, client: client)
-            let model = HandwritingModel(document: document, client: client, preferences: preferences)
+            let model = HandwritingModel(document: document, client: client, directory: root, preferences: preferences)
             let canvas = model.canvas
             canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
             await model.load()
@@ -38,6 +138,17 @@ final class HandwritingTests: XCTestCase {
                 canvas.setZoomScale(0.75, animated: false)
                 canvas.contentOffset = CGPoint(x: 8, y: 1200)
                 model.scrollViewDidEndDecelerating(canvas)
+                // PencilKit can receive a new stroke before an in-flight
+                // rebase finishes. Its older snapshot must never replace it.
+                model.canvasViewDidBeginUsingTool(canvas)
+                canvas.drawing.append(PKDrawing(strokes: [stroke(x: 120, y: 1710)]))
+                model.canvasViewDrawingDidChange(canvas)
+                model.canvasViewDidEndUsingTool(canvas)
+                let deadline = ContinuousClock.now + .seconds(5)
+                while canvas.contentOffset.x < 1000 && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertGreaterThan(canvas.contentOffset.x, 1000)
             } else {
                 canvas.contentOffset = CGPoint(x: 0, y: 1_009_700 * canvas.zoomScale)
             }
@@ -47,12 +158,13 @@ final class HandwritingTests: XCTestCase {
             let archive = try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path)))
             XCTAssertEqual(archive.layout, layout)
             XCTAssertEqual(archive.paper, paper)
-            XCTAssertEqual(archive.drawing.strokes.count, 1)
+            let expectedStrokes = layout == .whiteboard ? 2 : 1
+            XCTAssertEqual(archive.drawing.strokes.count, expectedStrokes)
             XCTAssertNotNil(try HandwritingArchive.readThumbnail(at: path))
             let viewport = try XCTUnwrap(archive.viewport)
             if layout == .whiteboard {
                 XCTAssertLessThan(archive.origin.x, -7000, "Panning to the workspace edge must shift the world origin")
-                XCTAssertEqual(archive.drawing.bounds.midX + archive.origin.x,
+                XCTAssertEqual(try XCTUnwrap(archive.drawing.strokes.first).renderBounds.midX + archive.origin.x,
                                point.x - DrawingCanvas.whiteboardExtent / 2 + 20, accuracy: 2)
             } else {
                 XCTAssertGreaterThan(viewport.y, 1_000_000)
@@ -63,10 +175,10 @@ final class HandwritingTests: XCTestCase {
             let record = try XCTUnwrap(files.first { $0.id == document.id })
             XCTAssertEqual(record.kind, "handwriting")
             XCTAssertNotEqual(record.contentId, document.contentId)
-            let reopened = HandwritingModel(document: record, client: client, preferences: preferences)
+            let reopened = HandwritingModel(document: record, client: client, directory: root, preferences: preferences)
             reopened.canvas.frame = canvas.frame
             await reopened.load()
-            XCTAssertEqual(reopened.canvas.drawing.strokes.count, 1)
+            XCTAssertEqual(reopened.canvas.drawing.strokes.count, expectedStrokes)
             XCTAssertEqual(reopened.paper, paper)
             XCTAssertEqual(reopened.canvas.zoomScale, canvas.zoomScale, accuracy: 0.001)
             XCTAssertEqual(reopened.canvas.contentOffset.x, canvas.contentOffset.x, accuracy: 1)
@@ -75,53 +187,105 @@ final class HandwritingTests: XCTestCase {
     }
 
     @MainActor func testWhiteboardFrameIntervalsWith4800Strokes() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previous = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while UIApplication.shared.connectedScenes.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let previous = scene?.keyWindow
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 1100, height: 780))
         let host = UIViewController()
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
 
-        let canvas = DrawingCanvas()
-        canvas.handwritingWhiteboard = true
-        canvas.frame = host.view.bounds
-        host.view.addSubview(canvas)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
         let strokes = (0..<4800).map { index in
-            stroke(x: 2990 + CGFloat(index % 80) * 27, y: 3200 + CGFloat(index / 80) * 27,
-                   color: [.black, .systemBlue, .systemGreen, .systemPurple][(index / 80) % 4])
+            stroke(x: 420 + CGFloat(index % 120) * 41, y: 3320 + CGFloat(index / 120) * 34,
+                   color: [.black, .systemBlue, .systemGreen, .systemPurple][(index / 120) % 4])
         }
-        canvas.drawing = PKDrawing(strokes: strokes)
-        canvas.layoutIfNeeded()
-        canvas.contentOffset = CGPoint(x: 3360, y: 3370)
-        XCTAssertEqual(canvas.drawing.strokes.count, 4800)
-        try await Task.sleep(for: .milliseconds(300))
-        let pan = FrameSamples()
-        pan.start()
-        for x in [3920.0, 3230.0, 3780.0, 3360.0] {
-            canvas.setContentOffset(CGPoint(x: x, y: 3570), animated: true)
-            try await Task.sleep(for: .milliseconds(650))
-        }
-        pan.stop()
-
-        let zoom = FrameSamples()
-        zoom.start()
-        for scale in [1.55, 0.8, 1.4, 1.0] {
-            canvas.zoom(to: CGRect(x: 4100 - canvas.bounds.width / scale / 2, y: 4100 - canvas.bounds.height / scale / 2,
-                                   width: canvas.bounds.width / scale, height: canvas.bounds.height / scale), animated: true)
-            try await Task.sleep(for: .milliseconds(650))
-        }
-        zoom.stop()
-        print("HANDWRITING FRAMES 4800 strokes | pan \(pan.summary) | zoom \(zoom.summary)")
-        XCTAssertGreaterThan(pan.intervals.count, 30)
-        XCTAssertGreaterThan(zoom.intervals.count, 30)
-
         let archive = HandwritingArchive(layout: .whiteboard, paper: .blank,
-                                         origin: CGPoint(x: -4096, y: -4096), drawing: canvas.drawing, images: [])
-        let attachment = XCTAttachment(data: try archive.encoded(), uniformTypeIdentifier: "public.data")
+                                         origin: CGPoint(x: -4096, y: -4096), drawing: PKDrawing(strokes: strokes), images: [])
+        let file = root.appendingPathComponent("Dense whiteboard.memink")
+        let bytes = try await Task.detached(priority: .utility) { try archive.encoded() }.value
+        try bytes.write(to: file)
+        let attachment = XCTAttachment(data: bytes, uniformTypeIdentifier: "public.data")
         attachment.name = "Dense whiteboard.memink"
         attachment.lifetime = .keepAlways
         add(attachment)
+        let suite = "handwriting.frame-test.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        for run in 1...3 {
+            let document: LibraryDocument = try await client.call("add_document", ImportFile(name: file.lastPathComponent, path: file.path))
+            let model = HandwritingModel(document: document, client: client, directory: root, preferences: preferences)
+            let canvas = model.canvas
+            host.view.layoutIfNeeded()
+            canvas.frame = host.view.bounds
+            host.view.addSubview(canvas)
+            defer { canvas.removeFromSuperview() }
+            await model.load()
+            XCTAssertEqual(model.layout, .whiteboard)
+            canvas.layoutIfNeeded()
+            let initial = canvas.contentOffset
+            // Allow attachment and the first visible PencilKit tiles to complete.
+            try await Task.sleep(for: .seconds(2))
+            let warmed = FrameSamples()
+            warmed.start()
+            try await Task.sleep(for: .milliseconds(350))
+            warmed.stop()
+
+            let pan = FrameSamples()
+            pan.start()
+            for x in [initial.x + 520, initial.x - 320, initial.x - 1150, initial.x - 2200, 10] {
+                canvas.setContentOffset(CGPoint(x: x, y: initial.y), animated: true)
+                try await Task.sleep(for: .milliseconds(460))
+            }
+            let beforeShift = canvas.contentOffset
+            let shiftStart = CACurrentMediaTime()
+            model.scrollViewDidEndDecelerating(canvas)
+            canvas.layoutIfNeeded()
+            let shiftMs = (CACurrentMediaTime() - shiftStart) * 1000
+            let shiftDeadline = ContinuousClock.now + .seconds(5)
+            while canvas.contentOffset.x < 1500 && ContinuousClock.now < shiftDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await Task.sleep(for: .milliseconds(450))
+            pan.stop()
+            XCTAssertLessThan(beforeShift.x, 25)
+            XCTAssertGreaterThan(canvas.contentOffset.x, 1500, "The long pan must cross an origin shift")
+
+            let zoom = FrameSamples()
+            zoom.start()
+            for scale in [1.55, 0.8, 1.4, 1.0] {
+                let center = CGPoint(x: canvas.bounds.midX / canvas.zoomScale, y: canvas.bounds.midY / canvas.zoomScale)
+                let width = canvas.bounds.width / scale
+                let height = canvas.bounds.height / scale
+                canvas.zoom(to: CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height), animated: true)
+                try await Task.sleep(for: .milliseconds(460))
+            }
+            zoom.stop()
+
+            let writing = FrameSamples()
+            writing.start()
+            for index in 0..<12 {
+                let x = canvas.bounds.midX / canvas.zoomScale + CGFloat(index) * 8
+                let y = canvas.bounds.midY / canvas.zoomScale + 120
+                model.canvasViewDidBeginUsingTool(canvas)
+                canvas.drawing.append(PKDrawing(strokes: [stroke(x: x, y: y)]))
+                model.canvasViewDrawingDidChange(canvas)
+                model.canvasViewDidEndUsingTool(canvas)
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            writing.stop()
+            print("HANDWRITING FRAMES run \(run) | idle \(warmed.summary) | pan \(pan.summary) | shift submission \(String(format: "%.2f", shiftMs)) ms | zoom \(zoom.summary) | writing \(writing.summary)")
+            XCTAssertGreaterThan(pan.intervals.count, 15)
+            XCTAssertGreaterThan(zoom.intervals.count, 15)
+            XCTAssertGreaterThan(writing.intervals.count, 10)
+            try await model.flush()
+        }
     }
 
     private func stroke(x: CGFloat, y: CGFloat, color: UIColor = .black) -> PKStroke {

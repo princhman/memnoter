@@ -41,6 +41,7 @@ struct HandwritingArchive: Sendable {
         let originX: Double
         let originY: Double
         let viewport: HandwritingViewport?
+        let recoveryBase: String?
     }
 
     let layout: HandwritingLayout
@@ -50,16 +51,29 @@ struct HandwritingArchive: Sendable {
     var viewport: HandwritingViewport? = nil
     let images: [DrawingImage]
 
-    func encoded(includePreview: Bool = true) throws -> Data {
-        let native = drawing.dataRepresentation()
+    func encoded(includePreview: Bool = true, ink: Data? = nil) throws -> Data {
+        let native = ink ?? drawing.dataRepresentation()
+        let preview = includePreview ? thumbnail() ?? Data() : Data()
+        return try container(ink: native, preview: preview, recoveryBase: nil)
+    }
+
+    // A recovery checkpoint has no sync size limit and needs no thumbnail.
+    // Its base revision allows the editor to resolve a later sync conflict.
+    func recoveryBytes(ink: Data, basedOn contentId: String) throws -> Data {
+        try container(ink: ink, preview: Data(), recoveryBase: contentId)
+    }
+
+    private func container(ink: Data, preview: Data, recoveryBase: String?) throws -> Data {
         let version: Version = images.isEmpty ? .inkOnly : .images
         let manifest = try JSONEncoder().encode(Manifest(version: version.rawValue, layout: layout, paper: paper,
-                                                         originX: origin.x, originY: origin.y, viewport: viewport))
-        let preview = includePreview ? thumbnail() ?? Data() : Data()
+                                                         originX: origin.x, originY: origin.y, viewport: viewport,
+                                                         recoveryBase: recoveryBase))
         let imageSection = try DrawingImageSection.Encoded(images)
-        try Self.checkSize(ink: native.count, manifest: manifest.count, preview: preview.count, imageSection: imageSection.byteCount)
+        if recoveryBase == nil {
+            try Self.checkSize(ink: ink.count, manifest: manifest.count, preview: preview.count, imageSection: imageSection.byteCount)
+        }
         var bytes = Self.magic
-        bytes.reserveCapacity(Self.headerBytes + manifest.count + preview.count + imageSection.byteCount + native.count)
+        bytes.reserveCapacity(Self.headerBytes + manifest.count + preview.count + imageSection.byteCount + ink.count)
         for length in [manifest.count, preview.count] {
             var littleEndian = UInt32(length).littleEndian
             withUnsafeBytes(of: &littleEndian) { bytes.append(contentsOf: $0) }
@@ -67,7 +81,7 @@ struct HandwritingArchive: Sendable {
         bytes.append(manifest)
         bytes.append(preview)
         imageSection.append(to: &bytes)
-        bytes.append(native)
+        bytes.append(ink)
         return bytes
     }
 
@@ -85,6 +99,18 @@ struct HandwritingArchive: Sendable {
 
     static func decode(_ bytes: Data, maximumSupportedVersion: Version = .images) throws -> Self {
         guard bytes.count <= maxBytes else { throw Failure.tooLarge }
+        let decoded = try decodeContainer(bytes, maximumSupportedVersion: maximumSupportedVersion)
+        guard decoded.recoveryBase == nil else { throw CocoaError(.fileReadCorruptFile) }
+        return decoded.archive
+    }
+
+    static func decodeRecovery(_ bytes: Data) throws -> (archive: Self, base: String) {
+        let decoded = try decodeContainer(bytes, maximumSupportedVersion: .images)
+        guard let base = decoded.recoveryBase, !base.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        return (decoded.archive, base)
+    }
+
+    private static func decodeContainer(_ bytes: Data, maximumSupportedVersion: Version) throws -> (archive: Self, recoveryBase: String?) {
         let sections = try sectionLengths(bytes.prefix(headerBytes))
         let start = headerBytes + sections.manifest + sections.preview
         guard start < bytes.count else { throw CocoaError(.fileReadCorruptFile) }
@@ -102,9 +128,9 @@ struct HandwritingArchive: Sendable {
             }
         }
         let drawing = try PKDrawing(data: bytes.subdata(in: imageSection.inkOffset..<bytes.count))
-        return Self(layout: manifest.layout, paper: manifest.paper,
-                    origin: CGPoint(x: manifest.originX, y: manifest.originY), drawing: drawing,
-                    viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil }, images: imageSection.images)
+        return (Self(layout: manifest.layout, paper: manifest.paper,
+                     origin: CGPoint(x: manifest.originX, y: manifest.originY), drawing: drawing,
+                     viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil }, images: imageSection.images), manifest.recoveryBase)
     }
 
     // The Files list only reads the prefix and thumbnail, even for a large board.
@@ -153,11 +179,11 @@ struct HandwritingArchive: Sendable {
         return preview
     }
 
-    enum Failure: LocalizedError {
+    enum Failure: LocalizedError, Equatable {
         case tooLarge, unsupportedVersion
         var errorDescription: String? {
             switch self {
-            case .tooLarge: "This handwriting document has reached the 50 MB file limit. Its previous revision is saved. Undo recent edits, remove images, or erase ink to save again."
+            case .tooLarge: "This handwriting document exceeds the 50 MB file limit. Undo recent edits, remove images, or erase ink to save it."
             case .unsupportedVersion: "This handwriting document requires a newer version of Memnoter."
             }
         }

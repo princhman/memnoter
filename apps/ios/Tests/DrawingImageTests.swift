@@ -114,7 +114,7 @@ extension DrawingImageTests {
         let png = samplePNG()
         for layout in HandwritingLayout.allCases {
             let file = try await layout.create(in: module, client: client)
-            let model = HandwritingModel(document: file, client: client, preferences: preferences)
+            let model = HandwritingModel(document: file, client: client, directory: root, preferences: preferences)
             model.canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
             await model.load()
             let layer = try XCTUnwrap(model.canvas.imageLayer)
@@ -132,14 +132,45 @@ extension DrawingImageTests {
             XCTAssertTrue(layer.images.isEmpty)
             model.undo()
             XCTAssertEqual(layer.images.first?.id, image.id)
-            try await model.flush()
+            try await model.flush(publish: true)
 
-            let reopened = HandwritingModel(document: file, client: client, preferences: preferences)
+            let reopened = HandwritingModel(document: file, client: client, directory: root, preferences: preferences)
             reopened.canvas.frame = model.canvas.frame
             await reopened.load()
             XCTAssertEqual(reopened.canvas.imageLayer?.images.first?.frame, image.frame)
             XCTAssertEqual(reopened.canvas.imageLayer?.images.first?.bytes, image.bytes)
         }
+    }
+
+    @MainActor func testWhiteboardRecoversAnImageOnlyDraftAcrossAnOriginShift() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Image draft"))
+        let file = try await HandwritingLayout.whiteboard.create(in: module, client: client)
+        let base = try XCTUnwrap(file.contentId)
+        var image = try DrawingImage.prepare(samplePNG())
+        image.frame = CGRect(x: -150, y: -80, width: 300, height: 150)
+        let draftArchive = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing(),
+                                              viewport: HandwritingViewport(x: 0, y: 0, zoom: 1), images: [image])
+        let draft = DrawingDraftStore(directory: root, moduleId: "handwriting:\(file.id)")
+        try await draft.save(draftArchive.recoveryBytes(ink: draftArchive.drawing.dataRepresentation(), basedOn: base), revision: 1)
+        let suite = "handwriting.images.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let model = HandwritingModel(document: file, client: client, directory: root, preferences: preferences)
+        model.canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        await model.load()
+        let layer = try XCTUnwrap(model.canvas.imageLayer)
+        XCTAssertNotEqual(layer.origin, draftArchive.origin)
+        XCTAssertEqual(layer.images, [image])
+        try await model.flush(publish: true)
+
+        let reopened = HandwritingModel(document: file, client: client, directory: root, preferences: preferences)
+        reopened.canvas.frame = model.canvas.frame
+        await reopened.load()
+        XCTAssertEqual(reopened.canvas.imageLayer?.images, [image])
     }
 
     func testImageOnlyHandwritingPublishesPreviewAndRestoresWorldCoordinates() throws {

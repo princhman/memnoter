@@ -2,7 +2,7 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
-struct DrawingImage: Sendable {
+struct DrawingImage: Sendable, Equatable {
     let id: UUID
     var frame: CGRect
     let bytes: Data
@@ -17,6 +17,10 @@ struct DrawingImage: Sendable {
     private static let maximumImageBytes = 8 * 1024 * 1024
 
     var pixelCount: Int { bitmap.width * bitmap.height }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.frame == rhs.frame && lhs.bytes == rhs.bytes
+    }
 
     static func prepare(_ data: Data) throws -> Self {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {

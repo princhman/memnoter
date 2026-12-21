@@ -4601,6 +4601,61 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn remote_handwriting_deletion_rescues_local_checkpoints_without_publishing_them() {
+        let a_dir = std::env::temp_dir().join(format!("ink-delete-a-{}", uuid::Uuid::new_v4()));
+        let b_dir = std::env::temp_dir().join(format!("ink-delete-b-{}", uuid::Uuid::new_v4()));
+        let a = crate::Core::open(&a_dir).unwrap();
+        let b = crate::Core::open(&b_dir).unwrap();
+        let module = crate::create_module(&a.db, "Ink".into()).unwrap();
+        enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+        enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        let initial = editable_bytes("handwriting", "shared sketch");
+        let doc = crate::add_document_bytes(
+            &a_dir, &a.db, Some(module.clone()), "Sketch.memink".into(), initial.clone(),
+        ).unwrap();
+        let mut seq = 0;
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        store_file(
+            &b.db.lock().unwrap(), &b_dir.join("files"), &doc.content_id, &module,
+            crate::documents::mime("handwriting"), &initial,
+        ).unwrap();
+
+        let mut base = doc.content_id.clone();
+        for step in 0..24 {
+            let ink = editable_bytes("handwriting", &format!("stroke {step}"));
+            let saved = crate::save_document_content(
+                &b_dir, &b.db, doc.id.clone(), crate::encode_document_content(&ink), base,
+            ).unwrap();
+            base = saved.content_id;
+        }
+        crate::publish_dirty_documents(&b.db).unwrap();
+        assert!(pending_uploads(&b.db.lock().unwrap()).unwrap().is_empty());
+        assert!(crate::read_document_content(&b_dir, &b.db, doc.id.clone()).unwrap().dirty);
+
+        crate::delete_document(&a_dir, &a.db, doc.id.clone()).unwrap();
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
+        assert_eq!(copies.len(), 1);
+        let copy = &copies[0];
+        assert_ne!(copy.id, doc.id);
+        assert_eq!(copy.kind, "handwriting");
+        let latest = crate::encode_document_content(&editable_bytes("handwriting", "stroke 23"));
+        assert_eq!(crate::read_document_content(&b_dir, &b.db, copy.id.clone()).unwrap().base64, latest);
+
+        // An editor that stayed open can follow the preserved copy on Retry.
+        assert_eq!(
+            crate::publish_document(&b_dir, &b.db, doc.id.clone(), Some(base.clone())).unwrap_err(),
+            crate::documents::STALE_DOCUMENT_CONTENT,
+        );
+        let retry = crate::resolve_document_conflict(&b_dir, &b.db, doc.id, latest, base).unwrap();
+        assert_eq!(retry.id, copy.id);
+        drop(a);
+        drop(b);
+        std::fs::remove_dir_all(a_dir).unwrap();
+        std::fs::remove_dir_all(b_dir).unwrap();
+    }
+
     fn editable_roundtrip(kind: &str) {
         use crate::documents::*;
         use base64::Engine;
