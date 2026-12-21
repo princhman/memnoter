@@ -430,8 +430,11 @@ mod tests {
                 .iter()
                 .filter(|entry| entry.doc == sync::review_doc_id(&id))
                 .count(),
-            2
+            1
         );
+        assert!(outbox
+            .iter()
+            .any(|entry| entry.doc.starts_with(card_state::PREFIX)));
         assert!(outbox.iter().all(|entry| !entry
             .bytes
             .windows(key.len())

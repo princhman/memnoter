@@ -538,3 +538,58 @@ fn literal_anki_shape_values_and_svg_labels() {
         }
     );
 }
+
+#[test]
+fn named_templates_can_reverse_out_of_order_and_plain_collections_explain_the_placeholder() {
+    let dir = temp();
+    let db = dir.0.join("collection.anki2");
+    legacy_db(
+        &db,
+        &[(
+            1,
+            101,
+            vec!["Front", "Back", "<b>Reference</b>"],
+            vec![(0, 11), (1, 11)],
+        )],
+    );
+    let conn = Connection::open(&db).unwrap();
+    let models = serde_json::json!({
+        "101": {"name":"Custom","type":0,"flds":[
+            {"name":"Front","ord":0},{"name":"Back","ord":1},{"name":"Source & pages","ord":2}],
+            "tmpls":[{"ord":0,"name":"Reverse","qfmt":"{{text:Back}}"},{"ord":1,"name":"Forward","qfmt":"{{type:Back}}"}]}
+    });
+    conn.execute("update col set models=?", [models.to_string()])
+        .unwrap();
+    let path = dir.0.join("notes.colpkg");
+    zip_of(
+        &path,
+        &[
+            ("collection.anki2", std::fs::read(&db).unwrap()),
+            ("media", b"{}".to_vec()),
+        ],
+    );
+    let package = read_package(&AnkiArchive::open(&path).unwrap()).unwrap();
+    let card = &package.items[0];
+    assert_eq!(
+        card.cards
+            .iter()
+            .map(|card| (card.original_ord, card.ord))
+            .collect::<Vec<_>>(),
+        [(0, 1), (1, 0)]
+    );
+    assert!(
+        matches!(&card.content, AnkiContent::Basic { extra, reversed: true, type_in: true, .. }
+        if extra.contains("Source &amp; pages") && extra.contains("<b>Reference</b>"))
+    );
+    conn.execute("update notes set flds=?", ["Please update to the latest Anki version, then import the .colpkg/.apkg file again.\x1f"]).unwrap();
+    let path = dir.0.join("placeholder.colpkg");
+    zip_of(
+        &path,
+        &[
+            ("collection.anki2", std::fs::read(&db).unwrap()),
+            ("media", b"{}".to_vec()),
+        ],
+    );
+    let error = read_package(&AnkiArchive::open(&path).unwrap()).unwrap_err();
+    assert!(error.contains("export it again"));
+}

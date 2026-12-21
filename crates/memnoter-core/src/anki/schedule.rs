@@ -61,7 +61,6 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
     let mut reviews: HashMap<i64, Vec<AnkiReview>> = HashMap::new();
-    // Types 3 (filtered-deck previews) and 4 (manual changes) are not answers.
     let rows = conn
         .prepare("select cid, id, ease, time, type from revlog order by cid, id")
         .and_then(|mut statement| {
@@ -107,9 +106,13 @@ impl RawCard {
         // are still distinguishable from collection-relative day numbers.
         let due = match (kind, self.queue) {
             (CardKind::New, _) => None,
-            (_, 1 | 4) => Some(self.due * 1000),
-            _ if self.due >= 100_000_000 => Some(self.due * 1000),
-            _ => Some((created + self.due * 86_400) * 1000),
+            (_, 1 | 4) => Some(self.due.saturating_mul(1000)),
+            _ if self.due >= 100_000_000 => Some(self.due.saturating_mul(1000)),
+            _ => Some(
+                created
+                    .saturating_add(self.due.saturating_mul(86_400))
+                    .saturating_mul(1000),
+            ),
         };
         AnkiCard {
             deck_id: self.did,
@@ -125,7 +128,7 @@ impl RawCard {
             due,
             // A negative interval counts seconds.
             interval_days: if self.interval < 0 {
-                -self.interval as f64 / 86_400.0
+                -(self.interval as f64) / 86_400.0
             } else {
                 self.interval as f64
             },

@@ -453,7 +453,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                     masks,
                     labels: occlusion::builtin_labels(&occlusion_field),
                     header: field("Header").to_owned(),
-                    extra: field("Back Extra").to_owned(),
+                    extra: format!("{}{}", field("Back Extra"), extra_fields(4)),
                 },
                 _ => {
                     *unsupported.entry(notetype.name.clone()).or_default() += 1;
@@ -512,28 +512,27 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                 extra: format!("{}{}", nth(1), extra_fields(2)),
             }));
         } else if notetype.fields.len() >= 2 {
-            // Stock reversed templates may be renamed or reordered. Prefer the
-            // question's field reference, then the explicit template name.
+            // Explicit direction names survive template ordering and custom
+            // field filters. For stock templates, inspect the question face.
             let direction = |ord: i64| {
                 notetype
                     .templates
                     .get(&ord)
                     .map_or(ord == 1, |(name, question)| {
+                        let name = name.to_lowercase();
+                        if name.contains("reverse") || name.contains("backward") {
+                            return true;
+                        }
+                        if name.contains("forward") {
+                            return false;
+                        }
                         let front = format!("{{{{{}}}}}", notetype.fields[0]);
                         let back = format!("{{{{{}}}}}", notetype.fields[1]);
                         match (question.find(&front), question.find(&back)) {
                             (None, Some(_)) => true,
                             (Some(a), Some(b)) => b < a,
                             (Some(_), None) => false,
-                            _ => {
-                                let name = name.to_lowercase();
-                                name.contains("reverse")
-                                    || name.contains("backward")
-                                    || (name != "forward"
-                                        && ord == 1
-                                        && notetype.templates.len() == 2
-                                        && question.is_empty())
-                            }
+                            _ => ord == 1 && notetype.templates.len() == 2 && question.is_empty(),
                         }
                     })
             };
