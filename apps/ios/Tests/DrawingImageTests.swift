@@ -1,4 +1,5 @@
 import PencilKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import Memnoter
 
@@ -52,6 +53,46 @@ final class DrawingImageTests: XCTestCase {
 }
 
 extension DrawingImageTests {
+    @MainActor func testImagePasteDeleteAndUndoSurviveHandwritingPublication() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Image round trip"))
+        let suite = "handwriting.images.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let png = samplePNG()
+        for layout in HandwritingLayout.allCases {
+            let file = try await layout.create(in: module, client: client)
+            let model = HandwritingModel(document: file, client: client, preferences: preferences)
+            model.canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+            await model.load()
+            let layer = try XCTUnwrap(model.canvas.imageLayer)
+            let provider = NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)
+            let bounds = model.canvas.bounds
+            layer.importImage(from: [provider], at: CGPoint(x: bounds.midX, y: bounds.midY))
+            await layer.finishImport()
+            let image = try XCTUnwrap(layer.images.first, model.imageError ?? "The image should be pasted")
+            XCTAssertTrue(model.canUndo)
+            model.undo()
+            XCTAssertTrue(layer.images.isEmpty)
+            model.redo()
+            XCTAssertEqual(layer.images.first?.id, image.id)
+            layer.removeSelected()
+            XCTAssertTrue(layer.images.isEmpty)
+            model.undo()
+            XCTAssertEqual(layer.images.first?.id, image.id)
+            try await model.flush()
+
+            let reopened = HandwritingModel(document: file, client: client, preferences: preferences)
+            reopened.canvas.frame = model.canvas.frame
+            await reopened.load()
+            XCTAssertEqual(reopened.canvas.imageLayer?.images.first?.frame, image.frame)
+            XCTAssertEqual(reopened.canvas.imageLayer?.images.first?.bytes, image.bytes)
+        }
+    }
+
     func testImageOnlyHandwritingPublishesPreviewAndRestoresWorldCoordinates() throws {
         var photo = try DrawingImage.prepare(samplePNG())
         for layout in HandwritingLayout.allCases {

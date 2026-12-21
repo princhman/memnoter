@@ -193,7 +193,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         provider.registeredContentTypes.first { $0.conforms(to: .image) }?.identifier
     }
 
-    private func importImage(from providers: [NSItemProvider], at location: CGPoint) {
+    func importImage(from providers: [NSItemProvider], at location: CGPoint) {
         guard canEdit(), !isDragging, importing == nil, let canvas, !canvas.bounds.isEmpty,
               let provider = providers.first(where: { imageType(for: $0) != nil }),
               let type = imageType(for: provider) else { return }
