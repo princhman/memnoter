@@ -6,7 +6,7 @@ import type { ReviewLog, StoredCard } from './fsrs';
 
 export type CardFlag = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
-/** Epoch milliseconds. A subsequent review supersedes this override. */
+/** Epoch milliseconds. A review that used this override supersedes it. */
 export type DueOverride = { due: number; setAt: number };
 
 export type CardMetadata = {
@@ -96,6 +96,12 @@ export type StudySelection = {
   random?: boolean;
 };
 
+/**
+ * A selection crams by default. Opting into rescheduling bypasses queue
+ * admission limits for this selection, but written grades still count that
+ * study day: new grades use a new slot, review grades use a review slot,
+ * and learning or relearning grades use neither. Undo gives the slot back.
+ */
 export type ReviewSource =
   | { moduleId?: string; selection?: undefined; reschedule?: true }
   | { moduleId?: string; selection: StudySelection; reschedule?: boolean };

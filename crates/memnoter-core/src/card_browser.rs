@@ -169,7 +169,7 @@ fn read_cards(conn: &Connection, sql: &str, args: Vec<Value>) -> CommandResult<V
         .query_map(rusqlite::params_from_iter(args), |row| {
             Ok(BrowseCard {
                 card: cards::read_card(row)?,
-                created_at: row.get(28)?,
+                created_at: row.get(30)?,
             })
         })
         .map_err(db_err)?;
@@ -251,7 +251,21 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
             scope_total: None,
         });
     }
-    let from = " from review_cards c join modules m on m.id=c.module_id";
+    // Sibling availability is costly, and only the due filter reads it.
+    let due_filter = query
+        .states
+        .iter()
+        .chain(query.terms.iter().filter_map(|term| match &term.kind {
+            TermKind::State { value } => Some(value),
+            _ => None,
+        }))
+        .any(|state| matches!(state, State::Due));
+    let source = if due_filter {
+        "review_cards"
+    } else {
+        "effective_cards"
+    };
+    let from = format!(" from {source} c join modules m on m.id=c.module_id");
     let availability = cards::review_availability();
     let mut filter = String::from(" where c.deleted_at is null");
     let mut args: Vec<Value> = Vec::new();
@@ -432,11 +446,17 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
         args.push(now.into());
     }
     args.extend([i64::from(limit).into(), i64::from(query.offset).into()]);
-    let sql = format!(
-        "{availability} select {},c.created_at{from}{filter} {order_by} limit ? offset ?",
-        cards::CARD_COLUMNS
-    );
-    let cards = read_cards(conn, &sql, args)?;
+    // Page over keys before fetching card faces and tags.
+    let ids = conn
+        .prepare_cached(&format!(
+            "{availability} select c.id{from}{filter} {order_by} limit ? offset ?"
+        ))
+        .map_err(db_err)?
+        .query_map(rusqlite::params_from_iter(args), |row| row.get(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(db_err)?;
+    let cards = cards_by_id(conn, &ids)?;
     let next_offset = (offset + cards.len() < total).then(|| query.offset.saturating_add(limit));
     Ok(Page {
         cards,
@@ -603,6 +623,43 @@ mod tests {
             serde_json::to_value(unfiltered).unwrap()["cards"][0]["id"],
             "card-00001"
         );
+        // Track SQLite work as well as the rows. The deep page should sort
+        // keys without looking up card tags and sibling delays for the prefix.
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let work = Arc::new(AtomicUsize::new(0));
+        let counter = work.clone();
+        conn.progress_handler(
+            1000,
+            Some(move || {
+                counter.fetch_add(1000, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        let deep = read_page(
+            &conn,
+            BrowseQuery {
+                offset: 29_000,
+                limit: Some(20),
+                ..BrowseQuery::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(deep).unwrap()["cards"][0]["id"],
+            "card-29001"
+        );
+        let instructions = work.load(Ordering::Relaxed);
+        eprintln!("deep page used {instructions} SQLite instructions");
+        assert!(
+            instructions < 1_400_000,
+            "deep page used {instructions} SQLite instructions"
+        );
+
         let first = serde_json::to_value(first).unwrap();
         let second = serde_json::to_value(second).unwrap();
         assert_eq!(first["cards"][0]["id"], "card-29999");

@@ -7,7 +7,8 @@ pub struct Db {
     pub(crate) outbox_callback: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     // Each note's Yjs snapshot as stored, keyed by what identifies that
     // storage, so a window's index write can be checked without a replay.
-    pub(crate) note_snapshots: Mutex<std::collections::HashMap<String, crate::content::StoredSnapshot>>,
+    pub(crate) note_snapshots:
+        Mutex<std::collections::HashMap<String, crate::content::StoredSnapshot>>,
 }
 
 impl Db {
@@ -360,12 +361,19 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     }
     // Only the release that introduces the fence can leave this reserved
     // migration unapplied. Later schema changes must still run on both paths.
-    let target = if MIGRATIONS.len() as i64 == OWNERSHIP_SCHEMA_VERSION && version < OWNERSHIP_SCHEMA_VERSION {
+    let target = if MIGRATIONS.len() as i64 == OWNERSHIP_SCHEMA_VERSION
+        && version < OWNERSHIP_SCHEMA_VERSION
+    {
         OWNERSHIP_SCHEMA_VERSION as usize - 1
     } else {
         MIGRATIONS.len()
     };
-    for (index, migration) in MIGRATIONS.iter().enumerate().take(target).skip(version as usize) {
+    for (index, migration) in MIGRATIONS
+        .iter()
+        .enumerate()
+        .take(target)
+        .skip(version as usize)
+    {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
         migration(&tx)?;
         tx.pragma_update(None, "user_version", (index + 1) as i64)

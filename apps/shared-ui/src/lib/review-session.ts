@@ -15,7 +15,13 @@ type GradeUndo = {
   effects: CardStateUndoToken;
   reload: boolean;
 };
-type GradeStep = { kind: 'grade'; before: StoredCard; result: ReturnType<typeof scheduleReview>; receipt?: GradeUndo };
+type GradeStep = {
+  kind: 'grade';
+  before: StoredCard;
+  result: ReturnType<typeof scheduleReview>;
+  receipt?: GradeUndo;
+  replayEffects?: CardStateUndoToken;
+};
 type HistoryStep = GradeStep
   | { kind: 'state'; before: StoredCard; token: CardStateUndoToken }
   | { kind: 'cram'; before: StoredCard };
@@ -29,11 +35,11 @@ function normalizeCard(card: StoredCard): StoredCard {
   return card.kind === "basic" && Array.isArray(card.back) && card.back.length > 0 && card.back.every(segment => segment.type === "block" && segment.revealStep === true)
     ? { ...card, kind: "list" } : card;
 }
-function countByState(queue: StoredCard[], now: number) {
+function countByState(queue: StoredCard[], now: number, dayEnd: number) {
   const counts = { new: 0, learning: 0, review: 0, laterToday: { new: 0, learning: 0, review: 0 } };
   for (const card of queue) {
     const dueAt = reviewDueAt(card);
-    if (card.queueDueAt === undefined && dueAt > endOfDay(now)) continue;
+    if (dueAt >= dayEnd) continue;
     (dueAt <= now ? counts : counts.laterToday)[cardCountKind(card.state)]++;
   }
   return counts;
@@ -73,6 +79,9 @@ export class ReviewSession {
   private historyReload: { restored?: StoredCard } | null = null;
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private get reschedules() {
+    return !this.source.selection || this.source.reschedule === true;
+  }
   private schedulerKey(card: StoredCard) {
     return `${card.study?.desiredRetention ?? 0.90}/${card.study?.maxInterval ?? 36_500}`;
   }
@@ -95,13 +104,13 @@ export class ReviewSession {
     }, null) ?? null;
     return {
       cardReady: !!card && (card.kind !== 'occlusion' || this.readyImageCard === card),
-      skipped: (this.queue?.length ?? 0) - (queue?.length ?? 0),
+      skipped: this.queue?.filter(card => this.skipped.has(card.id)).length ?? 0,
       queue: this.queue, card, now: this.now, revealed: this.revealed, revealedSteps: this.revealedSteps, reviewed: this.reviewed,
       error: this.error, unindexed: this.unindexed, loading: this.loading, busy: this.pending,
-      counts: queue ? countByState(queue, this.now) : null,
+      counts: queue ? countByState(queue, this.now, this.dayEnd) : null,
       currentKind: card ? cardCountKind(card.state) : null,
       canUndo: this.queue !== null && this.undoSteps.length > 0, canRedo: this.queue !== null && this.redoSteps.length > 0,
-      preview: this.source.reschedule !== false && scheduler && card && this.revealed ? previewDue(scheduler, card, this.reviewTime(card, this.now)) : null,
+      preview: this.reschedules && scheduler && card && this.revealed ? previewDue(scheduler, card, this.now) : null,
       nextDueAt, canShowNow: queue !== null && nextDueAt !== null && nextInQueue(queue, nextDueAt, false, this.now) !== undefined,
     };
   }
@@ -140,15 +149,14 @@ export class ReviewSession {
   load(moduleId?: string, createdAtCutoff: number | null = null) {
     return this.loadSource({ moduleId }, createdAtCutoff);
   }
-  private readQueue(moduleId: string | undefined, createdAtCutoff: number | null) {
-    const studyNow = Date.now();
+  private readQueue(moduleId: string | undefined, createdAtCutoff: number | null, studyNow: number, retainedId?: string) {
     return call<StoredCard[]>('due_cards', {
-      moduleId: moduleId ?? null, now: endOfDay(studyNow), studyNow, createdAtCutoff, selection: this.source.selection,
+      moduleId: moduleId ?? null, now: endOfDay(studyNow), studyNow, createdAtCutoff, retainedId, selection: this.source.selection,
     });
   }
   async loadSource(source: ReviewSource, createdAtCutoff: number | null = null) {
     const moduleId = source.moduleId;
-    const key = source.selection ? JSON.stringify([source.selection, source.reschedule !== false]) : undefined;
+    const key = source.selection ? JSON.stringify([source.selection, source.reschedule === true]) : undefined;
     const switched = this.scope !== moduleId || key !== this.selectionKey;
     const same = this.loadedGeneration === this.generation && !switched;
     this.source = source;
@@ -166,23 +174,18 @@ export class ReviewSession {
     this.emit();
     try {
       await this.writing;
-      const [day, [unindexed, loadedCards]] = await Promise.all([
-        studyDay().catch(() => undefined), backfillCards().then(() => Promise.all([
-          call<{ id: string; name: string }[]>('unindexed_card_modules'),
-          flushCardSyncs().then(() => this.readQueue(moduleId, createdAtCutoff)),
-        ])),
-      ]);
+      await backfillCards();
+      await flushCardSyncs();
       if (token !== this.loadGeneration) return;
       const previous = this.snapshot.card ?? this.historyReload?.restored;
-      let active = same && previous ? loadedCards.find(card => card.id === previous.id) : undefined;
-      if (same && previous && !active && createdAtCutoff !== null) {
-        // Changing the preference can hide the current new card. Verify that
-        // it still exists before letting the user finish reviewing it.
-        const unfiltered = await this.readQueue(moduleId, null);
-        if (token !== this.loadGeneration) return;
-        active = unfiltered.find(card => card.id === previous.id);
-        if (active) loadedCards.push(active);
-      }
+      const studyNow = Date.now();
+      const [day, unindexed, loadedCards] = await Promise.all([
+        studyDay(studyNow).catch(() => undefined),
+        call<{ id: string; name: string }[]>('unindexed_card_modules'),
+        this.readQueue(moduleId, createdAtCutoff, studyNow, same ? previous?.id : undefined),
+      ]);
+      if (token !== this.loadGeneration) return;
+      const active = same && previous ? loadedCards.find(card => card.id === previous.id) : undefined;
       // A history target can still exist after it leaves the due queue.
       const liveIds = new Set(loadedCards.map(card => card.id));
       const historyModules = new Set([...this.undoSteps, ...this.redoSteps]
@@ -196,7 +199,7 @@ export class ReviewSession {
       const schedulers = await this.makeSchedulers(cards);
       if (token !== this.loadGeneration) return;
       this.schedulers = schedulers;
-      this.dayEnd = day?.end ?? endOfDay(Date.now());
+      this.dayEnd = day?.end ?? endOfDay(studyNow);
       this.retained = active && cards.find(card => card.id === active.id && card.reps === previous?.reps);
       this.now = Date.now();
       if (!this.retained) this.earlyUntil = null;
@@ -256,13 +259,12 @@ export class ReviewSession {
     this.emit();
     await operation;
   }
-  private reviewTime(card: StoredCard, now: number) {
-    return Math.max(now, (card.metadata?.resetAt ?? 0) + 1, (card.metadata?.dueOverride?.setAt ?? 0) + 1);
-  }
-  private writeGrade(step: GradeStep) {
+  private writeGrade(step: GradeStep, redo = false) {
     const card = step.before;
     return writeCards<GradeUndo>('review_card', {
       cardId: card.id, expectedReps: card.storedReps ?? card.reps, expectedSchedule: reviewedFields(card),
+      expectedRevision: card.scheduleRevision,
+      replayEffects: redo ? step.replayEffects ?? [] : undefined,
       card: step.result.card, log: step.result.log,
     });
   }
@@ -272,13 +274,13 @@ export class ReviewSession {
     const scheduler = this.schedulers.get(this.schedulerKey(card));
     if (!scheduler) return;
     await this.action(async mine => {
-      if (this.source.reschedule === false) {
+      if (!this.reschedules) {
         this.consumed.add(card.id);
         this.finishStep({ kind: 'cram', before: card });
         this.reviewed++;
         return;
       }
-      const reviewTime = this.reviewTime(card, Date.now());
+      const reviewTime = Date.now();
       const step: GradeStep = { kind: 'grade', before: card, result: scheduleReview(scheduler, card, rating, reviewTime, reviewTime - this.shownAt) };
       step.receipt = await this.writeGrade(step);
       if (mine !== this.generation) return;
@@ -316,10 +318,11 @@ export class ReviewSession {
   private async reloadAfterHistoryWrite(mine: number, restored?: StoredCard) {
     for (let attempt = 0; mine === this.generation; attempt++) {
       try {
-        const cards = await this.readHistoryQueue(restored);
+        const { cards, dayEnd } = await this.readHistoryQueue(restored);
         const schedulers = await this.makeSchedulers(cards);
         if (mine === this.generation) {
           this.schedulers = schedulers;
+          this.dayEnd = dayEnd;
           this.queue = cards;
           this.retained = undefined;
           this.historyReload = null;
@@ -343,22 +346,19 @@ export class ReviewSession {
     }
   }
   private async readHistoryQueue(restored?: StoredCard) {
-    const createdAtCutoff = this.cutoff;
-    const cards = await this.readQueue(this.scope, createdAtCutoff);
-    // Undo can restore a new card hidden by a cutoff enabled after it was graded.
-    if (restored && createdAtCutoff !== null && !cards.some(card => card.id === restored.id)) {
-      const unfiltered = await this.readQueue(restored.moduleId, null);
-      const target = unfiltered.find(card => card.id === restored.id);
-      if (target) cards.push(target);
-    }
-    return cards.map(normalizeCard);
+    const studyNow = Date.now();
+    const [day, cards] = await Promise.all([
+      studyDay(studyNow).catch(() => undefined),
+      this.readQueue(this.scope, this.cutoff, studyNow, restored?.id),
+    ]);
+    return { cards: cards.map(normalizeCard), dayEnd: day?.end ?? endOfDay(studyNow) };
   }
   undo = async () => {
     const step = this.undoSteps[this.undoSteps.length - 1];
     if (!step) return;
     await this.action(async mine => {
       if (step.kind === 'grade') {
-        await writeCards('undo_review', {
+        step.replayEffects = await writeCards<CardStateUndoToken>('undo_review', {
           cardId: step.before.id, expectedReps: step.result.card.reps,
           previous: step.receipt?.previous ?? reviewedFields(step.before),
           previousFsrsModel: step.receipt ? step.receipt.previousFsrsModel : step.before.fsrsModel,
@@ -377,7 +377,7 @@ export class ReviewSession {
     const step = this.redoSteps[this.redoSteps.length - 1];
     if (!step) return;
     await this.action(async mine => {
-      if (step.kind === 'grade') step.receipt = await this.writeGrade(step);
+      if (step.kind === 'grade') step.receipt = await this.writeGrade(step, true);
       else if (step.kind === 'state') step.token = await undoCardState(step.token);
       if (mine !== this.generation) return;
       this.error = null; this.redoSteps.pop(); this.undoSteps.push(step); this.retained = undefined;

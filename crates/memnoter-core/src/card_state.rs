@@ -7,25 +7,60 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
-use yrs::{Doc, Map, Transact};
+use yrs::Doc;
 
 use crate::{db_err, sync, CommandResult, Db};
 
-pub(crate) const MAP: &str = "card_state";
+pub(crate) const PREFIX: &str = "r-card-state-";
+const MAP: &str = "card_state";
+
+fn shard(id: &str) -> u8 {
+    // Stable FNV-1a, independent of the note and of Rust's hash implementation.
+    let hash = id.bytes().fold(0x811c9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
+    });
+    hash as u8
+}
+
+fn doc_name(shard: u8) -> String {
+    format!("{PREFIX}{shard:02x}")
+}
+
+pub(crate) fn next_version(previous: Option<&str>) -> String {
+    let prior_clock = previous
+        .and_then(|version| version.split_once(':')?.0.parse::<i64>().ok())
+        .unwrap_or(0);
+    let clock = Utc::now()
+        .timestamp_millis()
+        .max(prior_clock.saturating_add(1));
+    format!("{clock:019}:{}", uuid::Uuid::new_v4().simple())
+}
+
+pub(crate) fn valid_version(version: &str) -> bool {
+    version.split_once(':').is_some_and(|(clock, id)| {
+        clock.len() == 19
+            && clock.parse::<i64>().is_ok_and(|n| n > 0)
+            && id.len() == 32
+            && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     conn.execute_batch(
         "create table if not exists card_state_entries (
-            doc text not null, card_id text not null, field text not null,
+            shard integer not null, card_id text not null, field text not null,
             version text not null, origin text not null, value text not null,
-            primary key(doc, card_id, field)
+            primary key(card_id, field)
          ) without rowid;
-         create index if not exists card_state_identity on card_state_entries(card_id, field, version);
+         create index if not exists card_state_shard on card_state_entries(shard);
          create table if not exists card_metadata (
             card_id text primary key references cards(id) on delete cascade,
             suspended integer not null, buried_until integer, flag integer not null,
-            reset_at integer, override_due integer, override_set_at integer
+            reset_at integer, override_due integer, override_set_at integer,
+            reset_revision text, override_revision text
          ) without rowid;
+         create index if not exists card_sidebar_overlays on card_metadata(card_id)
+            where suspended or buried_until is not null or reset_revision is not null or override_revision is not null;
          create table if not exists card_tags (
             card_id text references cards(id) on delete cascade,
             tag_key text not null, name text not null, primary key(card_id, tag_key)
@@ -34,42 +69,15 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
          create index if not exists card_browse_module on cards(module_id, due_at, id) where deleted_at is null;
          create index if not exists card_browse_created on cards(created_at, id) where deleted_at is null;
          create index if not exists review_log_day on review_log(review_time, card_id, state);
+         create index if not exists cards_reviewed_siblings on cards(module_id,id,last_review_at)
+            where kind='basic' and deleted_at is null and last_review_at is not null;
          create index if not exists cards_siblings on cards(module_id, substr(id, 1, instr(id || ':', ':') - 1))
             where deleted_at is null;
          create table if not exists study_options (
-            scope text not null, field text not null, value text not null,
+            scope text not null, field text not null, value text not null, version text not null,
             primary key(scope, field)
          ) without rowid;",
     ).map_err(db_err)?;
-    let docs = conn
-        .prepare("select doc from sync_docs where doc glob 'r-*'")
-        .map_err(db_err)?
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(db_err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_err)?;
-    for name in docs {
-        apply_doc(conn, &name, &sync::load_doc(conn, &name)?)?;
-    }
-    let moves = conn
-        .prepare("select op from card_moves")
-        .map_err(db_err)?
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(db_err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_err)?;
-    for op in moves {
-        let name = format!("{}{op}", crate::card_moves::PREFIX);
-        if let Some(bytes) = crate::card_moves::snapshot(conn, &op)? {
-            use yrs::{updates::decoder::Decode, Update};
-            let doc = Doc::new();
-            doc.transact_mut()
-                .apply_update(Update::decode_v1(&bytes).map_err(db_err)?)
-                .map_err(db_err)?;
-            apply_doc(conn, &name, &doc)?;
-        }
-    }
-    crate::study::apply_options(conn, &sync::load_vault(conn)?)?;
     Ok(())
 }
 
@@ -82,6 +90,20 @@ pub(crate) fn tag_key(name: &str) -> String {
 pub struct DueOverride {
     pub due: i64,
     pub set_at: i64,
+}
+
+/// Active overlay revisions as observed by the scheduler.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRevision {
+    pub(crate) reset: Option<String>,
+    pub(crate) due_override: Option<String>,
+}
+
+impl ScheduleRevision {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.reset.is_none() && self.due_override.is_none()
+    }
 }
 
 #[derive(Default, PartialEq, Serialize)]
@@ -164,7 +186,15 @@ struct Change {
 
 type Entries = BTreeMap<String, Entry>;
 
+fn ack_revision(field: &str) -> Option<&str> {
+    let (revision, review) = field.strip_prefix("ack:")?.rsplit_once(':')?;
+    (valid_version(revision) && uuid::Uuid::parse_str(review).is_ok()).then_some(revision)
+}
+
 fn valid_field(field: &str, value: &Value) -> bool {
+    if ack_revision(field).is_some() {
+        return value.is_boolean() || value.is_null();
+    }
     if value.is_null() {
         return matches!(field, "buriedUntil" | "resetAt" | "dueOverride" | "flag")
             || field.starts_with("tag:");
@@ -190,29 +220,71 @@ fn valid_field(field: &str, value: &Value) -> bool {
 
 fn store(
     conn: &Connection,
-    doc: &str,
+    bucket: u8,
     id: &str,
     field: &str,
     entry: &Entry,
 ) -> CommandResult<bool> {
-    Ok(conn.execute(
-        "insert into card_state_entries(doc, card_id, field, version, origin, value) values (?1, ?2, ?3, ?4, ?5, ?6)
-         on conflict(doc,card_id,field) do update set version=excluded.version, origin=excluded.origin, value=excluded.value
-         where version<>excluded.version or origin<>excluded.origin or value<>excluded.value",
-        params![doc, id, field, entry.version, entry.origin, entry.value.to_string()],
+    Ok(conn.prepare_cached(
+        "insert into card_state_entries(shard, card_id, field, version, origin, value) values (?1, ?2, ?3, ?4, ?5, ?6)
+         on conflict(card_id,field) do update set version=excluded.version, origin=excluded.origin, value=excluded.value
+         where version<excluded.version",
+    ).map_err(db_err)?.execute(
+        params![bucket, id, field, entry.version, entry.origin, entry.value.to_string()],
     ).map_err(db_err)? > 0)
+}
+
+// A version is part of the Yjs key. A stale seed can reintroduce a value,
+// but cannot hide a newer revision behind Yjs's map conflict resolution.
+fn wire_entry(id: &str, field: &str, entry: &Entry) -> (String, String) {
+    let key = json!([id, field, entry.version]).to_string();
+    let value = if entry.origin == entry.version {
+        json!([entry.value])
+    } else {
+        json!([entry.value, entry.origin])
+    };
+    (key, value.to_string())
 }
 
 pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResult<bool> {
     let mut changed = BTreeSet::new();
     for (key, value) in sync::string_entries(doc, MAP) {
-        let Ok((id, field)) = serde_json::from_str::<(String, String)>(&key) else {
+        let Ok((id, field, version)) = serde_json::from_str::<(String, String, String)>(&key)
+        else {
             continue;
         };
-        let Ok(entry) = serde_json::from_str::<Entry>(&value) else {
+        let bucket = shard(&id);
+        if doc_name(bucket) != name || !valid_version(&version) {
+            continue;
+        }
+        let Ok(mut parts) = serde_json::from_str::<Vec<Value>>(&value) else {
             continue;
         };
-        if valid_field(&field, &entry.value) && store(conn, name, &id, &field, &entry)? {
+        let origin = match parts.len() {
+            1 => version.clone(),
+            2 => match parts
+                .pop()
+                .and_then(|part| part.as_str().map(str::to_owned))
+            {
+                Some(origin) if origin.is_empty() || valid_version(&origin) => origin,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let value = parts.pop().unwrap();
+        if valid_field(&field, &value)
+            && store(
+                conn,
+                bucket,
+                &id,
+                &field,
+                &Entry {
+                    version,
+                    origin,
+                    value,
+                },
+            )?
+        {
             changed.insert(id);
         }
     }
@@ -222,28 +294,31 @@ pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResu
     Ok(!changed.is_empty())
 }
 
-pub(crate) fn seed_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResult<bool> {
-    let mut stmt = conn
-        .prepare(
-            "select card_id, field, version, origin, value from card_state_entries where doc=?1",
-        )
-        .map_err(db_err)?;
-    let mut rows = stmt.query([name]).map_err(db_err)?;
-    let map = doc.get_or_insert_map(MAP);
-    let mut txn = doc.transact_mut();
-    let mut any = false;
+pub(crate) fn seed(conn: &Connection) -> CommandResult<()> {
+    let mut stmt = conn.prepare(
+        "select shard, card_id, field, version, origin, value from card_state_entries order by shard",
+    ).map_err(db_err)?;
+    let mut rows = stmt.query([]).map_err(db_err)?;
+    let mut current = None;
+    let mut updates = Vec::new();
     while let Some(row) = rows.next().map_err(db_err)? {
-        let id: String = row.get(0).map_err(db_err)?;
-        let field: String = row.get(1).map_err(db_err)?;
-        let entry = read_entry(row, 2).map_err(db_err)?;
-        map.insert(
-            &mut txn,
-            wire_key(&id, &field),
-            serde_json::to_string(&entry).map_err(db_err)?,
-        );
-        any = true;
+        let bucket: u8 = row.get(0).map_err(db_err)?;
+        if let Some(prior) = current.filter(|prior| *prior != bucket) {
+            sync::write_map(conn, &doc_name(prior), MAP, std::mem::take(&mut updates))?;
+        }
+        current = Some(bucket);
+        let id: String = row.get(1).map_err(db_err)?;
+        let field: String = row.get(2).map_err(db_err)?;
+        updates.push(wire_entry(
+            &id,
+            &field,
+            &read_entry(row, 3).map_err(db_err)?,
+        ));
     }
-    Ok(any)
+    if let Some(last) = current {
+        sync::write_map(conn, &doc_name(last), MAP, updates)?;
+    }
+    Ok(())
 }
 
 fn read_entry(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Entry> {
@@ -255,24 +330,16 @@ fn read_entry(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Entry> {
     })
 }
 
-fn wire_key(id: &str, field: &str) -> String {
-    json!([id, field]).to_string()
-}
-
-fn entries(conn: &Connection, ids: &[&str], lineage: bool) -> CommandResult<Entries> {
+fn entries(conn: &Connection, ids: &[String]) -> CommandResult<Entries> {
     let mut stmt = conn
         .prepare_cached(
-            "select field, version, origin, value from card_state_entries
-         where card_id=?1 and (?2 or doc not glob 'r-lineage-*')
-         order by field, version desc, doc",
+            "select field, version, origin, value from card_state_entries where card_id=?1",
         )
         .map_err(db_err)?;
     let mut found = Entries::new();
     for id in ids {
         let rows = stmt
-            .query_map(params![id, lineage], |r| {
-                Ok((r.get::<_, String>(0)?, read_entry(r, 1)?))
-            })
+            .query_map([id], |r| Ok((r.get::<_, String>(0)?, read_entry(r, 1)?)))
             .map_err(db_err)?;
         for row in rows {
             let (field, entry) = row.map_err(db_err)?;
@@ -287,34 +354,16 @@ fn entries(conn: &Connection, ids: &[&str], lineage: bool) -> CommandResult<Entr
     Ok(found)
 }
 
-pub(crate) fn carried(conn: &Connection, card: &str) -> CommandResult<Vec<(String, String)>> {
-    entries(conn, &[card], false)?
-        .into_iter()
-        .map(|(field, value)| {
-            Ok((
-                wire_key(card, &field),
-                serde_json::to_string(&value).map_err(db_err)?,
-            ))
-        })
-        .collect()
-}
-
 fn lineage_entries(conn: &Connection, id: &str) -> CommandResult<Entries> {
     let path = crate::card_moves::metadata_path(conn, id)?;
-    entries(
-        conn,
-        &path.iter().map(String::as_str).collect::<Vec<_>>(),
-        true,
-    )
+    entries(conn, &path)
 }
 
 pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     if !conn
-        .query_row(
-            "select exists(select 1 from cards where id=?1)",
-            [id],
-            |r| r.get::<_, bool>(0),
-        )
+        .prepare_cached("select exists(select 1 from cards where id=?1)")
+        .map_err(db_err)?
+        .query_row([id], |r| r.get::<_, bool>(0))
         .map_err(db_err)?
     {
         return Ok(());
@@ -323,21 +372,39 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     if entries.is_empty() {
         conn.execute("delete from card_metadata where card_id=?1", [id])
             .map_err(db_err)?;
-        conn.execute("delete from card_tags where card_id=?1", [id])
+        conn.prepare_cached("delete from card_tags where card_id=?1")
+            .map_err(db_err)?
+            .execute([id])
             .map_err(db_err)?;
         return Ok(());
     }
     let field = |name| entries.get(name).map_or(&Value::Null, |entry| &entry.value);
     let due = field("dueOverride");
-    conn.execute(
-        "insert into card_metadata values (?1,?2,?3,?4,?5,?6,?7)
+    let acknowledged: BTreeSet<&str> = entries
+        .iter()
+        .filter(|(_, entry)| entry.value.as_bool() == Some(true))
+        .filter_map(|(field, _)| ack_revision(field))
+        .collect();
+    let active = |name| {
+        entries
+            .get(name)
+            .filter(|entry| !entry.value.is_null() && !acknowledged.contains(entry.origin.as_str()))
+            .map(|entry| entry.origin.as_str())
+    };
+    conn.prepare_cached(
+        "insert into card_metadata values (?1,?2,?3,?4,?5,?6,?7,?8,?9)
          on conflict(card_id) do update set suspended=excluded.suspended, buried_until=excluded.buried_until,
            flag=excluded.flag, reset_at=excluded.reset_at, override_due=excluded.override_due,
-           override_set_at=excluded.override_set_at",
+           override_set_at=excluded.override_set_at, reset_revision=excluded.reset_revision,
+           override_revision=excluded.override_revision",
+    ).map_err(db_err)?.execute(
         params![id, field("suspended").as_bool().unwrap_or(false), field("buriedUntil").as_i64(),
-            field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(), due["setAt"].as_i64()],
+            field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(),
+            due["setAt"].as_i64(), active("resetAt"), active("dueOverride")],
     ).map_err(db_err)?;
-    conn.execute("delete from card_tags where card_id=?1", [id])
+    conn.prepare_cached("delete from card_tags where card_id=?1")
+        .map_err(db_err)?
+        .execute([id])
         .map_err(db_err)?;
     let mut insert = conn
         .prepare_cached("insert into card_tags values (?1,?2,?3)")
@@ -367,15 +434,13 @@ pub(crate) fn project_module(conn: &Connection, module: &str) -> CommandResult<(
     Ok(())
 }
 
-fn live_module(conn: &Connection, id: &str) -> CommandResult<String> {
-    conn.query_row(
-        "select module_id from cards where id=?1 and deleted_at is null",
-        [id],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(db_err)?
-    .ok_or_else(|| "The card no longer exists".into())
+fn require_live(conn: &Connection, id: &str) -> CommandResult<()> {
+    conn.prepare_cached("select 1 from cards where id=?1 and deleted_at is null")
+        .map_err(db_err)?
+        .query_row([id], |_| Ok(()))
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| "The card no longer exists".into())
 }
 
 fn edit_values(
@@ -429,7 +494,7 @@ fn edit_values(
     }
 }
 
-type Writes = BTreeMap<String, Vec<(String, String, Entry)>>;
+type Writes = BTreeMap<u8, Vec<(String, String, Entry)>>;
 
 #[derive(Default)]
 struct WriteBatch {
@@ -441,7 +506,6 @@ impl WriteBatch {
     fn stage(
         &mut self,
         id: &str,
-        module: &str,
         field: String,
         value: Value,
         previous: Option<&Entry>,
@@ -459,13 +523,7 @@ impl WriteBatch {
         if *prior == value && restore_origin.is_none() {
             return Ok(());
         }
-        let prior_clock = previous
-            .and_then(|entry| entry.version.split_once(':')?.0.parse::<i64>().ok())
-            .unwrap_or(0);
-        let clock = Utc::now()
-            .timestamp_millis()
-            .max(prior_clock.saturating_add(1));
-        let version = format!("{clock:019}:{}", uuid::Uuid::new_v4());
+        let version = next_version(previous.map(|entry| entry.version.as_str()));
         let origin = restore_origin.unwrap_or_else(|| version.clone());
         self.token.0.push(Change {
             card_id: id.into(),
@@ -473,7 +531,7 @@ impl WriteBatch {
             expected_origin: origin.clone(),
             previous: previous.cloned(),
         });
-        self.writes.entry(module.into()).or_default().push((
+        self.writes.entry(shard(id)).or_default().push((
             id.into(),
             field,
             Entry {
@@ -488,30 +546,64 @@ impl WriteBatch {
     fn commit(self, conn: &Connection) -> CommandResult<UndoToken> {
         let synced = sync::is_enabled(conn)?;
         let mut changed = BTreeSet::new();
-        for (module, rows) in self.writes {
-            let name = sync::review_doc_id(&module);
+        for (bucket, rows) in self.writes {
             let mut updates = Vec::new();
             for (id, field, entry) in rows {
-                store(conn, &name, &id, &field, &entry)?;
-                updates.push((
-                    wire_key(&id, &field),
-                    serde_json::to_string(&entry).map_err(db_err)?,
-                ));
+                store(conn, bucket, &id, &field, &entry)?;
+                updates.push(wire_entry(&id, &field, &entry));
                 changed.insert(id);
             }
             if synced {
-                sync::write_map(conn, &name, MAP, updates)?;
+                sync::write_map(conn, &doc_name(bucket), MAP, updates)?;
             }
         }
         for id in &changed {
-            project(conn, id)?;
-            if crate::card_moves::involved(conn, id)? {
-                crate::card_moves::fold(conn, id)?;
-                crate::card_moves::materialize_metadata(conn, id)?;
-            }
+            crate::card_moves::materialize_metadata(conn, id)?;
         }
         Ok(self.token)
     }
+}
+
+pub(crate) fn schedule_revision(conn: &Connection, id: &str) -> CommandResult<ScheduleRevision> {
+    Ok(conn
+        .query_row(
+            "select reset_revision,override_revision from card_metadata where card_id=?1",
+            [id],
+            |row| {
+                Ok(ScheduleRevision {
+                    reset: row.get(0)?,
+                    due_override: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or_default())
+}
+
+pub(crate) fn acknowledge(
+    conn: &Connection,
+    id: &str,
+    revision: ScheduleRevision,
+) -> CommandResult<UndoToken> {
+    if revision.is_empty() {
+        return Ok(UndoToken::default());
+    }
+    let review = uuid::Uuid::new_v4().simple();
+    let mut batch = WriteBatch::default();
+    for revision in [revision.reset, revision.due_override]
+        .into_iter()
+        .flatten()
+    {
+        batch.stage(
+            id,
+            format!("ack:{revision}:{review}"),
+            json!(true),
+            None,
+            None,
+        )?;
+    }
+    batch.commit(conn)
 }
 
 pub(crate) fn edit_in(
@@ -522,7 +614,7 @@ pub(crate) fn edit_in(
     let mut batch = WriteBatch::default();
     let distribution = RandomState::new();
     for id in ids.iter().collect::<BTreeSet<_>>() {
-        let module = live_module(conn, id)?;
+        require_live(conn, id)?;
         let prior = lineage_entries(conn, id)?;
         let mut fields = BTreeMap::new();
         for edit in edits {
@@ -530,7 +622,7 @@ pub(crate) fn edit_in(
         }
         for (field, value) in fields {
             let previous = prior.get(&field);
-            batch.stage(id, &module, field, value, previous, None)?;
+            batch.stage(id, field, value, previous, None)?;
         }
     }
     batch.commit(conn)
@@ -551,12 +643,12 @@ pub(crate) fn revert_in(
 ) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
     for change in token.0 {
-        let Ok(module) = live_module(conn, &change.card_id) else {
+        if require_live(conn, &change.card_id).is_err() {
             if strict {
                 return Err("The card no longer exists".into());
             }
             continue;
-        };
+        }
         let found = lineage_entries(conn, &change.card_id)?;
         let prior = found.get(&change.field);
         if prior.is_none_or(|entry| entry.origin != change.expected_origin) {
@@ -570,14 +662,7 @@ pub(crate) fn revert_in(
             .map_or((Value::Null, String::new()), |entry| {
                 (entry.value, entry.origin)
             });
-        batch.stage(
-            &change.card_id,
-            &module,
-            change.field,
-            value,
-            prior,
-            Some(origin),
-        )?;
+        batch.stage(&change.card_id, change.field, value, prior, Some(origin))?;
     }
     batch.commit(conn)
 }
@@ -598,11 +683,11 @@ pub fn copy_tags(db: &Db, copies: BTreeMap<String, String>) -> CommandResult<()>
         if from == to {
             continue;
         }
-        let module = live_module(&tx, &to)?;
+        require_live(&tx, &to)?;
         let target = lineage_entries(&tx, &to)?;
         for (field, entry) in lineage_entries(&tx, &from)? {
             if field.starts_with("tag:") && !entry.value.is_null() && !target.contains_key(&field) {
-                batch.stage(&to, &module, field, entry.value, None, None)?;
+                batch.stage(&to, field, entry.value, None, None)?;
             }
         }
     }

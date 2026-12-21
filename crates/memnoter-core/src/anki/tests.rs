@@ -287,7 +287,8 @@ fn reads_a_latest_package() {
     let db = dir.0.join("latest.db");
     let conn = Connection::open(&db).unwrap();
     // Only the writer here knows the collation; the reader has to bring its own.
-    conn.create_collation("unicase", |a, b| a.to_lowercase().cmp(&b.to_lowercase())).unwrap();
+    conn.create_collation("unicase", |a, b| a.to_lowercase().cmp(&b.to_lowercase()))
+        .unwrap();
     conn.execute_batch(
         "create table col (decks text, models text, crt integer default 1000);
          insert into col (decks, models) values ('', '');

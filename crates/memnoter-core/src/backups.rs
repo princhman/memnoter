@@ -285,13 +285,7 @@ pub fn restore(
     let sync_state = super::sync::restore_sync(conn)?;
     let gone = super::sync::deleted_file_ids(conn)?;
     let annotation_deleted = crate::pdf_annotations::tombstones(conn)?;
-    let staging = match stage_restore(
-        &source,
-        app_dir,
-        &sync_state,
-        &gone,
-        &annotation_deleted,
-    ) {
+    let staging = match stage_restore(&source, app_dir, &sync_state, &gone, &annotation_deleted) {
         Ok(staging) => staging,
         Err(error) => {
             maintenance(remove_if_exists(&app_dir.join(RESTORE_STAGING)));
@@ -451,7 +445,10 @@ mod tests {
         let fresh = backup_if_due(&conn, &dir.0, at(0)).unwrap().unwrap();
         let retained = ids(&dir.0);
         assert_eq!(retained[0], fresh.id);
-        assert_eq!(list(&dir.0).unwrap()[0].created_at, at(0).timestamp_millis());
+        assert_eq!(
+            list(&dir.0).unwrap()[0].created_at,
+            at(0).timestamp_millis()
+        );
         for hour in 1..24 {
             assert!(backup_if_due(&conn, &dir.0, at(hour)).unwrap().is_none());
         }

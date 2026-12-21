@@ -146,7 +146,11 @@ mod tests {
         let mut txn = note.transact_mut();
         let card = root.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
         for (index, file) in [&front, &back].into_iter().enumerate() {
-            let image = card.insert(&mut txn, index as u32, XmlElementPrelim::empty("inlineImage"));
+            let image = card.insert(
+                &mut txn,
+                index as u32,
+                XmlElementPrelim::empty("inlineImage"),
+            );
             image.insert_attribute(&mut txn, "fileId", file.id.clone());
         }
         let state = txn.encode_state_as_update_v1(&yrs::StateVector::default());
@@ -217,7 +221,8 @@ mod tests {
         let header = serde_json::to_vec(&serde_json::json!({
             "name": "L'étude", "noteLength": 2,
             "images": [{ "id": id, "mimeType": "image/png", "length": 3 }]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut data = (header.len() as u32).to_le_bytes().to_vec();
         data.extend(header);
         data.extend([0, 0, 255, 1, 0]);
