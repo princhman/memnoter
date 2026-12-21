@@ -10,7 +10,7 @@ use crate::{db_err, sync, CommandResult, Db};
 
 const MAP: &str = "study_options";
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NewCardOrder {
     #[default]
@@ -18,7 +18,7 @@ pub enum NewCardOrder {
     Random,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LeechAction {
     Off,
@@ -27,7 +27,7 @@ pub enum LeechAction {
     TagAndSuspend,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct StudyOptions {
     pub new_per_day: Option<u32>,

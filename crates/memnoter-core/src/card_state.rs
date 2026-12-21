@@ -76,14 +76,14 @@ pub(crate) fn tag_key(name: &str) -> String {
     name.trim().nfkc().case_fold().nfc().collect()
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DueOverride {
     pub due: i64,
     pub set_at: i64,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardMetadata {
     pub suspended: bool,

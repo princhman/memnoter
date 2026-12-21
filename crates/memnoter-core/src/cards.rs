@@ -134,7 +134,8 @@ pub struct Card {
     stored_reps: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     study: Option<study::StudyOptions>,
-    metadata: card_state::CardMetadata,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<card_state::CardMetadata>,
     section: Vec<String>,
     kind: String,
     front: serde_json::Value,
@@ -404,7 +405,7 @@ pub(crate) fn read_card(row: &rusqlite::Row) -> Result<Card> {
         stored_reps: (stored_reps != reps).then_some(stored_reps),
         queue_due_at: None,
         study: None,
-        metadata: card_state::CardMetadata {
+        metadata: Some(card_state::CardMetadata {
             suspended: row.get(21)?,
             buried_until: row.get(22)?,
             flag: row.get(23)?,
@@ -414,7 +415,7 @@ pub(crate) fn read_card(row: &rusqlite::Row) -> Result<Card> {
                 .zip(row.get(26)?)
                 .map(|(due, set_at)| card_state::DueOverride { due, set_at }),
             tags: serde_json::from_str(&row.get::<_, String>(27)?).unwrap_or_default(),
-        },
+        }),
     })
 }
 
@@ -619,13 +620,20 @@ pub fn study_queue(
 
 fn add_study_options(policy: &study::Policy, cards: &mut [Card]) -> CommandResult<()> {
     let mut options = BTreeMap::new();
+    let default_options = study::StudyOptions::default();
+    let default_metadata = card_state::CardMetadata::default();
     for card in cards {
         card.queue_due_at
             .get_or_insert_with(|| card.fsrs.due_at.max(card.available_at));
         if !options.contains_key(&card.module_id) {
-            options.insert(card.module_id.clone(), policy.options(&card.module_id)?);
+            let effective = policy.options(&card.module_id)?;
+            let customized = (effective != default_options).then_some(effective);
+            options.insert(card.module_id.clone(), customized);
         }
-        card.study = Some(options[&card.module_id].clone());
+        card.study = options[&card.module_id].clone();
+        if card.metadata.as_ref() == Some(&default_metadata) {
+            card.metadata = None;
+        }
     }
     Ok(())
 }
@@ -2143,7 +2151,7 @@ mod tests {
         entry.before.state = 2;
         entry.review_time = now + 1;
         let receipt = grade(&f.db, "leech".into(), 1, result, entry, None).unwrap();
-        let metadata = history(&f.db, "leech".into()).unwrap().schedule.metadata;
+        let metadata = history(&f.db, "leech".into()).unwrap().schedule.metadata.unwrap();
         assert!(metadata.suspended);
         assert_eq!(metadata.tags, ["leech"]);
         assert!(study_queue(&f.db, None, now + 2, false, None)
@@ -2176,8 +2184,9 @@ mod tests {
         )
         .unwrap();
         let restored = history(&f.db, "leech".into()).unwrap();
-        assert!(!restored.schedule.metadata.suspended);
-        assert!(restored.schedule.metadata.tags.is_empty());
+        let metadata = restored.schedule.metadata.unwrap();
+        assert!(!metadata.suspended);
+        assert!(metadata.tags.is_empty());
         assert_eq!(restored.logs.len(), 1);
         assert_eq!(
             study_queue(&f.db, None, now + 2, false, None)
