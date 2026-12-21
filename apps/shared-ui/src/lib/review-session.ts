@@ -73,6 +73,9 @@ export class ReviewSession {
   private historyReload: { restored?: StoredCard } | null = null;
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private get reschedules() {
+    return !this.source.selection || this.source.reschedule === true;
+  }
   private schedulerKey(card: StoredCard) {
     return `${card.study?.desiredRetention ?? 0.90}/${card.study?.maxInterval ?? 36_500}`;
   }
@@ -101,7 +104,7 @@ export class ReviewSession {
       counts: queue ? countByState(queue, this.now) : null,
       currentKind: card ? cardCountKind(card.state) : null,
       canUndo: this.queue !== null && this.undoSteps.length > 0, canRedo: this.queue !== null && this.redoSteps.length > 0,
-      preview: this.source.reschedule !== false && scheduler && card && this.revealed ? previewDue(scheduler, card, this.now) : null,
+      preview: this.reschedules && scheduler && card && this.revealed ? previewDue(scheduler, card, this.now) : null,
       nextDueAt, canShowNow: queue !== null && nextDueAt !== null && nextInQueue(queue, nextDueAt, false, this.now) !== undefined,
     };
   }
@@ -148,7 +151,7 @@ export class ReviewSession {
   }
   async loadSource(source: ReviewSource, createdAtCutoff: number | null = null) {
     const moduleId = source.moduleId;
-    const key = source.selection ? JSON.stringify([source.selection, source.reschedule !== false]) : undefined;
+    const key = source.selection ? JSON.stringify([source.selection, source.reschedule === true]) : undefined;
     const switched = this.scope !== moduleId || key !== this.selectionKey;
     const same = this.loadedGeneration === this.generation && !switched;
     this.source = source;
@@ -270,7 +273,7 @@ export class ReviewSession {
     const scheduler = this.schedulers.get(this.schedulerKey(card));
     if (!scheduler) return;
     await this.action(async mine => {
-      if (this.source.reschedule === false) {
+      if (!this.reschedules) {
         this.consumed.add(card.id);
         this.finishStep({ kind: 'cram', before: card });
         this.reviewed++;

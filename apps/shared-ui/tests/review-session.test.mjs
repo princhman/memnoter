@@ -113,3 +113,19 @@ test('cram reviews each selected card once and undo and redo stay in the session
   assert.equal(session.getSnapshot().reviewed, 2);
   assert.deepEqual(writes, []);
 });
+
+test('a selection reschedules only when explicitly opted in', async () => {
+  const { session, writes } = review(() => [card('selected')]);
+  await session.loadSource({ selection: { random: true } });
+  session.reveal();
+  assert.equal(session.getSnapshot().preview, null);
+  await session.rate(3);
+  assert.equal(writes.length, 0);
+
+  await session.loadSource({ selection: { random: true }, reschedule: true });
+  assert.equal(session.getSnapshot().card.id, 'selected');
+  session.reveal();
+  assert.ok(session.getSnapshot().preview);
+  await session.rate(3);
+  assert.equal(writes.length, 1);
+});
