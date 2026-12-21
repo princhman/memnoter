@@ -29,14 +29,14 @@ type Note = (i64, i64, Vec<&'static str>, Vec<(i64, i64)>);
 
 fn write_cards(conn: &Connection, notes: &[Note]) {
     conn.execute_batch(
-        "create table notes (id integer primary key, mid integer, flds text, tags text);
-         create table cards (id integer primary key, nid integer, did integer, ord integer, odid integer default 0, odue integer default 0, type integer default 0, queue integer default 0, due integer default 0, ivl integer default 0, factor integer default 2500, reps integer default 0, lapses integer default 0); create table revlog(id integer, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);",
+        "create table notes (id integer primary key, mid integer, flds text, tags text, guid text);
+         create table cards (id integer primary key, nid integer, did integer, ord integer, odid integer default 0, odue integer default 0, type integer default 0, queue integer default 0, due integer default 0, ivl integer default 0, factor integer default 2500, reps integer default 0, lapses integer default 0, flags integer default 0); create table revlog(id integer, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);",
     )
     .unwrap();
     let mut card = 1000;
     for (id, mid, fields, cards) in notes {
         conn.execute(
-            "insert into notes (id, mid, flds, tags) values (?1, ?2, ?3, '')",
+            "insert into notes (id, mid, flds, tags, guid) values (?1, ?2, ?3, ' topic::child leech ', 'guid-' || ?1)",
             rusqlite::params![id, mid, fields.join(&SEP.to_string())],
         )
         .unwrap();
@@ -125,7 +125,8 @@ fn assert_package(package: &AnkiPackage) {
             front: "What is 1+1?".into(),
             back: "2".into(),
             extra: String::new(),
-            reversed: false
+            reversed: false,
+            type_in: false,
         }
     );
     assert!(matches!(
@@ -287,7 +288,8 @@ fn reads_a_latest_package() {
     let db = dir.0.join("latest.db");
     let conn = Connection::open(&db).unwrap();
     // Only the writer here knows the collation; the reader has to bring its own.
-    conn.create_collation("unicase", |a, b| a.to_lowercase().cmp(&b.to_lowercase())).unwrap();
+    conn.create_collation("unicase", |a, b| a.to_lowercase().cmp(&b.to_lowercase()))
+        .unwrap();
     conn.execute_batch(
         "create table col (decks text, models text, crt integer default 1000);
          insert into col (decks, models) values ('', '');
@@ -299,7 +301,7 @@ fn reads_a_latest_package() {
          create table fields (ntid integer not null, ord integer not null, name text not null collate unicase, config blob,
                               primary key (ntid, ord)) without rowid;
          create unique index idx_fields_name_ntid on fields (name, ntid);
-         create table templates (ntid integer, ord integer);",
+         create table templates (ntid integer, ord integer, name text, config blob);",
     )
     .unwrap();
     conn.execute_batch(
@@ -359,7 +361,7 @@ fn reads_a_latest_package() {
         }
         for ord in 0..templates {
             conn.execute(
-                "insert into templates values (?1, ?2)",
+                "insert into templates values (?1, ?2, '', X'')",
                 rusqlite::params![id, ord],
             )
             .unwrap();
@@ -425,7 +427,7 @@ fn schedules_and_mask_owners_survive_package_reading() {
     let conn = Connection::open(&db).unwrap();
     conn.execute_batch("update cards set type=2, queue=2, due=5, ivl=100, factor=1300, reps=12, lapses=2 where id=1001;
       update cards set type=1, queue=1, due=1700000000, ivl=-60 where id=1002;
-      update cards set type=2, queue=-1, due=6 where id=1003;
+      update cards set type=2, queue=-1, due=6, flags=19 where id=1003;
       update cards set type=2, queue=2, due=999, odid=11, odue=7 where id=1004;
       insert into revlog values (100,1001,0,3,1,1,2500,1000,1), (200,1001,0,1,1,1,2500,1000,2),
       (300,1001,0,3,1,1,2500,1000,3), (400,1001,0,4,1,1,2500,1000,4), (500,1001,0,0,1,1,2500,1000,1),
@@ -456,11 +458,16 @@ fn schedules_and_mask_owners_survive_package_reading() {
             .iter()
             .map(|r| (r.time, r.rating))
             .collect::<Vec<_>>(),
-        [(100, 3), (200, 1)]
+        [(100, 3), (200, 1), (300, 3)]
     );
     assert_eq!(package.items[1].cards[0].due, Some(1700000000000));
     assert_eq!(package.items[1].cards[0].interval_days, 60.0 / 86400.0);
-    assert!(package.items[1].cards[1].suspended);
+    let suspended = &package.items[1].cards[1];
+    assert!(suspended.suspended);
+    assert_eq!(suspended.flag, 3);
+    assert_eq!(suspended.tags, ["topic::child", "leech"]);
+    assert_eq!(suspended.guid, "guid-2");
+    assert_eq!(package.omitted_reviews, 3);
     assert_eq!(
         package.items[2].cards[0].due,
         Some((1000 + 7 * 86400) * 1000)

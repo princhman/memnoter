@@ -201,6 +201,7 @@ fn read_entry(
 pub(super) enum Proto {
     Varint(u64),
     Bytes(Vec<u8>),
+    Float(f32),
 }
 
 /// The top-level fields of a protobuf message; anything malformed ends the
@@ -239,7 +240,13 @@ pub(super) fn proto_fields(mut bytes: &[u8]) -> Vec<(u32, Proto)> {
                 bytes = &bytes[length..];
             }
             1 if bytes.len() >= 8 => bytes = &bytes[8..],
-            5 if bytes.len() >= 4 => bytes = &bytes[4..],
+            5 if bytes.len() >= 4 => {
+                fields.push((
+                    field,
+                    Proto::Float(f32::from_le_bytes(bytes[..4].try_into().unwrap())),
+                ));
+                bytes = &bytes[4..];
+            }
             _ => break,
         }
     }
