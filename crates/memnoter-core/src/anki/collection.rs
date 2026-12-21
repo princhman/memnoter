@@ -5,7 +5,7 @@ use super::{
 };
 use crate::CommandResult;
 use rusqlite::{Connection, OpenFlags};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 struct NoteType {
@@ -322,6 +322,7 @@ struct EnhancedSet {
     item: usize,
     svg: Option<String>,
     wanted: Vec<String>,
+    extras: HashSet<String>,
 }
 
 pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
@@ -392,12 +393,11 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                 .unwrap_or("")
         };
         let nth = |i: usize| fields.get(i).copied().unwrap_or("").to_owned();
-        let extra_fields = |start: usize| -> String {
+        let extra_fields = |exclude: &[usize]| -> String {
             fields
                 .iter()
                 .enumerate()
-                .skip(start)
-                .filter(|(_, value)| !value.trim().is_empty())
+                .filter(|(index, value)| !exclude.contains(index) && !value.trim().is_empty())
                 .map(|(index, value)| {
                     let name = notetype
                         .fields
@@ -420,16 +420,16 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                 && field_index(notetype, "Image").is_some())
                 || (notetype.fields.len() == 5 && nth(0).contains("::image-occlusion:")))
         {
-            let occlusion_field = if field_index(notetype, "Occlusion").is_some() {
-                field("Occlusion").to_owned()
-            } else {
-                nth(0)
-            };
-            let image_field = if field_index(notetype, "Image").is_some() {
-                field("Image").to_owned()
-            } else {
-                nth(1)
-            };
+            let indices = [
+                ("Occlusion", 0),
+                ("Image", 1),
+                ("Header", 2),
+                ("Back Extra", 3),
+            ]
+            .map(|(name, fallback)| field_index(notetype, name).unwrap_or(fallback));
+            let [occlusion, picture, header, extra] = indices;
+            let occlusion_field = nth(occlusion);
+            let image_field = nth(picture);
             if occlusion::has_rotation(&occlusion_field) {
                 warnings.push("Rotated Anki occlusions were imported without rotation.".into());
             }
@@ -452,8 +452,8 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                     image,
                     masks,
                     labels: occlusion::builtin_labels(&occlusion_field),
-                    header: field("Header").to_owned(),
-                    extra: format!("{}{}", field("Back Extra"), extra_fields(4)),
+                    header: nth(header),
+                    extra: format!("{}{}", nth(extra), extra_fields(&indices)),
                 },
                 _ => {
                     *unsupported.entry(notetype.name.clone()).or_default() += 1;
@@ -473,6 +473,19 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                 enhanced_set(&id).to_owned(),
                 image.clone().unwrap_or_default(),
             );
+            let exclude: Vec<_> = [
+                "ID (hidden)",
+                "Header",
+                "Image",
+                "Question Mask",
+                "Answer Mask",
+                "Original Mask",
+                "Remarks",
+            ]
+            .into_iter()
+            .filter_map(|name| field_index(notetype, name))
+            .collect();
+            let extra = format!("{}{}", field("Remarks"), extra_fields(&exclude));
             // Each note of an Enhanced set is one mask's card.
             let masked = |mut card: AnkiCard, id: &str| {
                 card.mask = Some(id.to_owned());
@@ -480,7 +493,25 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
             };
             if let Some(set) = sets.get_mut(&key) {
                 let card = masked(note_cards[0].clone(), &id);
-                items[set.item].cards.push(card);
+                let item = &mut items[set.item];
+                item.cards.push(card);
+                if let AnkiContent::Occlusion {
+                    header,
+                    extra: stored,
+                    ..
+                } = &mut item.content
+                {
+                    let note_header = field("Header");
+                    if !note_header.is_empty()
+                        && note_header != header
+                        && set.extras.insert(note_header.to_owned())
+                    {
+                        stored.push_str(&format!("<div>{note_header}</div>"));
+                    }
+                    if !extra.is_empty() && set.extras.insert(extra.clone()) {
+                        stored.push_str(&format!("<div>{extra}</div>"));
+                    }
+                }
                 set.wanted.push(id);
                 continue;
             }
@@ -490,6 +521,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                     item: items.len(),
                     svg: first_image(field("Original Mask")).map(|src| media_name(archive, &src)),
                     wanted: vec![id.clone()],
+                    extras: HashSet::from([extra.clone()]),
                 },
             );
             let mut first = item(match image {
@@ -498,7 +530,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                     masks: Vec::new(),
                     labels: Vec::new(),
                     header: field("Header").to_owned(),
-                    extra: field("Remarks").to_owned(),
+                    extra,
                 },
                 None => AnkiContent::Unsupported {
                     notetype: notetype.name.clone(),
@@ -509,7 +541,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
         } else if notetype.cloze {
             items.push(item(AnkiContent::Cloze {
                 text: nth(0),
-                extra: format!("{}{}", nth(1), extra_fields(2)),
+                extra: format!("{}{}", nth(1), extra_fields(&[0, 1])),
             }));
         } else if notetype.fields.len() >= 2 {
             // Explicit direction names survive template ordering and custom
@@ -539,7 +571,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
             let mut built = item(AnkiContent::Basic {
                 front: nth(0),
                 back: nth(1),
-                extra: extra_fields(2),
+                extra: extra_fields(&[0, 1]),
                 reversed: note_cards.iter().any(|card| direction(card.ord)),
                 type_in: notetype
                     .templates

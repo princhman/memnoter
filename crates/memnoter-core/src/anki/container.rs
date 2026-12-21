@@ -72,15 +72,15 @@ impl AnkiArchive {
             },
             None => Version::Legacy,
         };
-        let listing = read_entry(&mut zip, "media", MAX_COLLECTION_BYTES)?
-            .ok_or("This Anki package has no media list")?;
-        let mut media: HashMap<String, String> = match version {
-            Version::Legacy => {
+        let listing = read_entry(&mut zip, "media", MAX_COLLECTION_BYTES)?;
+        let mut media: HashMap<String, String> = match (version, listing) {
+            (_, None) => HashMap::new(),
+            (Version::Legacy, Some(listing)) => {
                 let map: HashMap<String, String> =
                     serde_json::from_slice(&listing).map_err(unzip_err)?;
                 map.into_iter().map(|(entry, name)| (name, entry)).collect()
             }
-            Version::Latest => {
+            (Version::Latest, Some(listing)) => {
                 // MediaEntries { repeated MediaEntry entries = 1 }, each with
                 // name = 1; the zip entry is its index unless 255 overrides it.
                 let listing = zstd_decode(&listing, MAX_COLLECTION_BYTES)?;

@@ -583,13 +583,7 @@ fn named_templates_can_reverse_out_of_order_and_plain_collections_explain_the_pl
     );
     conn.execute("update notes set flds=?", ["Please update to the latest Anki version, then import the .colpkg/.apkg file again.\x1f"]).unwrap();
     let path = dir.0.join("placeholder.colpkg");
-    zip_of(
-        &path,
-        &[
-            ("collection.anki2", std::fs::read(&db).unwrap()),
-            ("media", b"{}".to_vec()),
-        ],
-    );
+    zip_of(&path, &[("collection.anki2", std::fs::read(&db).unwrap())]);
     let error = read_package(&AnkiArchive::open(&path).unwrap()).unwrap_err();
     assert!(error.contains("export it again"));
 }
