@@ -25,7 +25,8 @@ export type CardStateEdit =
   | { field: 'flag'; value: CardFlag | null }
   | { field: 'tags'; value: { add?: string[]; remove?: string[]; clear?: boolean } }
   | { field: 'resetAt'; value: number | null }
-  | { field: 'dueOverride'; value: DueOverride | null };
+  | { field: 'dueOverride'; value: DueOverride | null }
+  | { field: 'dueRange'; value: { dates: number[]; setAt: number } };
 
 declare const undoToken: unique symbol;
 /** Pass the returned token back unchanged. Undo returns the token for redo. */
@@ -48,11 +49,22 @@ export type StudyOptionsSnapshot = {
   global: GlobalStudyOptions;
   overrides: Record<string, Partial<StudyOptions>>;
 };
-export type StudyDay = { label: string; start: number; end: number };
+export type StudyDay = { label: string; start: number; end: number; hour: number };
 
-export type BrowserCardState = 'new' | 'learning' | 'review' | 'suspended' | 'buried' | 'leech' | 'flagged';
+export type BrowserCardState = 'new' | 'learning' | 'review' | 'suspended' | 'buried' | 'leech' | 'flagged' | 'due';
+export type BrowseCardSort = 'question' | 'answer' | 'module' | 'state' | 'due' | 'interval' | 'lapses' | 'reviews' | 'difficulty' | 'tags' | 'flag' | 'created';
+export type BrowseCardTerm = (
+  | { kind: 'text' | 'tag' | 'module'; value: string }
+  | { kind: 'state'; value: BrowserCardState }
+  | { kind: 'flag'; value: CardFlag }
+  | { kind: 'property'; property: 'lapses' | 'interval' | 'due'; comparison: 'lt' | 'le' | 'eq' | 'ne' | 'ge' | 'gt'; value: number }
+) & { negate?: boolean };
+
 export type BrowseCardsQuery = {
   text?: string;
+  terms?: BrowseCardTerm[];
+  includeIds?: boolean;
+  cardIds?: string[];
   moduleId?: string;
   /** A card can match more than one state. The filters are combined with OR. */
   states?: BrowserCardState[];
@@ -63,13 +75,13 @@ export type BrowseCardsQuery = {
   dueTo?: number;
   minLapses?: number;
   maxLapses?: number;
-  sort?: 'due' | 'created' | 'interval' | 'difficulty' | 'lapses' | 'module';
+  sort?: BrowseCardSort;
   descending?: boolean;
   limit?: number;
   offset?: number;
 };
 export type BrowseCard = StoredCard & { createdAt: number; metadata: CardMetadata };
-export type BrowseCardsPage = { cards: BrowseCard[]; nextOffset: number | null };
+export type BrowseCardsPage = { cards: BrowseCard[]; nextOffset: number | null; total: number; ids?: string[]; scopeTotal?: number };
 export type TagCount = { tag: string; count: number };
 export type CardHistory = { schedule: StoredCard & { metadata: CardMetadata }; logs: ReviewLog[] };
 
@@ -78,6 +90,7 @@ export type StudySelection = {
   tag?: string[];
   flag?: CardFlag;
   moduleIds?: string[];
+  cardIds?: string[];
   forgottenDays?: number;
   dueWithinDays?: number;
   random?: boolean;

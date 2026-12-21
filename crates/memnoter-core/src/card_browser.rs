@@ -13,6 +13,7 @@ enum State {
     Buried,
     Leech,
     Flagged,
+    Due,
 }
 
 impl State {
@@ -22,7 +23,8 @@ impl State {
             Self::Learning => "c.state in (1,3)",
             Self::Review => "c.state=2",
             Self::Suspended => "c.suspended",
-            Self::Buried => "c.buried_until>?",
+            Self::Buried => "coalesce(c.buried_until,0)>?",
+            Self::Due => "c.state!=0 and not c.suspended and coalesce(c.buried_until,0)<=? and c.review_due_at<=?",
             Self::Leech => {
                 "exists (select 1 from card_tags where card_id=c.id and tag_key='leech')"
             }
@@ -41,10 +43,16 @@ enum Sort {
     Difficulty,
     Lapses,
     Module,
+    Question,
+    Answer,
+    State,
+    Reviews,
+    Tags,
+    Flag,
 }
 
 impl Sort {
-    fn expression(self) -> &'static str {
+    fn expression(self) -> String {
         match self {
             Self::Due => "c.due_at",
             Self::Created => "c.created_at",
@@ -52,14 +60,146 @@ impl Sort {
             Self::Difficulty => "c.difficulty",
             Self::Lapses => "c.lapses",
             Self::Module => "m.name collate nocase",
+            Self::Question => return format!("{} collate nocase", face_text("c.front")),
+            Self::Answer => return format!("{} collate nocase", face_text("c.back")),
+            Self::State => "case when c.suspended then 4 when coalesce(c.buried_until,0)>? then 5 when c.state=3 then 1 else c.state end",
+            Self::Reviews => "c.reps",
+            Self::Tags => "coalesce((select group_concat(tag_key, ' ' order by tag_key) from card_tags where card_id=c.id),'')",
+            Self::Flag => "c.flag",
+        }.into()
+    }
+}
+
+// Search what a reader can see, ignoring JSON keys and asset IDs.
+fn face_text(column: &str) -> String {
+    format!("coalesce((select group_concat(case when key='type' and atom in ('block','break','image','audio') then ' ' else atom end, '') \
+         from json_tree(case when json_valid({column}) then {column} else 'null' end) \
+         where type='text' and (key in ('text','tex','alt') or key is null or (key='type' and atom in ('block','break','image','audio')))),'')")
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Property {
+    Lapses,
+    Interval,
+    Due,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Comparison {
+    Lt,
+    Le,
+    Eq,
+    Ne,
+    Ge,
+    Gt,
+}
+
+impl Comparison {
+    fn operator(self) -> &'static str {
+        match self {
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Eq => "=",
+            Self::Ne => "!=",
+            Self::Ge => ">=",
+            Self::Gt => ">",
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum TermKind {
+    Text {
+        value: String,
+    },
+    State {
+        value: State,
+    },
+    Flag {
+        value: u8,
+    },
+    Tag {
+        value: String,
+    },
+    Module {
+        value: String,
+    },
+    Property {
+        property: Property,
+        comparison: Comparison,
+        value: i32,
+    },
+}
+
+#[derive(Deserialize)]
+struct Term {
+    #[serde(default)]
+    negate: bool,
+    #[serde(flatten)]
+    kind: TermKind,
+}
+
+fn state_filter(state: State, args: &mut Vec<Value>, now: i64) -> &'static str {
+    match state {
+        State::Buried => args.push(now.into()),
+        State::Due => args.extend([now.into(), now.into()]),
+        _ => {}
+    }
+    state.expression()
+}
+
+fn tag_filter(filter: &mut String, args: &mut Vec<Value>, tag: &str, children: bool) {
+    let key = tag_key(tag);
+    filter.push_str("c.id in (select t.card_id from card_tags t where t.tag_key=?");
+    args.push(key.clone().into());
+    if children {
+        filter.push_str(" or (t.tag_key>=? and t.tag_key<?)");
+        args.push(format!("{key}::").into());
+        args.push(format!("{key}:;").into());
+    }
+    filter.push(')');
+}
+
+fn read_cards(conn: &Connection, sql: &str, args: Vec<Value>) -> CommandResult<Vec<BrowseCard>> {
+    let mut stmt = conn.prepare_cached(sql).map_err(db_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(args), |row| {
+            Ok(BrowseCard {
+                card: cards::read_card(row)?,
+                created_at: row.get(28)?,
+            })
+        })
+        .map_err(db_err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+
+fn cards_by_id(conn: &Connection, ids: &[String]) -> CommandResult<Vec<BrowseCard>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    read_cards(
+        conn,
+        &format!(
+            "{} select {},c.created_at from json_each(?) q
+         cross join review_cards c on c.id=q.value join modules m on m.id=c.module_id
+         where c.deleted_at is null order by cast(q.key as integer)",
+            cards::review_availability(),
+            cards::CARD_COLUMNS,
+        ),
+        vec![serde_json::to_string(ids).map_err(db_err)?.into()],
+    )
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BrowseQuery {
     text: Option<String>,
+    terms: Vec<Term>,
+    include_ids: bool,
+    card_ids: Option<Vec<String>>,
     module_id: Option<String>,
     states: Vec<State>,
     flag: Option<u8>,
@@ -88,6 +228,11 @@ pub struct BrowseCard {
 pub struct Page {
     cards: Vec<BrowseCard>,
     next_offset: Option<u32>,
+    total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope_total: Option<usize>,
 }
 
 pub fn browse(db: &Db, query: BrowseQuery, now: Option<i64>) -> CommandResult<Page> {
@@ -96,6 +241,18 @@ pub fn browse(db: &Db, query: BrowseQuery, now: Option<i64>) -> CommandResult<Pa
 }
 
 fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<Page> {
+    if let Some(ids) = query.card_ids {
+        let cards = cards_by_id(conn, &ids[..ids.len().min(500)])?;
+        return Ok(Page {
+            total: cards.len(),
+            cards,
+            next_offset: None,
+            ids: None,
+            scope_total: None,
+        });
+    }
+    let from = " from review_cards c join modules m on m.id=c.module_id";
+    let availability = cards::review_availability();
     let mut filter = String::from(" where c.deleted_at is null");
     let mut args: Vec<Value> = Vec::new();
     let text = query
@@ -112,7 +269,7 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
     study::add_filter(
         &mut filter,
         &mut args,
-        query.module_id,
+        query.module_id.clone(),
         " and c.module_id=?",
     );
     study::add_filter(
@@ -131,47 +288,163 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
             if index != 0 {
                 filter.push_str(" or ");
             }
-            filter.push_str(state.expression());
-            if matches!(state, State::Buried) {
-                args.push(now.into());
-            }
+            filter.push_str(state_filter(state, &mut args, now));
         }
         filter.push(')');
     }
     if let Some(tag) = query.tag {
-        let key = tag_key(&tag);
-        filter.push_str(" and c.id in (select t.card_id from card_tags t where (t.tag_key=?");
-        args.push(key.clone().into());
-        if query.include_tag_children.unwrap_or(true) {
-            filter.push_str(" or (t.tag_key>=? and t.tag_key<?)");
-            args.push(format!("{key}::").into());
-            args.push(format!("{key}:;").into());
+        filter.push_str(" and ");
+        tag_filter(
+            &mut filter,
+            &mut args,
+            &tag,
+            query.include_tag_children.unwrap_or(true),
+        );
+    }
+    let day = query
+        .terms
+        .iter()
+        .any(|term| {
+            matches!(
+                term.kind,
+                TermKind::Property {
+                    property: Property::Due,
+                    ..
+                }
+            )
+        })
+        .then(|| study::study_day(conn, now))
+        .transpose()?;
+    for term in query.terms {
+        filter.push_str(if term.negate { " and not (" } else { " and (" });
+        match term.kind {
+            TermKind::Text { value } => {
+                filter.push_str(&format!(
+                    "instr(lower({}),lower(?))>0 or instr(lower({}),lower(?))>0",
+                    face_text("c.front"),
+                    face_text("c.back")
+                ));
+                args.extend([value.clone().into(), value.into()]);
+            }
+            TermKind::State { value } => filter.push_str(state_filter(value, &mut args, now)),
+            TermKind::Flag { value } => {
+                filter.push_str("c.flag=?");
+                args.push(i64::from(value).into());
+            }
+            TermKind::Tag { value } => tag_filter(&mut filter, &mut args, &value, true),
+            TermKind::Module { value } => {
+                filter.push_str("m.name=? collate nocase");
+                args.push(value.into());
+            }
+            TermKind::Property {
+                property: Property::Due,
+                comparison,
+                value,
+            } => {
+                let day = day.as_ref().expect("study day for a due property");
+                let start = || day.offset_boundary(i64::from(value));
+                let end = || day.offset_boundary(i64::from(value) + 1);
+                match comparison {
+                    Comparison::Lt => {
+                        filter.push_str("c.due_at<?");
+                        args.push(start()?.into());
+                    }
+                    Comparison::Le => {
+                        filter.push_str("c.due_at<?");
+                        args.push(end()?.into());
+                    }
+                    Comparison::Ge => {
+                        filter.push_str("c.due_at>=?");
+                        args.push(start()?.into());
+                    }
+                    Comparison::Gt => {
+                        filter.push_str("c.due_at>=?");
+                        args.push(end()?.into());
+                    }
+                    Comparison::Eq | Comparison::Ne => {
+                        if matches!(comparison, Comparison::Ne) {
+                            filter.push_str("not ");
+                        }
+                        filter.push_str("(c.due_at>=? and c.due_at<?)");
+                        args.extend([start()?.into(), end()?.into()]);
+                    }
+                }
+            }
+            TermKind::Property {
+                property,
+                comparison,
+                value,
+            } => {
+                let column = match property {
+                    Property::Lapses => "c.lapses",
+                    Property::Interval => "c.scheduled_days",
+                    Property::Due => unreachable!(),
+                };
+                filter.push_str(&format!("{column}{}?", comparison.operator()));
+                args.push(i64::from(value).into());
+            }
         }
-        filter.push_str("))");
+        filter.push(')');
     }
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let order = query.sort.expression();
     let direction = if query.descending { "desc" } else { "asc" };
+    let order_by = format!("order by {order} {direction},c.id");
+    let offset = query.offset as usize;
+    if query.include_ids {
+        let sql = format!("{availability} select c.id{from}{filter} {order_by}");
+        if matches!(query.sort, Sort::State) {
+            args.push(now.into());
+        }
+        let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(args), |row| row.get(0))
+            .map_err(db_err)?;
+        let ids = rows
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(db_err)?;
+        let total = ids.len();
+        let scope_total = if total == 0 {
+            Some(
+            conn.query_row("select count(*) from cards where deleted_at is null and (?1 is null or module_id=?1)",
+                [query.module_id], |row| row.get::<_, i64>(0)).map_err(db_err)? as usize)
+        } else {
+            None
+        };
+        let window_end = offset.saturating_add(limit as usize).min(total);
+        let cards = cards_by_id(conn, &ids[offset.min(total)..window_end])?;
+        return Ok(Page {
+            cards,
+            total,
+            ids: Some(ids),
+            scope_total,
+            next_offset: (window_end < total).then_some(window_end as u32),
+        });
+    }
+    let total = conn
+        .query_row(
+            &format!("{availability} select count(*){from}{filter}"),
+            rusqlite::params_from_iter(&args),
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(db_err)? as usize;
+    if matches!(query.sort, Sort::State) {
+        args.push(now.into());
+    }
+    args.extend([i64::from(limit).into(), i64::from(query.offset).into()]);
     let sql = format!(
-        "{} select {},c.created_at from review_cards c join modules m on m.id=c.module_id
-         {filter} order by {order} {direction},c.id limit ? offset ?",
-        cards::review_availability(),
-        cards::CARD_COLUMNS,
+        "{availability} select {},c.created_at{from}{filter} {order_by} limit ? offset ?",
+        cards::CARD_COLUMNS
     );
-    args.extend([i64::from(limit + 1).into(), i64::from(query.offset).into()]);
-    let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(args), |row| {
-            Ok(BrowseCard {
-                card: cards::read_card(row)?,
-                created_at: row.get(28)?,
-            })
-        })
-        .map_err(db_err)?;
-    let mut cards = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
-    let next_offset = (cards.len() > limit as usize).then(|| query.offset.saturating_add(limit));
-    cards.truncate(limit as usize);
-    Ok(Page { cards, next_offset })
+    let cards = read_cards(conn, &sql, args)?;
+    let next_offset = (offset + cards.len() < total).then(|| query.offset.saturating_add(limit));
+    Ok(Page {
+        cards,
+        total,
+        next_offset,
+        ids: None,
+        scope_total: None,
+    })
 }
 
 #[derive(Serialize)]

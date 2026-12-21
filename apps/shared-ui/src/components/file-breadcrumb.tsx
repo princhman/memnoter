@@ -38,17 +38,18 @@ export function FileBreadcrumb() {
   const isSettings = !!matchRoute({ to: "/settings" });
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
+  const isCards = !!matchRoute({ to: "/cards" });
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
-  const moduleId = match && !isSettings && !isReview && !isFiles && !isQuestions ? match.moduleId : null;
+  const moduleId = match && !isSettings && !isReview && !isCards && !isFiles && !isQuestions ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const bankEnabled = useBankGate();
-  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
-  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isQuestions) ? search.module : undefined);
+  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : isCards ? "cards" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
+  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isCards || isQuestions) ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
@@ -84,7 +85,7 @@ export function FileBreadcrumb() {
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
           <FileBreadcrumbList>
-            {moduleId || isFiles || isReview || isQuestions ? (
+            {moduleId || isFiles || isReview || isCards || isQuestions ? (
               <>
                 <BreadcrumbItem className="overflow-visible!">
                   <ReviewScopeMenu page={page} current={scopedModuleId} />
@@ -96,7 +97,7 @@ export function FileBreadcrumb() {
                     page={page}
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
-                    onSectionRoot={desktop ? onSectionRoot : undefined}
+                    onSectionRoot={desktop && !isCards ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
                 {pdf && <>

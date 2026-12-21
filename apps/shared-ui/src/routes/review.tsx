@@ -14,12 +14,16 @@ import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { useReviewSession } from "@/lib/use-review-session";
 
-type ReviewSearch = { module?: string };
+import { cardStudySource } from "@/lib/card-study-selection";
+
+type ReviewSearch = { module?: string; cardStudy?: string };
 
 export const Route = createFileRoute("/review")({
   beforeLoad: () => flushCardSyncs(),
-  validateSearch: (search: Record<string, unknown>): ReviewSearch =>
-    typeof search.module === "string" ? { module: search.module } : {},
+  validateSearch: (search: Record<string, unknown>): ReviewSearch => ({
+    module: typeof search.module === "string" ? search.module : undefined,
+    cardStudy: typeof search.cardStudy === "string" ? search.cardStudy : undefined,
+  }),
   component: Review,
 });
 
@@ -31,10 +35,11 @@ function isTypingInField() {
 }
 
 function Review() {
-  const { module: moduleId } = Route.useSearch();
+  const { module: moduleId, cardStudy } = Route.useSearch();
+  const selection = cardStudySource(cardStudy);
   const router = useRouter();
   const { session, queue, card, cardReady, skipped, loading, busy, now, revealed, reviewed, error, unindexed, preview,
-    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId);
+    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !cardStudy || !!selection, selection);
   const { reveal, rate, undo, redo, showNow } = session;
   const source = card ? [...(moduleId ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
 
@@ -90,6 +95,8 @@ function Review() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [reveal, rate, revealed, card, nextDueAt, canShowNow, showNow]);
 
+
+  if (cardStudy && !selection) return <p className="text-center text-sm text-muted-foreground">This study selection has expired.</p>;
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">

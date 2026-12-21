@@ -301,10 +301,21 @@ pub struct StudyDay {
     #[serde(skip)]
     date: NaiveDate,
     pub label: String,
-    #[serde(skip)]
     hour: u32,
     pub start: i64,
     pub end: i64,
+}
+
+impl StudyDay {
+    pub(crate) fn offset_boundary(&self, days: i64) -> CommandResult<i64> {
+        let date = if days < 0 {
+            self.date.checked_sub_days(Days::new(days.unsigned_abs()))
+        } else {
+            self.date.checked_add_days(Days::new(days as u64))
+        }
+        .ok_or("Invalid due range")?;
+        day_boundary(date, self.hour)
+    }
 }
 
 fn day_boundary(date: NaiveDate, hour: u32) -> CommandResult<i64> {
@@ -361,6 +372,7 @@ pub struct Selection {
     tag: Vec<String>,
     flag: Option<u8>,
     module_ids: Vec<String>,
+    card_ids: Option<Vec<String>>,
     forgotten_days: Option<u32>,
     due_within_days: Option<u32>,
     random: bool,
@@ -380,6 +392,10 @@ impl Selection {
             self.flag.map(i64::from),
             " and c.flag=?",
         );
+        if let Some(ids) = &self.card_ids {
+            sql.push_str(" and c.id in (select value from json_each(?))");
+            args.push(json!(ids).to_string().into());
+        }
         if !self.module_ids.is_empty() {
             sql.push_str(" and c.module_id in (select value from json_each(?))");
             args.push(json!(self.module_ids).to_string().into());

@@ -1,0 +1,409 @@
+import { useRouter } from "@tanstack/react-router";
+import { CirclePause, CirclePlay, Play, Tag, X } from "lucide-react";
+import {
+  useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent,
+} from "react";
+import { toast } from "sonner";
+import { FIND_EVENT } from "@/lib/app-events";
+import { cardDueTimes } from "@/lib/card-due-date";
+import { requestCardReveal } from "@/lib/card-reveal";
+import { parseCardSearch } from "@/lib/card-search";
+import { browseCards, setCardState, studyDay, undoCardState, type BrowseCardSort, type CardFlag, type CardStateEdit, type CardStateUndoToken } from "@/lib/card-state";
+import { stageCardStudy } from "@/lib/card-study-selection";
+import { useNativeHistory } from "@/lib/native-history";
+import { queryClient } from "@/lib/query-client";
+import { action, matchesShortcut } from "@/lib/shortcuts";
+import { setModulePage } from "@/lib/store";
+import { useModuleSectionNavigation } from "../module-section-menu";
+import { Button } from "../ui/button";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "../ui/context-menu";
+import { ToolButton } from "../ui/tool-button";
+import {
+  CardActionMenuItems, CardActionsMenu, CardFlagPicker, CardForgetDialog, CardSetDueDialog, CardTagEditor,
+  type CardAction,
+} from "./card-actions";
+import {
+  CARD_COLUMNS, HEADER_HEIGHT, ROW_HEIGHT, getCardBrowserView, readCardColumns, rememberCardBrowserView,
+  rememberCardColumns, type CardFilters,
+} from "./card-browser-state";
+import { CardBrowserToolbar, NoCards } from "./card-browser-toolbar";
+import { CardGrid } from "./card-grid";
+import { CardPreview } from "./card-preview";
+import { useBrowseCards, useBrowserTags, useCardSearchText } from "./use-browse-cards";
+import "./card-browser.css";
+
+type EditingAction = "tags" | "due" | "forget";
+type HistoryEntry = CardStateUndoToken;
+const undoStack: HistoryEntry[] = [];
+const redoStack: HistoryEntry[] = [];
+const changeToast = "card-browser-change";
+
+function cardCount(count: number) {
+  return `${count.toLocaleString()} ${count === 1 ? "card" : "cards"}`;
+}
+
+function isTyping() {
+  return !!document.activeElement?.closest("input, textarea, [contenteditable], [role='dialog'], [role='menu'], [role='listbox']");
+}
+
+export function CardBrowser({ moduleId }: { moduleId?: string }) {
+  const router = useRouter();
+  const navigateSection = useModuleSectionNavigation();
+  const [initial] = useState(() => getCardBrowserView(moduleId));
+  const [text, setText] = useState(initial.text);
+  const [filters, setFilters] = useState(initial.filters);
+  const [sort, setSort] = useState(initial.sort);
+  const [descending, setDescending] = useState(initial.descending);
+  const [selected, setSelected] = useState(initial.selected);
+  const [focused, setFocused] = useState(initial.focused);
+  const [details, setDetails] = useState(initial.details);
+  const [top, setTop] = useState(initial.top);
+  const [height, setHeight] = useState(700);
+  const [columns, setColumns] = useState(readCardColumns);
+  const [editing, setEditing] = useState<{ action: EditingAction; ids: string[] }>();
+  const [busy, setBusy] = useState(false);
+  const writing = useRef(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const anchor = useRef(initial.anchor);
+  const scrollLeft = useRef(initial.left);
+  const rangeBase = useRef<ReadonlySet<string> | undefined>(undefined);
+  const restored = useRef(false);
+  const appliedText = useCardSearchText(text);
+  const parsed = useMemo(() => parseCardSearch(appliedText), [appliedText]);
+  const query = useMemo(() => ({
+    ...filters, moduleId, sort, descending, terms: parsed.terms,
+  }), [filters, moduleId, sort, descending, parsed]);
+  const { snapshot, cards, ids, positions, first, end, failedWindow } = useBrowseCards(query, top, height, details ? focused : undefined);
+  const tags = useBrowserTags(moduleId);
+  const visibleColumns = useMemo(() => CARD_COLUMNS.filter(column => !columns.hidden.includes(column.id)), [columns.hidden]);
+  const pending = text !== appliedText || snapshot.isPending || snapshot.isPlaceholderData;
+  const noCards = snapshot.data?.scopeTotal === 0;
+  const filtered = !!text || !!filters.states.length || filters.flag !== undefined || !!filters.tag;
+  const now = snapshot.dataUpdatedAt || Date.now();
+  const focusedCard = focused ? cards.get(focused) : undefined;
+
+  useLayoutEffect(() => {
+    rememberCardBrowserView(moduleId, { text, filters, sort, descending, focused, anchor: anchor.current, selected, details, top, left: scrollLeft.current });
+  }, [moduleId, text, filters, sort, descending, focused, selected, details, top]);
+
+  useLayoutEffect(() => {
+    const grid = scroll.current;
+    if (!grid || !ids.length) return;
+    const resize = new ResizeObserver(() => setHeight(grid.clientHeight));
+    resize.observe(grid);
+    setHeight(grid.clientHeight);
+    if (!restored.current) {
+      grid.scrollTop = initial.top;
+      grid.scrollLeft = initial.left;
+      restored.current = true;
+    }
+    return () => resize.disconnect();
+  }, [Boolean(ids.length), initial]);
+
+  function setScroll(next: number) {
+    if (scroll.current) scroll.current.scrollTop = next;
+    setTop(next);
+  }
+
+  function updateScroll(nextTop: number, left: number) {
+    setTop(nextTop);
+    if (scrollLeft.current !== left) {
+      scrollLeft.current = left;
+      const saved = getCardBrowserView(moduleId);
+      rememberCardBrowserView(moduleId, { ...saved, top: nextTop, left });
+    }
+  }
+
+  function updateColumns(next: typeof columns) {
+    setColumns(next);
+    rememberCardColumns(next);
+  }
+
+  function clearSelection() {
+    anchor.current = undefined;
+    rangeBase.current = undefined;
+    setSelected(new Set());
+    setFocused(undefined);
+  }
+
+  function updateFilters(next: CardFilters) {
+    setFilters(next);
+    clearSelection();
+    setScroll(0);
+  }
+
+  function updateSearch(value: string) {
+    if (value === text) return;
+    setText(value);
+    clearSelection();
+    setScroll(0);
+  }
+
+  function updateSort(column: BrowseCardSort) {
+    setDescending(sort === column ? !descending : false);
+    setSort(column);
+    rangeBase.current = undefined;
+    setScroll(0);
+  }
+
+  function resizeColumn(id: BrowseCardSort, width: number, commit: boolean) {
+    const next = { ...columns, widths: { ...columns.widths, [id]: Math.round(Math.max(56, Math.min(700, width))) } };
+    setColumns(next);
+    if (commit) rememberCardColumns(next);
+  }
+
+  function select(index: number, extend = false, toggle = false, preserve = false) {
+    const id = ids[index];
+    if (pending || !id) return;
+    if (extend && anchor.current !== undefined) {
+      const start = positions.get(anchor.current) ?? index;
+      rangeBase.current ??= toggle ? selected : new Set();
+      setSelected(new Set([...rangeBase.current, ...ids.slice(Math.min(start, index), Math.max(start, index) + 1)]));
+    } else if (!preserve) {
+      rangeBase.current = undefined;
+      anchor.current = id;
+      if (toggle) {
+        const next = new Set(selected);
+        if (!next.delete(id)) next.add(id);
+        setSelected(next);
+      } else {
+        setSelected(new Set([id]));
+      }
+    }
+    setFocused(id);
+  }
+
+  function selectRow(index: number, event: MouseEvent, context = false) {
+    scroll.current?.focus({ preventScroll: true });
+    const toggle = event.metaKey || (event.ctrlKey && !context);
+    select(index, !context && event.shiftKey, !context && toggle, context && selected.has(ids[index]));
+  }
+
+  async function openCard(id: string) {
+    if (pending) return;
+    try {
+      const card = cards.get(id) ?? (await browseCards({ cardIds: [id] })).cards[0];
+      if (!card) return;
+      setModulePage(card.moduleId, "notes");
+      requestCardReveal({ moduleId: card.moduleId, cardId: card.id });
+      await router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnToCards: true } });
+    } catch {
+      toast.error("Could not open the card’s note");
+    }
+  }
+
+  async function runWrite(run: () => Promise<void>) {
+    if (writing.current) return;
+    writing.current = true;
+    setBusy(true);
+    try { await run(); }
+    catch (error) { toast.error(error instanceof Error ? error.message : String(error)); }
+    finally { writing.current = false; setBusy(false); }
+  }
+
+  function reverse(redo = false, expected?: HistoryEntry) {
+    return runWrite(async () => {
+      const from = redo ? redoStack : undoStack;
+      const to = redo ? undoStack : redoStack;
+      const latest = from[from.length - 1];
+      if (!latest || (expected && latest !== expected)) return;
+      const token = await undoCardState(latest);
+      from.pop();
+      to.push(token);
+      toast.dismiss(changeToast);
+    });
+  }
+
+  function apply(label: string, edits: CardStateEdit[] | (() => Promise<CardStateEdit[]>), idsToChange = [...selected]) {
+    if (pending || !idsToChange.length) return;
+    void runWrite(async () => {
+      const token = await setCardState(idsToChange, typeof edits === "function" ? await edits() : edits);
+      if (!token.length) return;
+      redoStack.length = 0;
+      undoStack.push(token);
+      if (undoStack.length > 20) undoStack.shift();
+      toast(label, { id: changeToast, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
+    });
+  }
+
+  useNativeHistory({ enabled: () => !isTyping(), undo: () => reverse(), redo: () => reverse(true) }, true);
+
+  useEffect(() => {
+    const focusSearch = () => { search.current?.focus(); search.current?.select(); };
+    const handleKey = (event: globalThis.KeyboardEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || event.defaultPrevented || event.isComposing || target.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (search.current && (matchesShortcut(event, action("find.open").keys) || (!isTyping() && matchesShortcut(event, "/")))) {
+        event.preventDefault();
+        event.stopPropagation();
+        focusSearch();
+      } else if (!isTyping() && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        event.stopPropagation();
+        void reverse(event.shiftKey);
+      }
+    };
+    window.addEventListener("keydown", handleKey, true);
+    window.addEventListener(FIND_EVENT, focusSearch);
+    return () => {
+      window.removeEventListener("keydown", handleKey, true);
+      window.removeEventListener(FIND_EVENT, focusSearch);
+    };
+  });
+
+  function onFlag(flag: CardFlag) {
+    apply(flag ? `Flagged ${cardCount(selected.size)}` : `Cleared flags on ${cardCount(selected.size)}`, [{ field: "flag", value: flag }]);
+  }
+
+  function runAction(command: CardAction) {
+    if (pending || writing.current || !selected.size) return;
+    const count = cardCount(selected.size);
+    switch (command) {
+      case "edit": if (focused) void openCard(focused); break;
+      case "study": {
+        const ordered = ids.filter(id => selected.has(id));
+        // The queue always respects suspensions and active burials.
+        const cardStudy = stageCardStudy(ordered, moduleId);
+        void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { returnToCards: true } });
+        break;
+      }
+      case "tags":
+      case "due":
+      case "forget": setEditing({ action: command, ids: [...selected] }); break;
+      case "suspend": apply(`Suspended ${count}`, [{ field: "suspended", value: true }]); break;
+      case "unsuspend": apply(`Unsuspended ${count}`, [{ field: "suspended", value: false }]); break;
+      case "bury": apply(`Buried ${count}`, async () => [{ field: "buriedUntil", value: (await studyDay()).end }]); break;
+      case "unbury": apply(`Unburied ${count}`, [{ field: "buriedUntil", value: null }]); break;
+    }
+  }
+
+  function keyboard(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.target !== scroll.current || pending || event.altKey || event.nativeEvent.isComposing) return;
+    const modifier = event.metaKey || event.ctrlKey;
+    const current = focused ? positions.get(focused) : undefined;
+    if (modifier && !event.shiftKey && event.key.toLowerCase() === "a") {
+      if (!ids.length) return;
+      event.preventDefault();
+      anchor.current = focused ?? ids[0];
+      rangeBase.current = undefined;
+      setFocused(focused ?? ids[0]);
+      setSelected(new Set(ids));
+      return;
+    }
+    if (modifier && !event.shiftKey && /^[1-7]$/.test(event.key) && selected.size) {
+      event.preventDefault();
+      if (!event.repeat) onFlag(Number(event.key) as CardFlag);
+      return;
+    }
+    if (modifier) return;
+    const key = event.key;
+    if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End" || key === "PageUp" || key === "PageDown") {
+      if (!ids.length) return;
+      event.preventDefault();
+      const page = Math.max(1, Math.floor((height - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
+      const step = key === "ArrowDown" ? 1 : key === "ArrowUp" ? -1 : key === "PageDown" ? page : -page;
+      const next = key === "Home" ? 0 : key === "End" ? ids.length - 1
+        : Math.max(0, Math.min(ids.length - 1, current === undefined ? Math.floor(top / ROW_HEIGHT) : current + step));
+      select(next, event.shiftKey);
+      const rowTop = next * ROW_HEIGHT;
+      const last = rowTop + ROW_HEIGHT - (height - HEADER_HEIGHT);
+      if (rowTop < top) setScroll(rowTop);
+      else if (last > top) setScroll(last);
+    } else if (key === "Enter" && focused) {
+      event.preventDefault();
+      if (!event.repeat) void openCard(focused);
+    } else if ((key === "@" || key === "-") && selected.size) {
+      event.preventDefault();
+      if (!event.repeat) runAction(key === "@"
+        ? focusedCard?.metadata.suspended ? "unsuspend" : "suspend"
+        : (focusedCard?.metadata.buriedUntil ?? 0) > Date.now() ? "unbury" : "bury");
+    }
+  }
+
+  function toggleDetails() {
+    if (!focused && ids.length) select(Math.min(ids.length - 1, Math.floor(top / ROW_HEIGHT)));
+    setDetails(value => !value);
+  }
+
+  const single = selected.size === 1 ? focusedCard : undefined;
+  const menuProps = {
+    onAction: runAction,
+    onFlag,
+    flag: single?.metadata.flag,
+    canSuspend: !single || !single.metadata.suspended,
+    canUnsuspend: !single || single.metadata.suspended,
+    canBury: !single || (single.metadata.buriedUntil ?? 0) <= now,
+    canUnbury: !single || (single.metadata.buriedUntil ?? 0) > now,
+    canEdit: !!focused && selected.size === 1,
+    canStudy: !single || (!single.metadata.suspended && (single.metadata.buriedUntil ?? 0) <= now),
+  };
+  const empty = ids.length === 0 && !pending && !snapshot.isError;
+  const closeEditor = () => { setEditing(undefined); requestAnimationFrame(() => scroll.current?.focus({ preventScroll: true })); };
+
+  return <section className="card-browser" aria-label="Cards">
+    {(!noCards || filtered) && <CardBrowserToolbar search={search} text={text} onSearch={updateSearch}
+      invalid={parsed.invalid} filters={filters} onFilters={updateFilters} tags={tags}
+      columns={columns} onColumns={updateColumns} details={details} toggleDetails={toggleDetails} canPreview={!!ids.length} />}
+    <div className="cards-workspace">
+      {snapshot.isError && <div className="cards-empty" role="status">
+        <p>Cards could not be loaded</p><Button variant="secondary" size="sm" onClick={() => void snapshot.refetch()}>Try again</Button>
+      </div>}
+      {empty && (noCards ? <NoCards onOpenNote={() => void navigateSection("notes", moduleId)} /> : <div className="cards-empty">
+        <p>No cards match your filters</p>
+        <Button variant="secondary" size="sm" onClick={() => { updateSearch(""); updateFilters({ states: [] }); }}>Clear filters</Button>
+      </div>)}
+      {!empty && !snapshot.isError && <ContextMenu>
+        <ContextMenuTrigger className="cards-table-host" onContextMenuCapture={event => {
+          if (pending || !event.target || !(event.target as Element).closest("[data-card-row]")) event.preventDefault();
+        }}>
+          <CardGrid scroll={scroll} columns={visibleColumns} preferences={columns} ids={ids} cards={cards}
+            first={first} end={end} selected={selected} focused={focused} sort={sort} descending={descending}
+            pending={pending} now={now} onSort={updateSort} onResize={resizeColumn} onScroll={updateScroll}
+            onKey={keyboard} onSelect={selectRow} onOpen={id => void openCard(id)} />
+        </ContextMenuTrigger>
+        <ContextMenuContent><CardActionMenuItems {...menuProps} /></ContextMenuContent>
+      </ContextMenu>}
+      {details && !empty && (focusedCard ? <CardPreview key={focusedCard.id} card={focusedCard} now={now}
+        close={toggleDetails} edit={() => void openCard(focusedCard.id)} /> : <aside className="cards-preview" aria-label="Card details">
+        <div className="cards-preview-toolbar"><span /> <ToolButton label="Close card details" onClick={toggleDetails}><X /></ToolButton></div>
+        <p className="px-4 text-sm text-muted-foreground">Select a card to see its details</p>
+      </aside>)}
+    </div>
+    {!noCards && <div className="cards-footer">
+      <div className="cards-totals">
+        <span>{snapshot.data && cardCount(snapshot.data.total)}</span>
+        {selected.size > 0 && <span className="cards-selected-count" aria-live="polite">{selected.size.toLocaleString()} selected</span>}
+        {failedWindow && <Button size="xs" variant="secondary" onClick={() => void queryClient.refetchQueries({ queryKey: ["card-browser-rows"], type: "active" })}>Retry rows</Button>}
+      </div>
+      {selected.size > 0 && <div className="cards-selection-tools" role="group" aria-label="Selection actions">
+        <Button variant="secondary" size="sm" disabled={busy || pending || !menuProps.canStudy} onClick={() => runAction("study")}><Play />Study</Button>
+        <CardFlagPicker value={menuProps.flag} onSelect={onFlag} disabled={busy || pending} />
+        <Button size="sm" variant="ghost" disabled={busy || pending} onClick={() => runAction("tags")}><Tag />Tags</Button>
+        <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} disabled={busy || pending}
+          onClick={() => runAction(menuProps.canSuspend ? "suspend" : "unsuspend")}>{menuProps.canSuspend ? <CirclePause /> : <CirclePlay />}</ToolButton>
+        <CardActionsMenu {...menuProps} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || pending} />
+        <ToolButton label="Clear selection" onClick={clearSelection}><X /></ToolButton>
+      </div>}
+    </div>}
+    {editing?.action === "tags" && <CardTagEditor tags={tags} count={editing.ids.length} onClose={closeEditor}
+      onApply={changes => {
+        apply(`Updated tags on ${cardCount(editing.ids.length)}`, [{ field: "tags", value: changes }], editing.ids);
+        closeEditor();
+      }} />}
+    {editing?.action === "due" && <CardSetDueDialog count={editing.ids.length} onClose={closeEditor}
+      onApply={date => {
+        apply(`Changed due date for ${cardCount(editing.ids.length)}`, async () => {
+          const setAt = Date.now();
+          const dates = cardDueTimes(date, await studyDay(setAt));
+          return [{ field: "dueRange", value: { dates, setAt } }];
+        }, editing.ids);
+        closeEditor();
+      }} />}
+    {editing?.action === "forget" && <CardForgetDialog count={editing.ids.length} onClose={closeEditor}
+      onConfirm={() => {
+        apply(`Reset ${cardCount(editing.ids.length)}`, [{ field: "resetAt", value: Date.now() }, { field: "dueOverride", value: null }], editing.ids);
+        closeEditor();
+      }} />}
+  </section>;
+}
