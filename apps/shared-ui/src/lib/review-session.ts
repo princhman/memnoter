@@ -15,7 +15,13 @@ type GradeUndo = {
   effects: CardStateUndoToken;
   reload: boolean;
 };
-type GradeStep = { kind: 'grade'; before: StoredCard; result: ReturnType<typeof scheduleReview>; receipt?: GradeUndo };
+type GradeStep = {
+  kind: 'grade';
+  before: StoredCard;
+  result: ReturnType<typeof scheduleReview>;
+  receipt?: GradeUndo;
+  replayEffects?: CardStateUndoToken;
+};
 type HistoryStep = GradeStep
   | { kind: 'state'; before: StoredCard; token: CardStateUndoToken }
   | { kind: 'cram'; before: StoredCard };
@@ -259,11 +265,12 @@ export class ReviewSession {
     this.emit();
     await operation;
   }
-  private writeGrade(step: GradeStep) {
+  private writeGrade(step: GradeStep, redo = false) {
     const card = step.before;
     return writeCards<GradeUndo>('review_card', {
       cardId: card.id, expectedReps: card.storedReps ?? card.reps, expectedSchedule: reviewedFields(card),
       expectedRevision: card.scheduleRevision,
+      replayEffects: redo ? step.replayEffects ?? [] : undefined,
       card: step.result.card, log: step.result.log,
     });
   }
@@ -359,7 +366,7 @@ export class ReviewSession {
     if (!step) return;
     await this.action(async mine => {
       if (step.kind === 'grade') {
-        await writeCards('undo_review', {
+        step.replayEffects = await writeCards<CardStateUndoToken>('undo_review', {
           cardId: step.before.id, expectedReps: step.result.card.reps,
           previous: step.receipt?.previous ?? reviewedFields(step.before),
           previousFsrsModel: step.receipt ? step.receipt.previousFsrsModel : step.before.fsrsModel,
@@ -378,7 +385,7 @@ export class ReviewSession {
     const step = this.redoSteps[this.redoSteps.length - 1];
     if (!step) return;
     await this.action(async mine => {
-      if (step.kind === 'grade') step.receipt = await this.writeGrade(step);
+      if (step.kind === 'grade') step.receipt = await this.writeGrade(step, true);
       else if (step.kind === 'state') step.token = await undoCardState(step.token);
       if (mine !== this.generation) return;
       this.error = null; this.redoSteps.pop(); this.undoSteps.push(step); this.retained = undefined;

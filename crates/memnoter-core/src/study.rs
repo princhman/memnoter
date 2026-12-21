@@ -21,8 +21,8 @@ pub enum NewCardOrder {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LeechAction {
-    Off,
     #[default]
+    Off,
     Tag,
     TagAndSuspend,
 }
@@ -50,7 +50,7 @@ impl Default for StudyOptions {
             new_card_order: NewCardOrder::Created,
             max_interval: 36_500,
             leech_threshold: 8,
-            leech_action: LeechAction::Tag,
+            leech_action: LeechAction::Off,
         }
     }
 }
@@ -295,6 +295,7 @@ pub fn apply_anki_defaults(db: &Db) -> CommandResult<()> {
         ("dayStartHour".into(), json!(4)),
         ("wholeDayAtOnce".into(), json!(true)),
         ("burySiblings".into(), json!(true)),
+        ("leechAction".into(), json!("tag")),
     ]);
     set(db, None, patch, Vec::new())
 }

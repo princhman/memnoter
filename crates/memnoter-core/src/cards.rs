@@ -906,20 +906,24 @@ fn read_schedule(
     .ok_or_else(|| "The card no longer exists".into())
 }
 
-pub fn grade(
+pub(crate) struct GradeGuard {
+    pub schedule: ReviewedCard,
+    pub revision: card_state::ScheduleRevision,
+    pub replay_effects: Option<card_state::UndoToken>,
+}
+
+pub(crate) fn grade(
     db: &Db,
     card_id: String,
     expected_reps: i64,
     card: ReviewedCard,
     log: ReviewLog,
-    expected_schedule: Option<ReviewedCard>,
-    expected_revision: Option<card_state::ScheduleRevision>,
+    guard: Option<GradeGuard>,
 ) -> CommandResult<GradeUndo> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
     let (previous, previous_fsrs_model) = read_schedule(&tx, &card_id, false)?;
-    let revision = if expected_schedule.is_some() { expected_revision.unwrap_or_default() } else { card_state::ScheduleRevision::default() };
-    if let Some(expected) = expected_schedule {
+    if let Some(guard) = &guard {
         let (current, _) = read_schedule(&tx, &card_id, true)?;
         let unavailable: bool = tx
             .query_row(
@@ -929,16 +933,27 @@ pub fn grade(
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        if unavailable || current != expected || card_state::schedule_revision(&tx, &card_id)? != revision {
+        if unavailable || current != guard.schedule || card_state::schedule_revision(&tx, &card_id)? != guard.revision {
             return Err("The card changed elsewhere; reload the review".into());
         }
     }
     write_card_state(&tx, &card_id, expected_reps, &card, Some(&log.fsrs_model))?;
     insert_review_log(&tx, &card_id, &log)?;
-    let mut effects = card_state::acknowledge(&tx, &card_id, revision)?;
-    let (policy_effects, reload) = grade_effects(&tx, &card_id, &card, &log)?;
-    let reload = reload || !effects.is_empty();
-    effects.extend(policy_effects);
+    let (effects, reload) = match guard {
+        Some(GradeGuard { replay_effects: Some(replay), .. }) => {
+            (card_state::revert_in(&tx, replay, false)?, true)
+        }
+        guard => {
+            let mut effects = match guard {
+                Some(guard) => card_state::acknowledge(&tx, &card_id, guard.revision)?,
+                None => card_state::UndoToken::default(),
+            };
+            let (policy_effects, reload) = grade_effects(&tx, &card_id, &card, &log)?;
+            let reload = reload || !effects.is_empty();
+            effects.extend(policy_effects);
+            (effects, reload)
+        }
+    };
     tx.commit().map_err(db_err)?;
     Ok(GradeUndo {
         previous,
@@ -956,7 +971,7 @@ pub fn review_card(
     card: ReviewedCard,
     log: ReviewLog,
 ) -> CommandResult<()> {
-    grade(db, card_id, expected_reps, card, log, None, None).map(|_| ())
+    grade(db, card_id, expected_reps, card, log, None).map(|_| ())
 }
 
 fn grade_effects(
@@ -1097,7 +1112,7 @@ pub fn undo_review(
         previous_fsrs_model,
         review_time,
         None,
-    )
+    ).map(|_| ())
 }
 
 pub fn undo_grade(
@@ -1108,7 +1123,7 @@ pub fn undo_grade(
     previous_fsrs_model: Option<String>,
     review_time: i64,
     effects: Option<card_state::UndoToken>,
-) -> CommandResult<()> {
+) -> CommandResult<card_state::UndoToken> {
     let mut conn = db.lock()?;
     let card_id = card_id.as_str();
     let previous = &previous;
@@ -1131,10 +1146,12 @@ pub fn undo_grade(
     };
     write_card_state(&tx, card_id, expected_reps, previous, previous_fsrs_model)?;
     crate::sync::record_review(&tx, card_id, None, sync_id.as_deref())?;
-    if let Some(effects) = effects {
-        card_state::revert_in(&tx, effects, false)?;
-    }
-    tx.commit().map_err(db_err)
+    let replay = match effects {
+        Some(effects) => card_state::revert_in(&tx, effects, false)?,
+        None => card_state::UndoToken::default(),
+    };
+    tx.commit().map_err(db_err)?;
+    Ok(replay)
 }
 
 #[derive(serde::Serialize)]
@@ -2092,7 +2109,7 @@ mod tests {
         let mut introduction = log(3);
         introduction.before = before.fsrs.clone();
         introduction.review_time = now + 2;
-        grade(&f.db, "imported".into(), 13, reviewed(day.end + 1, 1), introduction, Some(before), Some(revision)).unwrap();
+        grade(&f.db, "imported".into(), 13, reviewed(day.end + 1, 1), introduction, Some(GradeGuard { schedule: before, revision, replay_effects: None })).unwrap();
         assert!(ids().is_empty());
     }
 
@@ -2164,7 +2181,7 @@ mod tests {
             let mut new_log = log(3);
             new_log.before = before.fsrs.clone();
             new_log.review_time = now + 1;
-            grade(&f.db, "group:a".into(), 1, result, new_log, Some(before), Some(schedule.schedule_revision)).unwrap()
+            grade(&f.db, "group:a".into(), 1, result, new_log, Some(GradeGuard { schedule: before, revision: schedule.schedule_revision, replay_effects: None })).unwrap()
         };
         let receipt = grade_one();
         assert_eq!(history(&f.db, "group:a".into()).unwrap().logs.len(), 2);
@@ -2187,6 +2204,53 @@ mod tests {
         let undo_reset = card_state::revert(&f.db, reset).unwrap();
         card_state::revert(&f.db, undo_reset).unwrap();
         assert_eq!(history(&f.db, "group:a".into()).unwrap().schedule.reps, 1);
+    }
+
+    #[test]
+    fn redo_replays_grade_effects_after_study_options_change() {
+        let f = Fixture::new();
+        let now = study::now();
+        f.sync("a", &[basic("pair", "Q", "A"), basic("pair:reverse", "A", "Q")], now - 10);
+        let set = |patch| study::set(&f.db, None, patch, vec![]).unwrap();
+        let options = || serde_json::to_value(study::get(&f.db).unwrap()).unwrap();
+        assert_eq!(options()["global"]["leechAction"], "off");
+        study::apply_anki_defaults(&f.db).unwrap();
+        assert_eq!(options()["global"]["leechAction"], "tag");
+        set(BTreeMap::from([
+            ("leechThreshold".into(), json!(1)),
+            ("leechAction".into(), json!("tagAndSuspend")),
+        ]));
+        let rate = |replay_effects| {
+            let (schedule, _) = read_schedule(&f.db.lock().unwrap(), "pair", true).unwrap();
+            let mut after = reviewed(now + 1000, 1);
+            after.lapses = 1;
+            after.fsrs.last_review_at = Some(now);
+            let mut entry = log(1);
+            entry.before.state = 2;
+            entry.review_time = now;
+            grade(&f.db, "pair".into(), 0, after, entry, Some(GradeGuard {
+                schedule, revision: card_state::ScheduleRevision::default(), replay_effects,
+            })).unwrap()
+        };
+        let state = |id: &str| history(&f.db, id.into()).unwrap().schedule.metadata.unwrap();
+        let original = rate(None);
+        assert!(state("pair").suspended);
+        assert_eq!(state("pair").tags, ["leech"]);
+        let buried = state("pair:reverse").buried_until.unwrap();
+        let replay = undo_grade(
+            &f.db, "pair".into(), 1, original.previous, original.previous_fsrs_model,
+            now, Some(original.effects),
+        ).unwrap();
+        assert!(!state("pair").suspended);
+        assert_eq!(state("pair:reverse").buried_until, None);
+        set(BTreeMap::from([
+            ("leechAction".into(), json!("off")),
+            ("burySiblings".into(), json!(false)),
+        ]));
+        rate(Some(replay));
+        assert!(state("pair").suspended);
+        assert_eq!(state("pair").tags, ["leech"]);
+        assert_eq!(state("pair:reverse").buried_until, Some(buried));
     }
 
     #[test]
@@ -2223,7 +2287,7 @@ mod tests {
         let mut entry = log(1);
         entry.before.state = 2;
         entry.review_time = now + 1;
-        let receipt = grade(&f.db, "leech".into(), 1, result, entry, None, None).unwrap();
+        let receipt = grade(&f.db, "leech".into(), 1, result, entry, None).unwrap();
         let metadata = history(&f.db, "leech".into()).unwrap().schedule.metadata.unwrap();
         assert!(metadata.suspended);
         assert_eq!(metadata.tags, ["leech"]);
