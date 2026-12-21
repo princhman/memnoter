@@ -2510,6 +2510,9 @@ fn store_file(
             owner.to_owned()
         }
     } else if let Some(editable) = EDITABLE_KINDS.iter().find(|kind| kind.mime == file_type) {
+        if editable.kind == "handwriting" {
+            crate::documents::validate_handwriting(bytes)?;
+        }
         // A move, including to Unassigned, may have landed during download.
         conn.query_row(
             "select coalesce(module_id,'') from documents where content_id=?1 and kind=?2",
@@ -3471,9 +3474,18 @@ mod tests {
         if kind == "latex" {
             return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap();
         }
+        if kind == "handwriting" {
+            let manifest = br#"{"layout":"whiteboard","paper":"grid","originX":0,"originY":0}"#;
+            let mut bytes = b"MNINK001".to_vec();
+            bytes.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0_u32.to_le_bytes());
+            bytes.extend_from_slice(manifest);
+            bytes.extend_from_slice(text.as_bytes());
+            return bytes;
+        }
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file(
-            editable_kind(kind).unwrap().zip_entry,
+            editable_kind(kind).unwrap().zip_entry.unwrap(),
             zip::write::SimpleFileOptions::default(),
         )
         .unwrap();
@@ -4420,21 +4432,13 @@ mod tests {
 
     #[test]
     fn editable_document_mentions_do_not_transfer_only_the_original_asset_on_module_deletion() {
-        use std::io::Write;
         use yrs::{Xml, XmlElementPrelim, XmlFragment};
         for kind in EDITABLE_KINDS {
             let dir = std::env::temp_dir().join(format!("document-owner-{}", uuid::Uuid::new_v4()));
             let core = crate::Core::open(&dir).unwrap();
             let owner = crate::create_module(&core.db, "Owner".into()).unwrap();
             let survivor = crate::create_module(&core.db, "Survivor".into()).unwrap();
-            let bytes = |text: &str| {
-                if kind.kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
-                let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-                zip.start_file(kind.zip_entry, zip::write::SimpleFileOptions::default())
-                    .unwrap();
-                zip.write_all(text.as_bytes()).unwrap();
-                zip.finish().unwrap().into_inner()
-            };
+            let bytes = |text: &str| editable_bytes(kind.kind, text);
             let imported = crate::add_document_bytes(
                 &dir,
                 &core.db,
@@ -4560,6 +4564,40 @@ mod tests {
     #[test]
     fn latex_autosaves_publish_download_conflict_cleanup_and_delete() { editable_roundtrip("latex"); }
 
+    #[test]
+    fn handwriting_autosaves_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("handwriting");
+    }
+
+    #[test]
+    fn invalid_handwriting_envelopes_cannot_replace_a_revision() {
+        let dir = std::env::temp_dir().join(format!("invalid-handwriting-{}", uuid::Uuid::new_v4()));
+        let core = crate::Core::open(&dir).unwrap();
+        let content = editable_bytes("handwriting", "native payload");
+        let doc = crate::add_document_bytes(
+            &dir, &core.db, None, "Sketch.memink".into(), content.clone(),
+        ).unwrap();
+        let mut invalid_lengths = content.clone();
+        invalid_lengths[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut invalid_layout = content.clone();
+        let layout = invalid_layout.windows(10).position(|window| window == b"whiteboard").unwrap();
+        invalid_layout[layout] = b'X';
+        for invalid in [content[..16].to_vec(), invalid_lengths, invalid_layout] {
+            assert_eq!(
+                crate::save_document_content(
+                    &dir, &core.db, doc.id.clone(),
+                    crate::encode_document_content(&invalid), doc.content_id.clone(),
+                ).unwrap_err(),
+                "Invalid handwriting document",
+            );
+        }
+        let stored = crate::read_document_content(&dir, &core.db, doc.id).unwrap();
+        assert_eq!(stored.base64, crate::encode_document_content(&content));
+        assert_eq!(stored.content_id, doc.content_id);
+        drop(core);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn editable_roundtrip(kind: &str) {
         use crate::documents::*;
         use base64::Engine;
@@ -4568,18 +4606,7 @@ mod tests {
         let a = crate::Core::open(&a_dir).unwrap();
         let b = crate::Core::open(&b_dir).unwrap();
         let module = crate::create_module(&a.db, "Words".into()).unwrap();
-        let word_bytes = |text: &str| {
-            if kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
-            use std::io::Write;
-            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-            zip.start_file(
-                editable_kind(kind).unwrap().zip_entry,
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-            zip.write_all(text.as_bytes()).unwrap();
-            zip.finish().unwrap().into_inner()
-        };
+        let word_bytes = |text: &str| editable_bytes(kind, text);
         let original = word_bytes("original");
         let doc = crate::add_document_bytes(
             &a_dir,

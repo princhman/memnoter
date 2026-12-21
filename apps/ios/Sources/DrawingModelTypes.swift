@@ -19,8 +19,18 @@ struct DrawingSnapshot: Sendable {
     func preview() throws -> (bytes: Data, pixelSize: CGSize) {
         let bounds = drawing.bounds
         let rect = bounds.isNull || bounds.isEmpty ? CGRect(x: 0, y: 0, width: 640, height: 240) : bounds.insetBy(dx: -24, dy: -24)
-        guard rect.width.isFinite, rect.height.isFinite else { throw CocoaError(.coderInvalidValue) }
-        let scale = min(2, 2048 / max(rect.width, rect.height))
+        guard let image = previewImage(in: rect, maxPixels: 2048),
+              let bytes = image.pngData(), let bitmap = image.cgImage else { throw CocoaError(.fileWriteUnknown) }
+        return (bytes, CGSize(width: bitmap.width, height: bitmap.height))
+    }
+
+    func preview(in rect: CGRect, maxPixels: CGFloat) -> Data? {
+        previewImage(in: rect, maxPixels: maxPixels)?.pngData()
+    }
+
+    private func previewImage(in rect: CGRect, maxPixels: CGFloat) -> UIImage? {
+        guard rect.width.isFinite, rect.height.isFinite else { return nil }
+        let scale = min(2, maxPixels / max(rect.width, rect.height))
         var image: UIImage!
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             let ink = drawing.image(from: rect, scale: scale)
@@ -31,8 +41,7 @@ struct DrawingSnapshot: Sendable {
                 ink.draw(in: CGRect(origin: .zero, size: rect.size))
             }
         }
-        guard let bytes = image.pngData(), let bitmap = image.cgImage else { throw CocoaError(.fileWriteUnknown) }
-        return (bytes, CGSize(width: bitmap.width, height: bitmap.height))
+        return image
     }
 
     /// The same ruling the canvas shows (every 28 pt in page coordinates), so the image matches what was drawn on.

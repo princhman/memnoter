@@ -1,0 +1,163 @@
+import PencilKit
+import XCTest
+@testable import Memnoter
+
+final class HandwritingTests: XCTestCase {
+    private struct FileID: Encodable, Sendable { let id: String }
+    private struct FileContent: Decodable, Sendable { let base64: String }
+
+    @MainActor func testBothLayoutsRoundTripThroughFilesAndRestoreViewport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let moduleId: String = try await client.call("create_module", NameArgs(name: "Handwriting"))
+        let suite = "handwriting.test.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        for layout in HandwritingLayout.allCases {
+            let document = try await layout.create(in: moduleId, client: client)
+            let model = HandwritingModel(document: document, client: client, preferences: preferences)
+            let canvas = model.canvas
+            canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+            await model.load()
+            XCTAssertEqual(model.layout, layout)
+
+            let point = layout == .continuous ? CGPoint(x: 280, y: 1_010_000) : CGPoint(x: 4150, y: 4210)
+            canvas.drawing = PKDrawing(strokes: [stroke(x: point.x, y: point.y)])
+            model.canvasViewDrawingDidChange(canvas)
+            XCTAssertTrue(model.canUndo)
+            model.undo()
+            XCTAssertTrue(canvas.drawing.strokes.isEmpty)
+            model.redo()
+            XCTAssertEqual(canvas.drawing.strokes.count, 1)
+            let paper: DrawingPaperStyle = layout == .continuous ? .grid : .blank
+            model.paper = paper
+            canvas.layoutIfNeeded()
+            if layout == .whiteboard {
+                canvas.setZoomScale(0.75, animated: false)
+                canvas.contentOffset = CGPoint(x: 8, y: 1200)
+                model.scrollViewDidEndDecelerating(canvas)
+            } else {
+                canvas.contentOffset = CGPoint(x: 0, y: 1_009_700 * canvas.zoomScale)
+            }
+
+            try await model.flush()
+            let path: String = try await client.call("document_path", FileID(id: document.id))
+            let archive = try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path)))
+            XCTAssertEqual(archive.layout, layout)
+            XCTAssertEqual(archive.paper, paper)
+            XCTAssertEqual(archive.drawing.strokes.count, 1)
+            XCTAssertNotNil(try HandwritingArchive.readThumbnail(at: path))
+            let viewport = try XCTUnwrap(archive.viewport)
+            if layout == .whiteboard {
+                XCTAssertLessThan(archive.origin.x, -7000, "Panning to the workspace edge must shift the world origin")
+                XCTAssertEqual(archive.drawing.bounds.midX + archive.origin.x,
+                               point.x - DrawingCanvas.whiteboardExtent / 2 + 20, accuracy: 2)
+            } else {
+                XCTAssertGreaterThan(viewport.y, 1_000_000)
+                XCTAssertEqual(archive.drawing.bounds.midY, point.y, accuracy: 10)
+            }
+
+            let files: [LibraryDocument] = try await client.call("list_documents", Empty())
+            let record = try XCTUnwrap(files.first { $0.id == document.id })
+            XCTAssertEqual(record.kind, "handwriting")
+            XCTAssertNotEqual(record.contentId, document.contentId)
+            let reopened = HandwritingModel(document: record, client: client, preferences: preferences)
+            reopened.canvas.frame = canvas.frame
+            await reopened.load()
+            XCTAssertEqual(reopened.canvas.drawing.strokes.count, 1)
+            XCTAssertEqual(reopened.paper, paper)
+            XCTAssertEqual(reopened.canvas.zoomScale, canvas.zoomScale, accuracy: 0.001)
+            XCTAssertEqual(reopened.canvas.contentOffset.x, canvas.contentOffset.x, accuracy: 1)
+            XCTAssertEqual(reopened.canvas.contentOffset.y, canvas.contentOffset.y, accuracy: 1)
+        }
+    }
+
+    @MainActor func testWhiteboardFrameIntervalsWith4800Strokes() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        let canvas = DrawingCanvas()
+        canvas.handwritingWhiteboard = true
+        canvas.frame = host.view.bounds
+        host.view.addSubview(canvas)
+        let strokes = (0..<4800).map { index in
+            stroke(x: 2990 + CGFloat(index % 80) * 27, y: 3200 + CGFloat(index / 80) * 27,
+                   color: [.black, .systemBlue, .systemGreen, .systemPurple][(index / 80) % 4])
+        }
+        canvas.drawing = PKDrawing(strokes: strokes)
+        canvas.layoutIfNeeded()
+        canvas.contentOffset = CGPoint(x: 3360, y: 3370)
+        XCTAssertEqual(canvas.drawing.strokes.count, 4800)
+        try await Task.sleep(for: .milliseconds(300))
+        let pan = FrameSamples()
+        pan.start()
+        for x in [3920.0, 3230.0, 3780.0, 3360.0] {
+            canvas.setContentOffset(CGPoint(x: x, y: 3570), animated: true)
+            try await Task.sleep(for: .milliseconds(650))
+        }
+        pan.stop()
+
+        let zoom = FrameSamples()
+        zoom.start()
+        for scale in [1.55, 0.8, 1.4, 1.0] {
+            canvas.zoom(to: CGRect(x: 4100 - canvas.bounds.width / scale / 2, y: 4100 - canvas.bounds.height / scale / 2,
+                                   width: canvas.bounds.width / scale, height: canvas.bounds.height / scale), animated: true)
+            try await Task.sleep(for: .milliseconds(650))
+        }
+        zoom.stop()
+        print("HANDWRITING FRAMES 4800 strokes | pan \(pan.summary) | zoom \(zoom.summary)")
+        XCTAssertGreaterThan(pan.intervals.count, 30)
+        XCTAssertGreaterThan(zoom.intervals.count, 30)
+
+        let archive = HandwritingArchive(layout: .whiteboard, paper: .blank,
+                                         origin: CGPoint(x: -4096, y: -4096), drawing: canvas.drawing)
+        let attachment = XCTAttachment(data: try archive.encoded(), uniformTypeIdentifier: "public.data")
+        attachment.name = "Dense whiteboard.memink"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func stroke(x: CGFloat, y: CGFloat, color: UIColor = .black) -> PKStroke {
+        let points = (0..<6).map { step in
+            PKStrokePoint(location: CGPoint(x: x + CGFloat(step) * 8, y: y + sin(CGFloat(step)) * 5),
+                          timeOffset: Double(step) * 0.02, size: CGSize(width: 3, height: 3),
+                          opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        return PKStroke(ink: PKInk(.monoline, color: color), path: PKStrokePath(controlPoints: points, creationDate: Date()))
+    }
+}
+
+@MainActor private final class FrameSamples {
+    private var link: CADisplayLink?
+    private var last: CFTimeInterval?
+    private(set) var intervals: [Double] = []
+
+    func start() {
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() { link?.invalidate(); link = nil }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        if let last { intervals.append((link.timestamp - last) * 1000) }
+        last = link.timestamp
+    }
+
+    var summary: String {
+        let sorted = intervals.sorted()
+        guard let max = sorted.last else { return "no samples" }
+        let p50 = sorted[sorted.count / 2]
+        let p95 = sorted[Int(Double(sorted.count - 1) * 0.95)]
+        return String(format: "n=%d, p50=%.2f ms, p95=%.2f ms, max=%.2f ms, >20 ms=%d",
+                      sorted.count, p50, p95, max, sorted.filter { $0 > 20 }.count)
+    }
+}

@@ -11,12 +11,14 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     let pageCount: Int?
     let createdAt: Int64
     let available: Bool
+    var contentId: String? = nil
 
     var symbol: String {
         switch kind {
         case "docx": "doc.richtext"
         case "pptx": "rectangle.on.rectangle"
         case "latex": "function"
+        case "handwriting": "signature"
         default: "doc.text"
         }
     }
@@ -27,6 +29,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         case "docx": "Document"
         case "pptx": "Presentation"
         case "latex": "LaTeX"
+        case "handwriting": "Handwriting"
         default: kind.uppercased()
         }
     }
@@ -34,6 +37,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     var subject: String {
         switch kind {
         case "docx", "pptx": typeLabel.lowercased()
+        case "handwriting": "handwriting document"
         default: "\(typeLabel) file"
         }
     }
@@ -42,6 +46,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         switch kind {
         case "latex": name.lowercased().hasSuffix(".zip") ? ".zip" : ".tex"
         case "docx", "pptx", "pdf": "." + kind
+        case "handwriting": ".memink"
         default: ""
         }
     }
@@ -97,6 +102,7 @@ struct FilesView: View {
     let open: (LibraryDocument) -> Void
     let addFiles: (String) -> Void
     let create: (NewDocumentKind, String) -> Void
+    let createHandwriting: (HandwritingLayout, String) -> Void
     var previewId: String? = nil
     var previewChanged: ((LibraryDocument?) -> Void)? = nil
     @State private var documents: [LibraryDocument] = []
@@ -249,7 +255,11 @@ struct FilesView: View {
     private func documentRow(_ document: LibraryDocument) -> some View {
         Button { open(document) } label: {
             HStack(spacing: 10) {
-                Image(systemName: document.symbol).foregroundStyle(.secondary).frame(width: 24)
+                if document.kind == "handwriting" {
+                    HandwritingThumbnail(document: document, client: client)
+                } else {
+                    Image(systemName: document.symbol).foregroundStyle(.secondary).frame(width: 24)
+                }
                 Text(document.displayName)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
@@ -320,6 +330,13 @@ struct FilesView: View {
     @ViewBuilder private func createActions(_ moduleId: String) -> some View {
         ForEach(NewDocumentKind.allCases) { kind in
             Button(kind.label, systemImage: kind.symbol) { create(kind, moduleId) }
+        }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            Menu {
+                ForEach(HandwritingLayout.allCases) { layout in
+                    Button(layout.title, systemImage: layout.symbol) { createHandwriting(layout, moduleId) }
+                }
+            } label: { Label("New handwriting document", systemImage: "signature") }
         }
         Button("Add files…", systemImage: "square.and.arrow.down") { addFiles(moduleId) }
         Button("New folder", systemImage: "folder.badge.plus") { beginFolder(.create(parent: nil, module: moduleId)) }
@@ -421,6 +438,37 @@ struct FilesView: View {
                 try await client.write(command, args)
                 await reload()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct HandwritingThumbnail: View {
+    let document: LibraryDocument
+    let client: CoreClient
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                Image(systemName: document.symbol).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 32, height: 28)
+        .accessibilityHidden(true)
+        .task(id: document.available ? document.contentId : nil) {
+            image = nil
+            guard document.available else { return }
+            do {
+                let path: String = try await client.call("document_path", LibraryDocumentArgs(id: document.id))
+                let bytes = try await Task.detached(priority: .utility) { try HandwritingArchive.readThumbnail(at: path) }.value
+                if !Task.isCancelled, let bytes { image = UIImage(data: bytes) }
+            } catch {
+                // A synced revision can advance before its replacement bytes arrive.
+            }
         }
     }
 }

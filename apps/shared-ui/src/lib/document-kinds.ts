@@ -1,6 +1,6 @@
 import { PresentationViewer } from "./presentation/preload";
 import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
-import { FileText, Presentation, SquareSigma, TextInitial } from "lucide-react";
+import { FileText, PenLine, Presentation, SquareSigma, TextInitial } from "lucide-react";
 import type { PdfViewer } from "@/components/pdf-viewer";
 import type { ComponentProps } from "react";
 
@@ -43,11 +43,17 @@ export function prepareViewer(kind: DocumentKind) {
   if (kind === "docx") void word.load().catch(() => {});
 }
 
+function HandwritingPlaceholder({ trailing }: ComponentProps<typeof PdfViewer>) {
+  return createElement("div", { className: "flex flex-1 flex-col items-center justify-center gap-3 p-8 text-sm text-muted-foreground" },
+    "Open on iPad", trailing);
+}
+
 export const documentKinds = {
   pdf: { kind: "pdf", label: "PDF", subject: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, viewer: pdf.FileViewer },
   docx: { kind: "docx", label: "Document", subject: "document", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: TextInitial, editable: true, viewer: word.FileViewer },
   latex: { kind: "latex", label: "LaTeX", subject: "LaTeX document", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: SquareSigma, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
   pptx: { kind: "pptx", label: "Presentation", subject: "presentation", extensions: ["pptx"], mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: Presentation, editable: true, viewer: PresentationViewer },
+  handwriting: { kind: "handwriting", label: "Handwriting", subject: "handwriting document", extensions: ["memink"], mime: "application/vnd.memnoter.handwriting", icon: PenLine, editable: false, viewer: HandwritingPlaceholder },
 } satisfies Record<string, { kind: string; label: string; subject: string; extensions: string[]; mime: string; icon: typeof FileText; editable: boolean; viewer: Viewer }>;
 export type DocumentKind = keyof typeof documentKinds;
 export const documentExtensions = Object.values(documentKinds).flatMap(kind => kind.extensions);

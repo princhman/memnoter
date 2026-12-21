@@ -21,6 +21,17 @@ enum DrawingTool: String, CaseIterable, Identifiable {
         }
     }
     var usesInk: Bool { self != .eraser && self != .objectEraser && self != .lasso }
+
+    func pencilKitTool(ink: DrawingInk, inkWidth: CGFloat, eraserWidth: CGFloat) -> any PKTool {
+        switch self {
+        case .pen: PKInkingTool(.monoline, color: ink.color, width: inkWidth)
+        case .pencil: PKInkingTool(.pencil, color: ink.color, width: inkWidth)
+        case .marker: PKInkingTool(.marker, color: ink.color, width: inkWidth * 5)
+        case .eraser: PKEraserTool(.bitmap, width: eraserWidth)
+        case .objectEraser: PKEraserTool(.vector)
+        case .lasso: PKLassoTool()
+        }
+    }
 }
 
 enum DrawingInk: String, CaseIterable, Identifiable {

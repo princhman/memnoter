@@ -703,6 +703,21 @@ struct RootView: View {
                     .fullScreenCover(item: $standaloneLibraryDocument) { document in
                         if document.kind == "pdf" {
                             StandalonePdfReader(client: client, document: document)
+                        } else if document.kind == "handwriting" {
+                            if isPhone {
+                                NavigationStack {
+                                    ContentUnavailableView("Open on iPad", systemImage: "signature")
+                                        .navigationTitle(document.displayName)
+                                        .toolbar {
+                                            ToolbarItem(placement: .cancellationAction) {
+                                                Button("Close handwriting", systemImage: "xmark") { standaloneLibraryDocument = nil }
+                                                    .labelStyle(.iconOnly)
+                                            }
+                                        }
+                                }
+                            } else {
+                                HandwritingEditor(document: document, client: client, preferences: store.preferences)
+                            }
                         } else {
                             StandaloneDocumentReader(client: client, directory: store.directory, preferences: store.preferences, document: document)
                         }
@@ -1608,7 +1623,8 @@ struct RootView: View {
     private func library(_ client: CoreClient) -> some View {
         let list = FilesView(client: client, modules: store.modules, moduleFilter: $filesModuleFilter,
                              busy: busy, open: openLibraryDocument, addFiles: beginPdfImport,
-                             create: createLibraryDocument, previewId: previewFile?.id,
+                             create: createLibraryDocument, createHandwriting: createLibraryHandwriting,
+                             previewId: previewFile?.id,
                              previewChanged: { file in
             if let file {
                 let changed = file.moduleId != previewFile?.moduleId || file.name != previewFile?.name
@@ -1716,6 +1732,10 @@ struct RootView: View {
 
     private func openLibraryDocument(_ document: LibraryDocument) {
         guard !busy else { return }
+        if document.kind == "handwriting" {
+            standaloneLibraryDocument = document
+            return
+        }
         if !isPhone, let client = store.client {
             guard selected == "files", previewFile?.id != document.id else { return }
             busy = true
@@ -1780,6 +1800,16 @@ struct RootView: View {
             openLibraryDocument(document)
         }
     }
+    private func createLibraryHandwriting(_ layout: HandwritingLayout, in moduleId: String) {
+        guard !busy, !isPhone, let client = store.client, store.modules.contains(where: { $0.id == moduleId }) else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { standaloneLibraryDocument = try await layout.create(in: moduleId, client: client) }
+            catch { store.error = error.localizedDescription }
+        }
+    }
+
     private func revealLibraryDocument(_ document: LibraryDocument, in session: WebSession) async throws {
         try await session.open(document.moduleId)
         _ = try await session.callEditor(.openDocument, ["documentId": document.id], parameters: ["documentId"])
