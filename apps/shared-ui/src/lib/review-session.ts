@@ -104,7 +104,7 @@ export class ReviewSession {
     }, null) ?? null;
     return {
       cardReady: !!card && (card.kind !== 'occlusion' || this.readyImageCard === card),
-      skipped: (this.queue?.length ?? 0) - (queue?.length ?? 0),
+      skipped: this.queue?.filter(card => this.skipped.has(card.id)).length ?? 0,
       queue: this.queue, card, now: this.now, revealed: this.revealed, revealedSteps: this.revealedSteps, reviewed: this.reviewed,
       error: this.error, unindexed: this.unindexed, loading: this.loading, busy: this.pending,
       counts: queue ? countByState(queue, this.now, this.dayEnd) : null,

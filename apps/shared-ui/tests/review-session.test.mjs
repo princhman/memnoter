@@ -111,6 +111,7 @@ test('cram reviews each selected card once and undo and redo stay in the session
   await session.rate(1);
   assert.equal(session.getSnapshot().card, undefined);
   assert.equal(session.getSnapshot().reviewed, 2);
+  assert.equal(session.getSnapshot().skipped, 0);
   assert.deepEqual(writes, []);
 });
 
