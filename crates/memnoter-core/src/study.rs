@@ -472,7 +472,7 @@ struct Used {
 fn used_today(conn: &Connection, day: &StudyDay) -> CommandResult<BTreeMap<String, Used>> {
     let mut stmt = conn.prepare_cached(
         "select c.module_id,
-           sum(l.id=(select id from review_log f where f.card_id=l.card_id order by f.review_time,f.id limit 1)),
+           sum(l.state=0),
            sum(l.state=2)
          from review_log l join cards c on c.id=l.card_id
          where l.review_time>=?1 and l.review_time<?2

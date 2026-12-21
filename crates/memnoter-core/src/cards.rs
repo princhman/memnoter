@@ -2065,6 +2065,38 @@ mod tests {
         assert_eq!((cards, logs, other), (0, 0, 1));
     }
     #[test]
+    fn daily_new_limit_counts_introductions_from_the_pre_review_state() {
+        let f = Fixture::new();
+        let day = study::current_day(&f.db, study::now()).unwrap();
+        let now = day.start + 10_000;
+        f.sync("a", &[basic("imported", "Mature", "A"), basic("unused", "New", "B")], day.start - 1);
+        study::set(&f.db, None, BTreeMap::from([("newPerDay".into(), json!(1))]), vec![]).unwrap();
+        let mut mature = reviewed(now, 12);
+        mature.fsrs.last_review_at = Some(day.start - 1);
+        import_card_history(&f.db, vec![CardHistory {
+            card_id: "imported".into(), card: mature, logs: vec![], fsrs_model: "fsrs-7".into(),
+        }]).unwrap();
+        let ids = || study_queue(&f.db, None, now + 3, false, None).unwrap()
+            .into_iter().map(|card| card.id).collect::<Vec<_>>();
+        let mut first_retained_log = log(3);
+        first_retained_log.before.state = 2;
+        first_retained_log.review_time = now;
+        review_card(&f.db, "imported".into(), 12, reviewed(day.end + 1, 13), first_retained_log).unwrap();
+        assert_eq!(ids(), ["unused"]);
+
+        card_state::edit(&f.db, vec!["imported".into()], vec![card_state::Edit::ResetAt(Some(now + 1))]).unwrap();
+        let (before, revision) = {
+            let conn = f.db.lock().unwrap();
+            (read_schedule(&conn, "imported", true).unwrap().0, card_state::schedule_revision(&conn, "imported").unwrap())
+        };
+        let mut introduction = log(3);
+        introduction.before = before.fsrs.clone();
+        introduction.review_time = now + 2;
+        grade(&f.db, "imported".into(), 13, reviewed(day.end + 1, 1), introduction, Some(before), Some(revision)).unwrap();
+        assert!(ids().is_empty());
+    }
+
+    #[test]
     fn guarded_review_round_trips_every_float_in_the_schedule() {
         let f = Fixture::new();
         f.sync("a", &[basic("1", "Q", "A")], 10);
