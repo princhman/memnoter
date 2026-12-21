@@ -743,6 +743,15 @@ mod tests {
         let mut back: serde_json::Value = serde_json::from_str(&front).unwrap();
         back["revealed"] = true.into();
         conn.execute("insert into cards (id,module_id,kind,front,back,due_at,created_at,updated_at,reps) values ('image:o:mask','copy','occlusion',?1,?2,123,0,0,4)", params![front,back.to_string()]).unwrap();
+        crate::card_state::edit_in(
+            &conn,
+            &["image:o:mask".into()],
+            &[
+                crate::card_state::Edit::Flag(Some(3)),
+                crate::card_state::Edit::Tags(crate::card_state::TagEdit::add("Anatomy::Eye")),
+            ],
+        )
+        .unwrap();
         let backup = create(&conn, &dir.0, at(0)).unwrap();
         conn.execute_batch("delete from cards; delete from shared_image_refs;")
             .unwrap();
@@ -756,6 +765,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(restored, (front, back.to_string(), 123, 4));
+        drop(conn);
+        let restored =
+            serde_json::to_value(crate::cards::history(&db, "image:o:mask".into()).unwrap())
+                .unwrap();
+        assert_eq!(restored["schedule"]["metadata"]["flag"], 3);
+        assert_eq!(
+            restored["schedule"]["metadata"]["tags"],
+            serde_json::json!(["Anatomy::Eye"])
+        );
+        let mut conn = db.lock().unwrap();
         // Remove cards so they cannot accidentally mask a lost lease.
         conn.execute("delete from cards", []).unwrap();
         delete_module_data(&mut conn, &dir.0.join("files"), "source").unwrap();

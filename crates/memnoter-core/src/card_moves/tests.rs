@@ -238,15 +238,19 @@ impl Device {
 
     // What a released app uploads after reviewing a card it thinks is new.
     fn legacy_review(server: &mut Server, module: &str, card: &str, id: &str) {
+        Self::legacy_review_at(server, module, card, id, 77);
+    }
+
+    fn legacy_review_at(server: &mut Server, module: &str, card: &str, id: &str, at: i64) {
         let doc = Doc::new();
         let (cards, log) = (doc.get_or_insert_map("cards"), doc.get_or_insert_map("log"));
-        let row = json!({"card_id": card, "rating": 3, "review_time": 77, "duration_ms": null, "fsrs_model": "m", "due_at": 0,
+        let row = json!({"card_id": card, "rating": 3, "review_time": at, "duration_ms": null, "fsrs_model": "m", "due_at": 0,
             "stability": 0, "stability_fast": 0, "difficulty": 0, "scheduled_days": 0, "learning_step": 0, "state": 0,
             "schedule_status": "new", "last_review_at": null});
         let mut state = row.clone();
         state["reps"] = json!(1);
         state["lapses"] = json!(0);
-        state["last_review_at"] = json!(77);
+        state["last_review_at"] = json!(at);
         {
             let mut txn = doc.transact_mut();
             cards.insert(&mut txn, card, state.to_string());
@@ -1193,4 +1197,159 @@ fn malformed_moves_leave_cards_alone() {
     }
     b.pull(&server);
     assert_eq!((b.reps("old"), b.reps("sibling")), (2, 1));
+}
+
+#[test]
+fn card_state_limits_and_reset_survive_a_released_writer_and_sync_undo() {
+    use crate::{card_state, cards, study};
+
+    let mut server = Server::default();
+    let mut a = Device::new();
+    let mut b = Device::new();
+    for (module, id) in [("m1", "graded"), ("m1", "unused"), ("m2", "other")] {
+        a.text(module, id, true);
+    }
+    a.push(&mut server);
+    a.pull(&server);
+    b.pull(&server);
+
+    let now = study::now() + 60_000;
+    let edit = |device: &Device, value: serde_json::Value| {
+        card_state::edit(
+            &device.db,
+            vec!["graded".into()],
+            serde_json::from_value(value).unwrap(),
+        )
+        .unwrap()
+    };
+    let history =
+        |d: &Device| serde_json::to_value(cards::history(&d.db, "graded".into()).unwrap()).unwrap();
+    let queue = |d: &Device, module: Option<&str>| {
+        serde_json::to_value(
+            cards::study_queue(&d.db, module.map(str::to_owned), now, false, None).unwrap(),
+        )
+        .unwrap()
+    };
+    let token = edit(
+        &a,
+        json!([
+            {"field":"suspended","value":true},
+            {"field":"flag","value":4},
+            {"field":"tags","value":{"add":["Science::Cells"]}},
+            {"field":"resetAt","value":now-1},
+            {"field":"dueOverride","value":{"due":now-1,"setAt":now-1}}
+        ]),
+    );
+    edit(&b, json!([{"field":"tags","value":{"add":["exam"]}}]));
+    study::set(
+        &a.db,
+        None,
+        serde_json::from_value(json!({"newPerDay":1})).unwrap(),
+        vec![],
+    )
+    .unwrap();
+    study::set(
+        &b.db,
+        Some("m2".into()),
+        serde_json::from_value(json!({"reviewsPerDay":0})).unwrap(),
+        vec![],
+    )
+    .unwrap();
+    Device::legacy_review_at(&mut server, "m1", "graded", "legacy-grade", now - 1);
+    a.push(&mut server);
+    b.push(&mut server);
+    a.pull(&server);
+    b.pull(&server);
+
+    for d in [&a, &b] {
+        let result = history(d);
+        assert_eq!(result["schedule"]["metadata"]["suspended"], true);
+        assert_eq!(result["schedule"]["metadata"]["flag"], 4);
+        assert_eq!(
+            result["schedule"]["metadata"]["tags"],
+            json!(["exam", "Science::Cells"])
+        );
+        assert_eq!(result["schedule"]["state"], 0);
+        assert_eq!(result["schedule"]["storedReps"], 1);
+        assert_eq!(result["schedule"]["dueAt"], now - 1);
+        assert_eq!(result["logs"][0]["reviewTime"], now - 1);
+        assert_eq!(queue(d, None), json!([]));
+        assert_eq!(queue(d, Some("m2"))[0]["id"], "other");
+    }
+
+    let redo = card_state::revert(&a.db, token).unwrap();
+    a.push(&mut server);
+    b.pull(&server);
+    assert_eq!(history(&b)["schedule"]["reps"], 1);
+    assert_eq!(history(&b)["schedule"]["metadata"]["flag"], 0);
+    assert_eq!(history(&b)["schedule"]["metadata"]["tags"], json!(["exam"]));
+    assert_eq!(history(&b)["logs"].as_array().unwrap().len(), 1);
+    card_state::revert(&a.db, redo).unwrap();
+    study::extend_new(&a.db, None, 1, now).unwrap();
+    a.push(&mut server);
+    b.pull(&server);
+    assert_eq!(history(&a), history(&b));
+    for device in [&a, &b] {
+        assert_eq!(queue(device, None).as_array().unwrap().len(), 1);
+        let counts =
+            serde_json::to_value(cards::study_counts(&device.db, now, now, None).unwrap()).unwrap();
+        let count: i64 = counts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["all"]["new"].as_i64().unwrap())
+            .sum();
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
+fn flags_and_tags_follow_move_even_after_the_source_is_gone() {
+    use crate::{card_state, cards};
+    let mut server = Server::default();
+    let a = Device::offline();
+    a.text("m1", "old", true);
+    a.index("m1");
+    let edit = |card: &str, change| {
+        card_state::edit(
+            &a.db,
+            vec![card.into()],
+            serde_json::from_value(change).unwrap(),
+        )
+        .unwrap()
+    };
+    edit(
+        "old",
+        json!([
+            {"field":"flag","value":7},
+            {"field":"tags","value":{"add":["Topic::Straße","TOPIC::STRASSE"]}},
+        ]),
+    );
+    assert_eq!(
+        a.cut_paste(("m1", "old"), ("m2", "moved"), &op(1)),
+        Transfer::Moved
+    );
+    a.text("m2", "copy", true);
+    a.index("m2");
+    card_state::copy_tags(&a.db, BTreeMap::from([("moved".into(), "copy".into())])).unwrap();
+    let metadata = |d: &Device, id: &str| {
+        serde_json::to_value(cards::history(&d.db, id.into()).unwrap()).unwrap()["schedule"]
+            ["metadata"]
+            .clone()
+    };
+    assert_eq!(metadata(&a, "copy")["flag"], 0);
+    assert_eq!(metadata(&a, "copy")["tags"].as_array().unwrap().len(), 1);
+    assert_eq!(metadata(&a, "copy")["tags"], metadata(&a, "moved")["tags"]);
+    {
+        let mut conn = a.db.lock().unwrap();
+        conn.execute("delete from modules where id='m1'", [])
+            .unwrap();
+        sync::enable(&mut conn, "{}").unwrap();
+    }
+    a.push(&mut server);
+    let mut b = Device::new();
+    b.pull(&server);
+    assert_eq!(metadata(&b, "moved")["flag"], 7);
+    assert_eq!(metadata(&b, "moved")["tags"].as_array().unwrap().len(), 1);
+    assert_eq!(metadata(&a, "moved"), metadata(&b, "moved"));
 }

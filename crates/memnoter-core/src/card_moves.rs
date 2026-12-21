@@ -48,12 +48,12 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     };
     let mut cards = BTreeSet::new();
     for (op, state) in stored {
-        cards.extend(receive(conn, &op, &[state])?);
+        cards.extend(receive_inner(conn, &op, &[state], false)?.0);
     }
     for card in &cards {
-        fold(conn, card)?;
+        fold_inner(conn, card, false)?;
     }
-    materialize(conn, cards)?;
+    materialize_inner(conn, cards, false)?;
     // The older app may have stopped before indexing the text it received.
     conn.execute(
         "insert or ignore into card_stale_modules (module_id, update_id)
@@ -344,6 +344,26 @@ fn path_of(nodes: &BTreeMap<String, Node>, card: &str) -> Option<Path> {
         .find(|path| cards_of(nodes, path).contains(&card))
 }
 
+pub(crate) fn metadata_path(conn: &Connection, card: &str) -> CommandResult<Vec<String>> {
+    let nodes = component(conn, card)?;
+    Ok(path_of(&nodes, card).map_or_else(
+        || vec![card.to_string()],
+        |path| {
+            cards_of(&nodes, &path)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        },
+    ))
+}
+
+pub(crate) fn materialize_metadata(conn: &Connection, card: &str) -> CommandResult<()> {
+    for id in metadata_path(conn, card)? {
+        crate::card_state::project(conn, &id)?;
+    }
+    Ok(())
+}
+
 fn live_in(conn: &Connection, card: &str) -> CommandResult<Option<String>> {
     conn.query_row(
         "select module_id from cards where id = ?1 and deleted_at is null",
@@ -474,6 +494,10 @@ pub(crate) fn card_of(row: &str) -> Option<String> {
 // Copies late reviews of these cards into the moves, where they survive the
 // deletion of the note they were made in.
 pub(crate) fn fold(conn: &Connection, card: &str) -> CommandResult<()> {
+    fold_inner(conn, card, true)
+}
+
+fn fold_inner(conn: &Connection, card: &str, metadata: bool) -> CommandResult<()> {
     let nodes = component(conn, card)?;
     let found = ordinary(conn, &nodes)?;
     let known: BTreeSet<String> = nodes
@@ -514,6 +538,15 @@ pub(crate) fn fold(conn: &Connection, card: &str) -> CommandResult<()> {
                     rows.push((op.clone(), "gone".into(), id.clone(), "1".into()));
                 }
             }
+            // Carry metadata in the existing move document so removal of a
+            // source note cannot drop edits for the surviving card.
+            for card in [&nodes[op].meta.from, &nodes[op].meta.to] {
+                if metadata && (path.inherits || card == &nodes[op].meta.to) {
+                    rows.extend(crate::card_state::carried(conn, card)?.into_iter().map(
+                        |(key, value)| (op.clone(), crate::card_state::MAP.into(), key, value),
+                    ));
+                }
+            }
             let mine: Vec<_> = rows
                 .iter()
                 .filter(|row| row.0 == *op)
@@ -530,6 +563,14 @@ pub(crate) fn materialize(
     conn: &Connection,
     cards: impl IntoIterator<Item = String>,
 ) -> CommandResult<bool> {
+    materialize_inner(conn, cards, true)
+}
+
+fn materialize_inner(
+    conn: &Connection,
+    cards: impl IntoIterator<Item = String>,
+    metadata: bool,
+) -> CommandResult<bool> {
     let mut done = BTreeSet::new();
     let mut changed = false;
     for card in cards {
@@ -542,6 +583,13 @@ pub(crate) fn materialize(
             done.insert(node.meta.to.clone());
         }
         changed |= apply(conn, &nodes)?;
+        if metadata {
+            for path in paths(&nodes) {
+                for id in cards_of(&nodes, &path) {
+                    crate::card_state::project(conn, id)?;
+                }
+            }
+        }
     }
     Ok(changed)
 }
@@ -734,7 +782,20 @@ pub(crate) fn record(
 }
 
 // Merges a received move. Returns its cards, or None if it is not complete.
-pub(crate) fn receive(conn: &Connection, op: &str, updates: &[Vec<u8>]) -> CommandResult<Option<String>> {
+pub(crate) fn receive(
+    conn: &Connection,
+    op: &str,
+    updates: &[Vec<u8>],
+) -> CommandResult<(Option<String>, bool)> {
+    receive_inner(conn, op, updates, true)
+}
+
+fn receive_inner(
+    conn: &Connection,
+    op: &str,
+    updates: &[Vec<u8>],
+    metadata: bool,
+) -> CommandResult<(Option<String>, bool)> {
     let doc = read(conn, op)?;
     for bytes in updates {
         let applied = Update::decode_v1(bytes)
@@ -746,7 +807,8 @@ pub(crate) fn receive(conn: &Connection, op: &str, updates: &[Vec<u8>]) -> Comma
         }
     }
     store(conn, op, &doc)?;
-    Ok(meta_of(&doc).map(|meta| meta.from))
+    let changed = metadata && crate::card_state::apply_doc(conn, &format!("{PREFIX}{op}"), &doc)?;
+    Ok((meta_of(&doc).map(|meta| meta.from), changed))
 }
 
 pub(crate) fn snapshot(conn: &Connection, op: &str) -> CommandResult<Option<Vec<u8>>> {
@@ -867,6 +929,12 @@ fn append(
     };
     let mut rows = vec![("move", "meta", meta.as_str())];
     rows.extend(logs.iter().map(|(id, row)| ("carried", id.as_str(), row.as_str())));
+    let metadata = crate::card_state::carried(conn, from)?;
+    rows.extend(
+        metadata
+            .iter()
+            .map(|(key, value)| (crate::card_state::MAP, key.as_str(), value.as_str())),
+    );
     write(conn, op, &read(conn, op)?, &rows)
 }
 
