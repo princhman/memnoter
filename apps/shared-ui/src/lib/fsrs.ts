@@ -8,19 +8,27 @@ import {
   type DefaultSchedulerRevlog,
 } from "ts-fsrs";
 import type { CardKind, CardPayload } from "./cards";
+import type { CardMetadata, StudyOptions } from "./card-state";
 
-// Scheduling runs here with ts-fsrs; Rust only stores the results. The
-// library's default parameters for FSRS-7, with no settings yet.
+// Scheduling runs here with ts-fsrs. Rust supplies the effective study options and stores the result.
 export { State as CardState } from "ts-fsrs";
 
 const FSRS_VERSION = "FSRS-7";
 
 export type Scheduler = DefaultScheduler<"FSRS-7">;
 
-let scheduler: Promise<Scheduler> | undefined;
+const schedulers = new Map<string, Promise<Scheduler>>();
 
-export function getScheduler() {
-  scheduler ??= DefaultScheduler({ version: FSRS_VERSION });
+export function getScheduler(options?: Pick<StudyOptions, "desiredRetention" | "maxInterval">) {
+  const desiredRetention = options?.desiredRetention ?? 0.90;
+  const maximumInterval = options?.maxInterval ?? 36_500;
+  const key = `${desiredRetention}/${maximumInterval}`;
+  let scheduler = schedulers.get(key);
+  if (!scheduler) {
+    scheduler = DefaultScheduler({ version: FSRS_VERSION, desiredRetention, maximumInterval });
+    if (schedulers.size >= 16) schedulers.clear();
+    schedulers.set(key, scheduler);
+  }
   return scheduler;
 }
 
@@ -52,6 +60,12 @@ export type StoredCard = FsrsFields & {
   moduleName: string;
   // Earliest review time imposed by the sibling, independent of FSRS.
   availableAt?: number;
+  /** Core-computed queue eligibility, including whole-day and selection modes. */
+  queueDueAt?: number;
+  /** Optimistic write guard when a reset masks the repetitions in storage. */
+  storedReps?: number;
+  study?: StudyOptions;
+  metadata?: CardMetadata;
   // Titles of the headings the card sits under, outermost first.
   section: string[];
   kind: CardKind;
@@ -157,11 +171,11 @@ export function formatInterval(ms: number) {
 // shown instead of waiting for it.
 export const LEARN_AHEAD_MS = 20 * MINUTE;
 
-type QueueCard = { dueAt: number; availableAt?: number };
+type QueueCard = Pick<StoredCard, "dueAt" | "availableAt" | "queueDueAt">;
 const duePriority = { learning: 0, review: 1, new: 2 };
 
 export function reviewDueAt(card: QueueCard) {
-  return Math.max(card.dueAt, card.availableAt ?? 0);
+  return card.queueDueAt ?? Math.max(card.dueAt, card.availableAt ?? 0);
 }
 
 // The core's due_cards query owns sibling availability, including synced
@@ -172,7 +186,7 @@ export function separateSibling(queue: StoredCard[], reviewed: StoredCard, coreC
   const sibling = coreCards.find(card => card.moduleId === reviewed.moduleId && card.kind === "basic" && card.id === siblingId);
   if (!sibling) return queue;
   return queue.map(card => card.kind === "basic" && card.moduleId === reviewed.moduleId && card.id === siblingId
-    ? { ...card, availableAt: sibling.availableAt }
+    ? { ...card, availableAt: sibling.availableAt, queueDueAt: sibling.queueDueAt }
     : card);
 }
 
@@ -189,8 +203,8 @@ export function nextInQueue<T extends QueueCard & Pick<StoredCard, "state">>(
   let nextPriority = Infinity;
   let nextDueAt = Infinity;
   for (const card of queue) {
-    if ((card.availableAt ?? 0) > availableNow || card.dueAt > limit) continue;
     const dueAt = reviewDueAt(card);
+    if ((card.availableAt ?? 0) > availableNow || dueAt > limit) continue;
     const priority = dueAt <= availableNow ? duePriority[cardCountKind(card.state)] : 3;
     if (priority < nextPriority || (priority === nextPriority && dueAt < nextDueAt)) {
       next = card;

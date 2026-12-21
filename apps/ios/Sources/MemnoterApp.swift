@@ -29,10 +29,9 @@ import Darwin
             }
             #endif
             while !Task.isCancelled {
-                let midnight = Calendar.current.startOfDay(for: Date()).addingTimeInterval(24 * 60 * 60)
-                let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? midnight
-                do { try await Task.sleep(for: .seconds(max(0, nextDay.timeIntervalSinceNow))) } catch { return }
-                await store.refresh()
+                let delay = await store.nextStudyRefresh()
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                await store.refreshCounts()
             }
         } }
     }
@@ -203,9 +202,25 @@ import Darwin
         do {
             modules = try await client.call("modules", Empty())
             savedSidebar = try await client.call("sidebar_items", Empty())
-            let now = Int64(Date().timeIntervalSince1970 * 1000)
-            let end = Int64(Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!.timeIntervalSince1970 * 1000)
-            counts = try await client.call("due_counts", CountArgs(now: now, dayEnd: end, createdAtCutoff: preferences.bool(forKey: "skipCardsCreatedToday") ? Int64(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 * 1000) : nil))
+            await refreshCounts()
+        } catch { self.error = String(describing: error) }
+    }
+    func nextStudyRefresh() async -> Double {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let day: StudyDayEnd? = try? await client?.call("study_day", StudyDayArgs(now: now))
+        guard let day else { return 60 }
+        let end = Date(timeIntervalSince1970: Double(day.end) / 1000)
+        return min(60, max(0.05, end.timeIntervalSinceNow + 0.05))
+    }
+    func refreshCounts() async {
+        guard let client else { return }
+        let date = Date()
+        let now = Int64(date.timeIntervalSince1970 * 1000)
+        let start = Calendar.current.startOfDay(for: date)
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? date
+        let cutoff = preferences.bool(forKey: "skipCardsCreatedToday") ? Int64(start.timeIntervalSince1970 * 1000) : nil
+        do {
+            counts = try await client.call("due_counts", CountArgs(now: now, dayEnd: Int64(end.timeIntervalSince1970 * 1000), createdAtCutoff: cutoff))
         } catch { self.error = String(describing: error) }
     }
     /// Saves the rows that differ from the stored layout, showing them at once

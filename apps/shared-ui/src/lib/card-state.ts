@@ -1,0 +1,141 @@
+import { call } from './backend';
+import { writeCards } from './card-writes';
+import { dueCountsKey } from './card-events';
+import { queryClient } from './query-client';
+import type { ReviewLog, StoredCard } from './fsrs';
+
+export type CardFlag = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+/** Epoch milliseconds. A subsequent review supersedes this override. */
+export type DueOverride = { due: number; setAt: number };
+
+export type CardMetadata = {
+  suspended: boolean;
+  /** First moment the card can re-enter queues, usually the next study day. */
+  buriedUntil: number | null;
+  flag: CardFlag;
+  tags: string[];
+  resetAt: number | null;
+  dueOverride: DueOverride | null;
+};
+
+export type CardStateEdit =
+  | { field: 'suspended'; value: boolean }
+  | { field: 'buriedUntil'; value: number | null }
+  | { field: 'flag'; value: CardFlag | null }
+  | { field: 'tags'; value: { add?: string[]; remove?: string[]; clear?: boolean } }
+  | { field: 'resetAt'; value: number | null }
+  | { field: 'dueOverride'; value: DueOverride | null };
+
+declare const undoToken: unique symbol;
+/** Pass the returned token back unchanged. Undo returns the token for redo. */
+export type CardStateUndoToken = readonly unknown[] & { readonly [undoToken]: true };
+
+export type StudyOptions = {
+  newPerDay: number | null;
+  reviewsPerDay: number | null;
+  burySiblings: boolean;
+  desiredRetention: number;
+  newCardOrder: 'created' | 'random';
+  /** Days. */
+  maxInterval: number;
+  leechThreshold: number;
+  leechAction: 'off' | 'tag' | 'tagAndSuspend';
+};
+
+export type GlobalStudyOptions = StudyOptions & { dayStartHour: number; wholeDayAtOnce: boolean };
+export type StudyOptionsSnapshot = {
+  global: GlobalStudyOptions;
+  overrides: Record<string, Partial<StudyOptions>>;
+};
+export type StudyDay = { label: string; start: number; end: number };
+
+export type BrowserCardState = 'new' | 'learning' | 'review' | 'suspended' | 'buried' | 'leech' | 'flagged';
+export type BrowseCardsQuery = {
+  text?: string;
+  moduleId?: string;
+  /** A card can match more than one state. The filters are combined with OR. */
+  states?: BrowserCardState[];
+  flag?: CardFlag;
+  tag?: string;
+  includeTagChildren?: boolean;
+  dueFrom?: number;
+  dueTo?: number;
+  minLapses?: number;
+  maxLapses?: number;
+  sort?: 'due' | 'created' | 'interval' | 'difficulty' | 'lapses' | 'module';
+  descending?: boolean;
+  limit?: number;
+  offset?: number;
+};
+export type BrowseCard = StoredCard & { createdAt: number; metadata: CardMetadata };
+export type BrowseCardsPage = { cards: BrowseCard[]; nextOffset: number | null };
+export type TagCount = { tag: string; count: number };
+export type CardHistory = { schedule: StoredCard & { metadata: CardMetadata }; logs: ReviewLog[] };
+
+/** Different filters intersect. Tags are alternatives and include nested children. */
+export type StudySelection = {
+  tag?: string[];
+  flag?: CardFlag;
+  moduleIds?: string[];
+  forgottenDays?: number;
+  dueWithinDays?: number;
+  random?: boolean;
+};
+
+export type ReviewSource =
+  | { moduleId?: string; selection?: undefined; reschedule?: true }
+  | { moduleId?: string; selection: StudySelection; reschedule?: boolean };
+
+async function writeStudyData<T>(command: string, args: Record<string, unknown>) {
+  const result = await writeCards<T>(command, args);
+  void queryClient.invalidateQueries({ queryKey: dueCountsKey });
+  return result;
+}
+
+export function setCardState(cardIds: string[], edits: CardStateEdit[]) {
+  return writeStudyData<CardStateUndoToken>('set_card_state', { cardIds, edits });
+}
+
+export function undoCardState(token: CardStateUndoToken) {
+  return writeStudyData<CardStateUndoToken>('undo_card_state', { token });
+}
+
+/** Copy tags to the already indexed, fresh IDs of a duplicated note. */
+export function copyCardTags(copies: Record<string, string>) {
+  return writeStudyData<void>('copy_card_tags', { copies });
+}
+
+export function browseCards(query: BrowseCardsQuery = {}, now = Date.now()) {
+  return call<BrowseCardsPage>('browse_cards', { query, now });
+}
+
+export function listTags(moduleId?: string) {
+  return call<TagCount[]>('list_tags', { moduleId });
+}
+
+export function cardHistory(cardId: string) {
+  return call<CardHistory>('card_history', { cardId });
+}
+
+export function getStudyOptions() {
+  return call<StudyOptionsSnapshot>('study_options');
+}
+
+export function setStudyOptions(moduleId: null, patch: Partial<GlobalStudyOptions>): Promise<void>;
+export function setStudyOptions(moduleId: string, patch: Partial<StudyOptions>, inherit?: (keyof StudyOptions)[]): Promise<void>;
+export function setStudyOptions(moduleId: string | null, patch: Partial<GlobalStudyOptions>, inherit?: (keyof StudyOptions)[]) {
+  return writeStudyData<void>('set_study_options', { moduleId, patch, inherit });
+}
+
+export function applyAnkiStudyDefaults() {
+  return writeStudyData<void>('apply_anki_study_defaults', {});
+}
+
+export function studyDay(now = Date.now()) {
+  return call<StudyDay>('study_day', { now });
+}
+
+export function extendNewCards(moduleId: string | null, count: number, now = Date.now()) {
+  return writeStudyData<void>('extend_new_cards', { moduleId, count, now });
+}
