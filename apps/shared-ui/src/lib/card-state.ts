@@ -6,7 +6,7 @@ import type { ReviewLog, StoredCard } from './fsrs';
 
 export type CardFlag = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
-/** Epoch milliseconds. A subsequent review supersedes this override. */
+/** Epoch milliseconds. A review that used this override supersedes it. */
 export type DueOverride = { due: number; setAt: number };
 
 export type CardMetadata = {

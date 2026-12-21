@@ -53,7 +53,8 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
          create table if not exists card_metadata (
             card_id text primary key references cards(id) on delete cascade,
             suspended integer not null, buried_until integer, flag integer not null,
-            reset_at integer, override_due integer, override_set_at integer
+            reset_at integer, override_due integer, override_set_at integer,
+            reset_revision text, override_revision text
          ) without rowid;
          create table if not exists card_tags (
             card_id text references cards(id) on delete cascade,
@@ -82,6 +83,20 @@ pub(crate) fn tag_key(name: &str) -> String {
 pub struct DueOverride {
     pub due: i64,
     pub set_at: i64,
+}
+
+/// Active overlay revisions as observed by the scheduler.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRevision {
+    pub(crate) reset: Option<String>,
+    pub(crate) due_override: Option<String>,
+}
+
+impl ScheduleRevision {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.reset.is_none() && self.due_override.is_none()
+    }
 }
 
 #[derive(Default, PartialEq, Serialize)]
@@ -156,7 +171,15 @@ struct Change {
 
 type Entries = BTreeMap<String, Entry>;
 
+fn ack_revision(field: &str) -> Option<&str> {
+    let (revision, review) = field.strip_prefix("ack:")?.rsplit_once(':')?;
+    (valid_version(revision) && uuid::Uuid::parse_str(review).is_ok()).then_some(revision)
+}
+
 fn valid_field(field: &str, value: &Value) -> bool {
+    if ack_revision(field).is_some() {
+        return value.is_boolean() || value.is_null();
+    }
     if value.is_null() {
         return matches!(field, "buriedUntil" | "resetAt" | "dueOverride" | "flag")
             || field.starts_with("tag:");
@@ -318,13 +341,24 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     }
     let field = |name| entries.get(name).map_or(&Value::Null, |entry| &entry.value);
     let due = field("dueOverride");
+    let acknowledged: BTreeSet<&str> = entries.iter()
+        .filter(|(_, entry)| entry.value.as_bool() == Some(true))
+        .filter_map(|(field, _)| ack_revision(field))
+        .collect();
+    let active = |name| {
+        entries.get(name)
+            .filter(|entry| !entry.value.is_null() && !acknowledged.contains(entry.origin.as_str()))
+            .map(|entry| entry.origin.as_str())
+    };
     conn.execute(
-        "insert into card_metadata values (?1,?2,?3,?4,?5,?6,?7)
+        "insert into card_metadata values (?1,?2,?3,?4,?5,?6,?7,?8,?9)
          on conflict(card_id) do update set suspended=excluded.suspended, buried_until=excluded.buried_until,
            flag=excluded.flag, reset_at=excluded.reset_at, override_due=excluded.override_due,
-           override_set_at=excluded.override_set_at",
+           override_set_at=excluded.override_set_at, reset_revision=excluded.reset_revision,
+           override_revision=excluded.override_revision",
         params![id, field("suspended").as_bool().unwrap_or(false), field("buriedUntil").as_i64(),
-            field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(), due["setAt"].as_i64()],
+            field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(),
+            due["setAt"].as_i64(), active("resetAt"), active("dueOverride")],
     ).map_err(db_err)?;
     conn.execute("delete from card_tags where card_id=?1", [id])
         .map_err(db_err)?;
@@ -469,6 +503,30 @@ impl WriteBatch {
         }
         Ok(self.token)
     }
+}
+
+pub(crate) fn schedule_revision(conn: &Connection, id: &str) -> CommandResult<ScheduleRevision> {
+    Ok(conn.query_row(
+        "select reset_revision,override_revision from card_metadata where card_id=?1",
+        [id],
+        |row| Ok(ScheduleRevision { reset: row.get(0)?, due_override: row.get(1)? }),
+    ).optional().map_err(db_err)?.unwrap_or_default())
+}
+
+pub(crate) fn acknowledge(
+    conn: &Connection,
+    id: &str,
+    revision: ScheduleRevision,
+) -> CommandResult<UndoToken> {
+    if revision.is_empty() {
+        return Ok(UndoToken::default());
+    }
+    let review = uuid::Uuid::new_v4().simple();
+    let mut batch = WriteBatch::default();
+    for revision in [revision.reset, revision.due_override].into_iter().flatten() {
+        batch.stage(id, format!("ack:{revision}:{review}"), json!(true), None, None)?;
+    }
+    batch.commit(conn)
 }
 
 pub(crate) fn edit_in(

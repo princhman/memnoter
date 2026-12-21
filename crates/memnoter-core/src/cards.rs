@@ -132,6 +132,8 @@ pub struct Card {
     queue_due_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stored_reps: Option<i64>,
+    #[serde(skip_serializing_if = "card_state::ScheduleRevision::is_empty")]
+    schedule_revision: card_state::ScheduleRevision,
     #[serde(skip_serializing_if = "Option::is_none")]
     study: Option<study::StudyOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -343,8 +345,9 @@ pub(crate) fn review_availability() -> String {
         "with schedule_overlay as (
             select c.*, coalesce(meta.suspended,0) as suspended, meta.buried_until,
                 coalesce(meta.flag,0) as flag, meta.reset_at, meta.override_due, meta.override_set_at,
-                (meta.reset_at is not null and coalesce(c.last_review_at,-1)<=meta.reset_at) as reset,
-                (meta.override_set_at is not null and coalesce(c.last_review_at,-1)<=meta.override_set_at) as override_active,
+                meta.reset_revision, meta.override_revision,
+                (meta.reset_revision is not null) as reset,
+                (meta.override_revision is not null) as override_active,
                 coalesce(s.last_review_at + {SIBLING_DELAY_MS},0) as available_at
             from cards c left join card_metadata meta on meta.card_id=c.id
             left join study_options mo on mo.scope=c.module_id and mo.field='burySiblings'
@@ -359,6 +362,7 @@ pub(crate) fn review_availability() -> String {
         ), effective_cards as (
             select id,module_id,kind,front,back,section,created_at,deleted_at,
                 suspended,buried_until,flag,reset_at,override_due,override_set_at,available_at,reps as stored_reps,
+                reset_revision,override_revision,
                 case when override_active then override_due when reset then reset_at else due_at end as due_at,
                 case when reset then 0 else stability end as stability,
                 case when reset then 0 else stability_fast end as stability_fast,
@@ -383,7 +387,8 @@ pub(crate) const CARD_COLUMNS: &str =
      c.difficulty,c.scheduled_days,c.learning_step,c.state,c.schedule_status,c.last_review_at,
      c.reps,c.lapses,c.fsrs_model,c.section,c.available_at,c.stored_reps,c.suspended,c.buried_until,
      c.flag,c.reset_at,c.override_due,c.override_set_at,
-     (select json_group_array(name order by tag_key) from card_tags where card_id=c.id)";
+     (select json_group_array(name order by tag_key) from card_tags where card_id=c.id),
+     c.reset_revision,c.override_revision";
 
 pub(crate) fn read_card(row: &rusqlite::Row) -> Result<Card> {
     let fsrs = read_fsrs(row, 6)?;
@@ -403,6 +408,10 @@ pub(crate) fn read_card(row: &rusqlite::Row) -> Result<Card> {
         section: serde_json::from_str(&row.get::<_, String>(18)?).unwrap_or_default(),
         available_at: row.get(19)?,
         stored_reps: (stored_reps != reps).then_some(stored_reps),
+        schedule_revision: card_state::ScheduleRevision {
+            reset: row.get(28)?,
+            due_override: row.get(29)?,
+        },
         queue_due_at: None,
         study: None,
         metadata: Some(card_state::CardMetadata {
@@ -904,10 +913,12 @@ pub fn grade(
     card: ReviewedCard,
     log: ReviewLog,
     expected_schedule: Option<ReviewedCard>,
+    expected_revision: Option<card_state::ScheduleRevision>,
 ) -> CommandResult<GradeUndo> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
     let (previous, previous_fsrs_model) = read_schedule(&tx, &card_id, false)?;
+    let revision = if expected_schedule.is_some() { expected_revision.unwrap_or_default() } else { card_state::ScheduleRevision::default() };
     if let Some(expected) = expected_schedule {
         let (current, _) = read_schedule(&tx, &card_id, true)?;
         let unavailable: bool = tx
@@ -918,13 +929,16 @@ pub fn grade(
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        if unavailable || current != expected {
+        if unavailable || current != expected || card_state::schedule_revision(&tx, &card_id)? != revision {
             return Err("The card changed elsewhere; reload the review".into());
         }
     }
     write_card_state(&tx, &card_id, expected_reps, &card, Some(&log.fsrs_model))?;
     insert_review_log(&tx, &card_id, &log)?;
-    let (effects, reload) = grade_effects(&tx, &card_id, &card, &log)?;
+    let mut effects = card_state::acknowledge(&tx, &card_id, revision)?;
+    let (policy_effects, reload) = grade_effects(&tx, &card_id, &card, &log)?;
+    let reload = reload || !effects.is_empty();
+    effects.extend(policy_effects);
     tx.commit().map_err(db_err)?;
     Ok(GradeUndo {
         previous,
@@ -942,7 +956,7 @@ pub fn review_card(
     card: ReviewedCard,
     log: ReviewLog,
 ) -> CommandResult<()> {
-    grade(db, card_id, expected_reps, card, log, None).map(|_| ())
+    grade(db, card_id, expected_reps, card, log, None, None).map(|_| ())
 }
 
 fn grade_effects(
@@ -2091,7 +2105,7 @@ mod tests {
             let mut new_log = log(3);
             new_log.before = before.fsrs.clone();
             new_log.review_time = now + 1;
-            grade(&f.db, "group:a".into(), 1, result, new_log, Some(before)).unwrap()
+            grade(&f.db, "group:a".into(), 1, result, new_log, Some(before), Some(schedule.schedule_revision)).unwrap()
         };
         let receipt = grade_one();
         assert_eq!(history(&f.db, "group:a".into()).unwrap().logs.len(), 2);
@@ -2150,7 +2164,7 @@ mod tests {
         let mut entry = log(1);
         entry.before.state = 2;
         entry.review_time = now + 1;
-        let receipt = grade(&f.db, "leech".into(), 1, result, entry, None).unwrap();
+        let receipt = grade(&f.db, "leech".into(), 1, result, entry, None, None).unwrap();
         let metadata = history(&f.db, "leech".into()).unwrap().schedule.metadata.unwrap();
         assert!(metadata.suspended);
         assert_eq!(metadata.tags, ["leech"]);

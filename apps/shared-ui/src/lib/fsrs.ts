@@ -64,6 +64,7 @@ export type StoredCard = FsrsFields & {
   queueDueAt?: number;
   /** Optimistic write guard when a reset masks the repetitions in storage. */
   storedReps?: number;
+  scheduleRevision?: { reset: string | null; dueOverride: string | null };
   study?: StudyOptions;
   metadata?: CardMetadata;
   // Titles of the headings the card sits under, outermost first.

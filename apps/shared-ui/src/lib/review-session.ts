@@ -101,7 +101,7 @@ export class ReviewSession {
       counts: queue ? countByState(queue, this.now) : null,
       currentKind: card ? cardCountKind(card.state) : null,
       canUndo: this.queue !== null && this.undoSteps.length > 0, canRedo: this.queue !== null && this.redoSteps.length > 0,
-      preview: this.source.reschedule !== false && scheduler && card && this.revealed ? previewDue(scheduler, card, this.reviewTime(card, this.now)) : null,
+      preview: this.source.reschedule !== false && scheduler && card && this.revealed ? previewDue(scheduler, card, this.now) : null,
       nextDueAt, canShowNow: queue !== null && nextDueAt !== null && nextInQueue(queue, nextDueAt, false, this.now) !== undefined,
     };
   }
@@ -256,13 +256,11 @@ export class ReviewSession {
     this.emit();
     await operation;
   }
-  private reviewTime(card: StoredCard, now: number) {
-    return Math.max(now, (card.metadata?.resetAt ?? 0) + 1, (card.metadata?.dueOverride?.setAt ?? 0) + 1);
-  }
   private writeGrade(step: GradeStep) {
     const card = step.before;
     return writeCards<GradeUndo>('review_card', {
       cardId: card.id, expectedReps: card.storedReps ?? card.reps, expectedSchedule: reviewedFields(card),
+      expectedRevision: card.scheduleRevision,
       card: step.result.card, log: step.result.log,
     });
   }
@@ -278,7 +276,7 @@ export class ReviewSession {
         this.reviewed++;
         return;
       }
-      const reviewTime = this.reviewTime(card, Date.now());
+      const reviewTime = Date.now();
       const step: GradeStep = { kind: 'grade', before: card, result: scheduleReview(scheduler, card, rating, reviewTime, reviewTime - this.shownAt) };
       step.receipt = await this.writeGrade(step);
       if (mine !== this.generation) return;

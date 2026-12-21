@@ -164,7 +164,7 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
         .query_map(rusqlite::params_from_iter(args), |row| {
             Ok(BrowseCard {
                 card: cards::read_card(row)?,
-                created_at: row.get(28)?,
+                created_at: row.get(30)?,
             })
         })
         .map_err(db_err)?;

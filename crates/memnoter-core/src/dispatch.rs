@@ -132,9 +132,9 @@ commands! { core;
     home_activity() => crate::activity::history(&core.db);
     due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::study_counts(&core.db, now, day_end, created_at_cutoff);
     import_card_history(histories: Vec<crate::cards::CardHistory>) => crate::cards::import_card_history(&core.db, histories);
-    review_card(card_id: String, expected_reps: i64, card: ReviewedCard, log: ReviewLog, expected_schedule: Option<ReviewedCard>) => {
+    review_card(card_id: String, expected_reps: i64, card: ReviewedCard, log: ReviewLog, expected_schedule: Option<ReviewedCard>, expected_revision: Option<crate::card_state::ScheduleRevision>) => {
         let guarded = expected_schedule.is_some();
-        crate::cards::grade(&core.db, card_id, expected_reps, card, log, expected_schedule).map(|receipt| guarded.then_some(receipt))
+        crate::cards::grade(&core.db, card_id, expected_reps, card, log, expected_schedule, expected_revision).map(|receipt| guarded.then_some(receipt))
     };
     undo_review(card_id: String, expected_reps: i64, previous: ReviewedCard, previous_fsrs_model: Option<String>, review_time: i64, effects: Option<crate::card_state::UndoToken>) => crate::cards::undo_grade(&core.db, card_id, expected_reps, previous, previous_fsrs_model, review_time, effects);
     unindexed_card_modules() => crate::cards::unindexed_card_modules(&core.db);

@@ -9,6 +9,7 @@ import contextlib
 import json
 import subprocess
 import sys
+import time
 import uuid
 
 
@@ -142,8 +143,70 @@ def stale_seed(current, legacy):
                 assert peer.call("study_options")["global"]["newPerDay"] == 5
 
 
+SCHEDULE_FIELDS = (
+    "dueAt", "stability", "stabilityFast", "difficulty", "scheduledDays",
+    "learningStep", "state", "scheduleStatus", "lastReviewAt", "reps", "lapses",
+)
+
+
+def grade(peer, before, at, acknowledge=False):
+    old = {field: before[field] for field in SCHEDULE_FIELDS}
+    args = dict(
+        cardId=before["id"], expectedReps=before.get("storedReps", before["reps"]),
+        card=old | dict(dueAt=at + 60_000, state=2, scheduleStatus="review",
+                        reps=old["reps"] + 1, lastReviewAt=at),
+        log=old | dict(rating=3, reviewTime=at, fsrsModel="fsrs-7"),
+    )
+    if acknowledge:
+        args.update(expectedSchedule=old, expectedRevision=before["scheduleRevision"])
+    peer.call("review_card", **args)
+
+
+def legacy_grade(current, legacy):
+    for trial in range(24):
+        with contextlib.ExitStack() as stack:
+            writer, released, fresh = (
+                Peer(current, stack), Peer(legacy, stack), Peer(current, stack)
+            )
+            module = writer.call("create_module", name="Deck")
+            released.receive(writer.drain())
+            for peer in (writer, released):
+                peer.index(module, "card")
+            at = int(time.time() * 1000)
+            before = released.call("due_cards", now=at + 60_000)[0]
+            grade(released, before, at)
+            writer.receive(released.drain())
+            writer.call("set_card_state", cardIds=["card"], edits=[
+                dict(field="resetAt", value=at + 5),
+                dict(field="dueOverride", value=dict(due=at + 100, setAt=at + 5)),
+            ])
+            overlay = writer.drain()
+            if trial % 2 == 0:
+                released.receive(overlay)
+            grade(released, released.call("due_cards", now=at + 60_000)[0], at + 10)
+            writer.receive(released.drain())
+            if trial % 2:
+                released.receive(overlay)
+            fresh.receive([released.snapshot(doc) for doc in
+                           ("vault", f"r-{module}", overlay[0]["doc"])])
+            fresh.index(module, "card")
+            for peer in (writer, fresh):
+                history = peer.call("card_history", cardId="card")
+                assert len(history["logs"]) == 2
+                schedule = history["schedule"]
+                assert (schedule["state"], schedule["reps"], schedule["dueAt"]) == (0, 0, at + 100)
+            grade(writer, writer.schedule("card"), at + 20, acknowledge=True)
+            fresh.receive(writer.drain())
+            for peer in (writer, fresh):
+                schedule = peer.schedule("card")
+                assert "scheduleRevision" not in schedule
+                assert (schedule["state"], schedule["dueAt"]) == (2, at + 60_020)
+
+
 if __name__ == "__main__":
     legacy_move_and_delete(*sys.argv[1:])
     print("v0.2.1 move, deletion, opaque compaction and late metadata passed")
     stale_seed(*sys.argv[1:])
     print("32 stale sign-in trials passed for metadata and study options")
+    legacy_grade(*sys.argv[1:])
+    print("24 v0.2.1 grade trials passed for reset and due override acknowledgement")
