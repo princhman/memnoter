@@ -34,6 +34,7 @@ struct HandwritingArchive: Sendable {
         let originX: Double
         let originY: Double
         let viewport: HandwritingViewport?
+        let recoveryBase: String?
     }
 
     let layout: HandwritingLayout
@@ -42,13 +43,24 @@ struct HandwritingArchive: Sendable {
     let drawing: PKDrawing
     var viewport: HandwritingViewport? = nil
 
-    func encoded(includePreview: Bool = true) throws -> Data {
-        let native = drawing.dataRepresentation()
-        let manifest = try JSONEncoder().encode(Manifest(version: 1, layout: layout, paper: paper, originX: origin.x, originY: origin.y, viewport: viewport))
+    func encoded(includePreview: Bool = true, ink: Data? = nil) throws -> Data {
+        let native = ink ?? drawing.dataRepresentation()
         let preview = includePreview ? thumbnail() ?? Data() : Data()
-        guard native.count + manifest.count + preview.count + 16 <= Self.maxBytes else {
-            throw Failure.tooLarge
-        }
+        let bytes = try container(ink: native, preview: preview, recoveryBase: nil)
+        guard bytes.count <= Self.maxBytes else { throw Failure.tooLarge }
+        return bytes
+    }
+
+    // A recovery checkpoint has no sync size limit and needs no thumbnail.
+    // Its base revision allows the editor to resolve a later sync conflict.
+    func recoveryBytes(ink: Data, basedOn contentId: String) throws -> Data {
+        try container(ink: ink, preview: Data(), recoveryBase: contentId)
+    }
+
+    private func container(ink: Data, preview: Data, recoveryBase: String?) throws -> Data {
+        let manifest = try JSONEncoder().encode(Manifest(version: 1, layout: layout, paper: paper,
+                                                         originX: origin.x, originY: origin.y, viewport: viewport,
+                                                         recoveryBase: recoveryBase))
         var bytes = Self.magic
         for length in [manifest.count, preview.count] {
             var littleEndian = UInt32(length).littleEndian
@@ -56,12 +68,22 @@ struct HandwritingArchive: Sendable {
         }
         bytes.append(manifest)
         bytes.append(preview)
-        bytes.append(native)
+        bytes.append(ink)
         return bytes
     }
 
     static func decode(_ bytes: Data) throws -> Self {
         guard bytes.count <= maxBytes else { throw Failure.tooLarge }
+        return try decodeContainer(bytes).archive
+    }
+
+    static func decodeRecovery(_ bytes: Data) throws -> (archive: Self, base: String) {
+        let decoded = try decodeContainer(bytes)
+        guard let base = decoded.recoveryBase, !base.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        return (decoded.archive, base)
+    }
+
+    private static func decodeContainer(_ bytes: Data) throws -> (archive: Self, recoveryBase: String?) {
         let sections = try sectionLengths(bytes.prefix(16))
         let start = 16 + sections.manifest + sections.preview
         guard start < bytes.count else { throw CocoaError(.fileReadCorruptFile) }
@@ -72,9 +94,9 @@ struct HandwritingArchive: Sendable {
             throw CocoaError(.fileReadCorruptFile)
         }
         let drawing = try PKDrawing(data: bytes.subdata(in: start..<bytes.count))
-        return Self(layout: manifest.layout, paper: manifest.paper,
-                    origin: CGPoint(x: manifest.originX, y: manifest.originY), drawing: drawing,
-                    viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil })
+        return (Self(layout: manifest.layout, paper: manifest.paper,
+                     origin: CGPoint(x: manifest.originX, y: manifest.originY), drawing: drawing,
+                     viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil }), manifest.recoveryBase)
     }
 
     // The Files list only reads the prefix and thumbnail, even for a large board.
@@ -118,11 +140,11 @@ struct HandwritingArchive: Sendable {
         return preview
     }
 
-    enum Failure: LocalizedError {
+    enum Failure: LocalizedError, Equatable {
         case tooLarge, unsupportedVersion
         var errorDescription: String? {
             switch self {
-            case .tooLarge: "This handwriting document has reached the 50 MB file limit. Its previous revision is saved. Undo recent edits or erase ink to save again."
+            case .tooLarge: "This handwriting document exceeds the 50 MB file limit. Undo recent edits or erase ink to save it."
             case .unsupportedVersion: "This handwriting document requires a newer version of Memnoter."
             }
         }

@@ -716,7 +716,7 @@ struct RootView: View {
                                         }
                                 }
                             } else {
-                                HandwritingEditor(document: document, client: client, preferences: store.preferences)
+                                HandwritingEditor(document: document, client: client, directory: store.directory, preferences: store.preferences)
                             }
                         } else {
                             StandaloneDocumentReader(client: client, directory: store.directory, preferences: store.preferences, document: document)

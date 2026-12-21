@@ -871,6 +871,7 @@ pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandRe
 pub struct DocumentContent {
     pub content_id: String,
     pub base64: String,
+    pub dirty: bool,
 }
 
 pub fn read_document_content(
@@ -892,10 +893,14 @@ pub fn read_document_content(
         .map_err(db_err)?
         .ok_or("Document is unavailable")?
     };
+    let dirty = conn
+        .query_row("select dirty from documents where id=?1", [&id], |row| row.get(0))
+        .map_err(db_err)?;
     let bytes = std::fs::read(files::assets::path(data_dir, &asset)?).map_err(db_err)?;
     Ok(DocumentContent {
         content_id: asset,
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        dirty,
     })
 }
 
@@ -1125,9 +1130,20 @@ pub fn publish_document(
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     if let Some(expected) = expected_content_id {
-        let current = document_record(data_dir, &tx, &id)?;
-        if !owns_content(&tx, &id, &expected, &current.content_id)? {
-            return Err(STALE_DOCUMENT_CONTENT.into());
+        let current: Option<String> = tx.query_row(
+            "select content_id from documents where id=?1",
+            [&id], |row| row.get(0),
+        ).optional().map_err(db_err)?;
+        if let Some(current) = current {
+            if !owns_content(&tx, &id, &expected, &current)? {
+                return Err(STALE_DOCUMENT_CONTENT.into());
+            }
+        } else {
+            let preserved: bool = tx.query_row(
+                "select exists(select 1 from word_document_conflicts where original_id=?1 and base_id=?2)",
+                params![id, expected], |row| row.get(0),
+            ).map_err(db_err)?;
+            return Err(if preserved { STALE_DOCUMENT_CONTENT } else { "Document not found" }.into());
         }
     }
     publish(&tx, &id)?;
@@ -1143,7 +1159,16 @@ pub fn publish_document(
 pub fn publish_dirty_documents(db: &Db) -> CommandResult<()> {
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
-    for id in document_ids(&tx)? {
+    // Handwriting checkpoints belong to the native editing session. A
+    // generic viewer's startup must not publish in-progress PencilKit edits.
+    let pending = tx
+        .prepare("select id from documents where dirty=1 and kind<>'handwriting' order by created_at,id")
+        .map_err(db_err)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    for id in pending {
         publish(&tx, &id)?;
     }
     tx.commit().map_err(db_err)?;
