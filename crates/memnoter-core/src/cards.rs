@@ -454,6 +454,7 @@ pub fn legacy_due_cards(
         now,
         created_at_cutoff,
         study::now(),
+        None,
     )
 }
 
@@ -463,6 +464,7 @@ fn read_due_cards(
     horizon: i64,
     created_at_cutoff: Option<i64>,
     now: i64,
+    retained: Option<&str>,
 ) -> CommandResult<Vec<Card>> {
     let availability = review_availability();
     let mut stmt = conn
@@ -471,14 +473,14 @@ fn read_due_cards(
          select {CARD_COLUMNS} from review_cards c join modules m on m.id=c.module_id
          where c.deleted_at is null and c.review_due_at<=?1 and not c.suspended
            and coalesce(c.buried_until,0)<=?4 and (?2 is null or c.module_id=?2)
-           and (?3 is null or c.state!=0 or c.last_review_at is not null or c.created_at<?3)
+           and (?3 is null or c.state!=0 or c.last_review_at is not null or c.created_at<?3 or c.id=?5)
          order by case c.state when 0 then 2 when 2 then 1 else 0 end,
                   c.review_due_at,case when c.state=0 then c.created_at end,c.id",
         ))
         .map_err(db_err)?;
     let rows = stmt
         .query_map(
-            params![horizon, module_id, created_at_cutoff, now],
+            params![horizon, module_id, created_at_cutoff, now, retained],
             read_card,
         )
         .map_err(db_err)?;
@@ -502,7 +504,7 @@ fn queue_candidates(
     now: i64,
     cutoff: Option<i64>,
     selection: Option<&study::Selection>,
-    horizon: i64,
+    retained: Option<&str>,
 ) -> CommandResult<Vec<study::Candidate>> {
     use rusqlite::types::Value;
     let mut sql = format!(
@@ -525,15 +527,14 @@ fn queue_candidates(
         study::add_filter(
             &mut sql,
             &mut args,
-            Some(horizon),
+            Some(policy.day.end - 1),
             " and c.review_due_at<=?",
         );
-        study::add_filter(
-            &mut sql,
-            &mut args,
-            cutoff,
-            " and (c.state!=0 or c.last_review_at is not null or c.created_at<?)",
-        );
+        if let Some(cutoff) = cutoff {
+            sql.push_str(" and (c.state!=0 or c.last_review_at is not null or c.created_at<? or c.id=?)");
+            args.push(cutoff.into());
+            args.push(retained.map(str::to_owned).into());
+        }
     }
     let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
     let rows = stmt
@@ -581,27 +582,32 @@ pub fn study_queue(
     now: i64,
     skip_created_today: bool,
     selection: Option<study::Selection>,
+    retained: Option<&str>,
 ) -> CommandResult<Vec<Card>> {
     let conn = db.lock()?;
     let policy = study::Policy::read(&conn, now)?;
     let cutoff = skip_created_today.then_some(policy.day.start);
     if selection.is_none() && policy.simple_queue() {
-        let mut cards = read_due_cards(&conn, module.as_deref(), policy.day.end - 1, cutoff, now)?;
+        let mut cards = read_due_cards(&conn, module.as_deref(), policy.day.end - 1, cutoff, now, retained)?;
         add_study_options(&policy, &mut cards)?;
         return Ok(cards);
     }
-    let candidates = queue_candidates(
+    let mut candidates = queue_candidates(
         &conn,
         &policy,
         module.as_deref(),
         now,
         cutoff,
         selection.as_ref(),
-        policy.day.end - 1,
+        retained,
     )?;
     let admitted = if selection.is_some() {
         (0..candidates.len()).collect()
     } else {
+        // Allocate a slot to the card being answered first, if still eligible.
+        if let Some(index) = retained.and_then(|id| candidates.iter().position(|card| card.id == id)) {
+            candidates[..=index].rotate_right(1);
+        }
         policy.allocate(&candidates, module.is_none())?
     };
     let keys = admitted
@@ -695,7 +701,7 @@ pub fn study_counts(
             })
             .collect());
     }
-    let candidates = queue_candidates(&conn, &policy, None, now, cutoff, None, policy.day.end - 1)?;
+    let candidates = queue_candidates(&conn, &policy, None, now, cutoff, None, None)?;
     let counts = |all| -> CommandResult<BTreeMap<String, DueCount>> {
         let mut counts: BTreeMap<String, DueCount> = BTreeMap::new();
         for i in policy.allocate(&candidates, all)? {
@@ -2082,6 +2088,22 @@ mod tests {
         assert_eq!((cards, logs, other), (0, 0, 1));
     }
     #[test]
+    fn retaining_a_card_after_the_cutoff_reserves_its_new_slot() {
+        let f = Fixture::new();
+        let day = study::current_day(&f.db, study::now()).unwrap();
+        let now = day.start + 1000;
+        f.sync("a", &[basic("old", "Q", "A")], day.start - 1);
+        f.sync("b", &[basic("retained", "Q", "A")], day.start + 1);
+        study::set(&f.db, None, BTreeMap::from([("newPerDay".into(), json!(1))]), vec![]).unwrap();
+        let ids = |retained| study_queue(&f.db, None, now, true, None, retained).unwrap()
+            .into_iter().map(|card| card.id).collect::<Vec<_>>();
+        assert_eq!(ids(None), ["old"]);
+        assert_eq!(ids(Some("retained")), ["retained"]);
+        card_state::edit(&f.db, vec!["retained".into()], vec![card_state::Edit::Suspended(true)]).unwrap();
+        assert_eq!(ids(Some("retained")), ["old"]);
+    }
+
+    #[test]
     fn daily_new_limit_counts_introductions_from_the_pre_review_state() {
         let f = Fixture::new();
         let day = study::current_day(&f.db, study::now()).unwrap();
@@ -2093,7 +2115,7 @@ mod tests {
         import_card_history(&f.db, vec![CardHistory {
             card_id: "imported".into(), card: mature, logs: vec![], fsrs_model: "fsrs-7".into(),
         }]).unwrap();
-        let ids = || study_queue(&f.db, None, now + 3, false, None).unwrap()
+        let ids = || study_queue(&f.db, None, now + 3, false, None, None).unwrap()
             .into_iter().map(|card| card.id).collect::<Vec<_>>();
         let mut first_retained_log = log(3);
         first_retained_log.before.state = 2;
@@ -2153,7 +2175,7 @@ mod tests {
         f.sync("a", &[first, second], day.start - 2000);
         let set = |edit| card_state::edit(&f.db, vec!["group:a".into()], vec![edit]).unwrap();
         let ids = |at| {
-            study_queue(&f.db, Some("a".into()), at, false, None)
+            study_queue(&f.db, Some("a".into()), at, false, None, None)
                 .unwrap()
                 .into_iter()
                 .map(|card| card.id)
@@ -2291,7 +2313,7 @@ mod tests {
         let metadata = history(&f.db, "leech".into()).unwrap().schedule.metadata.unwrap();
         assert!(metadata.suspended);
         assert_eq!(metadata.tags, ["leech"]);
-        assert!(study_queue(&f.db, None, now + 2, false, None)
+        assert!(study_queue(&f.db, None, now + 2, false, None, None)
             .unwrap()
             .is_empty());
         let edit = |suspended| {
@@ -2303,7 +2325,7 @@ mod tests {
             .unwrap()
         };
         let unsuspend = edit(false);
-        let queue = study_queue(&f.db, None, now + 2, false, None).unwrap();
+        let queue = study_queue(&f.db, None, now + 2, false, None, None).unwrap();
         assert_eq!(
             queue.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
             ["leech"]
@@ -2326,7 +2348,7 @@ mod tests {
         assert!(metadata.tags.is_empty());
         assert_eq!(restored.logs.len(), 1);
         assert_eq!(
-            study_queue(&f.db, None, now + 2, false, None)
+            study_queue(&f.db, None, now + 2, false, None, None)
                 .unwrap()
                 .len(),
             1

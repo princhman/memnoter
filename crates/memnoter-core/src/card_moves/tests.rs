@@ -1226,7 +1226,7 @@ fn card_state_limits_and_reset_survive_a_released_writer_and_sync_undo() {
         |d: &Device| serde_json::to_value(cards::history(&d.db, "graded".into()).unwrap()).unwrap();
     let queue = |d: &Device, module: Option<&str>| {
         serde_json::to_value(
-            cards::study_queue(&d.db, module.map(str::to_owned), now, false, None).unwrap(),
+            cards::study_queue(&d.db, module.map(str::to_owned), now, false, None, None).unwrap(),
         )
         .unwrap()
     };

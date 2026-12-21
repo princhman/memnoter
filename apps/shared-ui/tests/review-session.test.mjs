@@ -129,3 +129,33 @@ test('a selection reschedules only when explicitly opted in', async () => {
   await session.rate(3);
   assert.equal(writes.length, 1);
 });
+
+test('review counts stop at the configured study-day boundary', async () => {
+  const end = Date.now() + 60_000;
+  mockIPC((_command, { command }) => {
+    if (command === 'study_day') return { start: end - 86_400_000, end };
+    if (command === 'due_cards') return [card('due'), { ...card('next-day'), dueAt: end, queueDueAt: end }];
+    return [];
+  });
+  const session = new ReviewSession();
+  await session.load('a');
+  assert.equal(session.getSnapshot().counts.new, 1);
+  assert.equal(session.getSnapshot().counts.laterToday.new, 0);
+});
+
+test('retaining the displayed card after a cutoff uses the core allocation', async () => {
+  const reads = [];
+  const current = card('current');
+  const { session } = review(args => {
+    reads.push(args);
+    if (args.createdAtCutoff && args.retainedId !== current.id) return [card('old')];
+    return [current];
+  });
+  await session.load('a');
+  session.reveal();
+  await session.load('a', Date.now() - 1000);
+  assert.equal(session.getSnapshot().card.id, current.id);
+  assert.equal(session.getSnapshot().revealed, true);
+  assert.equal(session.getSnapshot().counts.new, 1);
+  assert.equal(reads.length, 2);
+});
