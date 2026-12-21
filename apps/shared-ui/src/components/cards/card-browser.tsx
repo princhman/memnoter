@@ -102,6 +102,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     if (!restored.current) {
       grid.scrollTop = initial.top;
       grid.scrollLeft = initial.left;
+      if (initial.focused && ids.includes(initial.focused)) grid.focus({ preventScroll: true });
       restored.current = true;
     }
     return () => resize.disconnect();
