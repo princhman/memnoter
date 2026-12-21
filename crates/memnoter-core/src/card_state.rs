@@ -66,7 +66,7 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
          create index if not exists cards_siblings on cards(module_id, substr(id, 1, instr(id || ':', ':') - 1))
             where deleted_at is null;
          create table if not exists study_options (
-            scope text not null, field text not null, value text not null,
+            scope text not null, field text not null, value text not null, version text not null,
             primary key(scope, field)
          ) without rowid;",
     ).map_err(db_err)?;

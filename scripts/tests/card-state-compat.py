@@ -106,6 +106,44 @@ def legacy_move_and_delete(current, legacy):
             assert peer.schedule("after")["metadata"]["flag"] == 7
 
 
+def stale_seed(current, legacy):
+    # Every repeat creates independent Yjs clients, including the stale seed.
+    for _ in range(32):
+        with contextlib.ExitStack() as stack:
+            writer, returning, relay, fresh = (
+                Peer(current, stack), Peer(current, stack),
+                Peer(legacy, stack), Peer(current, stack),
+            )
+            module = writer.call("create_module", name="Deck")
+            writer.index(module, "card")
+            writer.call("set_card_state", cardIds=["card"], edits=[dict(field="flag", value=2)])
+            writer.call("set_study_options", patch=dict(newPerDay=30))
+            initial = writer.drain()
+            for peer in (returning, relay):
+                peer.receive(initial)
+            returning.index(module, "card")
+            returning.call("sync_disable")
+            writer.call("set_card_state", cardIds=["card"], edits=[dict(field="flag", value=6)])
+            writer.call("set_study_options", patch=dict(newPerDay=5))
+            newer = writer.drain()
+            shard = next(entry["doc"] for entry in newer if entry["doc"] != "vault")
+            relay.receive(newer)
+            compacted = [relay.snapshot(doc) for doc in ("vault", shard)]
+
+            returning.call("sync_enable", account="{}")
+            stale = returning.drain()
+            writer.receive(stale)
+            returning.receive(compacted)
+            relay.receive(stale)
+            fresh.receive([relay.snapshot(doc) for doc in ("vault", shard)])
+            fresh.index(module, "card")
+            for peer in (writer, returning, fresh):
+                assert peer.schedule("card")["metadata"]["flag"] == 6
+                assert peer.call("study_options")["global"]["newPerDay"] == 5
+
+
 if __name__ == "__main__":
     legacy_move_and_delete(*sys.argv[1:])
     print("v0.2.1 move, deletion, opaque compaction and late metadata passed")
+    stale_seed(*sys.argv[1:])
+    print("32 stale sign-in trials passed for metadata and study options")

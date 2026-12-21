@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use chrono::{Days, Local, NaiveDate, TimeDelta, TimeZone, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use yrs::{Doc, Map, Transact};
 
-use crate::{db_err, sync, CommandResult, Db};
+use crate::{card_state, db_err, sync, CommandResult, Db};
 
 const MAP: &str = "study_options";
 
@@ -184,12 +184,19 @@ impl Settings {
     }
 }
 
-fn store_option(conn: &Connection, scope: &str, field: &str, value: &Value) -> CommandResult<bool> {
+fn store_option(
+    conn: &Connection,
+    scope: &str,
+    field: &str,
+    value: &str,
+    version: &str,
+) -> CommandResult<bool> {
     Ok(conn
         .execute(
-            "insert into study_options values (?1,?2,?3)
-         on conflict(scope,field) do update set value=excluded.value where value<>excluded.value",
-            params![scope, field, value.to_string()],
+            "insert into study_options(scope,field,value,version) values (?1,?2,?3,?4)
+         on conflict(scope,field) do update set value=excluded.value, version=excluded.version
+         where version<excluded.version",
+            params![scope, field, value, version],
         )
         .map_err(db_err)?
         > 0)
@@ -197,15 +204,15 @@ fn store_option(conn: &Connection, scope: &str, field: &str, value: &Value) -> C
 
 pub(crate) fn apply_options(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
     let mut changed = false;
-    for (key, value) in sync::string_entries(doc, MAP) {
-        let Ok((scope, field)) = serde_json::from_str::<(String, String)>(&key) else {
+    for (key, text) in sync::string_entries(doc, MAP) {
+        let Ok((scope, field, version)) = serde_json::from_str::<(String, String, String)>(&key) else {
             continue;
         };
-        let Ok(value) = serde_json::from_str::<Value>(&value) else {
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
-        if valid_option(&scope, &field, &value) {
-            changed |= store_option(conn, &scope, &field, &value)?;
+        if card_state::valid_version(&version) && valid_option(&scope, &field, &value) {
+            changed |= store_option(conn, &scope, &field, &text, &version)?;
         }
     }
     Ok(changed)
@@ -215,14 +222,15 @@ pub(crate) fn seed_options(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     let map = doc.get_or_insert_map(MAP);
     let mut txn = doc.transact_mut();
     let mut stmt = conn
-        .prepare("select scope,field,value from study_options")
+        .prepare("select scope,field,value,version from study_options")
         .map_err(db_err)?;
     let mut rows = stmt.query([]).map_err(db_err)?;
     while let Some(row) = rows.next().map_err(db_err)? {
         let scope: String = row.get(0).map_err(db_err)?;
         let field: String = row.get(1).map_err(db_err)?;
         let value: String = row.get(2).map_err(db_err)?;
-        map.insert(&mut txn, json!([scope, field]).to_string(), value);
+        let version: String = row.get(3).map_err(db_err)?;
+        map.insert(&mut txn, json!([scope, field, version]).to_string(), value);
     }
     Ok(())
 }
@@ -233,9 +241,18 @@ fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandResult<()> {
         if !valid_option(scope, &field, &value) {
             return Err(format!("Invalid study option {field}"));
         }
-        if store_option(conn, scope, &field, &value)? {
-            update.push((json!([scope, field]).to_string(), value.to_string()));
+        let value = value.to_string();
+        let prior: Option<(String, String)> = conn.query_row(
+            "select value,version from study_options where scope=?1 and field=?2",
+            params![scope, field],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(db_err)?;
+        if prior.as_ref().is_some_and(|(text, _)| *text == value) {
+            continue;
         }
+        let version = card_state::next_version(prior.as_ref().map(|(_, version)| version.as_str()));
+        store_option(conn, scope, &field, &value, &version)?;
+        update.push((json!([scope, field, version]).to_string(), value));
     }
     if !update.is_empty() && sync::is_enabled(conn)? {
         sync::write_map(conn, sync::VAULT_DOC, MAP, update)?;
