@@ -121,10 +121,10 @@ export function CardBrowserToolbar({
   </div>;
 }
 
-export function NoCards({ onOpenNote }: { onOpenNote: () => void }) {
+export function NoCards({ action, onAction }: { action: string; onAction: () => void }) {
   return <div className="cards-empty">
     <Layers aria-hidden="true" />
     <p>No flashcards yet</p>
-    <Button variant="secondary" size="sm" onClick={onOpenNote}>Go to notes</Button>
+    <Button variant="secondary" size="sm" onClick={onAction}>{action}</Button>
   </div>;
 }

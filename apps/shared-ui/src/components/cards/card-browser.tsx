@@ -4,12 +4,13 @@ import {
   useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent,
 } from "react";
 import { toast } from "sonner";
-import { FIND_EVENT } from "@/lib/app-events";
+import { FIND_EVENT, NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { cardDueTimes } from "@/lib/card-due-date";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { parseCardSearch } from "@/lib/card-search";
 import { browseCards, setCardState, studyDay, undoCardState, type BrowseCardSort, type CardFlag, type CardStateEdit, type CardStateUndoToken } from "@/lib/card-state";
 import { stageCardStudy } from "@/lib/card-study-selection";
+import { useModules } from "@/lib/modules";
 import { useNativeHistory } from "@/lib/native-history";
 import { queryClient } from "@/lib/query-client";
 import { action, matchesShortcut } from "@/lib/shortcuts";
@@ -49,6 +50,8 @@ function isTyping() {
 export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const router = useRouter();
   const navigateSection = useModuleSectionNavigation();
+  const { data: modules = [] } = useModules();
+  const noteModule = moduleId ?? modules[0]?.id;
   const [initial] = useState(() => getCardBrowserView(moduleId));
   const [text, setText] = useState(initial.text);
   const [filters, setFilters] = useState(initial.filters);
@@ -354,7 +357,8 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       {snapshot.isError && <div className="cards-empty" role="status">
         <p>Cards could not be loaded</p><Button variant="secondary" size="sm" onClick={() => void snapshot.refetch()}>Try again</Button>
       </div>}
-      {empty && (noCards ? <NoCards onOpenNote={() => void navigateSection("notes", moduleId)} /> : <div className="cards-empty">
+      {empty && (noCards ? <NoCards action={noteModule ? "Go to notes" : "Create module"}
+        onAction={() => { if (noteModule) void navigateSection("notes", noteModule); else requestApp(NEW_MODULE_EVENT); }} /> : <div className="cards-empty">
         <p>No cards match your filters</p>
         <Button variant="secondary" size="sm" onClick={() => { updateSearch(""); updateFilters({ states: [] }); }}>Clear filters</Button>
       </div>)}
