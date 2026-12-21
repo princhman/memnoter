@@ -678,7 +678,12 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
     use serde_json::Value;
 
     fn edit(device: &Device, card: &str, edits: Value) {
-        card_state::edit(&device.db, vec![card.into()], serde_json::from_value(edits).unwrap()).unwrap();
+        card_state::edit(
+            &device.db,
+            vec![card.into()],
+            serde_json::from_value(edits).unwrap(),
+        )
+        .unwrap();
     }
 
     fn history(device: &Device, card: &str) -> Value {
@@ -698,15 +703,22 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
         log["reviewTime"] = json!(at);
         log["fsrsModel"] = json!("fsrs-7");
         cards::grade(
-            &device.db, "moved".into(),
-            before.get("storedReps").unwrap_or(&before["reps"]).as_i64().unwrap(),
-            serde_json::from_value(after).unwrap(), serde_json::from_value(log).unwrap(),
+            &device.db,
+            "moved".into(),
+            before
+                .get("storedReps")
+                .unwrap_or(&before["reps"])
+                .as_i64()
+                .unwrap(),
+            serde_json::from_value(after).unwrap(),
+            serde_json::from_value(log).unwrap(),
             Some(cards::GradeGuard {
                 schedule: serde_json::from_value(before.clone()).unwrap(),
                 revision: serde_json::from_value(before["scheduleRevision"].clone()).unwrap(),
                 replay_effects: None,
             }),
-        ).unwrap();
+        )
+        .unwrap();
     }
 
     for seed in 1u64..=24 {
@@ -730,16 +742,33 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
             edit(&a, "old", a_edits);
         }
         sync::disable(&b.db.lock().unwrap()).unwrap();
-        edit(&b, "old", json!([{"field":"tags","value":{"add":["offline"]}}]));
-        assert_eq!(a.cut_paste(("m1", "old"), ("m2", "moved"), &op(4)), Transfer::Moved);
+        edit(
+            &b,
+            "old",
+            json!([{"field":"tags","value":{"add":["offline"]}}]),
+        );
+        assert_eq!(
+            a.cut_paste(("m1", "old"), ("m2", "moved"), &op(4)),
+            Transfer::Moved
+        );
         a.push(&mut server);
         a.pull(&server);
         c.pull(&server);
         let offset = (random.next(100) + 1) as i64;
         grade(&a, 10_000 + offset);
         grade(&c, 10_000 + (101 - offset));
-        edit(&c, "moved", json!([{"field":"tags","value":{"add":["destination"]}}]));
-        study::set(&c.db, None, BTreeMap::from([("newPerDay".into(), json!(4))]), vec![]).unwrap();
+        edit(
+            &c,
+            "moved",
+            json!([{"field":"tags","value":{"add":["destination"]}}]),
+        );
+        study::set(
+            &c.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(4))]),
+            vec![],
+        )
+        .unwrap();
 
         {
             let mut conn = a.db.lock().unwrap();
@@ -754,10 +783,16 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
             a.push(&mut server);
         }
         a.pull(&server);
-        let docs: BTreeSet<_> = server.log.iter().map(|(_, doc, _)| doc.clone())
-            .filter(|doc| doc == "vault" || doc.starts_with("r-")).collect();
+        let docs: BTreeSet<_> = server
+            .log
+            .iter()
+            .map(|(_, doc, _)| doc.clone())
+            .filter(|doc| doc == "vault" || doc.starts_with("r-"))
+            .collect();
         for doc in docs {
-            let snapshot = sync::snapshot(&a.db.lock().unwrap(), &doc).unwrap().unwrap();
+            let snapshot = sync::snapshot(&a.db.lock().unwrap(), &doc)
+                .unwrap()
+                .unwrap();
             server.log.retain(|(_, old, _)| *old != doc);
             server.head += 1;
             server.log.push((server.head, doc, snapshot));

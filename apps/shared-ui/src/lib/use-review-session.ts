@@ -10,7 +10,7 @@ const currentDay = () => startOfDay(Date.now());
 
 export function useReviewSession(moduleId?: string, autoLoad = true) {
   const [session] = useState(() => new ReviewSession());
-  // The queue ends at midnight even when today's new cards are included.
+  // Refresh the local cutoff consumers at midnight. The session tracks its study day.
   const day = useSyncExternalStore(subscribeDay, currentDay);
   const cutoff = useCreatedAtCutoff();
   const learnAhead = useSelector(appStore, state => state.learnAhead);

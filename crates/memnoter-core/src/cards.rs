@@ -535,7 +535,9 @@ fn queue_candidates(
             " and c.review_due_at<=?",
         );
         if let Some(cutoff) = cutoff {
-            sql.push_str(" and (c.state!=0 or c.last_review_at is not null or c.created_at<? or c.id=?)");
+            sql.push_str(
+                " and (c.state!=0 or c.last_review_at is not null or c.created_at<? or c.id=?)",
+            );
             args.push(cutoff.into());
             args.push(retained.map(str::to_owned).into());
         }
@@ -592,7 +594,14 @@ pub fn study_queue(
     let policy = study::Policy::read(&conn, now)?;
     let cutoff = skip_created_today.then_some(policy.day.start);
     if selection.is_none() && policy.simple_queue() {
-        let mut cards = read_due_cards(&conn, module.as_deref(), policy.day.end - 1, cutoff, now, retained)?;
+        let mut cards = read_due_cards(
+            &conn,
+            module.as_deref(),
+            policy.day.end - 1,
+            cutoff,
+            now,
+            retained,
+        )?;
         add_study_options(&policy, &mut cards)?;
         return Ok(cards);
     }
@@ -609,7 +618,9 @@ pub fn study_queue(
         (0..candidates.len()).collect()
     } else {
         // Allocate a slot to the card being answered first, if still eligible.
-        if let Some(index) = retained.and_then(|id| candidates.iter().position(|card| card.id == id)) {
+        if let Some(index) =
+            retained.and_then(|id| candidates.iter().position(|card| card.id == id))
+        {
             candidates[..=index].rotate_right(1);
         }
         policy.allocate(&candidates, module.is_none())?
@@ -969,16 +980,20 @@ pub(crate) fn grade(
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        if unavailable || current != guard.schedule || card_state::schedule_revision(&tx, &card_id)? != guard.revision {
+        if unavailable
+            || current != guard.schedule
+            || card_state::schedule_revision(&tx, &card_id)? != guard.revision
+        {
             return Err("The card changed elsewhere; reload the review".into());
         }
     }
     write_card_state(&tx, &card_id, expected_reps, &card, Some(&log.fsrs_model))?;
     insert_review_log(&tx, &card_id, &log)?;
     let (effects, reload) = match guard {
-        Some(GradeGuard { replay_effects: Some(replay), .. }) => {
-            (card_state::revert_in(&tx, replay, false)?, true)
-        }
+        Some(GradeGuard {
+            replay_effects: Some(replay),
+            ..
+        }) => (card_state::revert_in(&tx, replay, false)?, true),
         guard => {
             let mut effects = match guard {
                 Some(guard) => card_state::acknowledge(&tx, &card_id, guard.revision)?,
@@ -1148,7 +1163,8 @@ pub fn undo_review(
         previous_fsrs_model,
         review_time,
         None,
-    ).map(|_| ())
+    )
+    .map(|_| ())
 }
 
 pub fn undo_grade(
@@ -2119,7 +2135,10 @@ mod tests {
     }
     #[test]
     fn sidebar_counts_compute_availability_once_per_card() {
-        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
 
         let f = Fixture::new();
         let conn = f.db.lock().unwrap();
@@ -2127,18 +2146,26 @@ mod tests {
             "with recursive n(i) as (values(1) union all select i+1 from n where i<30000)
              insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
              select 'id-'||i,'a','basic','[]','[]',10,0,0 from n;",
-        ).unwrap();
+        )
+        .unwrap();
         let work = Arc::new(AtomicUsize::new(0));
         let counter = work.clone();
-        conn.progress_handler(1000, Some(move || {
-            counter.fetch_add(1000, Ordering::Relaxed);
-            false
-        })).unwrap();
+        conn.progress_handler(
+            1000,
+            Some(move || {
+                counter.fetch_add(1000, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
         let counts = read_due_counts(&conn, 30, 30, None).unwrap();
         assert_eq!((counts[0].count, counts[0].new), (30_000, 30_000));
         let instructions = work.load(Ordering::Relaxed);
         eprintln!("sidebar count used {instructions} SQLite instructions");
-        assert!(instructions < 4_000_000, "sidebar count used {instructions} SQLite instructions");
+        assert!(
+            instructions < 4_000_000,
+            "sidebar count used {instructions} SQLite instructions"
+        );
     }
 
     #[test]
@@ -2148,12 +2175,28 @@ mod tests {
         let now = day.start + 1000;
         f.sync("a", &[basic("old", "Q", "A")], day.start - 1);
         f.sync("b", &[basic("retained", "Q", "A")], day.start + 1);
-        study::set(&f.db, None, BTreeMap::from([("newPerDay".into(), json!(1))]), vec![]).unwrap();
-        let ids = |retained| study_queue(&f.db, None, now, true, None, retained).unwrap()
-            .into_iter().map(|card| card.id).collect::<Vec<_>>();
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(1))]),
+            vec![],
+        )
+        .unwrap();
+        let ids = |retained| {
+            study_queue(&f.db, None, now, true, None, retained)
+                .unwrap()
+                .into_iter()
+                .map(|card| card.id)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids(None), ["old"]);
         assert_eq!(ids(Some("retained")), ["retained"]);
-        card_state::edit(&f.db, vec!["retained".into()], vec![card_state::Edit::Suspended(true)]).unwrap();
+        card_state::edit(
+            &f.db,
+            vec!["retained".into()],
+            vec![card_state::Edit::Suspended(true)],
+        )
+        .unwrap();
         assert_eq!(ids(Some("retained")), ["old"]);
     }
 
@@ -2162,31 +2205,115 @@ mod tests {
         let f = Fixture::new();
         let day = study::current_day(&f.db, study::now()).unwrap();
         let now = day.start + 10_000;
-        f.sync("a", &[basic("imported", "Mature", "A"), basic("unused", "New", "B")], day.start - 1);
-        study::set(&f.db, None, BTreeMap::from([("newPerDay".into(), json!(1))]), vec![]).unwrap();
+        f.sync(
+            "a",
+            &[
+                basic("imported", "Mature", "A"),
+                basic("unused", "New", "B"),
+            ],
+            day.start - 1,
+        );
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(1))]),
+            vec![],
+        )
+        .unwrap();
         let mut mature = reviewed(now, 12);
         mature.fsrs.last_review_at = Some(day.start - 1);
-        import_card_history(&f.db, vec![CardHistory {
-            card_id: "imported".into(), card: mature, logs: vec![], fsrs_model: "fsrs-7".into(),
-        }]).unwrap();
-        let ids = || study_queue(&f.db, None, now + 3, false, None, None).unwrap()
-            .into_iter().map(|card| card.id).collect::<Vec<_>>();
+        import_card_history(
+            &f.db,
+            vec![CardHistory {
+                card_id: "imported".into(),
+                card: mature,
+                logs: vec![],
+                fsrs_model: "fsrs-7".into(),
+            }],
+        )
+        .unwrap();
+        let ids = || {
+            study_queue(&f.db, None, now + 3, false, None, None)
+                .unwrap()
+                .into_iter()
+                .map(|card| card.id)
+                .collect::<Vec<_>>()
+        };
         let mut first_retained_log = log(3);
         first_retained_log.before.state = 2;
         first_retained_log.review_time = now;
-        review_card(&f.db, "imported".into(), 12, reviewed(day.end + 1, 13), first_retained_log).unwrap();
+        review_card(
+            &f.db,
+            "imported".into(),
+            12,
+            reviewed(day.end + 1, 13),
+            first_retained_log,
+        )
+        .unwrap();
         assert_eq!(ids(), ["unused"]);
 
-        card_state::edit(&f.db, vec!["imported".into()], vec![card_state::Edit::ResetAt(Some(now + 1))]).unwrap();
+        card_state::edit(
+            &f.db,
+            vec!["imported".into()],
+            vec![card_state::Edit::ResetAt(Some(now + 1))],
+        )
+        .unwrap();
         let (before, revision) = {
             let conn = f.db.lock().unwrap();
-            (read_schedule(&conn, "imported", true).unwrap().0, card_state::schedule_revision(&conn, "imported").unwrap())
+            (
+                read_schedule(&conn, "imported", true).unwrap().0,
+                card_state::schedule_revision(&conn, "imported").unwrap(),
+            )
         };
         let mut introduction = log(3);
         introduction.before = before.fsrs.clone();
         introduction.review_time = now + 2;
-        grade(&f.db, "imported".into(), 13, reviewed(day.end + 1, 1), introduction, Some(GradeGuard { schedule: before, revision, replay_effects: None })).unwrap();
+        grade(
+            &f.db,
+            "imported".into(),
+            13,
+            reviewed(day.end + 1, 1),
+            introduction,
+            Some(GradeGuard {
+                schedule: before,
+                revision,
+                replay_effects: None,
+            }),
+        )
+        .unwrap();
         assert!(ids().is_empty());
+    }
+
+    #[test]
+    fn a_grade_cannot_consume_a_replaced_reset_with_the_same_schedule() {
+        let f = Fixture::new();
+        f.sync("a", &[basic("1", "Q", "A")], 10);
+        let reset = |at| {
+            card_state::edit(
+                &f.db,
+                vec!["1".into()],
+                vec![card_state::Edit::ResetAt(Some(at))],
+            )
+            .unwrap()
+        };
+        reset(20);
+        let guard = {
+            let conn = f.db.lock().unwrap();
+            GradeGuard {
+                schedule: read_schedule(&conn, "1", true).unwrap().0,
+                revision: card_state::schedule_revision(&conn, "1").unwrap(),
+                replay_effects: None,
+            }
+        };
+        reset(30);
+        reset(20);
+        assert_eq!(
+            read_schedule(&f.db.lock().unwrap(), "1", true).unwrap().0,
+            guard.schedule
+        );
+        assert!(grade(&f.db, "1".into(), 0, reviewed(1000, 1), log(3), Some(guard))
+            .err().unwrap().contains("changed elsewhere"));
+        assert!(history(&f.db, "1".into()).unwrap().logs.is_empty());
     }
 
     #[test]
@@ -2199,7 +2326,12 @@ mod tests {
             [value],
         ).unwrap();
         let history = crate::dispatch(&f, "card_history", r#"{"cardId":"1"}"#).unwrap();
-        let raw = history.strip_prefix(r#"{"schedule":"#).unwrap().split_once(r#","logs":"#).unwrap().0;
+        let raw = history
+            .strip_prefix(r#"{"schedule":"#)
+            .unwrap()
+            .split_once(r#","logs":"#)
+            .unwrap()
+            .0;
         let args = format!(
             r#"{{"cardId":"1","expectedReps":0,"expectedSchedule":{raw},"card":{},"log":{}}}"#,
             serde_json::to_string(&reviewed(5_000, 1)).unwrap(),
@@ -2207,12 +2339,21 @@ mod tests {
         );
 
         // A real one-ULP edit still invalidates the prior schedule.
-        f.db.lock().unwrap().execute(
-            "update cards set stability=?1 where id='1'",
-            [f64::from_bits(value.to_bits() + 1)],
-        ).unwrap();
-        assert!(crate::dispatch(&f, "review_card", &args).unwrap_err().to_string().contains("changed elsewhere"));
-        f.db.lock().unwrap().execute("update cards set stability=?1 where id='1'", [value]).unwrap();
+        f.db.lock()
+            .unwrap()
+            .execute(
+                "update cards set stability=?1 where id='1'",
+                [f64::from_bits(value.to_bits() + 1)],
+            )
+            .unwrap();
+        assert!(crate::dispatch(&f, "review_card", &args)
+            .unwrap_err()
+            .to_string()
+            .contains("changed elsewhere"));
+        f.db.lock()
+            .unwrap()
+            .execute("update cards set stability=?1 where id='1'", [value])
+            .unwrap();
         crate::dispatch(&f, "review_card", &args).unwrap();
     }
 
@@ -2257,7 +2398,19 @@ mod tests {
             let mut new_log = log(3);
             new_log.before = before.fsrs.clone();
             new_log.review_time = now + 1;
-            grade(&f.db, "group:a".into(), 1, result, new_log, Some(GradeGuard { schedule: before, revision: schedule.schedule_revision, replay_effects: None })).unwrap()
+            grade(
+                &f.db,
+                "group:a".into(),
+                1,
+                result,
+                new_log,
+                Some(GradeGuard {
+                    schedule: before,
+                    revision: schedule.schedule_revision,
+                    replay_effects: None,
+                }),
+            )
+            .unwrap()
         };
         let receipt = grade_one();
         assert_eq!(history(&f.db, "group:a".into()).unwrap().logs.len(), 2);
@@ -2286,7 +2439,11 @@ mod tests {
     fn redo_replays_grade_effects_after_study_options_change() {
         let f = Fixture::new();
         let now = study::now();
-        f.sync("a", &[basic("pair", "Q", "A"), basic("pair:reverse", "A", "Q")], now - 10);
+        f.sync(
+            "a",
+            &[basic("pair", "Q", "A"), basic("pair:reverse", "A", "Q")],
+            now - 10,
+        );
         let set = |patch| study::set(&f.db, None, patch, vec![]).unwrap();
         let options = || serde_json::to_value(study::get(&f.db).unwrap()).unwrap();
         assert_eq!(options()["global"]["leechAction"], "off");
@@ -2304,19 +2461,41 @@ mod tests {
             let mut entry = log(1);
             entry.before.state = 2;
             entry.review_time = now;
-            grade(&f.db, "pair".into(), 0, after, entry, Some(GradeGuard {
-                schedule, revision: card_state::ScheduleRevision::default(), replay_effects,
-            })).unwrap()
+            grade(
+                &f.db,
+                "pair".into(),
+                0,
+                after,
+                entry,
+                Some(GradeGuard {
+                    schedule,
+                    revision: card_state::ScheduleRevision::default(),
+                    replay_effects,
+                }),
+            )
+            .unwrap()
         };
-        let state = |id: &str| history(&f.db, id.into()).unwrap().schedule.metadata.unwrap();
+        let state = |id: &str| {
+            history(&f.db, id.into())
+                .unwrap()
+                .schedule
+                .metadata
+                .unwrap()
+        };
         let original = rate(None);
         assert!(state("pair").suspended);
         assert_eq!(state("pair").tags, ["leech"]);
         let buried = state("pair:reverse").buried_until.unwrap();
         let replay = undo_grade(
-            &f.db, "pair".into(), 1, original.previous, original.previous_fsrs_model,
-            now, Some(original.effects),
-        ).unwrap();
+            &f.db,
+            "pair".into(),
+            1,
+            original.previous,
+            original.previous_fsrs_model,
+            now,
+            Some(original.effects),
+        )
+        .unwrap();
         assert!(!state("pair").suspended);
         assert_eq!(state("pair:reverse").buried_until, None);
         set(BTreeMap::from([

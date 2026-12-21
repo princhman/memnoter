@@ -2953,12 +2953,16 @@ mod tests {
         let fixture = "with recursive n(i) as (values(1) union all select i+1 from n where i<30000)
             insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
             select printf('00000000-0000-4000-8000-%012x',i),'m','basic','[]','[]',10,0,0 from n;";
-        a.execute("insert into modules(id,name) values ('m','Imported')", []).unwrap();
+        a.execute("insert into modules(id,name) values ('m','Imported')", [])
+            .unwrap();
         a.execute_batch(fixture).unwrap();
-        let ids = (1..=30_000).map(|i| format!("00000000-0000-4000-8000-{i:012x}")).collect::<Vec<_>>();
+        let ids = (1..=30_000)
+            .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
+            .collect::<Vec<_>>();
         let tags = serde_json::from_str::<Edit>(
             r#"{"field":"tags","value":{"add":["Biology::Cell", "Exam", "Archived::2024"]}}"#,
-        ).unwrap();
+        )
+        .unwrap();
         let transaction = a.transaction().unwrap();
         card_state::edit_in(&transaction, &ids, &[tags]).unwrap();
         transaction.commit().unwrap();
@@ -2987,9 +2991,20 @@ mod tests {
         enable(&mut b, "{}").unwrap();
         let start = Instant::now();
         let last = entries.last().unwrap().id;
-        apply_remote(&mut b, &b_dir.join("files"), entries.into_iter().map(|entry| RemoteEntry {
-            doc: entry.doc, bytes: entry.bytes, seq: entry.id,
-        }).collect(), last).unwrap();
+        apply_remote(
+            &mut b,
+            &b_dir.join("files"),
+            entries
+                .into_iter()
+                .map(|entry| RemoteEntry {
+                    doc: entry.doc,
+                    bytes: entry.bytes,
+                    seq: entry.id,
+                })
+                .collect(),
+            last,
+        )
+        .unwrap();
         let receive = start.elapsed();
         let start = Instant::now();
         let transaction = b.transaction().unwrap();
@@ -2997,7 +3012,9 @@ mod tests {
         apply_reviews(&transaction, "m").unwrap();
         transaction.commit().unwrap();
         let reindex = start.elapsed();
-        let tags: i64 = b.query_row("select count(*) from card_tags", [], |r| r.get(0)).unwrap();
+        let tags: i64 = b
+            .query_row("select count(*) from card_tags", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(tags, 90_000);
         eprintln!(
             "{shards} shards, {total} B total, {largest} B largest, {vault} B vault; seed {seed:.2?}, apply {receive:.2?}, index/project {reindex:.2?}"

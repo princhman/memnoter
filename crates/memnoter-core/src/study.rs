@@ -205,7 +205,8 @@ fn store_option(
 pub(crate) fn apply_options(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
     let mut changed = false;
     for (key, text) in sync::string_entries(doc, MAP) {
-        let Ok((scope, field, version)) = serde_json::from_str::<(String, String, String)>(&key) else {
+        let Ok((scope, field, version)) = serde_json::from_str::<(String, String, String)>(&key)
+        else {
             continue;
         };
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
@@ -242,11 +243,14 @@ fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandResult<()> {
             return Err(format!("Invalid study option {field}"));
         }
         let value = value.to_string();
-        let prior: Option<(String, String)> = conn.query_row(
-            "select value,version from study_options where scope=?1 and field=?2",
-            params![scope, field],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(db_err)?;
+        let prior: Option<(String, String)> = conn
+            .query_row(
+                "select value,version from study_options where scope=?1 and field=?2",
+                params![scope, field],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
         if prior.as_ref().is_some_and(|(text, _)| *text == value) {
             continue;
         }

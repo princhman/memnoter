@@ -37,8 +37,10 @@ pub(crate) fn next_version(previous: Option<&str>) -> String {
 
 pub(crate) fn valid_version(version: &str) -> bool {
     version.split_once(':').is_some_and(|(clock, id)| {
-        clock.len() == 19 && clock.parse::<i64>().is_ok_and(|n| n > 0)
-            && id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        clock.len() == 19
+            && clock.parse::<i64>().is_ok_and(|n| n > 0)
+            && id.len() == 32
+            && id.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
 }
 
@@ -238,7 +240,8 @@ fn wire_entry(id: &str, field: &str, entry: &Entry) -> (String, String) {
 pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResult<bool> {
     let mut changed = BTreeSet::new();
     for (key, value) in sync::string_entries(doc, MAP) {
-        let Ok((id, field, version)) = serde_json::from_str::<(String, String, String)>(&key) else {
+        let Ok((id, field, version)) = serde_json::from_str::<(String, String, String)>(&key)
+        else {
             continue;
         };
         let bucket = shard(&id);
@@ -250,7 +253,10 @@ pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResu
         };
         let origin = match parts.len() {
             1 => version.clone(),
-            2 => match parts.pop().and_then(|part| part.as_str().map(str::to_owned)) {
+            2 => match parts
+                .pop()
+                .and_then(|part| part.as_str().map(str::to_owned))
+            {
                 Some(origin) if origin.is_empty() || valid_version(&origin) => origin,
                 _ => continue,
             },
@@ -258,7 +264,17 @@ pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResu
         };
         let value = parts.pop().unwrap();
         if valid_field(&field, &value)
-            && store(conn, bucket, &id, &field, &Entry { version, origin, value })?
+            && store(
+                conn,
+                bucket,
+                &id,
+                &field,
+                &Entry {
+                    version,
+                    origin,
+                    value,
+                },
+            )?
         {
             changed.insert(id);
         }
@@ -284,7 +300,11 @@ pub(crate) fn seed(conn: &Connection) -> CommandResult<()> {
         current = Some(bucket);
         let id: String = row.get(1).map_err(db_err)?;
         let field: String = row.get(2).map_err(db_err)?;
-        updates.push(wire_entry(&id, &field, &read_entry(row, 3).map_err(db_err)?));
+        updates.push(wire_entry(
+            &id,
+            &field,
+            &read_entry(row, 3).map_err(db_err)?,
+        ));
     }
     if let Some(last) = current {
         sync::write_map(conn, &doc_name(last), MAP, updates)?;
@@ -302,17 +322,22 @@ fn read_entry(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Entry> {
 }
 
 fn entries(conn: &Connection, ids: &[String]) -> CommandResult<Entries> {
-    let mut stmt = conn.prepare_cached(
-        "select field, version, origin, value from card_state_entries where card_id=?1",
-    ).map_err(db_err)?;
+    let mut stmt = conn
+        .prepare_cached(
+            "select field, version, origin, value from card_state_entries where card_id=?1",
+        )
+        .map_err(db_err)?;
     let mut found = Entries::new();
     for id in ids {
-        let rows = stmt.query_map([id], |r| {
-            Ok((r.get::<_, String>(0)?, read_entry(r, 1)?))
-        }).map_err(db_err)?;
+        let rows = stmt
+            .query_map([id], |r| Ok((r.get::<_, String>(0)?, read_entry(r, 1)?)))
+            .map_err(db_err)?;
         for row in rows {
             let (field, entry) = row.map_err(db_err)?;
-            if found.get(&field).is_none_or(|prior| prior.version < entry.version) {
+            if found
+                .get(&field)
+                .is_none_or(|prior| prior.version < entry.version)
+            {
                 found.insert(field, entry);
             }
         }
@@ -338,18 +363,22 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     if entries.is_empty() {
         conn.execute("delete from card_metadata where card_id=?1", [id])
             .map_err(db_err)?;
-        conn.prepare_cached("delete from card_tags where card_id=?1").map_err(db_err)?.execute([id])
+        conn.prepare_cached("delete from card_tags where card_id=?1")
+            .map_err(db_err)?
+            .execute([id])
             .map_err(db_err)?;
         return Ok(());
     }
     let field = |name| entries.get(name).map_or(&Value::Null, |entry| &entry.value);
     let due = field("dueOverride");
-    let acknowledged: BTreeSet<&str> = entries.iter()
+    let acknowledged: BTreeSet<&str> = entries
+        .iter()
         .filter(|(_, entry)| entry.value.as_bool() == Some(true))
         .filter_map(|(field, _)| ack_revision(field))
         .collect();
     let active = |name| {
-        entries.get(name)
+        entries
+            .get(name)
             .filter(|entry| !entry.value.is_null() && !acknowledged.contains(entry.origin.as_str()))
             .map(|entry| entry.origin.as_str())
     };
@@ -364,7 +393,9 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
             field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(),
             due["setAt"].as_i64(), active("resetAt"), active("dueOverride")],
     ).map_err(db_err)?;
-    conn.prepare_cached("delete from card_tags where card_id=?1").map_err(db_err)?.execute([id])
+    conn.prepare_cached("delete from card_tags where card_id=?1")
+        .map_err(db_err)?
+        .execute([id])
         .map_err(db_err)?;
     let mut insert = conn
         .prepare_cached("insert into card_tags values (?1,?2,?3)")
@@ -396,11 +427,11 @@ pub(crate) fn project_module(conn: &Connection, module: &str) -> CommandResult<(
 
 fn require_live(conn: &Connection, id: &str) -> CommandResult<()> {
     conn.prepare_cached("select 1 from cards where id=?1 and deleted_at is null")
-    .map_err(db_err)?
-    .query_row([id], |_| Ok(()))
-    .optional()
-    .map_err(db_err)?
-    .ok_or_else(|| "The card no longer exists".into())
+        .map_err(db_err)?
+        .query_row([id], |_| Ok(()))
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| "The card no longer exists".into())
 }
 
 fn edit_values(edit: &Edit, previous: &Entries) -> CommandResult<Vec<(String, Value)>> {
@@ -508,11 +539,20 @@ impl WriteBatch {
 }
 
 pub(crate) fn schedule_revision(conn: &Connection, id: &str) -> CommandResult<ScheduleRevision> {
-    Ok(conn.query_row(
-        "select reset_revision,override_revision from card_metadata where card_id=?1",
-        [id],
-        |row| Ok(ScheduleRevision { reset: row.get(0)?, due_override: row.get(1)? }),
-    ).optional().map_err(db_err)?.unwrap_or_default())
+    Ok(conn
+        .query_row(
+            "select reset_revision,override_revision from card_metadata where card_id=?1",
+            [id],
+            |row| {
+                Ok(ScheduleRevision {
+                    reset: row.get(0)?,
+                    due_override: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or_default())
 }
 
 pub(crate) fn acknowledge(
@@ -525,8 +565,17 @@ pub(crate) fn acknowledge(
     }
     let review = uuid::Uuid::new_v4().simple();
     let mut batch = WriteBatch::default();
-    for revision in [revision.reset, revision.due_override].into_iter().flatten() {
-        batch.stage(id, format!("ack:{revision}:{review}"), json!(true), None, None)?;
+    for revision in [revision.reset, revision.due_override]
+        .into_iter()
+        .flatten()
+    {
+        batch.stage(
+            id,
+            format!("ack:{revision}:{review}"),
+            json!(true),
+            None,
+            None,
+        )?;
     }
     batch.commit(conn)
 }
@@ -586,13 +635,7 @@ pub(crate) fn revert_in(
             .map_or((Value::Null, String::new()), |entry| {
                 (entry.value, entry.origin)
             });
-        batch.stage(
-            &change.card_id,
-            change.field,
-            value,
-            prior,
-            Some(origin),
-        )?;
+        batch.stage(&change.card_id, change.field, value, prior, Some(origin))?;
     }
     batch.commit(conn)
 }

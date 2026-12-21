@@ -262,20 +262,40 @@ mod tests {
         );
         // Track SQLite work as well as the rows. The deep page should sort
         // keys without looking up card tags and sibling delays for the prefix.
-        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
         let work = Arc::new(AtomicUsize::new(0));
         let counter = work.clone();
-        conn.progress_handler(1000, Some(move || {
-            counter.fetch_add(1000, Ordering::Relaxed);
-            false
-        })).unwrap();
-        let deep = read_page(&conn, BrowseQuery {
-            offset: 29_000, limit: Some(20), ..BrowseQuery::default()
-        }, 0).unwrap();
-        assert_eq!(serde_json::to_value(deep).unwrap()["cards"][0]["id"], "card-29001");
+        conn.progress_handler(
+            1000,
+            Some(move || {
+                counter.fetch_add(1000, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        let deep = read_page(
+            &conn,
+            BrowseQuery {
+                offset: 29_000,
+                limit: Some(20),
+                ..BrowseQuery::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(deep).unwrap()["cards"][0]["id"],
+            "card-29001"
+        );
         let instructions = work.load(Ordering::Relaxed);
         eprintln!("deep page used {instructions} SQLite instructions");
-        assert!(instructions < 1_400_000, "deep page used {instructions} SQLite instructions");
+        assert!(
+            instructions < 1_400_000,
+            "deep page used {instructions} SQLite instructions"
+        );
 
         let first = serde_json::to_value(first).unwrap();
         let second = serde_json::to_value(second).unwrap();
