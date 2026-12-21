@@ -367,7 +367,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
             event.target.value = "";
             if (file) void readTextFile(file);
           }} />
-          <textarea id="card-import-text" className="min-h-36 w-full resize-y rounded-lg bg-muted p-2.5 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring dark:bg-muted"
+          <textarea id="card-import-text" className={cn("w-full resize-y rounded-lg bg-muted p-2.5 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring", draft.source === "remnote" ? "min-h-48" : "min-h-36")}
             value={draft.text} onChange={event => setDraft({ ...draft, text: event.target.value })} disabled={busy} />
         </>}
         {!summary && draft && step === 1 && preview && <>
