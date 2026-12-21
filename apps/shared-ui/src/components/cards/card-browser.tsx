@@ -195,6 +195,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     try {
       const card = cards.get(id) ?? (await browseCards({ cardIds: [id] })).cards[0];
       if (!card) return;
+      persistCardBrowserView(moduleId);
       setModulePage(card.moduleId, "notes");
       requestCardReveal({ moduleId: card.moduleId, cardId: card.id });
       await router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnToCards: true } });
@@ -272,6 +273,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       case "edit": if (focused) void openCard(focused); break;
       case "study": {
         // The queue always respects suspensions and active burials.
+        persistCardBrowserView(moduleId);
         const cardStudy = stageCardStudy([...selected], moduleId);
         void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { returnToCards: true } });
         break;

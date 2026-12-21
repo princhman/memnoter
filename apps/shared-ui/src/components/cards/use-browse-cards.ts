@@ -10,9 +10,10 @@ const EMPTY_TAGS: never[] = [];
 
 // Keep cached windows valid even when a card is edited from its note or
 // Review and the user returns with Back.
-onCardsChanged(() => {
+const stopInvalidating = onCardsChanged(() => {
   void queryClient.invalidateQueries({ queryKey: ["card-browser"] });
 });
+import.meta.hot?.dispose(stopInvalidating);
 
 export function useBrowseCards(query: BrowseCardsQuery, top: number, height: number, focused?: string) {
   const snapshot = useQuery({
