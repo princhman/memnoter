@@ -508,7 +508,7 @@ mod tests {
             .unwrap();
         }
         conn.execute(
-            "insert into card_metadata (card_id,suspended) values ('suspended',1)",
+            "insert into card_metadata (card_id,suspended,flag) values ('suspended',1,0)",
             [],
         )
         .unwrap();
@@ -565,6 +565,11 @@ mod tests {
             0,
         )
         .unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("30,000 cards, two tag/text pages and a text-only page: {elapsed:.1?}");
+        assert!(elapsed.as_millis() < 1000, "three pages took {elapsed:?}");
+
+        let index_start = std::time::Instant::now();
         let index = read_page(
             &conn,
             BrowseQuery {

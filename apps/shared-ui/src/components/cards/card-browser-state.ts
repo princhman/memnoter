@@ -11,10 +11,10 @@ export const CARD_COLUMNS: readonly {
   numeric?: boolean;
   primary?: boolean;
 }[] = [
-  { id: "question", label: "Question", width: 170, primary: true },
-  { id: "answer", label: "Answer", width: 154, primary: true },
-  { id: "module", label: "Module", width: 130 },
-  { id: "state", label: "State", width: 112 },
+  { id: "question", label: "Question", width: 150, primary: true },
+  { id: "answer", label: "Answer", width: 130, primary: true },
+  { id: "module", label: "Module", width: 112 },
+  { id: "state", label: "State", width: 102 },
   { id: "due", label: "Due", width: 94, numeric: true },
   { id: "interval", label: "Interval", width: 72, numeric: true },
   { id: "lapses", label: "Lapses", width: 70, numeric: true },

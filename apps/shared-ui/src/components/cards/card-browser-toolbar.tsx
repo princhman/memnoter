@@ -60,7 +60,7 @@ export function CardBrowserToolbar({
     : filters.states.length > 1 ? `State (${filters.states.length})` : "State";
   return <div className="cards-tools">
     <div className="cards-controls">
-      <div className="cards-search" role="search">
+      <div className="cards-search">
         <Search aria-hidden="true" />
         <Input ref={search} placeholder="Search cards" aria-label="Search cards" value={text}
           aria-describedby={invalid ? "card-search-hint" : undefined}
@@ -116,7 +116,7 @@ export function CardBrowserToolbar({
       </div>
     </div>
     <div className="cards-search-hint" id="card-search-hint" aria-live="polite">
-      {invalid && <>Search term ignored: <span>{invalid}</span></>}
+      {invalid && <>Ignored search term <span>“{invalid}”</span></>}
     </div>
   </div>;
 }

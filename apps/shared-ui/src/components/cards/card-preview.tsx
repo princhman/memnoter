@@ -10,6 +10,7 @@ import { Button } from "../ui/button";
 import { ToolButton } from "../ui/tool-button";
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const dueYear = new Intl.DateTimeFormat(undefined, { year: "2-digit", month: "short", day: "numeric" });
 const dateShort = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const thisYear = new Date().getFullYear();
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -17,7 +18,10 @@ const days = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const dayMs = 86_400_000;
 
 export const browseDate = (value: number) => value ? date.format(value) : "";
-export const browseDueDate = (value: number) => value && new Date(value).getFullYear() === thisYear ? dateShort.format(value) : browseDate(value);
+export function browseDueDate(value: number) {
+  if (!value) return "";
+  return (new Date(value).getFullYear() === thisYear ? dateShort : dueYear).format(value);
+}
 export const browseInterval = (value: number) => value ? `${days.format(value)}d` : "";
 
 function usableMath(tex: string) {

@@ -268,9 +268,8 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     switch (command) {
       case "edit": if (focused) void openCard(focused); break;
       case "study": {
-        const ordered = ids.filter(id => selected.has(id));
         // The queue always respects suspensions and active burials.
-        const cardStudy = stageCardStudy(ordered, moduleId);
+        const cardStudy = stageCardStudy([...selected], moduleId);
         void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { returnToCards: true } });
         break;
       }
