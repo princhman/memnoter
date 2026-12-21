@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -105,6 +106,14 @@ pub enum Edit {
     Tags(TagEdit),
     ResetAt(Option<i64>),
     DueOverride(Option<DueOverride>),
+    DueRange(DueRange),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DueRange {
+    dates: Vec<i64>,
+    set_at: i64,
 }
 
 #[derive(Default, Deserialize)]
@@ -369,7 +378,11 @@ fn live_module(conn: &Connection, id: &str) -> CommandResult<String> {
     .ok_or_else(|| "The card no longer exists".into())
 }
 
-fn edit_values(edit: &Edit, previous: &Entries) -> CommandResult<Vec<(String, Value)>> {
+fn edit_values(
+    edit: &Edit,
+    previous: &Entries,
+    distribution: u64,
+) -> CommandResult<Vec<(String, Value)>> {
     let one = |field: &str, value| Ok(vec![(field.into(), value)]);
     match edit {
         Edit::Suspended(v) => one("suspended", json!(v)),
@@ -377,6 +390,19 @@ fn edit_values(edit: &Edit, previous: &Entries) -> CommandResult<Vec<(String, Va
         Edit::Flag(v) => one("flag", json!(v)),
         Edit::ResetAt(v) => one("resetAt", json!(v)),
         Edit::DueOverride(v) => one("dueOverride", json!(v)),
+        Edit::DueRange(range) => {
+            if range.dates.is_empty() || range.dates.len() > 36_501 {
+                return Err("Invalid due range".into());
+            }
+            let due = range.dates[(distribution % range.dates.len() as u64) as usize];
+            one(
+                "dueOverride",
+                json!(DueOverride {
+                    due,
+                    set_at: range.set_at
+                }),
+            )
+        }
         Edit::Tags(tags) => {
             let mut values = BTreeMap::new();
             if tags.clear {
@@ -494,12 +520,13 @@ pub(crate) fn edit_in(
     edits: &[Edit],
 ) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
+    let distribution = RandomState::new();
     for id in ids.iter().collect::<BTreeSet<_>>() {
         let module = live_module(conn, id)?;
         let prior = lineage_entries(conn, id)?;
         let mut fields = BTreeMap::new();
         for edit in edits {
-            fields.extend(edit_values(edit, &prior)?);
+            fields.extend(edit_values(edit, &prior, distribution.hash_one(id))?);
         }
         for (field, value) in fields {
             let previous = prior.get(&field);

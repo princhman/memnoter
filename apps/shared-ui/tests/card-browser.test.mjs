@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { before, test } from "node:test";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import * as Y from "yjs";
+import { browserHarness } from "./support/browser.mjs";
+
+const { createServer, webkit } = browserHarness(import.meta.url);
+const workspace = fileURLToPath(new URL("../../..", import.meta.url));
+const root = fileURLToPath(new URL("..", import.meta.url));
+const mod = process.platform === "darwin" ? "Meta" : "Control";
+let browser, url;
+
+before(async () => {
+  execFileSync("cargo", ["build", "-p", "memnoter-core", "--example", "command-harness"], {
+    cwd: workspace, env: { ...process.env, CARGO_BUILD_JOBS: "4" }, stdio: "pipe",
+  });
+  const server = await createServer({ root, configFile: `${root}/vite.config.ts`, logLevel: "error" });
+  await server.listen();
+  url = `http://localhost:${server.httpServer.address().port}`;
+  browser = await webkit.launch();
+});
+
+async function withTable(run) {
+  const process = spawn(`${workspace}/target/debug/examples/command-harness`, [], { stdio: ["pipe", "pipe", "inherit"] });
+  const exit = once(process, "exit");
+  const pending = [];
+  createInterface({ input: process.stdout }).on("line", line => pending.shift()(JSON.parse(line)));
+  const call = async (command, args = {}) => {
+    const response = await new Promise(resolve => {
+      pending.push(resolve);
+      process.stdin.write(JSON.stringify({ command, args }) + "\n");
+    });
+    assert.equal(response.error, undefined, JSON.stringify(response.error));
+    return response.value;
+  };
+  const page = await browser.newPage({ viewport: { width: 1100, height: 740 } });
+  try {
+    const doc = new Y.Doc();
+    const cards = [];
+    const paragraphs = [];
+    for (let index = 0; index < 180; index++) {
+      const id = `orbit-${String(index).padStart(3, "0")}`;
+      const front = `Orbit ${index} question`;
+      const back = index % 12 === 0 ? "Moon only" : "Satellites are in orbit";
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute("cardId", id);
+      const text = new Y.XmlText();
+      text.insert(0, `${front} :: ${back}`);
+      paragraph.insert(0, [text]);
+      paragraphs.push(paragraph);
+      cards.push({ id, kind: "basic", front: [{ type: "text", text: front }], back: [{ type: "text", text: back }] });
+    }
+    doc.getXmlFragment("default").insert(0, paragraphs);
+    const moduleId = await call("import_module", { name: "Astronomy", bytes: Array.from(Y.encodeStateAsUpdate(doc)), images: [] });
+    doc.destroy();
+    await call("sync_cards", { moduleId, cards });
+    await page.exposeFunction("rustCall", (command, args) => {
+      if (command.startsWith("plugin:") || command === "set_editor_history") return 1;
+      if (command === "local_backup_settings") return { enabled: false, folder: null, warnings: [] };
+      return call(command, args);
+    });
+    await page.addInitScript(() => {
+      window.installTestBridge({ tauri: { invoke: (command, args) => window.rustCall(command, args) } });
+    });
+    await page.goto(url);
+    await page.getByRole("button", { name: "Cards", exact: true }).click();
+    const grid = page.getByRole("grid", { name: "Flashcards" });
+    const search = page.getByRole("textbox", { name: "Search cards" });
+    await grid.locator("[data-loaded=true]").first().waitFor();
+    await run({ call, page, moduleId, grid, search });
+  } finally {
+    await page.close();
+    process.stdin.end();
+    await exit;
+  }
+}
+
+test("select all reaches every matching card beyond the DOM window and bulk flags can be undone", () =>
+  withTable(async ({ call, grid, page, search }) => {
+    await search.fill('"Satellites are in orbit" -moon');
+    await page.getByText("165 cards", { exact: true }).waitFor();
+    assert.ok(await grid.locator("[data-card-row]").count() < 40);
+    await grid.locator("[data-loaded=true]").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.getByText("165 selected", { exact: true }).waitFor();
+
+    await page.getByRole("group", { name: "Selection actions" }).getByRole("button", { name: "Flag", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Red", exact: true }).click();
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Flagged 165 cards" });
+    await toast.waitFor();
+    assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 165);
+
+    await toast.getByRole("button", { name: "Undo" }).click();
+    await toast.waitFor({ state: "hidden" });
+    assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 0);
+    await page.getByText("165 selected", { exact: true }).waitFor();
+  }));
+
+test("Back from a card's note restores the grid search, sort, scroll and selection", () =>
+  withTable(async ({ page, grid, search, moduleId }) => {
+    await search.fill("orbit");
+    await page.locator('.cards-grid[aria-busy="false"]').waitFor();
+    await grid.getByRole("button", { name: "Question", exact: true }).click();
+    await grid.getByRole("columnheader", { name: /Question/ }).and(grid.locator('[aria-sort="ascending"]')).waitFor();
+    await grid.hover({ position: { x: 150, y: 200 } });
+    await page.mouse.wheel(0, 3700);
+    await page.waitForFunction(() => document.querySelector(".cards-grid").scrollTop > 3000);
+    const target = grid.locator("[data-loaded=true]").nth(12);
+    await target.click();
+    await page.getByText("1 selected", { exact: true }).waitFor();
+    const id = await target.getAttribute("data-card-row");
+    const scrollTop = await grid.evaluate(element => element.scrollTop);
+    await page.keyboard.press("Enter");
+    await page.waitForURL(new RegExp(`/${moduleId}$`));
+    await page.locator(".tiptap").first().waitFor();
+
+    await page.getByRole("button", { name: "Back to Cards" }).click();
+    await grid.locator(`[data-card-row="${id}"][aria-selected="true"]`).waitFor();
+    assert.equal(await search.inputValue(), "orbit");
+    assert.equal(await grid.getByRole("columnheader", { name: /Question/ }).getAttribute("aria-sort"), "ascending");
+    assert.equal(await grid.evaluate(element => element.scrollTop), scrollTop);
+    await page.getByText("1 selected", { exact: true }).waitFor();
+  }));
