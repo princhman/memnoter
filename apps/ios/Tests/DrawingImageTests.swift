@@ -1,0 +1,52 @@
+import PencilKit
+import XCTest
+@testable import Memnoter
+
+final class DrawingImageTests: XCTestCase {
+    func testImageSectionRoundTripsAndInkOnlyReaderCannotSilentlyDiscardImages() throws {
+        let native = PKDrawing().dataRepresentation()
+        var bytes = Data("outer container".utf8)
+        let sectionStart = bytes.count
+        var first = try DrawingImage.prepare(samplePNG())
+        first.frame = CGRect(x: -350, y: 9_000, width: 200, height: 100)
+        var second = try DrawingImage.prepare(samplePNG())
+        second.frame = CGRect(x: 100, y: -25, width: 100, height: 50)
+        try DrawingImageSection.append([first, second], to: &bytes)
+        bytes.append(native)
+
+        XCTAssertThrowsError(try PKDrawing(data: bytes.subdata(in: sectionStart..<bytes.count)))
+        let decoded = try DrawingImageSection.read(in: bytes, at: sectionStart)
+        XCTAssertEqual(decoded.images.map(\.id), [first.id, second.id])
+        XCTAssertEqual(decoded.images.map(\.frame), [first.frame, second.frame])
+        XCTAssertEqual(decoded.images.map(\.bytes), [first.bytes, second.bytes])
+        XCTAssertEqual(bytes.subdata(in: decoded.inkOffset..<bytes.count), native)
+    }
+
+    func testInkOnlyBytesKeepOriginalFormatAndTruncatedImagesFailClosed() throws {
+        let native = PKDrawing().dataRepresentation()
+        var bytes = Data()
+        try DrawingImageSection.append([], to: &bytes)
+        bytes.append(native)
+        XCTAssertEqual(bytes, native)
+        let decoded = try DrawingImageSection.read(in: bytes, at: 0)
+        XCTAssertTrue(decoded.images.isEmpty)
+        XCTAssertEqual(decoded.inkOffset, 0)
+        XCTAssertThrowsError(try DrawingImageSection.read(in: Data("MNIMAGE1".utf8), at: 0))
+    }
+
+    func testLargeImageUsesBoundedBitmapAndKeepsTransparency() throws {
+        let image = try DrawingImage.prepare(samplePNG())
+        XCTAssertEqual(image.bitmap.width, 1600)
+        XCTAssertEqual(image.bitmap.height, 800)
+        XCTAssertTrue(image.bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    private func samplePNG() -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 2400, height: 1200), format: format).pngData { renderer in
+            renderer.cgContext.setFillColor(UIColor.red.cgColor)
+            renderer.fill(CGRect(x: 32, y: 32, width: 2336, height: 1136))
+        }
+    }
+}

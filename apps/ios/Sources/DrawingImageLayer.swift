@@ -1,0 +1,356 @@
+import PencilKit
+import UniformTypeIdentifiers
+
+/// Images use scroll content coordinates. Whiteboard positions are stored in
+/// world coordinates and adjusted only when the PencilKit workspace recentres.
+@MainActor
+final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcurrency UIEditMenuInteractionDelegate, UIDropInteractionDelegate {
+    let content = UIView()
+    private let outline = UIView()
+    private let handle = UIView()
+    let removeButton = UIButton(type: .system)
+    private weak var canvas: DrawingCanvas?
+    private weak var history: UndoManager?
+    private let changed: () -> Void
+    private let reportError: (Error) -> Void
+    var canEdit: () -> Bool = { true }
+    var acceptsLongPress: () -> Bool = { true }
+    var didPaste: () -> Void = {}
+    private var menu: UIEditMenuInteraction!
+    private var tap: UITapGestureRecognizer!
+    private var pan: UIPanGestureRecognizer!
+    private var hold: UILongPressGestureRecognizer!
+    private var rightClick: UITapGestureRecognizer!
+    private var views: [UUID: UIImageView] = [:]
+    private var zoom: CGFloat = 0
+    private var selection: UUID?
+    private var drag: (index: Int, original: CGRect, resizing: Bool)?
+    private var importing: Task<Void, Never>?
+    private(set) var images: [DrawingImage] = []
+    var origin = CGPoint.zero {
+        didSet { if origin != oldValue { layoutImages() } }
+    }
+    var pageWidth: CGFloat?
+    var isSelecting = false {
+        didSet {
+            if !isSelecting { select(nil) }
+            tap.isEnabled = isSelecting
+            pan.isEnabled = isSelecting
+        }
+    }
+
+    init(canvas: DrawingCanvas, history: UndoManager, changed: @escaping () -> Void, reportError: @escaping (Error) -> Void) {
+        self.canvas = canvas
+        self.history = history
+        self.changed = changed
+        self.reportError = reportError
+        super.init()
+        content.isUserInteractionEnabled = false
+        content.bounds.size = CGSize(width: 1, height: 1)
+        content.layer.anchorPoint = .zero
+        outline.isUserInteractionEnabled = false
+        outline.layer.borderWidth = 2
+        outline.layer.borderColor = UIColor(named: "BrandAccent")?.cgColor ?? UIColor.systemBlue.cgColor
+        handle.backgroundColor = UIColor(named: "BrandAccent") ?? .systemBlue
+        handle.layer.cornerRadius = 6
+        handle.layer.borderColor = UIColor.white.cgColor
+        handle.layer.borderWidth = 2
+        outline.addSubview(handle)
+        removeButton.setImage(UIImage(systemName: "trash"), for: .normal)
+        removeButton.accessibilityLabel = "Delete image"
+        removeButton.backgroundColor = .secondarySystemBackground
+        removeButton.layer.cornerRadius = 22
+        removeButton.addTarget(self, action: #selector(removeSelected), for: .touchUpInside)
+        outline.isHidden = true
+        removeButton.isHidden = true
+
+        tap = UITapGestureRecognizer(target: self, action: #selector(selectImage(_:)))
+        pan = UIPanGestureRecognizer(target: self, action: #selector(dragImage(_:)))
+        pan.maximumNumberOfTouches = 1
+        hold = UILongPressGestureRecognizer(target: self, action: #selector(showMenu(_:)))
+        hold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        rightClick = UITapGestureRecognizer(target: self, action: #selector(showMenu(_:)))
+        rightClick.buttonMaskRequired = .secondary
+        rightClick.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        for gesture in [tap!, pan!, hold!, rightClick!] {
+            gesture.delegate = self
+            canvas.addGestureRecognizer(gesture)
+        }
+        tap.isEnabled = false
+        pan.isEnabled = false
+        canvas.panGestureRecognizer.require(toFail: pan)
+        menu = UIEditMenuInteraction(delegate: self)
+        canvas.addInteraction(menu)
+        canvas.addInteraction(UIDropInteraction(delegate: self))
+    }
+
+    func keepControlsInFront() {
+        guard let canvas else { return }
+        if outline.superview == nil {
+            canvas.addSubview(outline)
+            canvas.addSubview(removeButton)
+        }
+        if selection != nil, !canvas.subviews.suffix(2).elementsEqual([outline, removeButton]) {
+            canvas.bringSubviewToFront(outline)
+            canvas.bringSubviewToFront(removeButton)
+        }
+        let scale = canvas.zoomScale
+        guard zoom != scale else { return }
+        zoom = scale
+        content.transform = CGAffineTransform(scaleX: scale, y: scale)
+        layoutSelection()
+    }
+
+    func restore(_ images: [DrawingImage]) {
+        setImages(images, selection: nil)
+    }
+
+    private func setImages(_ images: [DrawingImage], selection: UUID?) {
+        self.images = images
+        let ids = Set(images.map(\.id))
+        for id in Array(views.keys) where !ids.contains(id) {
+            views.removeValue(forKey: id)?.removeFromSuperview()
+        }
+        for image in images {
+            let view = views[image.id] ?? UIImageView(image: UIImage(cgImage: image.bitmap))
+            views[image.id] = view
+            content.addSubview(view)
+        }
+        select(isSelecting ? selection : nil)
+        layoutImages()
+    }
+
+    private func layoutImages() {
+        for image in images { views[image.id]?.frame = localFrame(image) }
+        layoutSelection()
+    }
+
+    private func localFrame(_ image: DrawingImage) -> CGRect {
+        image.frame.offsetBy(dx: -origin.x, dy: -origin.y)
+    }
+
+    private func layoutSelection(frame: CGRect? = nil) {
+        guard let selected = images.first(where: { $0.id == selection }), zoom > 0 else { return }
+        let rect = (frame ?? localFrame(selected)).applying(CGAffineTransform(scaleX: zoom, y: zoom))
+        outline.frame = rect
+        handle.frame = CGRect(x: rect.width - 7, y: rect.height - 7, width: 14, height: 14)
+        removeButton.frame = CGRect(x: rect.maxX - 44, y: rect.minY - 44, width: 44, height: 44)
+    }
+
+    private func select(_ id: UUID?) {
+        selection = id
+        outline.isHidden = id == nil
+        removeButton.isHidden = id == nil
+        if id != nil { keepControlsInFront() }
+        layoutSelection()
+    }
+
+    private func worldPoint(_ contentPoint: CGPoint) -> CGPoint {
+        let scale = max(canvas?.zoomScale ?? 1, 0.001)
+        return CGPoint(x: contentPoint.x / scale + origin.x, y: contentPoint.y / scale + origin.y)
+    }
+
+    private func replaceImages(_ replacement: [DrawingImage], selecting id: UUID?) {
+        guard let history else { return }
+        let previous = images
+        let previousSelection = selection
+        let startsGroup = !history.isUndoing && !history.isRedoing
+        if startsGroup { history.beginUndoGrouping() }
+        registerUndo(previous, selection: previousSelection)
+        if startsGroup { history.endUndoGrouping() }
+        setImages(replacement, selection: id)
+        changed()
+    }
+
+    private func registerUndo(_ previous: [DrawingImage], selection: UUID?) {
+        history?.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated { target.replaceImages(previous, selecting: selection) }
+        }
+    }
+
+    @objc func removeSelected() {
+        guard canDelete, let selection else { return }
+        replaceImages(images.filter { $0.id != selection }, selecting: nil)
+    }
+
+    var isDragging: Bool { drag != nil }
+    var canDelete: Bool { selection != nil && canEdit() && !isDragging }
+    var canPaste: Bool { canEdit() && !isDragging && importing == nil && UIPasteboard.general.hasImages }
+
+    func paste() {
+        guard let canvas else { return }
+        paste(at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
+    }
+
+    func finishImport() async { await importing?.value }
+
+    private func paste(at location: CGPoint) {
+        guard canPaste else { return }
+        importImage(from: UIPasteboard.general.itemProviders, at: location)
+    }
+
+    private func imageType(for provider: NSItemProvider) -> String? {
+        provider.registeredContentTypes.first { $0.conforms(to: .image) }?.identifier
+    }
+
+    private func importImage(from providers: [NSItemProvider], at location: CGPoint) {
+        guard canEdit(), !isDragging, importing == nil, let canvas, !canvas.bounds.isEmpty,
+              let provider = providers.first(where: { imageType(for: $0) != nil }),
+              let type = imageType(for: provider) else { return }
+        let centre = worldPoint(location)
+        let visible = canvas.bounds.size
+        let scale = max(canvas.zoomScale, 0.001)
+        importing = Task { [weak self] in
+            defer { self?.importing = nil }
+            do {
+                let image = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<DrawingImage, Error>) in
+                    provider.loadDataRepresentation(forTypeIdentifier: type) { data, error in
+                        guard let data else {
+                            continuation.resume(throwing: error ?? DrawingImage.Failure.invalidImage)
+                            return
+                        }
+                        Task.detached(priority: .userInitiated) {
+                            continuation.resume(with: Result { try DrawingImage.prepare(data) })
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                try self?.insert(image, at: centre, visibleSize: CGSize(width: visible.width / scale, height: visible.height / scale))
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.reportError(error)
+            }
+        }
+    }
+
+    private func insert(_ image: DrawingImage, at centre: CGPoint, visibleSize: CGSize) throws {
+        guard images.count < DrawingImage.maximumCount,
+              images.reduce(image.bytes.count, { $0 + $1.bytes.count }) <= DrawingImage.maximumBytes,
+              images.reduce(image.pixelCount, { $0 + $1.pixelCount }) <= DrawingImage.maximumPixels else {
+            throw DrawingImage.Failure.imageLimit
+        }
+        let pixelWidth = CGFloat(image.bitmap.width)
+        let pixelHeight = CGFloat(image.bitmap.height)
+        let edge = max(pixelWidth, pixelHeight)
+        let scale = min(max(1, 96 / edge), 600 / edge,
+                        min(visibleSize.width * 0.65, pageWidth ?? .infinity) / pixelWidth,
+                        visibleSize.height * 0.65 / pixelHeight)
+        let size = CGSize(width: pixelWidth * scale, height: pixelHeight * scale)
+        var placed = image
+        placed.frame = constrained(CGRect(x: centre.x - size.width / 2, y: centre.y - size.height / 2,
+                                           width: size.width, height: size.height))
+        didPaste()
+        replaceImages(images + [placed], selecting: placed.id)
+    }
+
+    private func constrained(_ frame: CGRect) -> CGRect {
+        guard let pageWidth else { return frame }
+        return CGRect(x: max(0, min(pageWidth - frame.width, frame.minX)),
+                      y: max(0, frame.minY), width: frame.width, height: frame.height)
+    }
+
+    @objc private func selectImage(_ gesture: UITapGestureRecognizer) {
+        let point = worldPoint(gesture.location(in: canvas))
+        select(images.last { $0.frame.contains(point) }?.id)
+    }
+
+    @objc private func showMenu(_ gesture: UIGestureRecognizer) {
+        let trigger: UIGestureRecognizer.State = gesture === hold ? .began : .ended
+        guard canEdit(), let canvas, gesture.state == trigger else { return }
+        if !canvas.isFirstResponder { canvas.becomeFirstResponder() }
+        let point = gesture.location(in: canvas)
+        if isSelecting { select(images.last { $0.frame.contains(worldPoint(point)) }?.id) }
+        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        var actions: [UIMenuElement] = []
+        if canPaste {
+            let point = configuration.sourcePoint
+            actions.append(UIAction(title: "Paste", image: UIImage(systemName: "clipboard")) { [weak self] _ in
+                self?.paste(at: point)
+            })
+        }
+        if canDelete {
+            actions.append(UIAction(title: "Delete Image", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.removeSelected()
+            })
+        }
+        return UIMenu(children: actions)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard canEdit(), !(touch.view is UIControl) else { return false }
+        if gestureRecognizer === hold { return acceptsLongPress() && (canPaste || canDelete) }
+        if gestureRecognizer === pan {
+            guard importing == nil, selection != nil, zoom > 0 else { return false }
+            let point = touch.location(in: canvas)
+            return outline.frame.contains(point) || isOverHandle(point)
+        }
+        return true
+    }
+
+    private func isOverHandle(_ point: CGPoint) -> Bool {
+        CGRect(x: outline.frame.maxX - 22, y: outline.frame.maxY - 22, width: 44, height: 44).contains(point)
+    }
+
+    @objc private func dragImage(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            guard importing == nil, let index = images.firstIndex(where: { $0.id == selection }) else { return }
+            let location = gesture.location(in: canvas)
+            let translation = gesture.translation(in: canvas)
+            let start = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+            drag = (index, images[index].frame, isOverHandle(start))
+        case .changed, .ended:
+            guard let drag else { return }
+            let offset = gesture.translation(in: canvas)
+            let frame = drag.original
+            let dx = offset.x / zoom, dy = offset.y / zoom
+            let next: CGRect
+            if drag.resizing {
+                let diagonal = hypot(frame.width, frame.height)
+                let motion = dx * (frame.width / diagonal) + dy * (frame.height / diagonal)
+                let maximum = min((pageWidth.map { $0 - frame.minX } ?? .infinity) / frame.width,
+                                  DrawingImage.maximumCanvasSide / max(frame.width, frame.height))
+                let scale = min(maximum, max(min(1, 24 / (diagonal * zoom)), 1 + motion / diagonal))
+                next = CGRect(origin: frame.origin, size: CGSize(width: frame.width * scale, height: frame.height * scale))
+            } else {
+                next = constrained(frame.offsetBy(dx: dx, dy: dy))
+            }
+            if gesture.state == .ended {
+                var replacement = images
+                replacement[drag.index].frame = next
+                self.drag = nil
+                if next != frame { replaceImages(replacement, selecting: selection) }
+                else { layoutImages() }
+            } else {
+                let image = images[drag.index]
+                let local = next.offsetBy(dx: -origin.x, dy: -origin.y)
+                views[image.id]?.frame = local
+                layoutSelection(frame: local)
+            }
+        case .cancelled, .failed:
+            guard drag != nil else { return }
+            self.drag = nil
+            layoutImages()
+        default:
+            break
+        }
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
+        canEdit() && !isDragging && importing == nil && session.items.contains { imageType(for: $0.itemProvider) != nil }
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession) -> UIDropProposal {
+        UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+        guard let canvas else { return }
+        importImage(from: session.items.map(\.itemProvider), at: session.location(in: canvas))
+    }
+}

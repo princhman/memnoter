@@ -174,6 +174,41 @@ struct DrawingJSONDocument: FileDocument {
 }
 
 final class DrawingCanvas: PKCanvasView {
+    private(set) var imageLayer: DrawingImageLayer?
+
+    func installImages(history: UndoManager, changed: @escaping () -> Void, reportError: @escaping (Error) -> Void) -> DrawingImageLayer {
+        let images = DrawingImageLayer(canvas: self, history: history, changed: changed, reportError: reportError)
+        imageLayer = images
+        insertSubview(images.content, aboveSubview: paper)
+        return images
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if let imageLayer {
+            if action == #selector(paste(_:)), imageLayer.canPaste { return true }
+            if action == #selector(delete(_:)), imageLayer.canDelete { return true }
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard imageLayer != nil else { return super.keyCommands }
+        return [
+            UIKeyCommand(title: "Paste Image", action: #selector(paste(_:)), input: "v", modifierFlags: .command),
+            UIKeyCommand(title: "Delete Image", action: #selector(delete(_:)), input: "\u{8}"),
+        ] + (super.keyCommands ?? [])
+    }
+
+    override func paste(_ sender: Any?) {
+        if let imageLayer, imageLayer.canPaste { imageLayer.paste() }
+        else { super.paste(sender) }
+    }
+
+    override func delete(_ sender: Any?) {
+        if let imageLayer, imageLayer.canDelete { imageLayer.removeSelected() }
+        else { super.delete(sender) }
+    }
+
     var toolOverlayFrameInViewport = CGRect.null
     var worksheetHeaderHeight: CGFloat = 0
     var adaptiveWorksheetInk = false
@@ -298,7 +333,10 @@ final class DrawingCanvas: PKCanvasView {
     override func layoutSubviews() {
         guard !updatingViewport, bounds.width > 0, bounds.height > 0 else { super.layoutSubviews(); return }
         updatingViewport = true
-        defer { updatingViewport = false }
+        defer {
+            updatingViewport = false
+            imageLayer?.keepControlsInFront()
+        }
         // Fit the same document coordinates to each real viewport, including
         // rotation. Only the viewing scale changes; stored strokes never move.
         let top = pendingTop ?? max(0, contentOffset.y) / max(zoomScale, 0.001)
