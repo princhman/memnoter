@@ -13,7 +13,7 @@ export const CARD_COLUMNS: readonly {
 }[] = [
   { id: "question", label: "Question", width: 150, primary: true },
   { id: "answer", label: "Answer", width: 130, primary: true },
-  { id: "module", label: "Module", width: 112 },
+  { id: "module", label: "Module", width: 124 },
   { id: "state", label: "State", width: 102 },
   { id: "due", label: "Due", width: 94, numeric: true },
   { id: "interval", label: "Interval", width: 72, numeric: true },
