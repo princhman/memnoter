@@ -3,7 +3,7 @@ import {
   Archive, ArchiveRestore, CalendarDays, CirclePause, CirclePlay, Ellipsis, Flag, Pencil,
   Play, Plus, RotateCcw, Tag, X,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type RefObject } from "react";
 import type { CardFlag, TagCount } from "@/lib/card-state";
 import { parseCardDueDate, type CardDueDate } from "@/lib/card-due-date";
 import { cn } from "@/lib/utils";
@@ -102,15 +102,17 @@ function tagKey(name: string) {
   return name.normalize("NFKC").trim().toLowerCase();
 }
 
-export function TagAutocomplete({ tags, onSelect, allowNew = false, includeParents = false, label = "Tag name", selected = [] }: {
+export function TagAutocomplete({ tags, onSelect, allowNew = false, includeParents = false, label = "Tag name", selected = [], inputRef }: {
   tags: readonly TagCount[];
   onSelect: (tag: string) => void;
   allowNew?: boolean;
   includeParents?: boolean;
   label?: string;
   selected?: readonly string[];
+  inputRef?: RefObject<HTMLInputElement | null>;
 }) {
   const [value, setValue] = useState("");
+  const [open, setOpen] = useState(false);
   const entries = useMemo(() => {
     const known = new Map<string, number>();
     for (const { tag, count } of tags) {
@@ -133,10 +135,11 @@ export function TagAutocomplete({ tags, onSelect, allowNew = false, includeParen
     && !selectedKeys.has(key) && !entries.some(({ tag }) => tagKey(tag) === key);
   const suggestions = canCreate ? [{ tag: clean, count: -1 }, ...matches] : matches;
 
-  return <Combobox.Root<{ tag: string; count: number }> items={suggestions} value={null} inputValue={value} onInputValueChange={setValue}
+  return <Combobox.Root<{ tag: string; count: number }> items={suggestions} value={null} inputValue={value} open={open} onOpenChange={setOpen}
+    onInputValueChange={(text, event) => { if (event.reason === "input-change") setValue(text); }}
     itemToStringLabel={item => item.tag} filter={null} autoHighlight openOnInputClick
-    onValueChange={item => { if (item) { onSelect(item.tag); setValue(""); } }}>
-    <Combobox.Input aria-label={label} placeholder={allowNew ? "e.g. Biology::Cell" : "Search tags"} render={<Input />} />
+    onValueChange={item => { if (item) { setOpen(false); onSelect(item.tag); setValue(""); } }}>
+    <Combobox.Input ref={inputRef} aria-label={label} placeholder={allowNew ? "e.g. Biology::Cell" : "Search tags"} render={<Input />} />
     <Combobox.Portal>
       <Combobox.Positioner className="z-[65] outline-none" sideOffset={4}>
         <Combobox.Popup className={cn(menuPopupClass, "min-w-(--anchor-width)")}>
@@ -163,8 +166,9 @@ export function CardTagEditor({ count, tags, onClose, onApply }: CardDialogProps
 }) {
   const [mode, setMode] = useState<"add" | "remove">("add");
   const [selected, setSelected] = useState<string[]>([]);
+  const input = useRef<HTMLInputElement>(null);
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent showCloseButton={false}>
+    <DialogContent showCloseButton={false} initialFocus={input}>
       <DialogHeader>
         <DialogTitle>Edit tags</DialogTitle>
         <DialogDescription>{count.toLocaleString()} {count === 1 ? "card" : "cards"} selected</DialogDescription>
@@ -173,7 +177,7 @@ export function CardTagEditor({ count, tags, onClose, onApply }: CardDialogProps
         <Button size="sm" variant={mode === "add" ? "pressed" : "ghost"} aria-pressed={mode === "add"} onClick={() => { setMode("add"); setSelected([]); }}>Add tags</Button>
         <Button size="sm" variant={mode === "remove" ? "pressed" : "ghost"} aria-pressed={mode === "remove"} onClick={() => { setMode("remove"); setSelected([]); }}>Remove tags</Button>
       </div>
-      <TagAutocomplete key={mode} tags={tags} allowNew={mode === "add"} selected={selected} onSelect={tag => setSelected(current => [...current, tag])} />
+      <TagAutocomplete key={mode} inputRef={input} tags={tags} allowNew={mode === "add"} selected={selected} onSelect={tag => setSelected(current => [...current, tag])} />
       {selected.length > 0 && <div className="flex flex-wrap gap-1">
         {selected.map(tag => <Button key={tag} size="xs" variant="secondary" aria-label={`Remove ${tag} from this edit`}
           onClick={() => setSelected(current => current.filter(value => value !== tag))}><span className="max-w-56 truncate">{tag}</span><X /></Button>)}

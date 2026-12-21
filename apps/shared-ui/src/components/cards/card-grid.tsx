@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Archive, CirclePause } from "lucide-react";
 import { memo, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { BrowseCard, BrowseCardSort } from "@/lib/card-state";
 import { CARD_COLUMNS, HEADER_HEIGHT, ROW_HEIGHT, type ColumnPreferences } from "./card-browser-state";
-import { CompactCardFace, browseDate, browseInterval, cardStateLabel } from "./card-preview";
+import { CompactCardFace, browseDate, browseDueDate, browseInterval, cardStateLabel } from "./card-preview";
 import { CardFlagIcon, CARD_FLAGS } from "./card-actions";
 
 type Column = typeof CARD_COLUMNS[number];
@@ -27,7 +27,7 @@ function CellValue({ card, id, showState, showFlag, now }: {
       {state === "Buried" && <Archive aria-hidden="true" />}
       {state}
     </span>;
-    case "due": return card.state || card.metadata.dueOverride ? browseDate(card.dueAt) : "";
+    case "due": return card.state || card.metadata.dueOverride ? browseDueDate(card.dueAt) : "";
     case "interval": return browseInterval(card.scheduledDays);
     case "lapses": return card.lapses;
     case "reviews": return card.reps;

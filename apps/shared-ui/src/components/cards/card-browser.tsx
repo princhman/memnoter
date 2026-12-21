@@ -24,7 +24,7 @@ import {
 } from "./card-actions";
 import {
   CARD_COLUMNS, HEADER_HEIGHT, ROW_HEIGHT, getCardBrowserView, readCardColumns, rememberCardBrowserView,
-  rememberCardColumns, type CardFilters,
+  rememberCardColumns, persistCardBrowserView, type CardFilters,
 } from "./card-browser-state";
 import { CardBrowserToolbar, NoCards } from "./card-browser-toolbar";
 import { CardGrid } from "./card-grid";
@@ -86,6 +86,12 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   useLayoutEffect(() => {
     rememberCardBrowserView(moduleId, { text, filters, sort, descending, focused, anchor: anchor.current, selected, details, top, left: scrollLeft.current });
   }, [moduleId, text, filters, sort, descending, focused, selected, details, top]);
+
+  useEffect(() => {
+    const save = () => persistCardBrowserView(moduleId);
+    window.addEventListener("pagehide", save);
+    return () => window.removeEventListener("pagehide", save);
+  }, [moduleId]);
 
   useLayoutEffect(() => {
     const grid = scroll.current;

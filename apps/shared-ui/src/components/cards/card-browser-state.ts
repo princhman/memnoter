@@ -15,7 +15,7 @@ export const CARD_COLUMNS: readonly {
   { id: "answer", label: "Answer", width: 154, primary: true },
   { id: "module", label: "Module", width: 130 },
   { id: "state", label: "State", width: 112 },
-  { id: "due", label: "Due", width: 90, numeric: true },
+  { id: "due", label: "Due", width: 94, numeric: true },
   { id: "interval", label: "Interval", width: 72, numeric: true },
   { id: "lapses", label: "Lapses", width: 70, numeric: true },
   { id: "reviews", label: "Reviews", width: 81, numeric: true },
@@ -73,8 +73,19 @@ export type CardBrowserView = {
 };
 
 const views = new Map<string, CardBrowserView>();
+const viewKey = "memnoter:cards:view";
+
+function restoredView(moduleId?: string): CardBrowserView | undefined {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(viewKey) ?? "null");
+    if (saved?.scope !== (moduleId ?? "") || !Array.isArray(saved?.view?.selected)) return;
+    return { ...saved.view, selected: new Set<string>(saved.view.selected) };
+  } catch {
+    return;
+  }
+}
 export function getCardBrowserView(moduleId?: string): CardBrowserView {
-  return views.get(moduleId ?? "") ?? {
+  return views.get(moduleId ?? "") ?? restoredView(moduleId) ?? {
     text: "", filters: { states: [] }, sort: "created", descending: true,
     selected: new Set(), details: false, top: 0, left: 0,
   };
@@ -85,4 +96,11 @@ export function rememberCardBrowserView(moduleId: string | undefined, view: Card
   views.delete(key);
   views.set(key, view);
   if (views.size > 16) views.delete(views.keys().next().value!);
+}
+
+export function persistCardBrowserView(moduleId?: string) {
+  const view = getCardBrowserView(moduleId);
+  try {
+    sessionStorage.setItem(viewKey, JSON.stringify({ scope: moduleId ?? "", view: { ...view, selected: [...view.selected] } }));
+  } catch { /* The current window still retains its view. */ }
 }

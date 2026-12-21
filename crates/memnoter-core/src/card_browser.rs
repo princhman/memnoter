@@ -478,6 +478,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browse_terms_match_fields_and_exclude_negated_states() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        let now = 1_790_000_000_000;
+        let day = study::study_day(&conn, now).unwrap();
+        conn.execute(
+            "insert into modules (id,name) values ('module','Cell Biology')",
+            [],
+        )
+        .unwrap();
+        for (id, front, due) in [
+            ("active", "A cell", day.end - 1),
+            ("suspended", "A cell", day.start),
+            ("future", "A cell", day.end + 1),
+            ("wrong", "A wall", day.start),
+        ] {
+            let answer = serde_json::json!([{ "type": "text", "text": "sodium" }, { "type": "text", "text": " pump" }]);
+            let question = serde_json::json!([{ "type": "text", "text": front }]);
+            conn.execute(
+                "insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at,state,lapses,scheduled_days)
+                 values (?1,'module','basic',?2,?3,?4,0,0,2,4,10)",
+                rusqlite::params![id, question.to_string(), answer.to_string(), due],
+            ).unwrap();
+            conn.execute(
+                "insert into card_tags values (?1,'bio::cell','Bio::Cell')",
+                [id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "insert into card_metadata (card_id,suspended) values ('suspended',1)",
+            [],
+        )
+        .unwrap();
+        let query = serde_json::from_value(serde_json::json!({
+            "includeIds": true,
+            "terms": [
+                {"kind":"module","value":"cell biology"},
+                {"kind":"text","value":"cell"},
+                {"kind":"text","value":"sodium pump"},
+                {"kind":"tag","value":"Bio"},
+                {"kind":"state","value":"suspended","negate":true},
+                {"kind":"property","property":"due","comparison":"le","value":0},
+                {"kind":"property","property":"lapses","comparison":"gt","value":3},
+                {"kind":"property","property":"interval","comparison":"ge","value":10}
+            ]
+        }))
+        .unwrap();
+        let matches = read_page(&conn, query, now).unwrap();
+        assert_eq!(matches.ids.unwrap(), ["active"]);
+    }
+
+    #[test]
     fn a_nested_tag_and_text_return_paged_matches_at_thirty_thousand_cards() {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::migrate(&conn).unwrap();
@@ -512,12 +565,41 @@ mod tests {
             0,
         )
         .unwrap();
+        let index = read_page(
+            &conn,
+            BrowseQuery {
+                include_ids: true,
+                limit: Some(20),
+                ..BrowseQuery::default()
+            },
+            0,
+        )
+        .unwrap();
+        let ids = index.ids.unwrap();
+        assert_eq!(index.total, 30_000);
+        assert_eq!(ids.len(), 30_000);
+        let tail = read_page(
+            &conn,
+            BrowseQuery {
+                card_ids: Some(ids[29_980..].iter().rev().cloned().collect()),
+                ..BrowseQuery::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(tail).unwrap()["cards"][0]["id"],
+            "card-30000"
+        );
         let elapsed = start.elapsed();
         eprintln!(
-            "30,000 cards, two tag/text pages and one text-only page: {:.1?}",
+            "30,000 cards, filter pages, full ID index and last window: {:.1?}",
             elapsed
         );
-        assert!(elapsed.as_millis() < 1000, "three pages took {elapsed:?}");
+        assert!(
+            elapsed.as_millis() < 1000,
+            "browse queries took {elapsed:?}"
+        );
         assert_eq!(
             serde_json::to_value(unfiltered).unwrap()["cards"][0]["id"],
             "card-00001"
