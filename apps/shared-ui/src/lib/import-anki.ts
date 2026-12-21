@@ -1,3 +1,4 @@
+import { audioLabel, MAX_AUDIO_BYTES, storedAudioMime } from "./card-audio.ts";
 import { Editor, type JSONContent } from "@tiptap/core";
 import { prosemirrorJSONToYDoc } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
@@ -38,38 +39,54 @@ export async function importAnki(session: AnkiSession, plan: AnkiImportPlan, pro
           editor.commands.setContent(module.document);
           editor.state.doc.check();
           const normalized = editor.getJSON();
-          const refs = new Set<string>();
+          const refs = new Map<string, string | undefined>();
           function visit(node: JSONContent, fn: (node: JSONContent) => void) { fn(node); node.content?.forEach(n => visit(n, fn)); }
           visit(normalized, node => {
-            if ((node.type === "image" || node.type === "inlineImage") && typeof node.attrs?.fileId === "string") refs.add(node.attrs.fileId);
+            if ((node.type === "image" || node.type === "inlineImage") && typeof node.attrs?.fileId === "string") refs.set(node.attrs.fileId, audioLabel(node.attrs.alt)?.mime);
           });
           const images: (Awaited<ReturnType<typeof bakeAnkiLabels>> & { id: string })[] = [];
           const ids = new Map<string, string>();
-          const imageRefs = [...refs];
+          const mediaRefs = [...refs.keys()];
+          const unavailable = new Set<string>();
           const sourceName = (ref: string) => plan.labels[ref] ? ref.slice(0, ref.lastIndexOf("#")) : ref;
-          for (let offset = 0; offset < imageRefs.length; offset += 16) {
-            const batch = imageRefs.slice(offset, offset + 16);
+          for (let offset = 0; offset < mediaRefs.length; offset += 16) {
+            const batch = mediaRefs.slice(offset, offset + 16);
             const names = [...new Set(batch.map(sourceName))];
-            progress(`Preparing images ${offset} / ${refs.size} for note ${noteProgress}…`);
+            progress(`Preparing media ${offset} / ${refs.size} for note ${noteProgress}…`);
             await breathe();
             const bytes = await readAnkiMedia(session.sourceId, names);
             const byName = new Map(names.map((name, index) => [name, bytes[index]]));
             for (const [index, ref] of batch.entries()) {
               const source = sourceName(ref);
-              const image = byName.get(source);
-              if (!image) throw new Error(`Image could not be read: ${source}`);
-              const baked = await bakeAnkiLabels(image, imageMime(source) ?? "image/png", plan.labels[ref] ?? [], warning => warnings.push(warning));
+              const bytes = byName.get(source);
+              if (!bytes) throw new Error(`Attachment could not be read: ${source}`);
+              const audio = refs.get(ref);
+              if (audio && (bytes.length === 0 || bytes.length > MAX_AUDIO_BYTES)) {
+                warnings.push(`“${source}” is empty or larger than 10 MB and couldn't be imported.`);
+                unavailable.add(ref);
+                continue;
+              }
+              const media = audio ? { bytes, mimeType: storedAudioMime(audio) }
+                : await bakeAnkiLabels(bytes, imageMime(source) ?? "image/png", plan.labels[ref] ?? [], warning => warnings.push(warning));
               const id = crypto.randomUUID();
-              images.push({ id, ...baked });
+              images.push({ id, ...media });
               ids.set(ref, id);
-              progress(`Preparing images ${offset + index + 1} / ${refs.size} for note ${noteProgress}…`);
+              progress(`Preparing media ${offset + index + 1} / ${refs.size} for note ${noteProgress}…`);
             }
           }
-          visit(normalized, node => { if (node.attrs?.fileId && ids.has(node.attrs.fileId)) node.attrs.fileId = ids.get(node.attrs.fileId); });
+          visit(normalized, node => {
+            const fileId = node.attrs?.fileId;
+            if (ids.has(fileId)) node.attrs!.fileId = ids.get(fileId);
+            if (unavailable.has(fileId)) {
+              node.type = "text";
+              node.text = "(audio unavailable)";
+              delete node.attrs;
+            }
+          });
           const persisted = prosemirrorJSONToYDoc(editor.schema, normalized, "default");
           let bytes: Uint8Array;
           try { bytes = Y.encodeStateAsUpdate(persisted); } finally { persisted.destroy(); }
-          progress(images.length ? `Saving note ${noteProgress} with ${images.length} ${images.length === 1 ? "image" : "images"}…` : `Saving note ${noteProgress}…`);
+          progress(images.length ? `Saving note ${noteProgress} with ${images.length} ${images.length === 1 ? "attachment" : "attachments"}…` : `Saving note ${noteProgress}…`);
           const id = images.length ? await saveAnkiModule(name, bytes, images)
             : await call<string>("import_module", { name, bytes: Array.from(bytes), images });
           saved.push({ id, name });

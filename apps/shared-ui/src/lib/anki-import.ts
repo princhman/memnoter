@@ -1,3 +1,4 @@
+import { audioInline, audioMime, backMediaAlt } from "./card-audio.ts";
 import { occlusionCardId } from "./card-id.ts";
 import type { AnkiLabel } from "./anki-labels.ts";
 import type { JSONContent } from "@tiptap/core";
@@ -153,30 +154,42 @@ function imagesAfter(context: Context, refs: AnkiImageRef[]): JSONContent[] {
   return blocks;
 }
 
-function warnAboutSounds(context: Context, ...fields: ReturnType<typeof htmlToLines>[]) {
-  for (const { sounds } of fields) {
-    for (const name of sounds) {
-      warn(context, mediaName(context, name) ? "Audio in Anki notes can't be imported." : "An audio file the notes refer to is missing from the package.");
+function inlineMedia(context: Context, assets: Set<string>, backOnly = false) {
+  const image = ({ src, alt }: AnkiImageRef) => {
+    const name = resolveImage(context, src);
+    if (!name) return;
+    assets.add(name);
+    return imageNode("inlineImage", name, backOnly ? backMediaAlt(alt) : alt);
+  };
+  const audio = (sources: string[]) => {
+    const names = sources.flatMap(src => {
+      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(src)) return [];
+      const name = mediaName(context, src);
+      return name ? [name] : [];
+    });
+    for (const name of names) {
+      const mime = audioMime(name);
+      if (!mime) continue;
+      assets.add(name);
+      return audioInline(name, name, mime, backOnly);
     }
-  }
+    warn(context, names.length ? "An audio file has an unsupported format." : "An audio file the notes refer to is missing from the package.");
+    return [];
+  };
+  return { image, audio };
 }
 
 const IMAGE_ONLY = "(image)";
+const hasImage = (lines: JSONContent[][]) => lines.some(line => line.some(node => node.type === "inlineImage"));
 
 type Blocks = { blocks: JSONContent[]; cards: number; owners?: { n: number; id: string }[] };
 
 function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }>): Blocks {
-  const images = new Set<string>();
-  const inlineImage = ({ src, alt }: AnkiImageRef) => {
-    const name = resolveImage(context, src);
-    if (!name) return;
-    images.add(name);
-    return imageNode("inlineImage", name, alt);
-  };
-  const front = htmlToLines(item.front, inlineImage);
-  const back = htmlToLines(item.back, inlineImage);
-  const extra = htmlToLines(item.extra, inlineImage);
-  warnAboutSounds(context, front, back, extra);
+  const assets = new Set<string>();
+  const { image, audio } = inlineMedia(context, assets);
+  const front = htmlToLines(item.front, image, audio);
+  const back = htmlToLines(item.back, image, audio);
+  const extra = htmlToLines(item.extra, image, audio);
   if (extra.lines.length) {
     if (back.lines.length) back.lines.push([]);
     back.lines.push(...extra.lines);
@@ -185,11 +198,11 @@ function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }
     if (hasContent(lines)) return joinLines(lines);
     // Released editors ignore inline images for card detection. Keep a text
     // fallback so they still recognize imported cards with image-only faces.
-    if (lines.some(line => line.some(node => node.type === "inlineImage"))) return joinLines([[text(IMAGE_ONLY)], ...lines]);
+    if (hasImage(lines)) return joinLines([[text(IMAGE_ONLY)], ...lines]);
   };
   const question = side(front.lines), answer = side(back.lines);
   if (!question || !answer) { warn(context, "A card with an empty front or back was skipped."); return { blocks: [], cards: 0 }; }
-  for (const name of images) context.images.add(name);
+  for (const name of assets) context.images.add(name);
   return {
     blocks: [
       paragraph([...defuse(question, { clozes: true, separators: true }), text(item.reversed ? " ::: " : " :: "), ...defuse(answer, { clozes: true, separators: false })]),
@@ -199,18 +212,37 @@ function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }
 }
 
 function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }>): Blocks {
-  const body = htmlToLines(clozeToHtml(item.text));
-  const extra = htmlToLines(item.extra);
-  warnAboutSounds(context, body, extra);
-  const joined = joinLines(body.lines);
-  const clozes = joined.filter(node => node.type === "text" && !node.marks?.some(mark => mark.type === "code")).map(node => node.text).join("\u0000").match(/\{\{[\s\S]+?\}\}/g)?.length ?? 0;
-  if (!hasContent(body.lines)) { warn(context, "A card with no text was skipped."); return { blocks: [], cards: 0 }; }
-  if (!clozes) warn(context, "Some cloze notes have no blanks that could be read; they were imported as plain text.");
-  if (body.images.length) warn(context, "Images inside cards are placed below the card.");
-  // Blanks with no text (an image only) vanish in conversion; skip their numbers so histories stay aligned.
-  const numbers = [...item.text.matchAll(/\{\{c(\d+)::([\s\S]*?)(?:::[^{}<>]*?)?\}\}/g)].filter(m => hasContent(htmlToLines(m[2]).lines)).map(m => Number(m[1]));
+  const { image, audio } = inlineMedia(context, context.images);
+  const numbers: number[] = [];
+  const inspectAnswer = (answer: string, n: number) => {
+    const inline = htmlToLines(answer);
+    const imageOnly = !hasContent(inline.lines) && inline.images.some(ref => {
+      const name = mediaName(context, ref.src);
+      return !!name && !!imageMime(name);
+    });
+    if (hasContent(inline.lines) || imageOnly || inline.sounds.some(src => {
+      const name = mediaName(context, src);
+      return !!name && !!audioMime(name);
+    })) numbers.push(n);
+    return imageOnly ? IMAGE_ONLY + answer : answer;
+  };
+  const body = htmlToLines(clozeToHtml(item.text, inspectAnswer), image, audio);
+  const back = inlineMedia(context, context.images, true);
+  const extraMedia: JSONContent[] = [];
+  const extra = htmlToLines(item.extra, ref => {
+    const image = back.image(ref);
+    if (image) extraMedia.push(image);
+    return undefined;
+  }, sources => {
+    extraMedia.push(...back.audio(sources));
+    return [];
+  });
+  if (!hasContent(body.lines) && !hasImage(body.lines)) { warn(context, "A card with no text was skipped."); return { blocks: [], cards: 0 }; }
+  if (!numbers.length) warn(context, "Some cloze notes have no blanks that could be read; they were imported as plain text.");
   const groups = new Map<number, string[]>();
-  numbers.slice(0, clozes).forEach((n, index) => groups.set(n, [...groups.get(n) ?? [], `c${index + 1}`]));
+  numbers.forEach((n, index) => groups.set(n, [...groups.get(n) ?? [], `c${index + 1}`]));
+  const joined = joinLines(body.lines);
+  joined.push(...extraMedia);
   const block = paragraph(joined);
   block.attrs = { ...block.attrs, clozeGroups: [...groups.values()].filter(g => g.length > 1) };
   const owners = [...groups].map(([n, ids]) => ({ n, id: ids[0] }));
@@ -218,7 +250,6 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
     owners,
     blocks: [
       block,
-      ...imagesAfter(context, [...body.images, ...extra.images]),
       ...(hasContent(extra.lines) ? [paragraph(defuse(joinLines(extra.lines)))] : []),
     ],
     cards: groups.size,
@@ -232,9 +263,9 @@ function occlusionBlocks(context: Context, item: Extract<AnkiItem, { kind: "occl
   if (item.labels?.length) context.labels[item.image + "#" + item.noteId] = item.labels;
   const image = imageBlock(context, item.image, masks);
   if (item.labels?.length) image.attrs = { ...image.attrs, fileId: item.image + "#" + item.noteId };
-  const header = htmlToLines(item.header);
-  const extra = htmlToLines(item.extra);
-  warnAboutSounds(context, header, extra);
+  const { audio } = inlineMedia(context, context.images);
+  const header = htmlToLines(item.header, undefined, audio);
+  const extra = htmlToLines(item.extra, undefined, audio);
   return {
     blocks: [
       ...(hasContent(header.lines) ? [paragraph(defuse(joinLines(header.lines)))] : []),
