@@ -339,6 +339,14 @@ fn json_column(text: String) -> serde_json::Value {
 // changing either FSRS schedule or adding local burial state. Only exact basic
 // forward/reverse pairs in the same note participate; clozes are independent.
 const SIBLING_DELAY_MS: i64 = 10 * 60 * 1000;
+const REVIEWED_SIBLING: &str = "c.kind='basic' and s.kind='basic'
+    and s.module_id=c.module_id and s.deleted_at is null and s.last_review_at is not null
+    and s.id=case
+        when instr(c.id, ':')=0 then c.id||':reverse'
+        when substr(c.id,-8)=':reverse' then substr(c.id,1,length(c.id)-8)
+    end";
+const SIDEBAR_OVERLAY: &str =
+    "suspended or buried_until is not null or reset_revision is not null or override_revision is not null";
 
 pub(crate) fn review_availability() -> String {
     format!(
@@ -347,21 +355,11 @@ pub(crate) fn review_availability() -> String {
                 coalesce(meta.flag,0) as flag, meta.reset_at, meta.override_due, meta.override_set_at,
                 meta.reset_revision, meta.override_revision,
                 (meta.reset_revision is not null) as reset,
-                (meta.override_revision is not null) as override_active,
-                coalesce(s.last_review_at + {SIBLING_DELAY_MS},0) as available_at
+                (meta.override_revision is not null) as override_active
             from cards c left join card_metadata meta on meta.card_id=c.id
-            left join study_options mo on mo.scope=c.module_id and mo.field='burySiblings'
-            left join cards s on c.kind='basic' and s.kind='basic'
-              and coalesce(nullif(mo.value,'\"inherit\"'),
-                    (select value from study_options where scope='' and field='burySiblings'),'false')<>'true'
-              and s.module_id=c.module_id and s.deleted_at is null
-              and s.id=case
-                  when instr(c.id, ':')=0 then c.id||':reverse'
-                  when substr(c.id,-8)=':reverse' then substr(c.id,1,length(c.id)-8)
-              end
         ), effective_cards as (
             select id,module_id,kind,front,back,section,created_at,deleted_at,
-                suspended,buried_until,flag,reset_at,override_due,override_set_at,available_at,reps as stored_reps,
+                suspended,buried_until,flag,reset_at,override_due,override_set_at,reps as stored_reps,
                 reset_revision,override_revision,
                 case when override_active then override_due when reset then reset_at else due_at end as due_at,
                 case when reset then 0 else stability end as stability,
@@ -377,7 +375,13 @@ pub(crate) fn review_availability() -> String {
                 case when not reset then fsrs_model end as fsrs_model
             from schedule_overlay
         ), review_cards as (
-            select *,max(due_at,available_at) as review_due_at from effective_cards
+            select c.*, coalesce(s.last_review_at + {SIBLING_DELAY_MS},0) as available_at,
+                max(c.due_at,coalesce(s.last_review_at + {SIBLING_DELAY_MS},0)) as review_due_at
+            from effective_cards c
+            left join study_options mo on mo.scope=c.module_id and mo.field='burySiblings'
+            left join cards s on {REVIEWED_SIBLING}
+              and coalesce(nullif(mo.value,'\"inherit\"'),
+                    (select value from study_options where scope='' and field='burySiblings'),'false')<>'true'
         )"
     )
 }
@@ -753,19 +757,45 @@ fn read_due_counts(
     day_end: i64,
     created_at_cutoff: Option<i64>,
 ) -> CommandResult<Vec<DueCount>> {
-    let availability = review_availability();
+    let use_overlay: bool = conn
+        .prepare_cached(&format!(
+            "select exists(select 1 from card_metadata where {SIDEBAR_OVERLAY})
+                 or exists(select 1 from study_options where field='burySiblings' and value='true')",
+        ))
+        .map_err(db_err)?
+        .query_row([], |row| row.get(0))
+        .map_err(db_err)?;
+    let (availability, visibility) = if use_overlay {
+        (
+            review_availability(),
+            "and not suspended and coalesce(buried_until,0)<=?1",
+        )
+    } else {
+        // Flags and tags do not affect the sidebar, even on a fully tagged deck.
+        (
+            format!(
+                "with review_cards as (
+                    select c.module_id,c.state,c.created_at,c.last_review_at,c.deleted_at,
+                        max(c.due_at,coalesce(s.last_review_at+{SIBLING_DELAY_MS},0)) as review_due_at
+                    from cards c left join cards s on {REVIEWED_SIBLING}
+                 )"
+            ),
+            "",
+        )
+    };
     let mut stmt = conn
         .prepare_cached(&format!(
             // FSRS states: 0 new, 1 learning, 2 review, 3 relearning.
-            "{availability}
-             select module_id, sum(review_due_at <= ?1), sum(review_due_at <= ?1 and state = 0),
-                 sum(review_due_at <= ?1 and state in (1, 3)), sum(review_due_at <= ?1 and state = 2),
-                 sum(review_due_at > ?1 and state = 0), sum(review_due_at > ?1 and state in (1, 3)),
-                 sum(review_due_at > ?1 and state = 2)
-             from review_cards
-             where deleted_at is null and review_due_at <= max(?1, ?2)
-               and not suspended and coalesce(buried_until,0)<=?1
-               and (?3 is null or state != 0 or last_review_at is not null or created_at < ?3)
+            "{availability}, eligible as materialized (
+                 select module_id, review_due_at, state from review_cards
+                 where deleted_at is null {visibility}
+                   and (?3 is null or state!=0 or last_review_at is not null or created_at<?3)
+             )
+             select module_id, sum(review_due_at<=?1), sum(review_due_at<=?1 and state=0),
+                 sum(review_due_at<=?1 and state in (1,3)), sum(review_due_at<=?1 and state=2),
+                 sum(review_due_at>?1 and state=0), sum(review_due_at>?1 and state in (1,3)),
+                 sum(review_due_at>?1 and state=2)
+             from eligible where review_due_at<=max(?1,?2)
              group by module_id order by module_id"
         ))
         .map_err(db_err)?;
@@ -2087,6 +2117,30 @@ mod tests {
         let other: i64 = f.column("select count(*) from review_log where card_id = ?1", "2");
         assert_eq!((cards, logs, other), (0, 0, 1));
     }
+    #[test]
+    fn sidebar_counts_compute_availability_once_per_card() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+
+        let f = Fixture::new();
+        let conn = f.db.lock().unwrap();
+        conn.execute_batch(
+            "with recursive n(i) as (values(1) union all select i+1 from n where i<30000)
+             insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+             select 'id-'||i,'a','basic','[]','[]',10,0,0 from n;",
+        ).unwrap();
+        let work = Arc::new(AtomicUsize::new(0));
+        let counter = work.clone();
+        conn.progress_handler(1000, Some(move || {
+            counter.fetch_add(1000, Ordering::Relaxed);
+            false
+        })).unwrap();
+        let counts = read_due_counts(&conn, 30, 30, None).unwrap();
+        assert_eq!((counts[0].count, counts[0].new), (30_000, 30_000));
+        let instructions = work.load(Ordering::Relaxed);
+        eprintln!("sidebar count used {instructions} SQLite instructions");
+        assert!(instructions < 4_000_000, "sidebar count used {instructions} SQLite instructions");
+    }
+
     #[test]
     fn retaining_a_card_after_the_cutoff_reserves_its_new_slot() {
         let f = Fixture::new();

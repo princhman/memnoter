@@ -152,9 +152,20 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let order = query.sort.expression();
     let direction = if query.descending { "desc" } else { "asc" };
+    let (module_join, collation) = if matches!(query.sort, Sort::Module) {
+        ("join modules m on m.id=c.module_id", "collate nocase")
+    } else {
+        ("", "")
+    };
+    // Page over keys before fetching card faces, tags and sibling availability.
     let sql = format!(
-        "{} select {},c.created_at from review_cards c join modules m on m.id=c.module_id
-         {filter} order by {order} {direction},c.id limit ? offset ?",
+        "{}, page as materialized (
+             select c.id,{order} as sort_key from effective_cards c {module_join}
+             {filter} order by sort_key {direction},c.id limit ? offset ?
+         )
+         select {},c.created_at from page p
+         cross join review_cards c on c.id=p.id join modules m on m.id=c.module_id
+         order by p.sort_key {collation} {direction},p.id",
         cards::review_availability(),
         cards::CARD_COLUMNS,
     );
@@ -249,6 +260,23 @@ mod tests {
             serde_json::to_value(unfiltered).unwrap()["cards"][0]["id"],
             "card-00001"
         );
+        // Track SQLite work as well as the rows. The deep page should sort
+        // keys without looking up card tags and sibling delays for the prefix.
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        let work = Arc::new(AtomicUsize::new(0));
+        let counter = work.clone();
+        conn.progress_handler(1000, Some(move || {
+            counter.fetch_add(1000, Ordering::Relaxed);
+            false
+        })).unwrap();
+        let deep = read_page(&conn, BrowseQuery {
+            offset: 29_000, limit: Some(20), ..BrowseQuery::default()
+        }, 0).unwrap();
+        assert_eq!(serde_json::to_value(deep).unwrap()["cards"][0]["id"], "card-29001");
+        let instructions = work.load(Ordering::Relaxed);
+        eprintln!("deep page used {instructions} SQLite instructions");
+        assert!(instructions < 1_400_000, "deep page used {instructions} SQLite instructions");
+
         let first = serde_json::to_value(first).unwrap();
         let second = serde_json::to_value(second).unwrap();
         assert_eq!(first["cards"][0]["id"], "card-29999");

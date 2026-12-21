@@ -56,6 +56,8 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
             reset_at integer, override_due integer, override_set_at integer,
             reset_revision text, override_revision text
          ) without rowid;
+         create index if not exists card_sidebar_overlays on card_metadata(card_id)
+            where suspended or buried_until is not null or reset_revision is not null or override_revision is not null;
          create table if not exists card_tags (
             card_id text references cards(id) on delete cascade,
             tag_key text not null, name text not null, primary key(card_id, tag_key)
@@ -64,6 +66,8 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
          create index if not exists card_browse_module on cards(module_id, due_at, id) where deleted_at is null;
          create index if not exists card_browse_created on cards(created_at, id) where deleted_at is null;
          create index if not exists review_log_day on review_log(review_time, card_id, state);
+         create index if not exists cards_reviewed_siblings on cards(module_id,id,last_review_at)
+            where kind='basic' and deleted_at is null and last_review_at is not null;
          create index if not exists cards_siblings on cards(module_id, substr(id, 1, instr(id || ':', ':') - 1))
             where deleted_at is null;
          create table if not exists study_options (
@@ -210,10 +214,11 @@ fn store(
     field: &str,
     entry: &Entry,
 ) -> CommandResult<bool> {
-    Ok(conn.execute(
+    Ok(conn.prepare_cached(
         "insert into card_state_entries(shard, card_id, field, version, origin, value) values (?1, ?2, ?3, ?4, ?5, ?6)
          on conflict(card_id,field) do update set version=excluded.version, origin=excluded.origin, value=excluded.value
          where version<excluded.version",
+    ).map_err(db_err)?.execute(
         params![bucket, id, field, entry.version, entry.origin, entry.value.to_string()],
     ).map_err(db_err)? > 0)
 }
@@ -322,11 +327,9 @@ fn lineage_entries(conn: &Connection, id: &str) -> CommandResult<Entries> {
 
 pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     if !conn
-        .query_row(
-            "select exists(select 1 from cards where id=?1)",
-            [id],
-            |r| r.get::<_, bool>(0),
-        )
+        .prepare_cached("select exists(select 1 from cards where id=?1)")
+        .map_err(db_err)?
+        .query_row([id], |r| r.get::<_, bool>(0))
         .map_err(db_err)?
     {
         return Ok(());
@@ -335,7 +338,7 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     if entries.is_empty() {
         conn.execute("delete from card_metadata where card_id=?1", [id])
             .map_err(db_err)?;
-        conn.execute("delete from card_tags where card_id=?1", [id])
+        conn.prepare_cached("delete from card_tags where card_id=?1").map_err(db_err)?.execute([id])
             .map_err(db_err)?;
         return Ok(());
     }
@@ -350,17 +353,18 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
             .filter(|entry| !entry.value.is_null() && !acknowledged.contains(entry.origin.as_str()))
             .map(|entry| entry.origin.as_str())
     };
-    conn.execute(
+    conn.prepare_cached(
         "insert into card_metadata values (?1,?2,?3,?4,?5,?6,?7,?8,?9)
          on conflict(card_id) do update set suspended=excluded.suspended, buried_until=excluded.buried_until,
            flag=excluded.flag, reset_at=excluded.reset_at, override_due=excluded.override_due,
            override_set_at=excluded.override_set_at, reset_revision=excluded.reset_revision,
            override_revision=excluded.override_revision",
+    ).map_err(db_err)?.execute(
         params![id, field("suspended").as_bool().unwrap_or(false), field("buriedUntil").as_i64(),
             field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(),
             due["setAt"].as_i64(), active("resetAt"), active("dueOverride")],
     ).map_err(db_err)?;
-    conn.execute("delete from card_tags where card_id=?1", [id])
+    conn.prepare_cached("delete from card_tags where card_id=?1").map_err(db_err)?.execute([id])
         .map_err(db_err)?;
     let mut insert = conn
         .prepare_cached("insert into card_tags values (?1,?2,?3)")
@@ -391,11 +395,9 @@ pub(crate) fn project_module(conn: &Connection, module: &str) -> CommandResult<(
 }
 
 fn require_live(conn: &Connection, id: &str) -> CommandResult<()> {
-    conn.query_row(
-        "select 1 from cards where id=?1 and deleted_at is null",
-        [id],
-        |_| Ok(()),
-    )
+    conn.prepare_cached("select 1 from cards where id=?1 and deleted_at is null")
+    .map_err(db_err)?
+    .query_row([id], |_| Ok(()))
     .optional()
     .map_err(db_err)?
     .ok_or_else(|| "The card no longer exists".into())
