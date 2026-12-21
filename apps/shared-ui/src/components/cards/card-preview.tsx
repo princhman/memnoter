@@ -44,14 +44,19 @@ function compactPart(segment: Segment | { type: "audio" }): ReactNode {
     case "hidden": return <span className="cards-cloze" aria-label="Cloze blank">[…]</span>;
     case "break": return " ";
     case "math": return <InlineMath tex={segment.tex} />;
-    case "image": return <span className="cards-media"><ImageIcon aria-hidden="true" />{segment.alt || "Image"}</span>;
+    case "image": {
+      // Anki's media compatibility format stores audio as an image node.
+      const alt = segment.alt?.replace(/^memnoter-cloze-back:/, "");
+      if (alt?.startsWith("memnoter-audio:")) return compactPart({ type: "audio" });
+      return <span className="cards-media"><ImageIcon aria-hidden="true" />{alt || "Image"}</span>;
+    }
     case "audio": return <span className="cards-media"><Volume2 aria-hidden="true" />Audio</span>;
     case "text": return compactText(segment.text);
   }
 }
 
 function compactText(text: string) {
-  if (!text.includes("[sound:")) return text;
+  if (!/\[sound:/i.test(text)) return text;
   return text.split(/(\[sound:[^\]\r\n]+\])/gi).map((part, index) =>
     /^\[sound:/i.test(part) ? <Fragment key={index}>{compactPart({ type: "audio" })}</Fragment> : part);
 }
