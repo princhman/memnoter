@@ -195,6 +195,41 @@ test("a cloze blank holding only an image does not shift the other blanks' histo
   } finally { editor.destroy(); }
 });
 
+test("whole inline formulas become clozes and partial formulas retain their text", () => {
+  const schedule = { kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [] };
+  const source = {
+    decks: [{ id: 1, name: "Math", cardCount: 3 }], media: [], warnings: [],
+    items: [{
+      noteId: 1, deckId: 1, notetype: "Cloze", kind: "cloze",
+      text: String.raw`Find \( {{c3::\frac{x}{y}}} \); \( {{c4::a}} + b \); and {{c5::explain}}.`,
+      extra: "", cards: [2, 3, 4].map(ord => ({ ...schedule, ord })),
+    }],
+  };
+  const plan = prepareAnkiImport(source, defaultSelection(source.decks));
+  assert.equal(plan.cards, 2);
+  assert.equal(plan.skippedCards, 1);
+  assert.match(plan.warnings.join("\n"), /hid part of a formula was skipped/);
+  const module = plan.modules[0];
+  const editor = editorFor(module.document);
+  try {
+    const cards = extractCards(editor.state.doc);
+    assert.deepEqual(cards.map(card => card.id), module.histories.map(history => history.cardId));
+    assert.deepEqual(module.histories.map(history => history.anki.ord), [2, 4]);
+    assert.ok(cards[0].front.some(segment => segment.type === "blank"));
+    assert.ok(cards[0].front.some(segment => segment.type === "math" && segment.tex === "a + b"));
+    const answer = cards[0].back.find(segment => segment.type === "cloze");
+    assert.deepEqual(answer.children, [{ type: "math", tex: "\\frac{x}{y}" }]);
+  } finally { editor.destroy(); }
+  const partialOnly = prepareAnkiImport({
+    ...source,
+    decks: [{ ...source.decks[0], cardCount: 1 }],
+    items: [{ ...source.items[0], text: "\\( {{c4::a}} + b \\)", cards: [{ ...schedule, ord: 3 }] }],
+  }, defaultSelection(source.decks));
+  assert.equal(partialOnly.cards, 0);
+  assert.equal(partialOnly.skippedCards, 1);
+  assert.equal(partialOnly.modules[0].document.content[0].content[0].content[0].text, "a + b");
+});
+
 test("large modules split at card boundaries and keep their headings and review histories", () => {
   const decks = [{ id: 1, name: "Course", cardCount: 1999 }, { id: 2, name: "Course::Chapter", cardCount: 3 }];
   const schedule = ord => ({ ord, kind: "new", due: null, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, suspended: false, reviews: [] });

@@ -53,12 +53,13 @@ export function cardGridRowId(id: string) {
 }
 
 export function CardGrid({
-  scroll, columns, preferences, ids, cards, first, end, focused, selected, sort, descending, now,
+  scroll, columns, preferences, compact, ids, cards, first, end, focused, selected, sort, descending, now,
   onSort, onResize, onScroll, onKey, onSelect, onOpen, pending,
 }: {
   scroll: RefObject<HTMLDivElement | null>;
   columns: readonly Column[];
   preferences: ColumnPreferences;
+  compact: boolean;
   ids: readonly string[];
   cards: ReadonlyMap<string, BrowseCard>;
   first: number;
@@ -98,7 +99,7 @@ export function CardGrid({
     grip.addEventListener("pointercancel", finish);
   }
 
-  const widths = columns.map(column => preferences.widths[column.id] ?? column.width);
+  const widths = columns.map(column => preferences.widths[column.id] ?? (compact && column.primary ? column.width - 35 : column.width));
   const innerWidth = widths.reduce((sum, width) => sum + width, 0);
   const template = columns.map((column, index) => {
     const width = widths[index];

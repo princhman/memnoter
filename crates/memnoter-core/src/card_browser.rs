@@ -262,7 +262,7 @@ pub fn browse(db: &Db, query: BrowseQuery, now: Option<i64>) -> CommandResult<Pa
 }
 
 fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<Page> {
-    if let Some(ids) = query.card_ids {
+    if let Some(ids) = query.card_ids.as_ref().filter(|_| !query.include_ids) {
         let cards = cards_by_id(conn, &ids[..ids.len().min(500)])?;
         return Ok(Page {
             total: cards.len(),
@@ -290,6 +290,10 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
     let availability = cards::review_availability();
     let mut filter = String::from(" where c.deleted_at is null");
     let mut args: Vec<Value> = Vec::new();
+    if let Some(ids) = &query.card_ids {
+        filter.push_str(" and c.id in (select value from json_each(?))");
+        args.push(serde_json::to_string(ids).map_err(db_err)?.into());
+    }
     let text = query
         .text
         .as_deref()

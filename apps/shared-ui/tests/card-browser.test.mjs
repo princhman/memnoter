@@ -23,7 +23,7 @@ before(async () => {
   browser = await webkit.launch();
 });
 
-async function withTable(run, { timezoneId, now, count = 180, width = 1100 } = {}) {
+async function withTable(run, { timezoneId, now, count = 180, width = 1100, ankiSession } = {}) {
   const child = spawn(`${workspace}/target/debug/examples/command-harness`, [], {
     stdio: ["pipe", "pipe", "inherit"],
     env: timezoneId ? { ...process.env, TZ: timezoneId } : process.env,
@@ -66,6 +66,8 @@ async function withTable(run, { timezoneId, now, count = 180, width = 1100 } = {
     doc.destroy();
     await call("sync_cards", { moduleId, cards });
     await page.exposeFunction("rustCall", (command, args) => {
+      if (command === "pick_anki_package") return ankiSession;
+      if (command === "close_anki_package") return null;
       if (command.startsWith("plugin:") || command === "set_editor_history") return 1;
       if (command === "local_backup_settings") return { enabled: false, folder: null, warnings: [] };
       return call(command, args);
@@ -194,7 +196,81 @@ test("Cards shows its initial sort, the full due year and newest reviews first",
         await page.screenshot({ path: `${process.env.CARD_TABLE_PROOF_DIR}/cards-round-2-${colorScheme}.png`, animations: "disabled" });
       }
     }
-  }, { timezoneId: "UTC", now: new Date("2026-12-22T12:00:00Z"), width: 1440 }));
+  }, { timezoneId: "UTC", now: new Date("2026-12-22T12:00:00Z"), width: 1280 }));
+
+test("closing selection menus and dialogs restores the grid shortcuts", () =>
+  withTable(async ({ grid, page }) => {
+    const rows = grid.locator("[data-loaded=true]");
+    await rows.first().click();
+    const selection = page.getByRole("group", { name: "Selection actions" });
+    const pressDown = async index => {
+      await page.locator(".cards-grid:focus").waitFor();
+      await page.keyboard.press("ArrowDown");
+      await rows.nth(index).and(grid.locator('[aria-selected="true"]')).waitFor();
+    };
+
+    await selection.getByRole("button", { name: "Flag", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Red", exact: true }).click();
+    await pressDown(1);
+    await selection.getByRole("button", { name: "More card actions" }).click();
+    await page.getByRole("menuitem", { name: "Set due date…" }).click();
+    await page.getByRole("dialog", { name: "Set due date" }).waitFor();
+    await page.keyboard.press("Escape");
+    await pressDown(2);
+    await selection.getByRole("button", { name: "Suspend", exact: true }).click();
+    await pressDown(3);
+    await selection.getByRole("button", { name: "More card actions" }).click();
+    await page.getByRole("menuitem", { name: "Export cards…" }).click();
+    await page.getByRole("dialog", { name: "Export cards" }).waitFor();
+    await page.keyboard.press("Escape");
+    await pressDown(4);
+  }, { count: 6 }));
+
+test("Open imported cards shows only the cards saved by the import, across modules", () => {
+  const schedule = { kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [] };
+  const ankiSession = {
+    sourceId: "test-math", fileName: "study.apkg",
+    package: {
+      decks: [{ id: 1, name: "Algebra", cardCount: 2 }, { id: 2, name: "Physics", cardCount: 1 }],
+      media: [], warnings: [],
+      items: [
+        { noteId: 1, deckId: 1, notetype: "Cloze", kind: "cloze", text: "Solve \\( {{c1::x}} \\) when \\( {{c2::n}} + 1 = 2 \\)", extra: "",
+          cards: [{ ...schedule, ord: 0 }, { ...schedule, ord: 1 }] },
+        { noteId: 2, deckId: 2, notetype: "Basic", kind: "basic", front: "Unit of force?", back: "Newton", extra: "", reversed: false,
+          cards: [{ ...schedule, ord: 0 }] },
+      ],
+    },
+  };
+  return withTable(async ({ page, grid, search }) => {
+    await page.getByRole("button", { name: "Add module", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Import cards…" }).click();
+    await page.getByRole("button", { name: /Anki package/ }).click();
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByText("Import details", { exact: true }).click();
+    await page.getByText("A cloze that hid part of a formula was skipped. The formula stayed in the note.").waitFor();
+    await page.getByRole("button", { name: "Import 2 cards", exact: true }).click();
+    await page.getByText("Imported 2 modules and 2 cards.", { exact: true }).waitFor();
+    await page.getByText("Left out 1 other card.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Open imported cards" }).click();
+    await page.waitForURL(/\/cards\?imported=/);
+    await page.getByText("2 cards", { exact: true }).waitFor();
+    await grid.getByRole("gridcell", { name: "Algebra" }).waitFor();
+    await grid.getByRole("gridcell", { name: "Physics" }).waitFor();
+    if (process.env.CARD_TABLE_PROOF_DIR) {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
+        await page.screenshot({ path: `${process.env.CARD_TABLE_PROOF_DIR}/imported-cards-${colorScheme}.png`, animations: "disabled" });
+      }
+    }
+    await search.fill("force");
+    await page.getByText("1 card", { exact: true }).waitFor();
+    assert.deepEqual(await grid.locator('[data-column="module"]').allTextContents(), ["Physics"]);
+    await page.getByRole("button", { name: "Clear imported cards filter" }).click();
+    await page.getByText("5 cards", { exact: true }).waitFor();
+  }, { count: 3, width: 1280, ankiSession });
+});
 
 test("undo skips a deleted card and still reaches earlier edits", () =>
   withTable(async ({ call, page, grid, moduleId, cards }) => {

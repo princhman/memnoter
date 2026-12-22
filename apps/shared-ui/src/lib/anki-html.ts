@@ -12,6 +12,7 @@ const BLOCK_TAGS = new Set(["div", "p", "ul", "ol", "li", "pre", "blockquote", "
 const MARK_TAGS: Record<string, string> = { b: "bold", strong: "bold", i: "italic", em: "italic", u: "underline", s: "strike", strike: "strike", del: "strike", code: "code" };
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 const ZERO_WIDTH_SPACE = "​";
+const ANKI_MATH = /\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g;
 
 export function decodeEntities(text: string) {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, entity: string) => {
@@ -40,7 +41,7 @@ function pushText(line: JSONContent[], text: string, marks: Mark[]) {
 
 /** `\(x\)` and `\[x\]` become inline math nodes; the rest stays text. */
 function pushWithMath(line: JSONContent[], text: string, marks: Mark[]) {
-  const pattern = /\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g;
+  const pattern = new RegExp(ANKI_MATH);
   let from = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const tex = (match[1] ?? match[2]).replace(/ /g, " ").trim();
@@ -184,7 +185,29 @@ export function defuse(inline: JSONContent[], { clozes = true, separators = true
 }
 
 /** Visit clozes in source order, including formatted hints. */
-export function replaceAnkiClozes(html: string, convert: (answer: string, number: number, hint?: string, raw?: string) => string) {
-  return html.replace(/\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g,
+export function replaceAnkiClozes(html: string, convert: (answer: string, number: number, hint?: string, raw?: string) => string, insideMath = false) {
+  // Closing braces for TeX groups can be adjacent to the cloze's closing pair.
+  const pattern = insideMath
+    ? /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}(?!\})/g
+    : /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g;
+  return html.replace(pattern,
     (raw, number: string, answer: string, hint?: string) => convert(answer, Number(number), hint, raw));
+}
+
+/** The editor can hide a whole inline formula, with the braces outside its node. */
+export function moveMathClozes(html: string, onPartial: (number: number, hint?: string) => void) {
+  return html.replace(ANKI_MATH, (formula, inline: string | undefined, display: string | undefined) => {
+    const tex = (inline ?? display ?? "").trim();
+    let whole: string | undefined;
+    const unwrapped = replaceAnkiClozes(tex, (answer, number, hint, raw) => {
+      if (raw === tex && answer.trim()) {
+        const math = formula.slice(0, 2) + answer + formula.slice(-2);
+        whole = "{{c" + number + "::" + math + (hint === undefined ? "" : "::" + hint) + "}}";
+      } else {
+        onPartial(number, hint);
+      }
+      return answer;
+    }, true);
+    return whole ?? (tex === unwrapped ? formula : formula.slice(0, 2) + unwrapped + formula.slice(-2));
+  });
 }

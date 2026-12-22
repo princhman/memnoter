@@ -93,6 +93,7 @@ export async function importAnki(
   if (importing) throw new Error("A card import is already in progress.");
   importing = true;
   const saved: { id: string; name: string }[] = [];
+  const cardIds: string[] = [];
   const warnings = [...plan.warnings];
   const counts = { cards: 0, suspended: 0, tagged: 0, flagged: 0, scheduled: 0, reviews: 0 };
   const savedAttachments = new Set<string>();
@@ -220,6 +221,7 @@ export async function importAnki(
             : call<string>("import_card_module", { name, bytes: Array.from(bytes), cards: cardData }), progress, permit);
           stagingId = undefined;
           saved.push({ id, name });
+          for (const card of cards) cardIds.push(card.id);
           counts.cards += cards.length;
           for (const ref of ids.keys()) savedAttachments.add(sourceName(ref));
           counts.suspended += metadata.filter(card => card.suspended).length;
@@ -232,7 +234,7 @@ export async function importAnki(
           catch (error) { console.error("Could not refresh search for imported cards", error); }
         } finally { persisted.destroy(); }
       }
-      return { modules: saved, ...counts, attachments: savedAttachments.size, warnings, settingsModules };
+      return { modules: saved, cardIds, ...counts, attachments: savedAttachments.size, warnings, settingsModules };
     });
   } catch (error) {
     const completed = saved.length ? ` Saved modules: ${saved.map(m => m.name).join(", ")}.` : "";

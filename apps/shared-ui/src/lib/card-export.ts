@@ -9,6 +9,7 @@ export const exportCardsLabel = "Export cards…";
 export type CardExportRequest = {
   moduleId?: string;
   selected?: string[];
+  onClose?: () => void;
 };
 
 export type CardExportScope = { type: "all" } | { type: "module"; id: string } | { type: "selection"; ids: string[] };

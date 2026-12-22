@@ -3,7 +3,7 @@ import { occlusionCardId } from "./card-id.ts";
 import type { StudyOptions } from "./card-state.ts";
 import type { AnkiLabel } from "./anki-labels.ts";
 import type { JSONContent } from "@tiptap/core";
-import { replaceAnkiClozes, defuse, hasContent, htmlToLines, joinLines, type AnkiImageRef } from "./anki-html.ts";
+import { replaceAnkiClozes, moveMathClozes, defuse, hasContent, htmlToLines, joinLines, type AnkiImageRef } from "./anki-html.ts";
 import { imageMime } from "./folder-import.ts";
 import { maskCards, validMasks, type Mask } from "./occlusion.ts";
 
@@ -197,7 +197,7 @@ function inlineMedia(context: Context, assets: Set<string>, backOnly = false) {
 const IMAGE_ONLY = "(image)";
 const hasImage = (lines: JSONContent[][]) => lines.some(line => line.some(node => node.type === "inlineImage"));
 
-type Blocks = { blocks: JSONContent[]; cards: number; hints?: number; owners?: { n: number; id: string }[] };
+type Blocks = { blocks: JSONContent[]; cards: number; hints?: number; owners?: { n: number; id: string }[]; keepAsNote?: boolean };
 
 function basicBlocks(context: Context, item: Extract<AnkiItem, { kind: "basic" }>): Blocks {
   const assets = new Set<string>();
@@ -243,10 +243,23 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
     return imageOnly ? IMAGE_ONLY + answer : answer;
   };
   const hints = new Set<string>();
-  const body = htmlToLines(replaceAnkiClozes(item.text, (answer, number, hint) => {
+  const partialMath = new Set<number>();
+  const keepHint = (number: number, hint?: string) => {
     if (hint?.trim()) hints.add(`<div>Blank ${number} hint: ${hint}</div>`);
+  };
+  const source = moveMathClozes(item.text, (number, hint) => {
+    partialMath.add(number);
+    keepHint(number, hint);
+  });
+  const body = htmlToLines(replaceAnkiClozes(source, (answer, number, hint) => {
+    keepHint(number, hint);
     return `{{${inspectAnswer(answer, number)}}}`;
   }), image, audio);
+  for (const number of partialMath) {
+    warn(context, numbers.includes(number)
+      ? "Part of a formula stayed visible on a cloze card."
+      : "A cloze that hid part of a formula was skipped. The formula stayed in the note.");
+  }
   const back = inlineMedia(context, context.images, true);
   const extraMedia: JSONContent[] = [];
   const extra = htmlToLines([...hints].join("") + item.extra, ref => {
@@ -258,7 +271,7 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
     return [];
   });
   if (!hasContent(body.lines) && !hasImage(body.lines)) { warn(context, "A card with no text was skipped."); return { blocks: [], cards: 0 }; }
-  if (!numbers.length) warn(context, "Some cloze notes have no blanks that could be read; they were imported as plain text.");
+  if (!numbers.length && !partialMath.size) warn(context, "Some cloze notes have no blanks that could be read; they were imported as plain text.");
   const groups = new Map<number, string[]>();
   numbers.forEach((n, index) => groups.set(n, [...groups.get(n) ?? [], `c${index + 1}`]));
   const joined = joinLines(body.lines);
@@ -269,6 +282,7 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
   return {
     owners,
     hints: hints.size,
+    keepAsNote: partialMath.size > 0,
     blocks: [
       block,
       ...(hasContent(extra.lines) ? [paragraph(defuse(joinLines(extra.lines)))] : []),
@@ -376,7 +390,7 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
     if (item.kind === "unsupported") return undefined;
     const histories: CardMapping[] = [];
     const made = item.kind === "basic" ? basicBlocks(context, item) : item.kind === "cloze" ? clozeBlocks(context, item) : occlusionBlocks(context, item);
-    if (made.cards) notesMade.add(item.noteId);
+    if (made.cards || made.keepAsNote) notesMade.add(item.noteId);
     hints += made.hints ?? 0;
     if (item.kind === "basic" && item.typeIn) typed += made.cards;
     for (const anki of item.cards ?? []) {
@@ -407,6 +421,7 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
     let chunk = { blocks: [] as JSONContent[], cards: 0, histories: [] as CardMapping[] };
     chunks.push(chunk);
     let count = 0;
+    let keepAsNote = false;
     const moduleOptions = optionsByKey.get(node.key);
     let subdeckSettings = false;
 
@@ -416,6 +431,7 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
       for (const item of itemsByDeck.get(sectionNode.key) ?? []) {
         const made = makeItem(item);
         if (!made) continue;
+        keepAsNote ||= !!made.keepAsNote;
         count += made.cards;
         if (selection.splitLargeDecks !== false && chunk.cards && chunk.cards + made.cards > ANKI_CARDS_PER_MODULE) {
           while (headings.includes(chunk.blocks[chunk.blocks.length - 1])) chunk.blocks.pop();
@@ -438,7 +454,7 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
     }
 
     section(node, []);
-    if (!count) {
+    if (!count && !keepAsNote) {
       if (!skip.size) warn(context, `${node.name} has no cards that could be imported, so it was left out.`);
       continue;
     }

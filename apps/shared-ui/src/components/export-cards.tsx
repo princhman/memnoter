@@ -136,5 +136,8 @@ function CardExportDialog({ request, onClose }: { request: CardExportRequest; on
 export function ExportCards() {
   const [request, setRequest] = useState<CardExportRequest>();
   useEffect(() => onCardExportRequest(next => setRequest(current => current ?? next)), []);
-  return request && <CardExportDialog request={request} onClose={() => setRequest(undefined)} />;
+  return request && <CardExportDialog request={request} onClose={() => {
+    setRequest(undefined);
+    request.onClose?.();
+  }} />;
 }

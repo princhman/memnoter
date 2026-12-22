@@ -50,16 +50,17 @@ export function CardFlagOptions({ value, onSelect, keys }: {
   </DropdownMenuRadioGroup>;
 }
 
-export function CardFlagPicker({ value, onSelect, disabled }: {
+export function CardFlagPicker({ value, onSelect, disabled, finalFocus }: {
   value?: CardFlag;
   onSelect: (flag: CardFlag) => void;
   disabled?: boolean;
+  finalFocus?: React.ComponentProps<typeof DropdownMenuContent>["finalFocus"];
 }) {
   return <DropdownMenu>
     <DropdownMenuTrigger render={<Button variant="ghost" size="sm" disabled={disabled} />}>
       <CardFlagIcon flag={value ?? 0} />Flag
     </DropdownMenuTrigger>
-    <DropdownMenuContent><CardFlagOptions value={value} onSelect={onSelect} keys={REVIEW_CARD_KEYS.flag} /></DropdownMenuContent>
+    <DropdownMenuContent finalFocus={finalFocus}><CardFlagOptions value={value} onSelect={onSelect} keys={REVIEW_CARD_KEYS.flag} /></DropdownMenuContent>
   </DropdownMenu>;
 }
 
@@ -115,7 +116,7 @@ export function CardActionsMenu({ disabled, tooltip, size = "icon-sm", className
   size?: "icon-xs" | "icon-sm";
   className?: string;
   // Where focus goes when the menu closes, if not back to its button.
-  finalFocus?: () => HTMLElement | boolean;
+  finalFocus?: React.ComponentProps<typeof DropdownMenuContent>["finalFocus"];
 }) {
   const trigger = <DropdownMenuTrigger render={<Button variant="ghost" size={size} className={className} aria-label="More card actions" disabled={disabled} />}>
     <Ellipsis />

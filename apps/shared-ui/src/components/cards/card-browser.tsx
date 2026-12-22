@@ -52,12 +52,17 @@ function isTyping() {
   return !!document.activeElement?.closest("input, textarea, [contenteditable], [role='dialog'], [role='menu'], [role='listbox']");
 }
 
-export function CardBrowser({ moduleId }: { moduleId?: string }) {
+export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
+  moduleId?: string;
+  scope?: string;
+  cardIds?: string[];
+  showAll: () => void;
+}) {
   const router = useRouter();
   const navigateSection = useModuleSectionNavigation();
   const { data: modules = [] } = useModules();
   const noteModule = moduleId ?? modules[0]?.id;
-  const [initial] = useState(() => getCardBrowserView(moduleId));
+  const [initial] = useState(() => getCardBrowserView(scope));
   const [text, setText] = useState(initial.text);
   const [filters, setFilters] = useState(initial.filters);
   const [sort, setSort] = useState(initial.sort);
@@ -80,14 +85,14 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const appliedText = useCardSearchText(text);
   const parsed = useMemo(() => parseCardSearch(appliedText), [appliedText]);
   const query = useMemo(() => ({
-    ...filters, moduleId, sort, descending, terms: parsed.terms,
-  }), [filters, moduleId, sort, descending, parsed]);
+    ...filters, moduleId, cardIds, sort, descending, terms: parsed.terms,
+  }), [filters, moduleId, cardIds, sort, descending, parsed]);
   const { snapshot, cards, ids, positions, first, end, failedWindow } = useBrowseCards(query, top, height, details ? focused : undefined);
   const tags = useBrowserTags(moduleId);
   const visibleColumns = useMemo(() => CARD_COLUMNS.filter(column => !columns.hidden.includes(column.id)), [columns.hidden]);
   const pending = text !== appliedText || snapshot.isPending || snapshot.isPlaceholderData;
   const actionsPending = pending || snapshot.isFetching || snapshot.isError;
-  const noCards = snapshot.data?.scopeTotal === 0;
+  const noCards = !cardIds && snapshot.data?.scopeTotal === 0;
   const filtered = !!text || !!filters.states.length || filters.flag !== undefined || !!filters.tag;
   const now = snapshot.dataUpdatedAt || Date.now();
   const focusedCard = focused ? cards.get(focused) : undefined;
@@ -107,14 +112,14 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   }, [pending, positions, snapshot.isError]);
 
   useLayoutEffect(() => {
-    rememberCardBrowserView(moduleId, { text, filters, sort, descending, focused, anchor: anchor.current, selected, details, top, left: scrollLeft.current });
-  }, [moduleId, text, filters, sort, descending, focused, selected, details, top]);
+    rememberCardBrowserView(scope, { text, filters, sort, descending, focused, anchor: anchor.current, selected, details, top, left: scrollLeft.current });
+  }, [scope, text, filters, sort, descending, focused, selected, details, top]);
 
   useEffect(() => {
-    const save = () => persistCardBrowserView(moduleId);
+    const save = () => persistCardBrowserView(scope);
     window.addEventListener("pagehide", save);
     return () => window.removeEventListener("pagehide", save);
-  }, [moduleId]);
+  }, [scope]);
 
   useLayoutEffect(() => {
     const grid = scroll.current;
@@ -140,8 +145,8 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     setTop(nextTop);
     if (scrollLeft.current !== left) {
       scrollLeft.current = left;
-      const saved = getCardBrowserView(moduleId);
-      rememberCardBrowserView(moduleId, { ...saved, top: nextTop, left });
+      const saved = getCardBrowserView(scope);
+      rememberCardBrowserView(scope, { ...saved, top: nextTop, left });
     }
   }
 
@@ -215,7 +220,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     try {
       const card = cards.get(id) ?? (await browseCards({ cardIds: [id] })).cards[0];
       if (!card) return;
-      persistCardBrowserView(moduleId);
+      persistCardBrowserView(scope);
       setModulePage(card.moduleId, "notes");
       requestCardReveal({ moduleId: card.moduleId, cardId: card.id, caret: true });
       await router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnTo: "cards" } });
@@ -309,7 +314,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       case "edit": if (focused) void openCard(focused); break;
       case "study": {
         // The queue always respects suspensions and active burials.
-        persistCardBrowserView(moduleId);
+        persistCardBrowserView(scope);
         const cardStudy = stageCardStudy([...selected], moduleId);
         void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { returnTo: "cards" } });
         break;
@@ -372,12 +377,13 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     setDetails(value => !value);
   }
 
+  const restoreGridFocus = () => requestAnimationFrame(() => scroll.current?.focus({ preventScroll: true }));
   const single = selected.size === 1 ? focusedCard : undefined;
   const menuProps = {
     keys: REVIEW_CARD_KEYS,
     onAction: runAction,
     onFlag,
-    onExport: isTauri() && selected.size ? () => requestCardExport({ moduleId, selected: [...selected] }) : undefined,
+    onExport: isTauri() && selected.size ? () => requestCardExport({ moduleId, selected: [...selected], onClose: restoreGridFocus }) : undefined,
     flag: single?.metadata.flag,
     canSuspend: !single || !single.metadata.suspended,
     canUnsuspend: !single || single.metadata.suspended,
@@ -387,7 +393,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     canStudy: !single || (!single.metadata.suspended && (single.metadata.buriedUntil ?? 0) <= now),
   };
   const empty = ids.length === 0 && !pending && !snapshot.isError;
-  const closeEditor = () => { setEditing(undefined); requestAnimationFrame(() => scroll.current?.focus({ preventScroll: true })); };
+  const closeEditor = () => { setEditing(undefined); restoreGridFocus(); };
 
   return <section className="card-browser" aria-label="Cards" aria-busy={pending || busy}>
     {(!noCards || filtered) && <CardBrowserToolbar search={search} text={text} onSearch={updateSearch}
@@ -407,7 +413,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
           if (pending || !event.target || !(event.target as Element).closest("[data-card-row]")) event.preventDefault();
         }}>
           <CardGrid scroll={scroll} columns={visibleColumns} preferences={columns} ids={ids} cards={cards}
-            first={first} end={end} selected={selected} focused={focused} sort={sort} descending={descending}
+            first={first} end={end} compact={details} selected={selected} focused={focused} sort={sort} descending={descending}
             pending={pending} now={now} onSort={updateSort} onResize={resizeColumn} onScroll={updateScroll}
             onKey={keyboard} onSelect={selectRow} onOpen={id => void openCard(id)} />
         </ContextMenuTrigger>
@@ -422,17 +428,18 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     {!noCards && <div className="cards-footer">
       <div className="cards-totals">
         <span>{snapshot.data && cardCount(snapshot.data.total)}</span>
+        {cardIds && <Button size="xs" variant="pressed" onClick={showAll} aria-label="Clear imported cards filter">Imported cards <X /></Button>}
         {selected.size > 0 && <span className="cards-selected-count" aria-live="polite">{selected.size.toLocaleString()} selected</span>}
         {failedWindow && <Button size="xs" variant="secondary" onClick={() => void queryClient.refetchQueries({ queryKey: ["card-browser-rows"], type: "active" })}>Retry rows</Button>}
       </div>
       {selected.size > 0 && <div className="cards-selection-tools" role="group" aria-label="Selection actions">
         <Button variant="secondary" size="sm" disabled={busy || actionsPending || !menuProps.canStudy} onClick={() => runAction("study")}><Play />Study</Button>
-        <CardFlagPicker value={menuProps.flag} onSelect={onFlag} disabled={busy || actionsPending} />
+        <CardFlagPicker finalFocus={scroll} value={menuProps.flag} onSelect={onFlag} disabled={busy || actionsPending} />
         <Button size="sm" variant="ghost" disabled={busy || actionsPending} onClick={() => runAction("tags")}><Tag />Tags</Button>
         <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} hint={formatKeys(REVIEW_CARD_KEYS.suspend)} disabled={busy || actionsPending}
-          onClick={() => runAction(menuProps.canSuspend ? "suspend" : "unsuspend")}>{menuProps.canSuspend ? <CirclePause /> : <CirclePlay />}</ToolButton>
-        <CardActionsMenu {...menuProps} keys={{ ...REVIEW_CARD_KEYS, suspend: "" }} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || actionsPending} />
-        <ToolButton label="Clear selection" onClick={clearSelection}><X /></ToolButton>
+          onClick={() => { runAction(menuProps.canSuspend ? "suspend" : "unsuspend"); restoreGridFocus(); }}>{menuProps.canSuspend ? <CirclePause /> : <CirclePlay />}</ToolButton>
+        <CardActionsMenu {...menuProps} finalFocus={scroll} keys={{ ...REVIEW_CARD_KEYS, suspend: "" }} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || actionsPending} />
+        <ToolButton label="Clear selection" onClick={() => { clearSelection(); restoreGridFocus(); }}><X /></ToolButton>
       </div>}
     </div>}
     {editing?.action === "tags" && <CardTagEditor tags={tags} count={editingCount} onClose={closeEditor}

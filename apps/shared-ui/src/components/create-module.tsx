@@ -1,5 +1,6 @@
 import { action, formatKeys } from "@/lib/shortcuts";
 import { ImportAnkiDialog } from "./import-anki";
+import { stageImportedCards } from "./cards/card-browser-state";
 import { IMPORT_ANKI_EVENT, IMPORT_FOLDER_EVENT } from "@/lib/app-events";
 import { modulesCache, useModules } from "@/lib/modules";
 import { capabilities } from "@/lib/backend";
@@ -67,7 +68,10 @@ const CreateModule = () => {
 
   return (
     <>
-    {capabilities.folderImport && <ImportAnkiDialog onImported={async moduleId => { await modulesCache.invalidate(); void navigate({ to: "/$moduleId", params: { moduleId } }); }} />}
+    {capabilities.folderImport && <ImportAnkiDialog onImported={({ cardIds, modules }) => {
+      if (cardIds.length) void navigate({ to: "/cards", search: { imported: stageImportedCards(cardIds) } });
+      else if (modules[0]) void navigate({ to: "/$moduleId", params: { moduleId: modules[0].id } });
+    }} />}
     {capabilities.folderImport && <ImportFolderDialog onImported={async moduleId => {
       await modulesCache.invalidate();
       void navigate({ to: "/$moduleId", params: { moduleId } });

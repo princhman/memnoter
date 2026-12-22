@@ -63,7 +63,7 @@ function ImportSummary({ result, plan, settings }: { result: CardImportResult; p
   </>;
 }
 
-export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => Promise<void> }) {
+export function ImportAnkiDialog({ onImported }: { onImported: (result: CardImportResult) => void }) {
   const [source, setSource] = useState<Source | null>(null);
   const [session, setSession] = useState<AnkiSession>();
   const active = useRef<AnkiSession | undefined>(undefined);
@@ -313,9 +313,9 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
     }
   };
   const finish = () => {
-    const first = summary?.result.modules[0];
+    const result = summary?.result;
     close();
-    if (first) void onImported(first.id);
+    if (result?.modules.length) onImported(result);
   };
   const titles = ["Choose decks", "Name modules and folders", "Review import"];
   const title = summary ? "Import complete" : source === "anki" ? titles[step] :
@@ -431,7 +431,8 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
       </div>
       {(source !== "choose" || busy || summary) && <DialogFooter className="shrink-0 sm:items-center">
         {busy && <p role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">{progress || "Importing…"}</p>}
-        {summary ? <Button autoFocus onClick={finish}>{summary.result.modules.length ? "Open imported cards" : "Done"}</Button> : <>
+        {summary ? <Button autoFocus onClick={finish}>{summary.result.cards ? "Open imported cards" :
+          summary.result.modules.length ? "Open imported notes" : "Done"}</Button> : <>
           {source !== "choose" && <Button variant="outline" disabled={busy} onClick={() => {
             setError("");
             if (step > 0) setStep(step - 1); else reset("choose");

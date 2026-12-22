@@ -74,6 +74,30 @@ export type CardBrowserView = {
 
 const views = new Map<string, CardBrowserView>();
 const viewKey = "memnoter:cards:view";
+const importKey = "memnoter:cards:import";
+const recentImports = new Map<string, string[]>();
+
+// An import may have thousands of cards. Keep only its reference in the URL.
+export function stageImportedCards(cardIds: string[]) {
+  const id = crypto.randomUUID();
+  recentImports.set(id, cardIds);
+  if (recentImports.size > 8) recentImports.delete(recentImports.keys().next().value!);
+  try { sessionStorage.setItem(importKey, JSON.stringify({ id, cardIds })); }
+  catch { /* Large imports can still be browsed in the current window. */ }
+  return id;
+}
+
+export function importedCards(id: string): string[] | undefined {
+  const cards = recentImports.get(id);
+  if (cards) return cards;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(importKey) ?? "null");
+    if (saved?.id === id && Array.isArray(saved.cardIds)) {
+      recentImports.set(id, saved.cardIds);
+      return saved.cardIds;
+    }
+  } catch { /* Storage may be unavailable. */ }
+}
 
 function restoredView(moduleId?: string): CardBrowserView | undefined {
   try {
