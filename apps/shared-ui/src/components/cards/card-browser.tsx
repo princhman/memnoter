@@ -214,7 +214,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       if (!card) return;
       persistCardBrowserView(moduleId);
       setModulePage(card.moduleId, "notes");
-      requestCardReveal({ moduleId: card.moduleId, cardId: card.id });
+      requestCardReveal({ moduleId: card.moduleId, cardId: card.id, caret: true });
       await router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnTo: "cards" } });
     } catch {
       toast.error("Could not open the card’s note");
