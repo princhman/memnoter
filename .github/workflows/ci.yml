@@ -128,7 +128,7 @@ jobs:
         if: matrix.shard != 'benchmark'
         # Runner cloud mirrors can stall dependency installation before tests start.
         run: sudo python3 scripts/ci/normalize-ubuntu-mirrors.py
-      - run: bun --cwd apps/shared-ui x playwright install --with-deps webkit chromium
+      - run: bun --cwd apps/shared-ui run playwright install --with-deps webkit chromium
         if: matrix.shard != 'benchmark'
       - uses: actions/setup-python@v5
         if: matrix.shard != 'benchmark'

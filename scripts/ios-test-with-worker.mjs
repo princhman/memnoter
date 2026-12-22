@@ -19,7 +19,7 @@ await new Promise((resolve, reject) => {
   probe.listen(8787, '127.0.0.1', () => probe.close(resolve));
 });
 const fd = openSync(logPath, 'w');
-const worker = spawn('bun', ['--cwd', 'apps/sync', 'x', 'wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', '8787'], {
+const worker = spawn('bun', ['--cwd', 'apps/sync', 'run', 'wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', '8787'], {
   cwd: root, detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
 });
 closeSync(fd);
