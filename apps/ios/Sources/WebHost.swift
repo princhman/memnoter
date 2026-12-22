@@ -318,6 +318,15 @@ private struct PdfViewStateRecord: Codable {
         return try await callEditor(.navigateMention, ["id": id, "reference": reference.arguments],
                                     parameters: ["id", "reference"]) as? Bool == true
     }
+
+    func waitForNoteFrame() async {
+        guard web.window != nil, !web.bounds.isEmpty else { return }
+        // Wait for WebKit's screen update without copying the full note view.
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        configuration.afterScreenUpdates = true
+        _ = try? await web.takeSnapshot(configuration: configuration)
+    }
     var headings: [Heading] = []
     var allHeadings: [Heading] = []
     var currentHeadingId: String?

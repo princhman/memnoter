@@ -42,6 +42,7 @@ struct RootView: View {
     @State private var todos = TodoStore()
     @State private var todoCapture: TodoCapture?
     @State private var returningToTodo = false
+    @State private var preparingTodoHeading = false
     @State private var todoPdf: TodoPdfDestination?
     @State private var search = ""
     @State private var hits: [SearchHit] = []
@@ -740,7 +741,7 @@ struct RootView: View {
     private var detail: AnyView {
         ZStack {
           VStack(spacing: 0) {
-            if selected == "todo" {
+            if selected == "todo" && !preparingTodoHeading {
                 Color(uiColor: .systemBackground)
             } else if selected == "review", let client = store.client {
                 ReviewView(client: client, directory: store.directory, moduleId: reviewModule,
@@ -764,7 +765,7 @@ struct RootView: View {
                             StandaloneDocumentReader(client: client, directory: store.directory, preferences: store.preferences, document: document)
                         }
                     }
-            } else if (module != nil || selected == "questions"), let session {
+            } else if (module != nil || selected == "questions" || preparingTodoHeading), let session {
                 if showingFind && selected != "questions" {
                     HStack {
                         TextField("Find in note", text: $find).focused($findFocused).textFieldStyle(.roundedBorder)
@@ -812,6 +813,8 @@ struct RootView: View {
                         }
                     }.clipped()
                 }
+                .allowsHitTesting(selected != "todo")
+                .accessibilityHidden(selected == "todo")
                 .ignoresSafeArea(.container, edges: questionsUnderBar ? .top : [])
 
             } else {
@@ -823,6 +826,7 @@ struct RootView: View {
               TodoView(client: client, store: todos, modules: store.modules, moduleId: todoScope,
                        active: selected == "todo" && (!isPhone || phoneSplitLayout || phoneColumn == .detail),
                        open: openTodoSource)
+                  .background(Color(uiColor: .systemBackground))
                   .opacity(selected == "todo" ? 1 : 0)
                   .allowsHitTesting(selected == "todo")
                   .accessibilityHidden(selected != "todo")
@@ -1877,8 +1881,12 @@ struct RootView: View {
         if (sidebarTarget != nil || mentionReference != nil) && session?.ready != true { return }
         let generation = session?.generation
         busy = true
+        preparingTodoHeading = fromTodo && destination != "questions" && mentionReference != nil
         Task {
-            defer { busy = false }
+            defer {
+                preparingTodoHeading = false
+                busy = false
+            }
             do {
                 let preview = destination == "files" ? nil : librarySession
                 preview?.web.isUserInteractionEnabled = false
@@ -1946,10 +1954,11 @@ struct RootView: View {
                 }
                 if moduleExists { store.recordOpenedModule(destination) }
                 if fromTodo, destination != "questions", let mentionReference, let session, session.generation == generation {
-                    // Resolve the heading before revealing the native web view so
-                    // the first visible frame is already at the linked section.
+                    // Keep the list visible while the linked heading lays out in
+                    // the attached editor.
                     let applied = try await session.navigateMention(destination, to: mentionReference)
                     if !applied { store.error = "This reference is no longer available." }
+                    await session.waitForNoteFrame()
                 }
                 selected = destination
                 returningToTodo = fromTodo
