@@ -41,20 +41,35 @@ final class TodoUITests: XCTestCase {
         }
         // Typing without tapping the field also checks autofocus when the iPad
         // uses the hardware keyboard and only shows its shortcut bar.
-        sheetAdd.typeText("Try the strong induction proof")
+        let linkedTitle = "Try the strong induction proof with all the examples from yesterday’s class"
+        sheetAdd.typeText(linkedTitle)
         app.buttons["todo.capture.add"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Base cases"].existsOrWait(timeout: 5))
         showTodo(in: app)
         app.revealEditorIfCovered()
-        let source = app.buttons["todo.source.Try the strong induction proof"]
+        let source = app.buttons["todo.source.\(linkedTitle)"]
         XCTAssertTrue(source.existsOrWait(timeout: 5))
+
+        let sourceY = source.frame.minY
+        app.buttons["todo.title.\(linkedTitle)"].tap()
+        let titleEditor = app.textViews["todo.titleEditor"]
+        XCTAssertTrue(titleEditor.existsOrWait(timeout: 5))
+        XCTAssertEqual(source.frame.minY, sourceY, accuracy: 0.1)
+        titleEditor.typeText("\n")
+        XCTAssertTrue(titleEditor.waitForNonExistence(timeout: 5))
+
+        let add = app.textFields["todo.add"]
+        add.tap()
+        add.typeText("Keep this draft")
+        if hide.exists && hide.isHittable { hide.tap() }
         source.tap()
         XCTAssertTrue(app.webViews.staticTexts["Induction"].existsOrWait(timeout: 10))
         app.navigationBars.buttons["Back to Todo"].tap()
         XCTAssertTrue(source.existsOrWait(timeout: 5))
+        XCTAssertEqual(add.value as? String, "Keep this draft")
 
-        let add = app.textFields["todo.add"]
         add.tap()
+        add.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Keep this draft".count))
         add.typeText("Read proofs today\n")
         let check = app.buttons["todo.check.Read proofs"]
         XCTAssertTrue(check.existsOrWait(timeout: 5))
@@ -72,7 +87,7 @@ final class TodoUITests: XCTestCase {
         showSidebar(in: app)
         let entry = app.descendants(matching: .any)["sidebar.todo"].firstMatch
         if entry.existsOrWait(timeout: 4), entry.isHittable {
-            entry.tap()
+            entry.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         } else {
             app.buttons.containing(.staticText, identifier: "Todo").firstMatch.tap()
         }

@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import Memnoter
 
 final class TodoTests: XCTestCase {
@@ -82,6 +83,77 @@ final class TodoTests: XCTestCase {
         XCTAssertFalse(draft.overridesDate)
         draft.text = "Revise tomorrow"
         XCTAssertEqual(draft.dueOn(now), "2026-12-23")
+    }
+
+    @MainActor func testTitleDraftSurvivesFailedPatchAndCanRetry() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = try await CoreClient.open(directory)
+        let store = TodoStore()
+        let todo = TodoItem(id: "missing", title: "Read", moduleId: nil, source: nil,
+                            dueOn: nil, createdAt: 1)
+        let edit = TodoTitleEdit(todo, group: .none)
+        store.titleEdit = edit
+        edit.title = "Read the examples"
+        await store.saveTitleEdit(edit, client: client)
+        XCTAssertTrue(store.titleEdit === edit)
+        XCTAssertEqual(edit.title, "Read the examples")
+        XCTAssertFalse(edit.saving)
+        XCTAssertNotNil(store.error)
+
+        let restored: Bool = try await client.call("save_todo", TodoWrite(todo: todo))
+        XCTAssertTrue(restored)
+        await store.saveTitleEdit(edit, client: client)
+        XCTAssertNil(store.titleEdit)
+        XCTAssertEqual(store.items.first?.title, "Read the examples")
+    }
+
+    func testPickedModuleOverridesScopeUntilDraftIsCleared() {
+        var draft = TodoDraft(text: "Read")
+        XCTAssertEqual(draft.owner(in: "logic"), "logic")
+        draft.chooseModule("analysis")
+        XCTAssertEqual(draft.owner(in: "logic"), "analysis")
+        draft.chooseModule(nil)
+        XCTAssertNil(draft.owner(in: "logic"))
+        draft.text = ""
+        draft.text = "Revise"
+        XCTAssertEqual(draft.owner(in: "logic"), "logic")
+    }
+
+    @MainActor func testComposerWaitsForNativeMarkedText() {
+        let field = UITextField()
+        let submission = TodoInputSubmission()
+        submission.field = field
+        field.text = "Read "
+        field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+        field.setMarkedText("とうきょう", selectedRange: NSRange(location: 4, length: 0))
+        XCTAssertNotNil(field.markedTextRange)
+        submission.submit { _ in XCTFail("Marked text must stay in the keyboard") }
+        field.unmarkText()
+        var submitted: String?
+        submission.submit { submitted = $0 }
+        XCTAssertEqual(submitted, "Read とうきょう")
+    }
+
+    func testBatchSettlesAfterLastCheckAndAfterPendingWrites() {
+        var batch = TodoCompletionBatch()
+        let now = ContinuousClock.now
+        batch.record("one", checked: true, now: now)
+        batch.finished("one", applied: true)
+        batch.record("two", checked: true, now: now + .seconds(1))
+        batch.settle(now: now + .seconds(2))
+        XCTAssertEqual(batch.ids, ["one", "two"])
+        batch.settle(now: now + .seconds(3))
+        XCTAssertEqual(batch.ids, ["one", "two"])
+        batch.finished("two", applied: true)
+        batch.settle(now: now + .seconds(3))
+        XCTAssertTrue(batch.ids.isEmpty)
+
+        batch.record("one", checked: true, now: now)
+        batch.record("one", checked: false, now: now + .seconds(1))
+        batch.finished("one", applied: true)
+        batch.settle(now: now + .milliseconds(1500))
+        XCTAssertTrue(batch.ids.isEmpty)
     }
 
     func testEditedTodoKeepsPlacementWhileChangesArriveInA2000ItemList() {
