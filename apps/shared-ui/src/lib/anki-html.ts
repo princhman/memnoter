@@ -123,7 +123,7 @@ export function htmlToLines(
       continue;
     }
     if (name === "pre") pre += closing ? (pre ? -1 : 0) : 1;
-    if (name in MARK_TAGS) {
+    if (Object.prototype.hasOwnProperty.call(MARK_TAGS, name)) {
       if (!closing) marks.push({ type: MARK_TAGS[name] });
       else { const at = marks.map(mark => mark.type).lastIndexOf(MARK_TAGS[name]); if (at >= 0) marks.splice(at, 1); }
       continue;

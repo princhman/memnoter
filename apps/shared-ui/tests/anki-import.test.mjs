@@ -54,6 +54,13 @@ test("HTML flattens to lines, math nodes and links without losing text", () => {
   assert.equal(joinLines([[{ type: "text", text: "a" }], [{ type: "text", text: "b" }]]).map(node => node.type).join(), "text,hardBreak,text");
 });
 
+test("unknown tags with inherited names keep their text without adding marks", () => {
+  for (const tag of ["constructor", "__proto__"]) {
+    const { lines } = htmlToLines(`<${tag}><b>Example</b></${tag}>`);
+    assert.deepEqual(lines, [[{ type: "text", text: "Example", marks: [{ type: "bold" }] }]]);
+  }
+});
+
 function editorFor(document) {
   // As the real import does: the editor assigns card identities on setContent.
   const editor = new Editor({ element: null, extensions: editorExtensions({ collaborative: false }), content: { type: "doc", content: [{ type: "paragraph" }] } });
