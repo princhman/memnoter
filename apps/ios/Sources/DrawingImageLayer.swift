@@ -29,7 +29,14 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     private var views: [UUID: UIImageView] = [:]
     private var zoom: CGFloat = 0
     private var selection: UUID?
-    private var drag: (index: Int, original: CGRect, resizing: Bool)?
+    private struct ImageDrag {
+        let index: Int
+        let original: CGRect
+        let start: CGPoint
+        let resizing: Bool
+        var displayed: CGRect
+    }
+    private var drag: ImageDrag?
     private var importing: Task<Void, Never>?
     private(set) var images: [DrawingImage] = []
     var origin = CGPoint.zero {
@@ -392,18 +399,21 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     }
 
     @objc private func dragImage(_ gesture: UIPanGestureRecognizer) {
+        guard let canvas, let viewport = canvas.superview else { return }
         switch gesture.state {
         case .began:
             guard importing == nil, let index = images.firstIndex(where: { $0.id == selection }) else { return }
-            let location = gesture.location(in: canvas)
-            let translation = gesture.translation(in: canvas)
+            let location = gesture.location(in: viewport)
+            let translation = gesture.translation(in: viewport)
             let start = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
-            drag = (index, images[index].frame, isOverHandle(start))
-        case .changed, .ended:
-            guard let drag else { return }
-            let offset = gesture.translation(in: canvas)
+            let frame = images[index].frame
+            drag = ImageDrag(index: index, original: frame, start: start,
+                             resizing: isOverHandle(viewport.convert(start, to: canvas)), displayed: frame)
+        case .changed:
+            guard var drag else { return }
+            let location = gesture.location(in: viewport)
             let frame = drag.original
-            let dx = offset.x / zoom, dy = offset.y / zoom
+            let dx = (location.x - drag.start.x) / zoom, dy = (location.y - drag.start.y) / zoom
             let next: CGRect
             if drag.resizing {
                 let diagonal = hypot(frame.width, frame.height)
@@ -412,18 +422,18 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
             } else {
                 next = constrained(frame.offsetBy(dx: dx, dy: dy))
             }
-            if gesture.state == .ended {
-                var replacement = images
-                replacement[drag.index].frame = next
-                self.drag = nil
-                if next != frame { replaceImages(replacement, selecting: selection) }
-                else { layoutImages() }
-            } else {
-                let image = images[drag.index]
-                let local = next.offsetBy(dx: -origin.x, dy: -origin.y)
-                views[image.id]?.frame = local
-                layoutSelection(frame: local)
-            }
+            drag.displayed = next
+            self.drag = drag
+            let local = next.offsetBy(dx: -origin.x, dy: -origin.y)
+            views[images[drag.index].id]?.frame = local
+            layoutSelection(frame: local)
+        case .ended:
+            guard let drag else { return }
+            self.drag = nil
+            guard drag.displayed != drag.original else { return }
+            var replacement = images
+            replacement[drag.index].frame = drag.displayed
+            replaceImages(replacement, selecting: selection)
         case .cancelled, .failed:
             guard drag != nil else { return }
             self.drag = nil
