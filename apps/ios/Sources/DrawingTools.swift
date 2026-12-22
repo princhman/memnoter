@@ -57,52 +57,8 @@ enum DrawingInk: String, CaseIterable, Identifiable {
     }
 }
 
-@MainActor protocol DrawingToolBarModel: AnyObject, Observable {
-    var tool: DrawingTool { get set }
-    var ink: DrawingInk { get set }
-    var inkWidth: CGFloat { get set }
-    var eraserWidth: CGFloat { get set }
-    var showInkOptions: Bool { get set }
-    var canUndo: Bool { get }
-    var canRedo: Bool { get }
-    var usingTool: Bool { get }
-    var drawingToolsEnabled: Bool { get }
-    var drawingToolIsSelected: Bool { get }
-    func selectDrawingTool(_ tool: DrawingTool)
-    func undo()
-    func redo()
-}
-
-extension DrawingToolBarModel {
-    var drawingToolIsSelected: Bool { true }
-
-    func selectDrawingTool(_ tool: DrawingTool) { self.tool = tool }
-
-    func selectDrawingInk(_ ink: DrawingInk) {
-        self.ink = ink
-        if !tool.usesInk { selectDrawingTool(.pen) }
-        else if !drawingToolIsSelected { selectDrawingTool(tool) }
-    }
-
-    /// The width control sizes ink strokes or the pixel eraser.
-    var activeWidth: CGFloat {
-        get { tool == .eraser ? eraserWidth : inkWidth }
-        set { if tool == .eraser { eraserWidth = newValue } else { inkWidth = newValue } }
-    }
-    var activeWidthRange: ClosedRange<CGFloat> { tool == .eraser ? 4...80 : 1...10 }
-}
-
-struct DrawingToolBar<Model: DrawingToolBarModel>: View {
-    struct ExtraTool: Identifiable {
-        let id: String
-        let title: String
-        let symbol: String
-        let selected: Bool
-        let action: () -> Void
-    }
-
-    @Bindable var model: Model
-    var extraTools: [ExtraTool] = []
+struct DrawingToolBar: View {
+    @Bindable var model: DrawingModel
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -113,7 +69,7 @@ struct DrawingToolBar<Model: DrawingToolBarModel>: View {
         .padding(10)
         .modifier(DrawingGlass())
         .shadow(color: .black.opacity(0.1), radius: 18, y: 4)
-        .disabled(!model.drawingToolsEnabled)
+        .disabled(!model.loaded || model.saving)
         .allowsHitTesting(!model.usingTool)
     }
 
@@ -123,17 +79,13 @@ struct DrawingToolBar<Model: DrawingToolBarModel>: View {
             icon("Redo", "arrow.uturn.forward", enabled: model.canRedo) { model.redo() }
             divider
             ForEach(DrawingTool.allCases) { tool in
-                icon(tool.title, tool.symbol, selected: model.drawingToolIsSelected && model.tool == tool) {
-                    model.selectDrawingTool(tool)
-                }
-            }
-            ForEach(extraTools) { tool in
-                icon(tool.title, tool.symbol, selected: tool.selected, action: tool.action)
+                icon(tool.title, tool.symbol, selected: model.tool == tool) { model.tool = tool }
             }
             divider
             ForEach(DrawingInk.allCases) { ink in
                 Button {
-                    model.selectDrawingInk(ink)
+                    model.ink = ink
+                    if !model.tool.usesInk { model.tool = .pen }
                 } label: {
                     Circle().fill(ink == .black && colorScheme == .dark ? Color.white : Color(uiColor: ink.color)).frame(width: 21, height: 21)
                         .overlay { if model.ink == ink { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(ink == .black && colorScheme == .dark ? .black : .white) } }
@@ -174,22 +126,6 @@ struct DrawingToolBar<Model: DrawingToolBarModel>: View {
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!enabled).accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct DrawingToolBarDock: ViewModifier {
-    let viewportWidth: CGFloat
-    func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: min(780, max(0, viewportWidth - 24)))
-            .padding(.horizontal, 12).padding(.bottom, 16)
-    }
-}
-
-struct DrawingOptionsLabel: View {
-    var body: some View {
-        Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(.primary.opacity(0.7)).frame(width: 44, height: 44)
     }
 }
 

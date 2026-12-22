@@ -8,39 +8,6 @@ final class HandwritingTests: XCTestCase {
 
     private struct Revision: Decodable, Sendable { let contentId: String; let dirty: Bool }
 
-    @MainActor func testDrawingMenuLeavesPanAndSizesTheActiveTool() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let client = try await CoreClient.open(root)
-        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
-        let document = try await HandwritingLayout.whiteboard.create(in: module, client: client)
-        let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
-
-        model.navigating = true
-        model.selectDrawingTool(.pencil)
-        XCTAssertTrue(model.drawingToolIsSelected)
-        XCTAssertEqual(model.tool, .pencil)
-        XCTAssertTrue(model.canvas.drawingGestureRecognizer.isEnabled)
-
-        model.navigating = true
-        model.selectDrawingInk(.blue)
-        XCTAssertTrue(model.drawingToolIsSelected)
-        XCTAssertEqual(model.tool, .pencil)
-        XCTAssertEqual(model.ink, .blue)
-
-        model.selectDrawingTool(.eraser)
-        XCTAssertEqual(model.activeWidthRange, 4...80)
-        model.activeWidth = 28
-        XCTAssertEqual(model.eraserWidth, 28)
-        XCTAssertEqual(model.inkWidth, 3)
-        model.navigating = true
-        model.selectDrawingInk(.red)
-        XCTAssertTrue(model.drawingToolIsSelected)
-        XCTAssertEqual(model.tool, .pen)
-        XCTAssertEqual(model.activeWidthRange, 1...10)
-        XCTAssertEqual(model.activeWidth, 3)
-    }
-
     @MainActor func testDeadlineSavesCompletedInkWhileAnotherStrokeIsActive() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

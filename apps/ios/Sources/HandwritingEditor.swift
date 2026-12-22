@@ -2,7 +2,7 @@ import MemnoterCore
 import PencilKit
 import SwiftUI
 
-@MainActor @Observable final class HandwritingModel: NSObject, PKCanvasViewDelegate, DrawingToolBarModel {
+@MainActor @Observable final class HandwritingModel: NSObject, PKCanvasViewDelegate {
     let canvas = DrawingCanvas()
     let document: LibraryDocument
     private let client: CoreClient
@@ -53,7 +53,6 @@ import SwiftUI
     var ink: DrawingInk = .black { didSet { updateInput() } }
     var inkWidth: CGFloat = 3 { didSet { updateInput() } }
     var eraserWidth: CGFloat = 20 { didSet { updateInput() } }
-    var showInkOptions = false
     var paper: DrawingPaperStyle = .blank {
         didSet {
             canvas.paperStyle = paper.rawValue
@@ -68,14 +67,7 @@ import SwiftUI
         }
     }
     var usingTool: Bool { useStart != nil }
-    var drawingToolsEnabled: Bool { layout != nil }
-    var drawingToolIsSelected: Bool { !navigating }
     var canCloseWithRecovery: Bool { checkpointRevision == revision }
-
-    func selectDrawingTool(_ tool: DrawingTool) {
-        self.tool = tool
-        if navigating { navigating = false }
-    }
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults,
          maximumSaveDelay: Duration = .seconds(8)) {
@@ -508,6 +500,7 @@ struct HandwritingEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: HandwritingModel
     @State private var closing = false
+    @State private var inkOptions = false
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults) {
         _model = State(initialValue: HandwritingModel(document: document, client: client, directory: directory, preferences: preferences))
@@ -516,26 +509,20 @@ struct HandwritingEditor: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if model.recoveredCopy {
-                    Text("Edits saved in a conflicted copy").font(.caption).foregroundStyle(.secondary)
-                }
-                GeometryReader { geometry in
-                    ZStack(alignment: .bottom) {
-                        HandwritingCanvasSurface(model: model)
-                            .ignoresSafeArea(edges: .bottom)
-                            .allowsHitTesting(!closing)
-                        if model.layout != nil {
-                            drawingTools(viewportWidth: geometry.size.width)
-                        }
+                if model.layout != nil {
+                    toolbar.padding(.vertical, 4)
+                    if model.recoveredCopy {
+                        Text("Edits saved in a conflicted copy").font(.caption).foregroundStyle(.secondary)
                     }
-                    .coordinateSpace(name: "HandwritingCanvas")
+                }
+                HandwritingCanvasSurface(model: model)
+                    .allowsHitTesting(!closing)
                     .overlay {
                         if model.loading { ProgressView("Opening handwriting…") }
                         else if model.layout == nil, let error = model.error {
                             ContentUnavailableView("Can't open handwriting", systemImage: "signature", description: Text(error))
                         }
                     }
-                }
             }
             .navigationTitle(model.document.displayName)
             .navigationBarTitleDisplayMode(.inline)
@@ -544,9 +531,6 @@ struct HandwritingEditor: View {
                     Button("Close handwriting", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly)
                         .disabled(closing || model.usingTool)
-                }
-                if model.layout != nil {
-                    ToolbarItem(placement: .topBarTrailing) { optionsMenu }
                 }
             }
         }
@@ -571,34 +555,67 @@ struct HandwritingEditor: View {
         } message: { Text(model.error ?? "") }
     }
 
-    private func drawingTools(viewportWidth: CGFloat) -> some View {
-        DrawingToolBar(model: model, extraTools: [
-            .init(id: "pan", title: "Pan", symbol: "hand.raised", selected: model.navigating) {
-                model.navigating.toggle()
+    private var toolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                toolButton("Undo", "arrow.uturn.backward", action: model.undo).disabled(!model.canUndo)
+                toolButton("Redo", "arrow.uturn.forward", action: model.redo).disabled(!model.canRedo)
+                ForEach(DrawingTool.allCases) { tool in
+                    toolButton(tool.title, tool.symbol, selected: !model.navigating && model.tool == tool) {
+                        model.tool = tool
+                        model.navigating = false
+                    }
+                }
+                toolButton("Pan", "hand.raised", selected: model.navigating) { model.navigating.toggle() }
+                toolButton("Ink options", "slider.horizontal.3") { inkOptions = true }
+                    .popover(isPresented: $inkOptions) { inkSettings }
+                Menu {
+                    if model.layout == .continuous {
+                        Picker("Paper", selection: $model.paper) {
+                            ForEach(DrawingPaperStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        }
+                    }
+                    Toggle("Draw with finger", isOn: $model.fingerDrawing)
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Handwriting options")
             }
-        ])
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("HandwritingCanvas")) } action: {
-            model.canvas.toolOverlayFrameInViewport = $0
+            .padding(.horizontal, 10)
         }
-        .modifier(DrawingToolBarDock(viewportWidth: viewportWidth))
-        .disabled(closing)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(closing || model.usingTool)
     }
 
-    private var optionsMenu: some View {
+    private var inkSettings: some View {
         @Bindable var model = model
-        return Menu {
-            Toggle("Draw with finger", isOn: $model.fingerDrawing)
-            if model.layout == .continuous {
-                Picker("Paper style", selection: $model.paper) {
-                    ForEach(DrawingPaperStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                }
+        return VStack(alignment: .leading, spacing: 12) {
+            InkColourChoices(selected: model.ink) {
+                model.ink = $0
+                if !model.tool.usesInk { model.tool = .pen }
+                model.navigating = false
             }
-        } label: {
-            DrawingOptionsLabel()
+            if model.tool == .eraser {
+                Text("Eraser size").font(.headline)
+                Slider(value: $model.eraserWidth, in: 4...80, step: 0.5).accessibilityLabel("Eraser size")
+            } else {
+                Text("Stroke width").font(.headline)
+                Slider(value: $model.inkWidth, in: 1...10, step: 0.5).accessibilityLabel("Stroke width")
+            }
         }
-        .accessibilityLabel("Drawing options")
-        .disabled(closing)
-        .allowsHitTesting(!model.usingTool)
+        .padding(16)
+        .frame(width: 320)
+    }
+
+    private func toolButton(_ name: String, _ icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).frame(width: 44, height: 44)
+                .background(selected ? DrawingStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func save(publish: Bool = false) async {
