@@ -443,6 +443,7 @@ struct RootView: View {
                 }
             } else {
                 todos.today = Date()
+                todos.settleExpiredChecks()
                 backgroundWork?.cancel(); store.sync?.resume(); Task { await store.refresh(); await refreshTodos() }
             }
         }
@@ -1981,10 +1982,26 @@ struct RootView: View {
                 return
             }
             guard session?.ready == true else { store.error = "The editor is loading. Try again."; return }
-            let heading = source.type == .heading
-            guard let id = heading ? source.headingId : source.questionId else { return }
-            navigate(heading ? owner : "questions", questionScope: heading ? nil : owner,
-                     mentionReference: NoteMentionReference(kind: heading ? .heading : .question, nodeId: id), fromTodo: true)
+            if source.type == .heading, let id = source.headingId {
+                navigate(owner, mentionReference: NoteMentionReference(kind: .heading, nodeId: id), fromTodo: true)
+            } else if let id = source.questionId {
+                Task {
+                    do {
+                        struct QuestionIndex: Decodable, Sendable {
+                            struct Question: Decodable, Sendable { let id: String }
+                            let questions: [Question]
+                        }
+                        let index: QuestionIndex? = try await client.call("question_bank_index", ModuleArgs(moduleId: owner))
+                        guard selected == "todo", !busy else { return }
+                        guard index?.questions.contains(where: { $0.id == id }) == true else {
+                            store.error = "This reference is no longer available."
+                            return
+                        }
+                        navigate("questions", questionScope: owner,
+                                 mentionReference: NoteMentionReference(kind: .question, nodeId: id), fromTodo: true)
+                    } catch { store.error = error.localizedDescription }
+                }
+            }
         case .pdf:
             guard let id = source.documentId, let page = source.page else { return }
             Task {

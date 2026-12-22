@@ -141,7 +141,10 @@ struct TodoWrite: Encodable, Sendable {
 @MainActor @Observable
 final class TodoStore {
     private(set) var items: [TodoItem] = []
-    private(set) var settling: Set<String> = []
+    private var completionBatch = TodoCompletionBatch()
+    var settling: Set<String> { completionBatch.ids }
+    let composer = TodoComposerState()
+    var titleEdit: TodoTitleEdit?
     private(set) var deletedId: String?
     private var checkOverrides: [String: Check] = [:]
     private var settleTask: Task<Void, Never>?
@@ -205,15 +208,25 @@ final class TodoStore {
                                      expected: expected.map { .init(values: $0) })), with: client)
     }
 
+    func saveTitleEdit(_ editing: TodoTitleEdit, client: CoreClient) async {
+        guard titleEdit === editing, !editing.saving else { return }
+        let saved = await editing.save(now: today) { changes in
+            let applied = await update(editing.placement.item.id, changes, client: client).value
+            if !applied, error == nil { error = "Couldn’t save the title. Edit the title and press Return to retry." }
+            return applied
+        }
+        if saved { titleEdit = nil }
+    }
+
     func toggle(_ item: TodoItem, client: CoreClient) {
         let check = Check(checked: !isChecked(item))
         checkOverrides[item.id] = check
-        if check.checked { settling.insert(item.id) }
-        if check.checked || settling.contains(item.id) {
+        completionBatch.record(item.id, checked: check.checked, now: .now)
+        if check.checked, let deadline = completionBatch.deadline {
             settleTask?.cancel()
             settleTask = Task {
-                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
-                settling.removeAll()
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                settleExpiredChecks()
             }
         }
         let write = update(item.id, [.completedAt(check.checked ? TodoItem.timestamp : nil)], client: client)
@@ -221,8 +234,13 @@ final class TodoStore {
             let applied = await write.value
             guard checkOverrides[item.id]?.token == check.token else { return }
             checkOverrides[item.id] = nil
-            if !applied { settling.remove(item.id) }
+            completionBatch.finished(item.id, applied: applied)
+            settleExpiredChecks()
         }
+    }
+
+    func settleExpiredChecks() {
+        completionBatch.settle(now: .now)
     }
 
     func delete(_ item: TodoItem, client: CoreClient) {
@@ -237,4 +255,29 @@ final class TodoStore {
     }
 
     func dismissUndo() { deletedId = nil }
+}
+
+struct TodoCompletionBatch {
+    private(set) var ids: Set<String> = []
+    private(set) var deadline: ContinuousClock.Instant?
+    private var writing: Set<String> = []
+
+    mutating func record(_ id: String, checked: Bool, now: ContinuousClock.Instant) {
+        if checked {
+            ids.insert(id)
+            deadline = now + .milliseconds(1500)
+        }
+        if ids.contains(id) { writing.insert(id) }
+    }
+
+    mutating func finished(_ id: String, applied: Bool) {
+        writing.remove(id)
+        if !applied { ids.remove(id) }
+    }
+
+    mutating func settle(now: ContinuousClock.Instant) {
+        guard let deadline, now >= deadline, writing.isEmpty else { return }
+        ids.removeAll()
+        self.deadline = nil
+    }
 }

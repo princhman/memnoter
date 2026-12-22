@@ -5,17 +5,19 @@ private let todoAccent = Color("BrandAccent")
 // Todo's semantic accent for its completion and date recognition feedback.
 private let todoFeedback = Color("TodoAccent")
 
-struct TodoDraft {
+struct TodoDraft: Equatable {
     var text = "" {
         didSet {
             if !hasText {
                 moduleId = nil
+                overridesModule = false
                 chosenDate = nil
                 overridesDate = false
             }
         }
     }
     var moduleId: String?
+    var overridesModule = false
     var chosenDate: String?
     var overridesDate = false
 
@@ -28,12 +30,26 @@ struct TodoDraft {
     func title(_ now: Date) -> String {
         parsed(now)?.title ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    func owner(in scope: String?) -> String? { overridesModule ? moduleId : scope }
+
+    mutating func chooseModule(_ id: String?) {
+        moduleId = id
+        overridesModule = true
+    }
+}
+
+@MainActor @Observable
+final class TodoComposerState {
+    var draft = TodoDraft()
+    var submitting = false
 }
 
 @MainActor @Observable
 final class TodoTitleEdit {
     let placement: TodoPlacement
     var title: String
+    private(set) var saving = false
 
     init(_ item: TodoItem, group: TodoGroup) {
         placement = TodoPlacement(item: item, group: group)
@@ -50,6 +66,15 @@ final class TodoTitleEdit {
         if let parsed { changes.append(.dueOn(parsed.dueOn)) }
         return changes
     }
+
+    func save(now: Date, write: ([TodoField]) async -> Bool) async -> Bool {
+        guard !saving else { return false }
+        let changes = changes(now: now)
+        guard !changes.isEmpty else { return true }
+        saving = true
+        defer { saving = false }
+        return await write(changes)
+    }
 }
 
 struct TodoView: View {
@@ -65,10 +90,10 @@ struct TodoView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .body) private var titleLine: CGFloat = 21
     @State private var doneExpanded = false
-    @State private var editing: TodoTitleEdit?
+    private var editing: TodoTitleEdit? { store.titleEdit }
     @State private var calendar: TodoCalendarRequest?
     @State private var availableWidth: CGFloat = 0
-    @FocusState private var focus: String?
+    @State private var focus: String?
     @State private var composerFocused = false
 
     var body: some View {
@@ -77,7 +102,7 @@ struct TodoView: View {
         let listInset: CGFloat = 16 + max(0, (availableWidth - 720) / 2)
         List {
             TodoListComposer(client: client, store: store, modules: modules, moduleId: moduleId,
-                             focused: $composerFocused)
+                             focused: $composerFocused, state: store.composer)
                 .listRowInsets(EdgeInsets(top: 5, leading: listInset, bottom: 5, trailing: listInset))
                 .listRowSeparator(.hidden)
 
@@ -242,22 +267,39 @@ struct TodoView: View {
         }
     }
 
-    @ViewBuilder private func title(_ item: TodoItem, group: TodoGroup, checked: Bool, hasSecondaryLine: Bool) -> some View {
-        if let editing, editing.placement.item.id == item.id {
-            TodoTitleField(editing: editing, focus: $focus) { focus = nil; finishEditing() }
-        } else {
-            Button { beginEditing(item, group: group) } label: {
-                Text(item.title)
-                    .strikethrough(checked)
-                    .foregroundStyle(checked ? .secondary : .primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, (firstLineHeight - titleLine) / 2)
-                    .padding(.bottom, hasSecondaryLine ? 3 : (firstLineHeight - titleLine) / 2)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .contentShape(Rectangle())
+    private func title(_ item: TodoItem, group: TodoGroup, checked: Bool, hasSecondaryLine: Bool) -> some View {
+        let edit = editing?.placement.item.id == item.id ? editing : nil
+        let top = (firstLineHeight - titleLine) / 2
+        let bottom = hasSecondaryLine ? 3 : top
+        return Text(edit.map { $0.title.isEmpty ? " " : $0.title } ?? item.title)
+            .strikethrough(checked && edit == nil)
+            .foregroundStyle(checked ? .secondary : .primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(edit == nil ? 1 : 0)
+            .accessibilityHidden(true)
+            .overlay {
+                if let edit {
+                    TodoTitleField(editing: edit,
+                        focused: Binding(get: { focus == item.id }, set: { focused in
+                            if focused { focus = item.id }
+                            else if focus == item.id { focus = nil }
+                        }), finish: { focus = nil })
+                }
             }
-            .accessibilityIdentifier("todo.title.\(item.title)")
-        }
+            .padding(.top, top)
+            .padding(.bottom, bottom)
+            .overlay(alignment: .topLeading) {
+                if edit == nil {
+                    Button { beginEditing(item, group: group) } label: {
+                        Color.clear
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(item.title)
+                    .accessibilityIdentifier("todo.title.\(item.title)")
+                }
+            }
     }
 
     @ViewBuilder private func metadata(_ item: TodoItem, inline: Bool) -> some View {
@@ -280,18 +322,18 @@ struct TodoView: View {
     }
 
     private func beginEditing(_ item: TodoItem, group: TodoGroup) {
-        guard editing?.placement.item.id != item.id else { return }
-        finishEditing()
-        editing = TodoTitleEdit(item, group: group)
+        if let editing, editing.placement.item.id != item.id {
+            finishEditing()
+            return
+        }
+        if editing == nil { store.titleEdit = TodoTitleEdit(item, group: group) }
         composerFocused = false
         focus = item.id
     }
 
     private func finishEditing() {
         guard let editing else { return }
-        self.editing = nil
-        let changes = editing.changes(now: store.today)
-        if !changes.isEmpty { store.update(editing.placement.item.id, changes, client: client) }
+        Task { await store.saveTitleEdit(editing, client: client) }
     }
 }
 
@@ -313,23 +355,73 @@ private struct TodoSourceLabel: View {
     }
 }
 
-private struct TodoTitleField: View {
+private struct TodoTitleField: UIViewRepresentable {
     @Bindable var editing: TodoTitleEdit
-    let focus: FocusState<String?>.Binding
+    @Binding var focused: Bool
     let finish: () -> Void
 
-    var body: some View {
-        TextField("Title", text: $editing.title, axis: .vertical)
-            .focused(focus, equals: editing.placement.item.id)
-            .onSubmit(finish)
-            .onChange(of: editing.title) { _, value in
-                if value.contains(where: \.isNewline) {
-                    editing.title = value.split(whereSeparator: \.isNewline).joined(separator: " ")
-                    finish()
-                }
+    func makeUIView(context: Context) -> Field {
+        let view = Field()
+        view.text = editing.title
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.returnKeyType = .done
+        view.accessibilityLabel = "Title"
+        view.accessibilityIdentifier = "todo.titleEditor"
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: Field, context: Context) {
+        context.coordinator.parent = self
+        view.isEditable = !editing.saving
+        guard view.isFirstResponder != focused else { return }
+        Task { @MainActor [weak view, weak coordinator = context.coordinator] in
+            guard let view, view.window != nil, let coordinator else { return }
+            if coordinator.parent.focused, view.isEditable { view.becomeFirstResponder() }
+            else if !coordinator.parent.focused { view.resignFirstResponder() }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class Field: UITextView {
+        private(set) var pasting = false
+        override func paste(_ sender: Any?) {
+            pasting = true
+            defer { pasting = false }
+            super.paste(sender)
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: TodoTitleField
+        init(parent: TodoTitleField) { self.parent = parent }
+
+        func textViewDidChange(_ textView: UITextView) { parent.editing.title = textView.text }
+        func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            Task { @MainActor [weak self, weak textView] in
+                guard let self, let textView, !textView.isFirstResponder else { return }
+                parent.focused = false
             }
-            .accessibilityIdentifier("todo.titleEditor")
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard text.contains(where: \.isNewline) else { return true }
+            if text == "\n", (textView as? Field)?.pasting == false {
+                if textView.markedTextRange == nil { parent.finish() }
+            } else {
+                textView.selectedRange = range
+                textView.insertText(text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                    .joined(separator: " "))
+            }
+            return false
+        }
     }
 }
 
@@ -340,33 +432,34 @@ private struct TodoListComposer: View {
     let modules: [NoteModule]
     let moduleId: String?
     @Binding var focused: Bool
-    @State private var draft = TodoDraft()
-    @State private var submitting = false
+    @Bindable var state: TodoComposerState
+    @State private var submission = TodoInputSubmission()
     @State private var calendar: TodoCalendarRequest?
 
     var body: some View {
-        TodoComposer(draft: $draft, modules: moduleId == nil ? modules : nil, now: store.today,
-                     focused: $focused, add: add, showCalendar: { calendar = .composer($0) })
-            .onChange(of: moduleId) { _, _ in draft.moduleId = nil }
+        TodoComposer(draft: $state.draft, modules: moduleId == nil ? modules : nil, now: store.today,
+                     focused: $focused, submission: submission, add: add, showCalendar: { calendar = .composer($0) })
             .sheet(item: $calendar) { target in
                 TodoCalendarSheet(value: target.dueOn, now: store.today) {
-                    draft.chosenDate = $0
-                    draft.overridesDate = true
+                    state.draft.chosenDate = $0
+                    state.draft.overridesDate = true
                 }
             }
     }
 
-    private func add() {
-        guard draft.hasText, !submitting else { return }
-        let text = draft.text
+    private func add(_ text: String) {
+        guard !state.submitting else { return }
+        state.draft.text = text
+        let draft = state.draft
+        guard draft.hasText else { return }
         let title = draft.title(store.today)
         let due = draft.dueOn(store.today)
-        let owner = moduleId ?? draft.moduleId
-        submitting = true
+        let owner = draft.owner(in: moduleId)
+        state.submitting = true
         Task {
-            defer { submitting = false }
-            if await store.add(title, module: owner, date: due, source: nil, client: client), draft.text == text {
-                draft = TodoDraft()
+            defer { state.submitting = false }
+            if await store.add(title, module: owner, date: due, source: nil, client: client), state.draft == draft {
+                state.draft = TodoDraft()
             }
         }
     }
@@ -423,6 +516,7 @@ private struct TodoCaptureSheet: View {
     @State private var source: TodoSource?
     @State private var saving = false
     @State private var calendar: TodoCalendarRequest?
+    @State private var submission = TodoInputSubmission()
 
     init(client: CoreClient, store: TodoStore, capture: TodoCapture, dismiss: @escaping () -> Void) {
         self.client = client
@@ -436,7 +530,7 @@ private struct TodoCaptureSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Button("Cancel", action: dismiss)
+                Button("Cancel", action: cancel)
                     .font(.subheadline)
                     .frame(minHeight: 44)
                     .disabled(saving)
@@ -444,7 +538,7 @@ private struct TodoCaptureSheet: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                     .frame(maxWidth: .infinity)
-                Button("Add", action: save)
+                Button("Add") { submission.submit(save) }
                     .font(.subheadline.weight(.semibold))
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("todo.capture.add")
@@ -453,13 +547,16 @@ private struct TodoCaptureSheet: View {
             .padding(.horizontal, 16)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    TodoComposer(draft: $draft, modules: nil, now: store.today, focused: $composerFocused, add: save, showsAddButton: false,
+                    TodoComposer(draft: $draft, modules: nil, now: store.today, focused: $composerFocused,
+                                 submission: submission, add: save, showsAddButton: false,
                                  showCalendar: { calendar = .composer($0) })
                     if let source {
                         HStack(spacing: 8) {
                             TodoSourceLabel(source: source)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Button("Remove link", systemImage: "xmark") { self.source = nil }
+                            Button("Remove link", systemImage: "xmark") {
+                                if !saving { self.source = nil }
+                            }
                                 .labelStyle(.iconOnly)
                                 .frame(width: 44, height: 44)
                                 .buttonStyle(.plain)
@@ -472,6 +569,7 @@ private struct TodoCaptureSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
             }
+            .disabled(saving)
             .scrollBounceBehavior(.basedOnSize)
             .fixedSize(horizontal: false, vertical: true)
             .sheet(item: $calendar) { target in
@@ -487,7 +585,7 @@ private struct TodoCaptureSheet: View {
                 .shadow(color: .black.opacity(0.16), radius: 18, y: 5)
         }
         .tint(todoAccent)
-        .accessibilityAction(.escape, dismiss)
+        .accessibilityAction(.escape, cancel)
         .task {
             // A toolbar menu can still own the keyboard window as it dismisses.
             // Hand it off after its dismissal transition.
@@ -496,13 +594,21 @@ private struct TodoCaptureSheet: View {
         }
     }
 
-    private func save() {
-        guard draft.hasText, !saving else { return }
+    private func cancel() {
+        if !saving { dismiss() }
+    }
+
+    private func save(_ text: String) {
+        guard !saving else { return }
+        draft.text = text
+        guard draft.hasText else { return }
+        let title = draft.title(store.today)
+        let due = draft.dueOn(store.today)
+        let source = source
         saving = true
         store.error = nil
         Task {
-            if await store.add(draft.title(store.today), module: capture.moduleId,
-                               date: draft.dueOn(store.today), source: source, client: client) {
+            if await store.add(title, module: capture.moduleId, date: due, source: source, client: client) {
                 dismiss()
             }
             saving = false
@@ -515,7 +621,8 @@ private struct TodoComposer: View {
     let modules: [NoteModule]?
     let now: Date
     @Binding var focused: Bool
-    let add: () -> Void
+    let submission: TodoInputSubmission
+    let add: (String) -> Void
     var showsAddButton = true
     let showCalendar: (String?) -> Void
 
@@ -524,7 +631,7 @@ private struct TodoComposer: View {
         let due = draft.overridesDate ? draft.chosenDate : parsed?.dueOn
         HStack(spacing: 0) {
             if showsAddButton {
-                Button(action: add) {
+                Button { submission.submit(add) } label: {
                     Image(systemName: "plus")
                         .foregroundStyle(draft.hasText ? todoAccent : Color.secondary)
                         .frame(width: 44, height: 44)
@@ -535,7 +642,8 @@ private struct TodoComposer: View {
             } else {
                 Color.clear.frame(width: 8).accessibilityHidden(true)
             }
-            TodoComposerField(text: $draft.text, focused: $focused, dateRange: parsed?.range, submit: add)
+            TodoComposerField(text: $draft.text, focused: $focused, dateRange: parsed?.range,
+                              submission: submission, submit: add)
                 .frame(minHeight: 44)
                 .frame(maxWidth: .infinity)
                 .layoutPriority(1)
@@ -551,7 +659,7 @@ private struct TodoComposer: View {
                 Group {
                     if draft.hasText {
                         Menu {
-                            TodoModuleChoices(modules: modules, selection: draft.moduleId) { draft.moduleId = $0 }
+                            TodoModuleChoices(modules: modules, selection: draft.moduleId) { draft.chooseModule($0) }
                         } label: {
                             Image(systemName: draft.moduleId == nil ? "book.closed" : "book.closed.fill")
                                 .font(.footnote)
@@ -572,13 +680,25 @@ private struct TodoComposer: View {
     }
 }
 
+@MainActor
+final class TodoInputSubmission {
+    weak var field: UITextField?
+
+    func submit(_ add: (String) -> Void) {
+        guard let field, field.isEnabled, field.markedTextRange == nil else { return }
+        add(field.text ?? "")
+    }
+}
+
 /// A SwiftUI TextField resigns on Return. A native delegate can submit while
 /// keeping the same text input and keyboard active for the next todo.
 private struct TodoComposerField: UIViewRepresentable {
+    @Environment(\.isEnabled) private var isEnabled
     @Binding var text: String
     @Binding var focused: Bool
     let dateRange: NSRange?
-    let submit: () -> Void
+    let submission: TodoInputSubmission
+    let submit: (String) -> Void
 
     func makeUIView(context: Context) -> Field {
         let field = Field()
@@ -600,12 +720,14 @@ private struct TodoComposerField: UIViewRepresentable {
         tools.sizeToFit()
         field.inputAccessoryView = tools
         context.coordinator.field = field
+        submission.field = field
         field.attached = { [weak coordinator = context.coordinator] in coordinator?.syncFocus() }
         return field
     }
 
     func updateUIView(_ field: Field, context: Context) {
         context.coordinator.parent = self
+        field.isEnabled = isEnabled
         context.coordinator.updateText()
         context.coordinator.syncFocus()
     }
@@ -614,10 +736,40 @@ private struct TodoComposerField: UIViewRepresentable {
 
     final class Field: UITextField {
         var attached: (() -> Void)?
+        var dateRange: NSRange? { didSet { setNeedsLayout() } }
+        private let dateLabel = UILabel()
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window != nil { attached?() }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if dateLabel.superview == nil {
+                dateLabel.isAccessibilityElement = false
+                dateLabel.isUserInteractionEnabled = false
+                dateLabel.textColor = UIColor(named: "TodoAccent")
+                dateLabel.backgroundColor = .secondarySystemBackground
+                addSubview(dateLabel)
+                clipsToBounds = true
+            }
+            dateLabel.isHidden = true
+            guard markedTextRange == nil, let dateRange, let text,
+                  let range = Range(dateRange, in: text),
+                  let start = position(from: beginningOfDocument, offset: dateRange.location),
+                  let end = position(from: start, offset: dateRange.length) else { return }
+            if isFirstResponder, let selection = selectedTextRange,
+               compare(selection.start, to: end) == .orderedAscending,
+               compare(selection.end, to: start) != .orderedAscending { return }
+            let left = caretRect(for: start)
+            let right = caretRect(for: end)
+            guard left.minX < right.minX else { return }
+            dateLabel.font = font
+            dateLabel.text = String(text[range])
+            dateLabel.frame = CGRect(x: left.minX, y: left.minY,
+                                     width: right.minX - left.minX, height: left.height)
+            dateLabel.isHidden = false
         }
 
         override var intrinsicContentSize: CGSize {
@@ -628,68 +780,31 @@ private struct TodoComposerField: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: TodoComposerField
         weak var field: Field?
-        private var styleTask: Task<Void, Never>?
-        private var styledRange: NSRange?
-        private var styledText = ""
         init(parent: TodoComposerField) { self.parent = parent }
 
         func syncFocus() {
             guard let field, field.window != nil, field.isFirstResponder != parent.focused else { return }
             Task { @MainActor [weak self] in
                 guard let self, let field = self.field, field.window != nil else { return }
-                if parent.focused { field.becomeFirstResponder() }
+                if parent.focused, field.isEnabled { field.becomeFirstResponder() }
                 else { field.resignFirstResponder() }
             }
         }
 
         func updateText() {
-            guard let field, field.markedTextRange == nil else { return }
-            let text = parent.text
-            let range = parent.dateRange
-            if field.text != text {
-                field.text = text
-                styledRange = nil
+            guard let field else { return }
+            if field.markedTextRange == nil, field.text != parent.text {
+                field.text = parent.text
             }
-            styleTask?.cancel()
-            guard (range != nil || styledRange != nil), text != styledText || range != styledRange else { return }
-            // Updating attributedText replaces UIKit's editing buffer. Wait for
-            // a pause and keep plain typing entirely in the native field.
-            styleTask = Task { @MainActor [weak self, weak field] in
-                do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
-                guard let self, let field, field.text == text, field.markedTextRange == nil else { return }
-                applyStyle(text, range: range, field: field)
-            }
-        }
-
-        private func applyStyle(_ text: String, range: NSRange?, field: Field) {
-            let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: field.traitCollection)
-            let selection = field.selectedTextRange.map {
-                (field.offset(from: field.beginningOfDocument, to: $0.start),
-                 field.offset(from: field.beginningOfDocument, to: $0.end))
-            }
-            let normal: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label]
-            let attributed = NSMutableAttributedString(string: text, attributes: normal)
-            if let range, NSMaxRange(range) <= attributed.length {
-                attributed.addAttributes([
-                    .font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold),
-                    .foregroundColor: UIColor(named: "TodoAccent") ?? UIColor.label,
-                ], range: range)
-            }
-            field.defaultTextAttributes = normal
-            field.attributedText = attributed
-            if let (start, end) = selection,
-               let from = field.position(from: field.beginningOfDocument, offset: start),
-               let to = field.position(from: field.beginningOfDocument, offset: end) {
-                field.selectedTextRange = field.textRange(from: from, to: to)
-            }
-            styledText = text
-            styledRange = range
+            // The accent is drawn above the native text; it never rewrites the
+            // text buffer, including during composition and autocorrection.
+            field.dateRange = parent.dateRange
         }
 
         @objc func changed(_ sender: UITextField) {
-            styleTask?.cancel()
             parent.text = sender.text ?? ""
         }
+        func textFieldDidChangeSelection(_ textField: UITextField) { field?.setNeedsLayout() }
         @objc func hideKeyboard() { field?.resignFirstResponder() }
         func textFieldDidBeginEditing(_ textField: UITextField) { parent.focused = true }
         func textFieldDidEndEditing(_ textField: UITextField) {
@@ -699,7 +814,7 @@ private struct TodoComposerField: UIViewRepresentable {
             }
         }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            if textField.markedTextRange == nil { parent.submit() }
+            parent.submission.submit(parent.submit)
             return false
         }
     }
@@ -711,9 +826,16 @@ private struct TodoModuleChoices: View {
     let choose: (String?) -> Void
 
     var body: some View {
-        Picker("Module", selection: Binding(get: { selection ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
-            Text("No module").tag("")
-            ForEach(modules) { Text($0.name).tag($0.id) }
+        choice("No module", id: nil)
+        ForEach(modules) { choice($0.name, id: $0.id) }
+    }
+
+    private func choice(_ title: String, id: String?) -> some View {
+        Button {
+            choose(id)
+        } label: {
+            if selection == id { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
         }
     }
 }
