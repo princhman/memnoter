@@ -211,7 +211,6 @@ const NormalRootLayout = () => {
   // Keep the visible page's geometry until the next route resolves.
   const visiblePath = useRouterState({ select: state => state.matches[state.matches.length - 1]?.pathname ?? state.location.pathname });
   useExpireParkedReview(pathname, returnTo);
-  const reviewPage = visiblePath === "/review";
   const reviewSubview = pathname === "/cards" || pathname === "/statistics";
   const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
   const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
@@ -320,11 +319,11 @@ const NormalRootLayout = () => {
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
-            <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${reviewPage ? "@container/app-header" : ""} ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}>
+            <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}>
               <div className={`app-header-path flex items-center ${compactPdfHeader ? "min-w-0" : "h-8 flex-1"}`}>
                 <FileBreadcrumb />
               </div>
-              <div className={`ml-auto flex items-center gap-2 pr-3 ${reviewPage ? "@min-[43rem]/app-header:gap-3" : ""} ${compactPdfHeader ? "min-w-0" : "min-h-8 max-w-full shrink-0 overflow-x-auto [scrollbar-width:none]"}`}>
+              <div className={`ml-auto flex items-center gap-2 pr-3 ${compactPdfHeader ? "min-w-0" : "min-h-8 max-w-full shrink-0 overflow-x-auto [scrollbar-width:none]"}`}>
                 <div id="page-actions-slot" className="contents" />
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />

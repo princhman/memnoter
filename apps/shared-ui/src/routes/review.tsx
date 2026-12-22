@@ -1,13 +1,11 @@
 import { MiddleTruncate } from "@/components/middle-truncate";
 import { Kbd } from "@/components/ui/kbd";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { NoCards, ReviewStatus, StudyFinished, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
-import { ToolButton } from "@/components/ui/tool-button";
 import { reserveToastBottomBar } from "@/components/ui/sonner";
 import { CardFace } from "@/components/card-face";
 import { CardInfoSheet } from "@/components/card-info-sheet";
@@ -107,8 +105,6 @@ function Review() {
   const tags = useBrowserTags(moduleId);
   const [editing, setEditing] = useState<{ action: "tags" | "due" | "forget"; cardId: string }>();
   const [info, setInfo] = useState(false);
-  const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => setHeaderActions(document.getElementById("page-actions-slot")), []);
   const typeAnswer = useSelector(appStore, state => state.typeAnswer);
   const answerInput = useRef<HTMLInputElement>(null);
   // A closed dialog or sheet hands the keyboard back to the answer box, a frame
@@ -297,22 +293,6 @@ function Review() {
     keys: REVIEW_CARD_KEYS,
     onInfo: () => { toast.dismiss(REVIEW_TOAST); setInfo(true); },
   };
-  const cardActions = menu && (
-    <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Current card">
-      <span className="flex w-4 shrink-0 items-center justify-center">
-        {flag > 0 && <IconTooltip label={flagLabel} hint={formatKeys(REVIEW_CARD_KEYS.flag(flag))} side="bottom">
-          <span role="img" aria-label={flagLabel} className="flex [&_svg]:size-3.5"><CardFlagIcon flag={flag} /></span>
-        </IconTooltip>}
-      </span>
-      <ToolButton size="sm" label="Edit in note" hint={formatKeys(action("review.edit").keys)} side="bottom"
-        className={selection ? "@max-[43rem]/app-header:w-7 @max-[43rem]/app-header:px-0" : undefined} onClick={edit}>
-        <PencilLine />
-        <span className={selection ? "@max-[43rem]/app-header:hidden" : undefined}>Edit</span>
-      </ToolButton>
-      <CardActionsMenu {...menu} finalFocus={menuFocus} size="icon-sm" tooltip="Card actions" />
-    </div>
-  );
-
   if (cardStudy && !selection) return <div className="grid justify-items-center gap-3 text-center">
     <p className="text-sm text-muted-foreground">This study selection has expired.</p>
     <Button variant="secondary" onClick={leaveStudy}>Return to review</Button>
@@ -320,7 +300,6 @@ function Review() {
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
-      {headerActions && cardActions && createPortal(cardActions, headerActions)}
       <div className="flex flex-col gap-5">
         {!selection && unindexed.length > 0 && (
           <UnindexedNotes notes={unindexed} onOpen={moduleId => {
@@ -361,7 +340,20 @@ function Review() {
             {/* Where the card is written. */}
             <div className="relative mb-8 flex min-h-6 items-center gap-3">
               <p className="min-w-0 flex-1 text-xs text-muted-foreground">{source.length > 0 && <MiddleTruncate text={source.join(" / ")} />}</p>
-              {!headerActions && cardActions}
+              <span className="-mr-1 flex w-3.5 shrink-0 items-center">
+                {flag > 0 && (
+                  <IconTooltip label={flagLabel} hint={formatKeys(REVIEW_CARD_KEYS.flag(flag))} side="bottom">
+                    <span role="img" aria-label={flagLabel} className="flex [&_svg]:size-3.5"><CardFlagIcon flag={flag} /></span>
+                  </IconTooltip>
+                )}
+              </span>
+              <IconTooltip label="Edit in note" hint={formatKeys(action("review.edit").keys)} side="bottom">
+                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={edit}>
+                  <PencilLine />
+                  Edit in note
+                </Button>
+              </IconTooltip>
+              <CardActionsMenu {...menu} finalFocus={menuFocus} size="icon-xs" className="-mr-2 -ml-2 text-muted-foreground" tooltip="Card actions" />
               {/* In the space above the card, so the card does not move. */}
               {isLeech(card) && (
                 <p className="absolute inset-x-0 top-full mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">

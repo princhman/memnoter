@@ -344,7 +344,7 @@ test("edit in note puts the caret after its sentence in a long note; counts read
         await page.screenshot({ path: `${process.env.PROOF_DIR}/PRI-317-${theme}.png` });
       }
       await page.evaluate(async () => (await import('/src/lib/store.ts')).setModulePage('a', 'questions'));
-      await page.locator("header.app-header").getByRole('button', { name: 'Edit in note', exact: true }).click();
+      await page.getByRole("region", { name: "Review card" }).getByRole('button', { name: 'Edit in note', exact: true }).click();
       await page.waitForURL(`${url}/a`);
       await page.waitForFunction(() => {
         const selection = document.getSelection();
@@ -709,7 +709,9 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
     const breadcrumb = header.getByRole("navigation", { name: "breadcrumb" });
     const good = page.getByRole("button", { name: /^Good/ });
     const cards = header.getByRole("button", { name: "Cards", exact: true });
-    const actions = header.getByRole("button", { name: "More card actions" });
+    const reviewCard = page.getByRole("region", { name: "Review card" });
+    const actions = reviewCard.getByRole("button", { name: "More card actions" });
+    const redFlag = reviewCard.getByRole("img", { name: "Red flag" });
     await page.getByRole("button", { name: "Show answer" }).click();
     await good.click();
     await page.getByText("Second", { exact: true }).waitFor();
@@ -719,9 +721,8 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
     await actions.click();
     await page.getByRole("menuitem", { name: "Flag", exact: true }).hover();
     await page.getByRole("menuitemradio", { name: "Red", exact: true }).click();
-    await header.getByRole("img", { name: "Red flag" }).waitFor();
+    await redFlag.waitFor();
     assert.deepEqual(await actions.boundingBox(), buttonPosition);
-    assert.equal((await header.boundingBox()).height, 32);
     assert.deepEqual(await page.evaluate(() => window.__writes), ["First 3", "Second flag 1"]);
 
     const toaster = page.locator('[data-sonner-toaster][data-x-position="right"][data-y-position="bottom"]');
@@ -741,6 +742,7 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
     assert.ok(below(toastPosition) + 16 <= (await showAnswer.boundingBox()).y);
     await showAnswer.click();
     await good.waitFor();
+    assert.deepEqual(await actions.boundingBox(), buttonPosition);
     const again = await page.getByRole("button", { name: /^Again/ }).boundingBox();
     assert.ok(again.y < (await good.boundingBox()).y, "grades use two rows at 900px");
     assert.ok(below(toastPosition) + 16 <= again.y);
@@ -751,7 +753,7 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
       await page.waitForURL(`${url}/review?module=a`);
       await page.getByText("Second", { exact: true }).waitFor();
       await good.waitFor();
-      await header.getByRole("img", { name: "Red flag" }).waitFor();
+      await redFlag.waitFor();
       assert.ok(await page.getByLabel("Undo", { exact: true }).isEnabled());
     };
     await cards.click();

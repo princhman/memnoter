@@ -97,7 +97,7 @@ export function FileBreadcrumb() {
           <FileBreadcrumbList>
             {moduleId || sharedSection ? (
               <>
-                <BreadcrumbItem className={cn("overflow-visible!", studyTitle && "max-w-1/2 shrink-0")}>
+                <BreadcrumbItem className="overflow-visible!">
                   {isStatistics
                     ? <ModuleScopeMenu page="statistics" selected={scopedModuleId}
                         onSelect={module => void navigate({ to: "/statistics", search: previous => ({ ...previous, module }), state: true, replace: true, resetScroll: false })} />
