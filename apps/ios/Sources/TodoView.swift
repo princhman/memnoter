@@ -19,8 +19,6 @@ private struct TodoDraft {
     }
 }
 
-private enum TodoFocus: Hashable { case add, title(String) }
-
 struct TodoView: View {
     let client: CoreClient
     let store: TodoStore
@@ -37,14 +35,15 @@ struct TodoView: View {
     @State private var editing: TodoItem?
     @State private var calendar: TodoCalendarRequest?
     @State private var availableWidth: CGFloat = 0
-    @FocusState private var focus: TodoFocus?
+    @FocusState private var focus: String?
+    @State private var composerFocused = false
 
     var body: some View {
         let sections = TodoGroup.sections(store.items, moduleId: moduleId,
                                           today: TodoDate().key(store.today), settling: store.settling)
         List {
             TodoComposer(draft: $draft, modules: moduleId == nil ? modules : nil, now: store.today,
-                         focus: $focus, add: add, showCalendar: { calendar = .composer($0) })
+                         focused: $composerFocused, add: add, showCalendar: { calendar = .composer($0) })
                 .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                 .listRowSeparator(.hidden)
 
@@ -93,11 +92,11 @@ struct TodoView: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: store.settling.isEmpty)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .onChange(of: focus) { previous, next in
-            if case .title = previous, previous != next { finishEditing() }
+            if previous != nil, previous != next { finishEditing() }
         }
         .onChange(of: moduleId) { _, _ in draft.moduleId = nil }
         .toolbar {
-            if case .title = focus {
+            if focus != nil {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") { focus = nil }
@@ -189,7 +188,7 @@ struct TodoView: View {
     @ViewBuilder private func title(_ item: TodoItem, checked: Bool) -> some View {
         if editing?.id == item.id {
             TextField("Title", text: $titleDraft, axis: .vertical)
-                .focused($focus, equals: .title(item.id))
+                .focused($focus, equals: item.id)
                 .onSubmit { focus = nil; finishEditing() }
                 .onChange(of: titleDraft) { _, value in
                     if value.contains(where: \.isNewline) {
@@ -215,7 +214,7 @@ struct TodoView: View {
 
     @ViewBuilder private func metadata(_ item: TodoItem, inline: Bool) -> some View {
         if let source = item.source {
-            Button { focus = nil; open(item) } label: {
+            Button { focus = nil; composerFocused = false; open(item) } label: {
                 Label(source.label, systemImage: source.icon)
                     .lineLimit(inline ? 1 : 2)
                     .multilineTextAlignment(.leading)
@@ -236,7 +235,8 @@ struct TodoView: View {
         if editing?.id != item.id { finishEditing() }
         editing = item
         titleDraft = item.title
-        focus = .title(item.id)
+        composerFocused = false
+        focus = item.id
     }
 
     private func finishEditing() {
@@ -278,7 +278,7 @@ struct TodoCaptureSheet: View {
     let store: TodoStore
     let capture: TodoCapture
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var focus: TodoFocus?
+    @State private var composerFocused = false
     @State private var draft: TodoDraft
     @State private var source: TodoSource?
     @State private var saving = false
@@ -296,7 +296,7 @@ struct TodoCaptureSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    TodoComposer(draft: $draft, modules: nil, now: store.today, focus: $focus, add: save,
+                    TodoComposer(draft: $draft, modules: nil, now: store.today, focused: $composerFocused, add: save,
                                  showCalendar: { calendar = .composer($0) })
                     if let source {
                         HStack(spacing: 8) {
@@ -333,7 +333,7 @@ struct TodoCaptureSheet: View {
         .presentationDetents([.height(220), .large])
         .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.visible)
-        .onAppear { focus = .add }
+        .onAppear { composerFocused = true }
     }
 
     private func save() {
@@ -354,7 +354,7 @@ private struct TodoComposer: View {
     @Binding var draft: TodoDraft
     let modules: [NoteModule]?
     let now: Date
-    let focus: FocusState<TodoFocus?>.Binding
+    @Binding var focused: Bool
     let add: () -> Void
     let showCalendar: (String?) -> Void
 
@@ -368,13 +368,7 @@ private struct TodoComposer: View {
             }
             .accessibilityLabel("Add todo")
             .disabled(!draft.hasText)
-            TodoComposerField(text: $draft.text, focused: Binding(
-                get: { focus.wrappedValue == .add },
-                set: { focused in
-                    if focused { focus.wrappedValue = .add }
-                    else if focus.wrappedValue == .add { focus.wrappedValue = nil }
-                }
-            ), submit: add)
+            TodoComposerField(text: $draft.text, focused: $focused, submit: add)
                 .frame(minHeight: 44)
                 .frame(maxWidth: .infinity)
                 .layoutPriority(1)
