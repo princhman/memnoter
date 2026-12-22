@@ -1199,7 +1199,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     };
     return pdfReaderControls.set({ documentId: doc.id, state: JSON.parse(nativeState), actions });
   }, [nativeState, doc.id]);
-  return <div ref={root} data-document-destinations data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={-1} onKeyDown={event => {
+  return <div ref={root} data-document-destinations data-pdf-location={JSON.stringify({ id: doc.id, page: current, fullscreen })} data-pdf-ios={IS_IOS || undefined} data-pdf-ipad={IS_IPAD || undefined} tabIndex={-1} onKeyDown={event => {
     if (event.key === "Escape" && annotationEditor?.kind === "area") setAnnotationEditor(null);
   }} className="pdf-viewer @container/pdf relative flex h-full min-h-0 min-w-0 flex-col bg-background">
     {annotationEditor?.kind === "area" && <div ref={annotationMenu} role="group" aria-label="PDF area actions" className={`${surfaceClass} pdf-floating-menu absolute z-30 w-max max-w-[calc(100%-1rem)] overflow-y-auto p-1`} style={{ left: annotationEditor.left, top: annotationEditor.top, maxHeight: `calc(100% - ${annotationEditor.top + 8}px)` }}>

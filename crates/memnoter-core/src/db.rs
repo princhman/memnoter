@@ -311,6 +311,7 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     |_| Ok(()),
     documents::migrate_word,
     documents::migrate_word_recovery,
+    crate::todos::migrate,
 ];
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {

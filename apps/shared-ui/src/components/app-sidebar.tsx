@@ -20,7 +20,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, Upload, FileText, House, Files, CircleHelp, Layers, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, FileText, House, Files, CircleHelp, Layers, ListTodo, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -56,6 +56,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { memo, useCallback, useEffect, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
+import { useTodoCount } from "@/lib/todos";
 import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
@@ -217,6 +218,7 @@ const AppSidebar = () => {
   const { isPending, error, data } = useModules();
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
+  const todoCount = useTodoCount();
   const { activeEditor } = useActiveEditor();
   const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
   const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
@@ -227,6 +229,7 @@ const AppSidebar = () => {
     { id: "files", label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
     { id: "review", label: "Review", icon: Layers, active: !moduleId && !!matchRoute({ to: "/review" }) },
+    { id: "todo", label: "Todo", icon: ListTodo, active: !moduleId && !!matchRoute({ to: "/todo" }) },
   ];
 
   const router = useRouter();
@@ -268,6 +271,7 @@ const AppSidebar = () => {
               <SectionTooltip section={section.id} allModules><SidebarMenuButton isActive={section.active} onClick={() => void navigateSection(section.id, undefined, { sharedQuestions: true })}>
                 <section.icon /><span>{section.label}</span>
                 {section.id === "review" && <CardCounts className="ml-auto" counts={total} />}
+                {section.id === "todo" && todoCount > 0 && <span className="ml-auto tabular-nums text-muted-foreground" aria-label={`${todoCount} due`}>{todoCount}</span>}
               </SidebarMenuButton></SectionTooltip>
             </SidebarMenuItem>)}
           </SidebarMenu>

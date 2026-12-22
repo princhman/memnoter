@@ -39,16 +39,17 @@ export function FileBreadcrumb() {
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
+  const isTodo = !!matchRoute({ to: "/todo" });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
-  const moduleId = match && !isSettings && !isReview && !isFiles && !isQuestions ? match.moduleId : null;
+  const moduleId = match && !isSettings && !isReview && !isFiles && !isQuestions && !isTodo ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const bankEnabled = useBankGate();
-  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
-  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isQuestions) ? search.module : undefined);
+  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : isTodo ? "todo" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
+  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isQuestions || isTodo) ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
@@ -71,8 +72,9 @@ export function FileBreadcrumb() {
           void navigateSection("questions", scopedModuleId, { sharedQuestions: true });
         }
         break;
+      case "todo":
       case "review":
-        // The review page is also its section root. Keep the current session.
+        // These pages are also their section root. Keep the current state.
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
     }
@@ -84,7 +86,7 @@ export function FileBreadcrumb() {
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
           <FileBreadcrumbList>
-            {moduleId || isFiles || isReview || isQuestions ? (
+            {moduleId || isFiles || isReview || isQuestions || isTodo ? (
               <>
                 <BreadcrumbItem className="overflow-visible!">
                   <ReviewScopeMenu page={page} current={scopedModuleId} />

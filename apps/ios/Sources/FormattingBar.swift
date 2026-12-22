@@ -22,6 +22,7 @@ struct FormattingBar: View {
     let maximumWidth: CGFloat
     @Binding var image: PhotosPickerItem?
     let busy: Bool
+    let insertNoteDrawing: (() -> Void)?
     @State private var editingLink = false
     @State private var link = ""
     @State private var pickingImage = false
@@ -77,7 +78,7 @@ struct FormattingBar: View {
             }
             divider
             FormatListMenu(session: session)
-            FormatInsertMenu(session: session, busy: busy, pickingImage: $pickingImage)
+            FormatInsertMenu(session: session, busy: busy, pickingImage: $pickingImage, insertNoteDrawing: insertNoteDrawing)
                 .photosPicker(isPresented: $pickingImage, selection: $image, matching: .images)
             if !session.questionsOpen {
                 FormatSectionMenu(session: session)
@@ -325,6 +326,7 @@ private struct FormatInsertMenu: View {
     @Bindable var session: WebSession
     let busy: Bool
     @Binding var pickingImage: Bool
+    let insertNoteDrawing: (() -> Void)?
 
     var body: some View {
         Menu {
@@ -338,6 +340,9 @@ private struct FormatInsertMenu: View {
                 .disabled(busy)
             if session.worksheetAnswerFocused && UIDevice.current.userInterfaceIdiom != .pad {
                 Button("Drawing", systemImage: "pencil.tip.crop.circle") { session.insertWorksheetDrawing() }
+                    .disabled(busy)
+            } else if let insertNoteDrawing {
+                Button("Drawing", systemImage: "pencil.tip.crop.circle", action: insertNoteDrawing)
                     .disabled(busy)
             }
         } label: {

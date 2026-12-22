@@ -5,7 +5,7 @@ import { ImageActionsMenu, ImagePreviewDialog } from "@/components/image-actions
 import { updatePdfPane, requestPdfPage, readOpenWorksheet, rememberWorksheet, setWorksheetOpen } from "@/lib/pdf-pane";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListChecks, ListOrdered, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListChecks, ListOrdered, Pencil, Trash2, ListTodo } from "lucide-react";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { call, isNativeHost, postNativeEvent } from "@/lib/backend";
 import { QuestionCropImage, QuestionSheet } from "./question-crop-image";
@@ -22,6 +22,8 @@ import { IS_IPAD } from "@/lib/platform";
 import { DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { useModules } from "@/lib/modules";
+import { openTodoCapture } from "./todo/open-capture";
 import "./saved-image.css";
 import "./question-bank.css";
 
@@ -224,6 +226,18 @@ function readFolds(): Record<string, boolean> {
 export const QUESTION_BANK_ACTIONS_SLOT = "question-bank-actions-slot";
 
 export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, nativeWorksheetToolbar = true, headerToolbar = false, hideWhenEmpty = false, questionReference, worksheetReference, onCloseWorksheetReference }: { questionReference?: string; worksheetReference?: string; onCloseWorksheetReference?: () => void; moduleId: string; onOpenSource?: (documentId: string) => void; nativeToolbar?: boolean; nativeWorksheetToolbar?: boolean; headerToolbar?: boolean; hideWhenEmpty?: boolean }) {
+  const { data: modules } = useModules();
+  const addToTodo = (questionId: string, title: string) => {
+    const name = modules?.find(module => module.id === moduleId)?.name || "Untitled module";
+    const label = `${name} / ${/^\d+$/.test(title) ? `Question ${title}` : title}`;
+    if (isNativeHost()) {
+      postNativeEvent("captureTodo", {
+        module_id: moduleId, title: "", source: { type: "question", module_id: moduleId, question_id: questionId, label },
+      });
+      return;
+    }
+    openTodoCapture({ moduleId, label, source: { type: "question", moduleId, questionId, label } });
+  };
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     setToolbarSlot(headerToolbar ? document.getElementById(QUESTION_BANK_ACTIONS_SLOT) : null);
@@ -685,6 +699,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
               { partStyle: style, label: `Label parts ${example}`, icon: <ListOrdered />, disabled: busy, run: () => void relabelParts(qid, part.id, style) })) : []),
             { label: "Move up", icon: <ArrowUp />, disabled: busy || rowIndex === 0, run: () => move(rowIndex - 1) },
             { label: "Move down", icon: <ArrowDown />, disabled: busy || rowIndex === rowCount - 1, run: () => move(rowIndex + 1) },
+            ...(root ? [{ label: "Add to Todo", icon: <ListTodo />, run: () => addToTodo(qid, label) }] : []),
             { label: root ? "Delete question" : "Delete part", icon: <Trash2 />, disabled: busy, destructive: true,
               run: () => void run({ kind: root ? "deleteQuestion" : "deletePart", ...pin, partId: root ? undefined : part.id }) },
           ];
