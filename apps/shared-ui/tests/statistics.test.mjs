@@ -192,10 +192,12 @@ test("every number matches the fixture", async () => {
   await page.close();
 });
 
-test("the sidebar, Alt-S and the command palette open it, and the menus scope it", async () => {
-  const { page, region, figures, rows } = await open("/review?module=B");
-  await page.getByRole("button", { name: "Select review module" }).waitFor();
-  await page.keyboard.press("Alt+s");
+test("Review's header opens it, and going back resumes the same review", async () => {
+  const { page, errors, region, figures, rows } = await open("/review?module=B");
+  const active = () => page.locator('[data-sidebar="menu-button"][data-active]').allTextContents();
+  await page.getByRole("button", { name: "Show answer" }).click();
+  await page.getByRole("button", { name: /^Good/ }).waitFor();
+  await page.getByRole("button", { name: "Statistics", exact: true }).click();
   await page.waitForURL(/statistics\?module=B/);
   await region("Today").waitFor();
   assert.equal((await figures("Today")).Reviews, "0 | none yet");
@@ -203,39 +205,48 @@ test("the sidebar, Alt-S and the command palette open it, and the menus scope it
   assert.deepEqual((await rows())[1], ["Last 7 days", "No reviews", "100% 1 / 1", "100% 1 / 1"]);
   assert.deepEqual(await figures("Card states"), { New: "1 | 50%", Learning: "0 | 0%", Young: "0 | 0%", Mature: "1 | 50%" });
   await region("Activity").getByRole("heading", { name: "1 active day" }).waitFor();
+  assert.deepEqual(await active(), ["B"]);
 
-  // The breadcrumb's module menu changes the scope.
+  // Changing what is shown keeps the way back: the answer is still revealed.
   await page.getByRole("button", { name: "Select statistics module" }).click();
   await page.getByRole("menuitemradio", { name: "A", exact: true }).click();
   await page.waitForURL(/module=A/);
   await region("Today").getByText("on 4 cards").waitFor();
   assert.equal((await figures("Card states")).Mature, "2 | 22%");
+  await region("Future due").getByRole("button", { name: "90 days" }).click();
+  await page.getByRole("button", { name: "Back to Review" }).click();
+  await page.waitForURL(/review\?module=B$/);
+  await page.getByRole("button", { name: /^Good/ }).waitFor();
 
-  // The sidebar opens it for all modules, and a day of the heatmap narrows it.
+  // Alt-S is the same door, and the breadcrumb names where it leads back to.
+  await page.keyboard.press("Alt+s");
+  await page.waitForURL(/statistics\?module=B/);
+  await page.getByRole("navigation", { name: "breadcrumb" }).getByText("Statistics", { exact: true }).waitFor();
+  await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Review", exact: true }).click();
+  await page.waitForURL(/review\?module=B$/);
+  await page.getByRole("button", { name: /^Good/ }).waitFor();
+
+  // For all modules Review stays the sidebar's entry, and a day narrows the page.
+  await page.goto(url + "/review");
   await page.getByRole("button", { name: "Statistics", exact: true }).click();
-  await page.waitForURL(current => !current.search.includes("module="));
+  await page.waitForURL(current => current.pathname === "/statistics" && !current.search.includes("module="));
+  await region("Today").waitFor();
+  assert.match((await active()).join(), /^Review/);
   await region("Activity").getByRole("button", { name: "Mar 17, 2 reviews" }).click();
   await region("Activity").getByRole("button", { name: "B 1 review" }).click();
   await page.waitForURL(/module=B/);
 
-  // The section menu is the one Cards and Review have.
-  await page.getByRole("button", { name: "Select module section" }).click();
-  await page.getByRole("menuitemradio", { name: "Cards" }).click();
-  await page.waitForURL(/cards\?.*module=B/);
-  await page.getByRole("button", { name: "Select module section" }).click();
-  await page.getByRole("menuitemradio", { name: "Statistics" }).click();
-  await page.waitForURL(/statistics\?module=B/);
-
-  await page.getByRole("menu").waitFor({ state: "hidden" });
-  await page.keyboard.press("Alt+Shift+S");
-  await page.waitForURL(current => current.pathname === "/statistics" && !current.search.includes("module="));
-  await page.goto(url + "/review");
-  await page.getByRole("button", { name: "Select review module" }).waitFor();
+  // The command palette reaches it from another section, with that scope.
+  await page.goto(url + "/cards?module=A");
+  await page.getByRole("button", { name: "Select module section" }).waitFor();
   await page.keyboard.press("Control+k");
   await page.getByRole("combobox", { name: "Search modules and commands" }).fill("statistics");
   await page.keyboard.press("Enter");
-  await page.waitForURL(/\/statistics/);
+  await page.waitForURL(/statistics\?module=A/);
   await region("Today").waitFor();
+  await page.getByRole("button", { name: "Back to Review" }).click();
+  await page.waitForURL(/review\?module=A$/);
+  assert.deepEqual(errors, []);
   await page.close();
 });
 
