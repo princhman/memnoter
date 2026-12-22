@@ -34,7 +34,7 @@ final class TodoUITests: XCTestCase {
         app.revealEditorIfCovered()
         let editor = app.webViews.textViews.firstMatch
         XCTAssertTrue(editor.existsOrWait(timeout: 15))
-        editor.tap()
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.025)).tap()
         editor.typeText("# Induction\nBase cases")
         XCTAssertTrue(app.webViews.staticTexts["Induction"].existsOrWait(timeout: 5))
         let hide = app.buttons["Hide keyboard"].firstMatch
