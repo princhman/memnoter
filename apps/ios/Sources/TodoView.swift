@@ -765,6 +765,7 @@ private struct TodoComposerField: UIViewRepresentable {
                 dateLabel.textColor = UIColor(named: "TodoAccent")
                 dateLabel.backgroundColor = .secondarySystemBackground
                 dateLabel.lineBreakMode = .byClipping
+                dateLabel.layer.zPosition = 1
                 addSubview(dateLabel)
                 clipsToBounds = true
             }
