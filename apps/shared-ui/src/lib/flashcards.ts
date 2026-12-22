@@ -151,7 +151,6 @@ function cardControls(card: CardSchedule, edit: EditCards) {
       () => edit([card.id], [{ field: "flag", value: flag === colour ? 0 : colour }]));
     swatch.setAttribute("aria-label", `${name} flag`);
     swatch.setAttribute("aria-pressed", String(flag === colour));
-    swatch.title = flag === colour ? `Remove ${name.toLowerCase()} flag` : `${name} flag`;
     swatch.querySelector("svg")!.classList.add("card-flag", "fill-current");
     swatch.querySelector("svg")!.dataset.flag = String(colour);
     flags.append(swatch);
