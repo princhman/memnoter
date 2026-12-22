@@ -5,7 +5,7 @@ mod package;
 
 use crate::{card_state::AnkiSource, db_err, CommandResult, Core};
 use chrono::{DateTime, Utc};
-use rusqlite::{params_from_iter, Connection, OpenFlags, Row};
+use rusqlite::{params_from_iter, Connection, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufWriter, Write};
@@ -246,14 +246,7 @@ fn write_export(
     job: &Job<'_>,
 ) -> CommandResult<Report> {
     job.update("cards", 0, 0)?;
-    // Check the host's database availability before opening the read connection.
-    drop(core.db.lock()?);
-    let reader = Connection::open_with_flags(
-        core.data_dir().join("main.db"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(db_err)?;
-    let conn = reader.unchecked_transaction().map_err(db_err)?;
+    let conn = core.db.read_snapshot()?;
     let anki = matches!(options.format, Format::Anki);
     let selection = matches!(&options.scope, Scope::Selection { .. });
     let (picked, module) = export_filter(&conn, options.scope, anki)?;

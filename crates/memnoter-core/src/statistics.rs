@@ -154,7 +154,7 @@ pub fn statistics(
     let module_id = module_id.as_deref();
     let bounds = Bounds { now, today, today_start, tomorrow_start };
 
-    let conn = db.lock()?;
+    let conn = db.read_snapshot()?;
     let mut stats = Statistics {
         day: today.to_string(),
         ..Default::default()

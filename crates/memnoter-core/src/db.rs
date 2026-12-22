@@ -13,6 +13,20 @@ pub struct Db {
 }
 
 impl Db {
+    pub(crate) fn read_snapshot(&self) -> CommandResult<Connection> {
+        // Pin the snapshot while the main connection is known to be available.
+        // The calling queries run without holding the shared connection.
+        let _guard = self.lock()?;
+        let conn = Connection::open_with_flags(
+            self.data_dir.join("main.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(db_err)?;
+        conn.execute_batch("begin; select 1 from sqlite_schema limit 1;")
+            .map_err(db_err)?;
+        Ok(conn)
+    }
+
     pub fn lock(&self) -> CommandResult<DbGuard<'_>> {
         let conn = self.conn.lock().map_err(db_err)?;
         if self.unavailable.load(Ordering::SeqCst) {

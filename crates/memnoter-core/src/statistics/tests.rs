@@ -387,6 +387,25 @@ fn an_undone_review_does_not_count() {
 }
 
 #[test]
+fn statistics_reads_a_snapshot_separate_from_the_shared_connection() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let f = Fixture::new();
+    f.card("A", Card { id: "c", state: 2, due: today(4, 0), interval: 30.0, difficulty: 5.0 });
+    f.log("c", today(5, 0), 2, 30.0, 3, None);
+    f.core.db.lock().unwrap().authorizer(Some(|context: AuthContext<'_>| {
+        if matches!(context.action, AuthAction::Read { table_name: "review_log", .. }) {
+            Authorization::Deny
+        } else {
+            Authorization::Allow
+        }
+    })).unwrap();
+    let stats = f.statistics(None);
+    assert_eq!(stats["today"]["reviews"], 1);
+    assert_eq!(stats["today"]["cards"], 1);
+}
+
+#[test]
 fn the_day_starts_at_the_chosen_hour() {
     let f = Fixture::new();
     f.card(
