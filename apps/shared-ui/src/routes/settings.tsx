@@ -46,7 +46,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
-    review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.learnAhead, copy.skipToday],
+    review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     about: [copy.about],
   };
 }

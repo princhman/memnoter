@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { isTauri } from "@/lib/backend";
 import { applyAnkiStudyDefaults, undoAnkiStudyDefaults } from "@/lib/card-state";
-import { appStore, setAutoplayAudio, setLearnAhead, setSkipCardsCreatedToday } from "@/lib/store";
+import { appStore, setAutoplayAudio, setLearnAhead, setSkipCardsCreatedToday, setTypeAnswer } from "@/lib/store";
 import { SettingSwitch } from "./setting-switch";
 import { settingsCopy, studyCopy } from "./settings-copy";
 import { StudyOptionFields } from "./study-option-fields";
@@ -41,18 +41,21 @@ function AnkiDefaults() {
 export default function ReviewSection({ settingIds }: { settingIds?: ReadonlySet<string> }) {
   const learnAhead = useSelector(appStore, state => state.learnAhead);
   const autoplay = useSelector(appStore, state => state.autoplayAudio);
+  const typeAnswer = useSelector(appStore, state => state.typeAnswer);
   const skipToday = useSelector(appStore, state => state.skipCardsCreatedToday);
   const audio = (!settingIds || settingIds.has(settingsCopy.autoplayAudio.id))
     && <SettingSwitch setting={settingsCopy.autoplayAudio} checked={autoplay} onCheckedChange={setAutoplayAudio} />;
+  const typing = (!settingIds || settingIds.has(settingsCopy.typeAnswer.id))
+    && <SettingSwitch setting={settingsCopy.typeAnswer} checked={typeAnswer} onCheckedChange={setTypeAnswer} />;
   const local = <>
     {(!settingIds || settingIds.has(settingsCopy.learnAhead.id)) && <SettingSwitch setting={settingsCopy.learnAhead} checked={learnAhead} onCheckedChange={setLearnAhead} />}
     {(!settingIds || settingIds.has(settingsCopy.skipToday.id)) && <SettingSwitch setting={settingsCopy.skipToday} checked={skipToday} onCheckedChange={setSkipCardsCreatedToday} />}
   </>;
   return <section className="flex flex-col gap-3">
     {isTauri() ? <>
-      {!settingIds && <p className="text-sm text-muted-foreground">Study settings sync across devices. Audio, Learn ahead and Skip cards added today are set on this device.</p>}
-      <StudyOptionFields settingIds={settingIds} localSettings={audio} advancedSettings={local}
+      {!settingIds && <p className="text-sm text-muted-foreground">Study settings sync across devices. Audio, Type the answer, Learn ahead and Skip cards added today are set on this device.</p>}
+      <StudyOptionFields settingIds={settingIds} localSettings={<>{audio}{typing}</>} advancedSettings={local}
         preset={(!settingIds || settingIds.has(studyCopy.anki.id)) && <AnkiDefaults />} />
-    </> : <>{audio}{local}</>}
+    </> : <>{audio}{typing}{local}</>}
   </section>;
 }

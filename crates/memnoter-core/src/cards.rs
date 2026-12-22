@@ -208,6 +208,15 @@ pub struct CardSchedule {
     due_at: i64,
     last_review_at: Option<i64>,
     state: i64,
+    // Left out when unset, as most cards are.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+    #[serde(skip_serializing_if = "is_unflagged")]
+    flag: u8,
+}
+
+fn is_unflagged(flag: &u8) -> bool {
+    *flag == 0
 }
 
 fn json_text(value: &serde_json::Value) -> CommandResult<String> {
@@ -551,7 +560,10 @@ fn queue_candidates(
     );
     if let Some(selection) = selection {
         let (filter, values) = selection.filter_sql(now, &policy.day)?;
-        sql.push_str(&filter);
+        // The card on screen stays when flagging or tagging it takes it out of
+        // the selection. Suspending or burying it still removes it.
+        sql.push_str(&format!(" and (c.id=? or (1=1{filter}))"));
+        args.push(retained.map(str::to_owned).into());
         args.extend(values);
     } else {
         study::add_filter(
@@ -922,8 +934,8 @@ pub fn card_schedules(db: &Db, module_id: String) -> CommandResult<Vec<CardSched
 
     let mut stmt = conn
         .prepare(&format!(
-            "{} select id, review_due_at, last_review_at, state, created_at from review_cards
-             where module_id = ?1 and deleted_at is null order by id",
+            "{} select id, review_due_at, last_review_at, state, created_at, suspended, flag
+             from review_cards where module_id = ?1 and deleted_at is null order by id",
             review_availability()
         ))
         .map_err(db_err)?;
@@ -935,6 +947,8 @@ pub fn card_schedules(db: &Db, module_id: String) -> CommandResult<Vec<CardSched
                 last_review_at: row.get(2)?,
                 state: row.get(3)?,
                 created_at: row.get(4)?,
+                suspended: row.get(5)?,
+                flag: row.get(6)?,
             })
         })
         .map_err(db_err)?;
@@ -1642,6 +1656,48 @@ mod tests {
     }
 
     #[test]
+    fn the_card_on_screen_stays_in_its_selection_after_its_flag_changes() {
+        let f = Fixture::new();
+        let now = study::now();
+        f.sync(
+            "a",
+            &[basic("shown", "Q", "A"), basic("other", "Q", "A")],
+            now,
+        );
+        let edit = |changes| {
+            card_state::edit(
+                &f.db,
+                vec!["shown".into()],
+                serde_json::from_value(changes).unwrap(),
+            )
+            .unwrap()
+        };
+        let selection: study::Selection = serde_json::from_value(json!({"flag":1})).unwrap();
+        let queue = || {
+            study_queue(
+                &f.db,
+                None,
+                now,
+                false,
+                Some(selection.clone()),
+                Some("shown"),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|card| card.id)
+            .collect::<Vec<_>>()
+        };
+        edit(json!([{"field":"flag","value":2}]));
+        assert_eq!(queue(), ["shown"]);
+        // Its schedule carries what the note's card dot shows.
+        edit(json!([{"field":"suspended","value":true}]));
+        assert!(queue().is_empty());
+        let schedules = card_schedules(&f.db, "a".into()).unwrap();
+        let shown = schedules.iter().find(|card| card.id == "shown").unwrap();
+        assert_eq!((shown.suspended, shown.flag), (true, 2));
+    }
+
+    #[test]
     fn limit_waiting_counts_match_the_queue_in_each_scope_and_across_the_day() {
         let f = Fixture::new();
         let now = study::now();
@@ -2310,6 +2366,8 @@ mod tests {
                     last_review_at: None,
                     state: 0,
                     created_at: 10,
+                    suspended: false,
+                    flag: 0,
                 },
                 CardSchedule {
                     id: "2".into(),
@@ -2317,6 +2375,8 @@ mod tests {
                     last_review_at: Some(100),
                     state: 2,
                     created_at: 10,
+                    suspended: false,
+                    flag: 0,
                 },
             ]
         );

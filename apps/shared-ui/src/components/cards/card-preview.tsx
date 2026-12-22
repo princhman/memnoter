@@ -6,8 +6,10 @@ import type { CardPayload, Segment } from "@/lib/cards";
 import { formatInterval, GRADES } from "@/lib/fsrs";
 import { renderLatex } from "@/lib/latex-render";
 import { CardFace } from "../card-face";
+import type { StoredCard } from "@/lib/fsrs";
 import { Button } from "../ui/button";
 import { ToolButton } from "../ui/tool-button";
+import "./card-browser.css";
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const dateShort = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
@@ -71,10 +73,45 @@ export const CompactCardFace = memo(function CompactCardFace({ payload }: { payl
   return payload.map(renderPart);
 });
 
-export function cardStateLabel(card: BrowseCard, now: number) {
-  if (card.metadata.suspended) return "Suspended";
-  if ((card.metadata.buriedUntil ?? 0) > now) return "Buried";
+export function cardStateLabel(card: StoredCard, now: number) {
+  if (card.metadata?.suspended) return "Suspended";
+  if ((card.metadata?.buriedUntil ?? 0) > now) return "Buried";
   return card.state === 1 || card.state === 3 ? "Learning" : card.state === 2 ? "Review" : "New";
+}
+
+// A card's schedule and review history, in the Cards preview and Review.
+export function CardDetails({ card, now }: { card: StoredCard; now: number }) {
+  const history = useQuery({
+    queryKey: ["card-browser", "history", card.id],
+    queryFn: () => cardHistory(card.id),
+    staleTime: Infinity,
+  });
+  const schedule = history.data?.schedule ?? card;
+  return <>
+    <section className="cards-preview-section">
+      <h2>Schedule</h2>
+      <dl>
+        <dt>State</dt><dd>{cardStateLabel(schedule, now)}</dd>
+        <dt>Due</dt><dd>{schedule.state || schedule.metadata?.dueOverride ? time.format(schedule.dueAt) : "New card"}</dd>
+        <dt>Interval</dt><dd>{browseInterval(schedule.scheduledDays) || "None"}</dd>
+        <dt>Difficulty</dt><dd>{schedule.difficulty ? schedule.difficulty.toFixed(1) : "None"}</dd>
+        <dt>Reviews / lapses</dt><dd>{schedule.reps.toLocaleString()} / {schedule.lapses.toLocaleString()}</dd>
+      </dl>
+    </section>
+    <section className="cards-preview-section">
+      <h2>Review history</h2>
+      {history.isError && <p className="text-sm text-muted-foreground">History could not be loaded.</p>}
+      {history.data && (history.data.logs.length ? <table className="cards-history">
+        <thead><tr><th>Date</th><th>Rating</th><th>Interval</th><th>Time</th></tr></thead>
+        <tbody>{[...history.data.logs].reverse().map((log, index) => <tr key={`${log.reviewTime}:${index}`}>
+          <td>{browseDate(log.reviewTime)}</td>
+          <td>{GRADES.find(grade => grade.rating === log.rating)?.label}</td>
+          <td>{log.scheduledDays > 0 ? formatInterval(log.scheduledDays * dayMs) : formatInterval(Math.max(0, log.dueAt - log.reviewTime))}</td>
+          <td>{log.durationMs == null ? "…" : `${days.format(log.durationMs / 1000)}s`}</td>
+        </tr>)}</tbody>
+      </table> : <p className="text-sm text-muted-foreground">No reviews yet</p>)}
+    </section>
+  </>;
 }
 
 export function CardPreview({ card, close, edit, now }: {
@@ -83,12 +120,6 @@ export function CardPreview({ card, close, edit, now }: {
   edit: () => void;
   now: number;
 }) {
-  const history = useQuery({
-    queryKey: ["card-browser", "history", card.id],
-    queryFn: () => cardHistory(card.id),
-    staleTime: Infinity,
-  });
-  const schedule = history.data?.schedule ?? card;
   const source = [card.moduleName || "Untitled module", ...card.section.slice(-2)].join(" / ");
   return <aside className="cards-preview" aria-label="Card details">
     <div className="cards-preview-toolbar">
@@ -104,29 +135,7 @@ export function CardPreview({ card, close, edit, now }: {
         </> : <CardFace kind={card.kind} front={card.front} back={card.back} revealed
           revealedSteps={Array.isArray(card.back) ? card.back.length : 0} />}
       </section>
-      <section className="cards-preview-section">
-        <h2>Schedule</h2>
-        <dl>
-          <dt>State</dt><dd>{cardStateLabel(card, now)}</dd>
-          <dt>Due</dt><dd>{schedule.state || schedule.metadata.dueOverride ? time.format(schedule.dueAt) : "New card"}</dd>
-          <dt>Interval</dt><dd>{browseInterval(schedule.scheduledDays) || "None"}</dd>
-          <dt>Difficulty</dt><dd>{schedule.difficulty ? schedule.difficulty.toFixed(1) : "None"}</dd>
-          <dt>Reviews / lapses</dt><dd>{schedule.reps.toLocaleString()} / {schedule.lapses.toLocaleString()}</dd>
-        </dl>
-      </section>
-      <section className="cards-preview-section">
-        <h2>Review history</h2>
-        {history.isError && <p className="text-sm text-muted-foreground">History could not be loaded.</p>}
-        {history.data && (history.data.logs.length ? <table className="cards-history">
-          <thead><tr><th>Date</th><th>Rating</th><th>Interval</th><th>Time</th></tr></thead>
-          <tbody>{[...history.data.logs].reverse().map((log, index) => <tr key={`${log.reviewTime}:${index}`}>
-            <td>{browseDate(log.reviewTime)}</td>
-            <td>{GRADES.find(grade => grade.rating === log.rating)?.label}</td>
-            <td>{log.scheduledDays > 0 ? formatInterval(log.scheduledDays * dayMs) : formatInterval(Math.max(0, log.dueAt - log.reviewTime))}</td>
-            <td>{log.durationMs == null ? "…" : `${days.format(log.durationMs / 1000)}s`}</td>
-          </tr>)}</tbody>
-        </table> : <p className="text-sm text-muted-foreground">No reviews yet</p>)}
-      </section>
+      <CardDetails card={card} now={now} />
     </div>
   </aside>;
 }

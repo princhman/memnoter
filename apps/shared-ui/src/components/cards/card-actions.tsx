@@ -1,13 +1,17 @@
 import { Combobox } from "@base-ui/react/combobox";
 import {
-  Archive, ArchiveRestore, CalendarDays, CirclePause, CirclePlay, Download, Ellipsis, Flag, Pencil,
+  Archive, ArchiveRestore, CalendarDays, CirclePause, CirclePlay, Download, Ellipsis, Flag, Info, Pencil,
   Play, Plus, RotateCcw, Tag, X,
 } from "lucide-react";
 import { useMemo, useRef, useState, type RefObject } from "react";
 import { exportCardsLabel } from "@/lib/card-export";
+import { CARD_FLAGS } from "@/lib/card-flags";
 import type { CardFlag, TagCount } from "@/lib/card-state";
+import { formatKeys } from "@/lib/shortcuts";
 import { parseCardDueDate, type CardDueDate } from "@/lib/card-due-date";
 import { cn } from "@/lib/utils";
+import { IconTooltip } from "../ui/icon-tooltip";
+import { Kbd } from "../ui/kbd";
 import { Button } from "../ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -20,18 +24,27 @@ import { Input } from "../ui/input";
 import { menuHighlightClass, menuPopupClass, menuPrimitiveItemClass } from "../ui/surface";
 import "./card-actions.css";
 
-const flagNames = ["No flag", "Red", "Orange", "Green", "Blue", "Pink", "Turquoise", "Purple"] as const;
-export const CARD_FLAGS = flagNames.map((name, flag) => ({ flag: flag as CardFlag, name }));
-
+export { CARD_FLAGS };
 export function CardFlagIcon({ flag }: { flag: CardFlag }) {
   return <Flag className={cn("card-flag", flag !== 0 && "fill-current")} data-flag={flag} aria-hidden="true" />;
 }
 
-export function CardFlagOptions({ value, onSelect }: { value?: CardFlag; onSelect: (flag: CardFlag) => void }) {
+// The keys a screen binds to these actions, to show beside them.
+export type CardActionKeys = { suspend: string; bury: string; flag: (flag: CardFlag) => string };
+
+function ActionKey({ keys }: { keys?: string }) {
+  return keys ? <Kbd className="ml-auto" aria-hidden="true">{formatKeys(keys)}</Kbd> : null;
+}
+
+export function CardFlagOptions({ value, onSelect, keys }: {
+  value?: CardFlag;
+  onSelect: (flag: CardFlag) => void;
+  keys?: CardActionKeys["flag"];
+}) {
   return <DropdownMenuRadioGroup value={value === undefined ? "" : String(value)} onValueChange={flag => onSelect(Number(flag) as CardFlag)}>
     {CARD_FLAGS.map(({ flag, name }) => <DropdownMenuRadioItem value={String(flag)} closeOnClick key={flag}
       onClick={() => { if (value === flag) onSelect(flag); }}>
-      <CardFlagIcon flag={flag} />{name}
+      <CardFlagIcon flag={flag} />{name}{keys && flag !== 0 && <ActionKey keys={keys(flag)} />}
     </DropdownMenuRadioItem>)}
   </DropdownMenuRadioGroup>;
 }
@@ -65,39 +78,51 @@ export type CardActionsMenuProps = {
   canStudy?: boolean;
   canEdit?: boolean;
   include?: "all" | "secondary";
+  onInfo?: () => void;
+  keys?: CardActionKeys;
+  buryLabel?: string;
 };
 
 // Context menus and dropdowns use the same Base UI menu primitives.
 export function CardActionMenuItems({
   onAction, onFlag, onExport, flag, canSuspend = true, canUnsuspend = true, canBury = true,
-  canUnbury = true, canStudy = true, canEdit = false, include = "all",
+  canUnbury = true, canStudy = true, canEdit = false, include = "all", onInfo, keys, buryLabel = "Bury",
 }: CardActionsMenuProps) {
   return <>
     {include === "all" && canStudy && <DropdownMenuItem onClick={() => onAction("study")}><Play />Study selection</DropdownMenuItem>}
     {canEdit && <DropdownMenuItem onClick={() => onAction("edit")}><Pencil />Edit in note</DropdownMenuItem>}
-    {canSuspend && <DropdownMenuItem onClick={() => onAction("suspend")}><CirclePause />Suspend</DropdownMenuItem>}
+    {canSuspend && <DropdownMenuItem onClick={() => onAction("suspend")}><CirclePause />Suspend<ActionKey keys={keys?.suspend} /></DropdownMenuItem>}
     {canUnsuspend && <DropdownMenuItem onClick={() => onAction("unsuspend")}><CirclePlay />Unsuspend</DropdownMenuItem>}
-    {canBury && <DropdownMenuItem onClick={() => onAction("bury")}><Archive />Bury</DropdownMenuItem>}
+    {canBury && <DropdownMenuItem onClick={() => onAction("bury")}><Archive />{buryLabel}<ActionKey keys={keys?.bury} /></DropdownMenuItem>}
     {canUnbury && <DropdownMenuItem onClick={() => onAction("unbury")}><ArchiveRestore />Unbury</DropdownMenuItem>}
     {include === "all" && <>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger><Flag />Flag</DropdownMenuSubTrigger>
-        <DropdownMenuSubContent><CardFlagOptions value={flag} onSelect={onFlag} /></DropdownMenuSubContent>
+        <DropdownMenuSubContent><CardFlagOptions value={flag} onSelect={onFlag} keys={keys?.flag} /></DropdownMenuSubContent>
       </DropdownMenuSub>
       <DropdownMenuItem onClick={() => onAction("tags")}><Tag />Edit tags…</DropdownMenuItem>
     </>}
     {onExport && <DropdownMenuItem onClick={onExport}><Download />{exportCardsLabel}</DropdownMenuItem>}
     <DropdownMenuItem onClick={() => onAction("due")}><CalendarDays />Set due date…</DropdownMenuItem>
     <DropdownMenuItem onClick={() => onAction("forget")}><RotateCcw />Forget…</DropdownMenuItem>
+    {onInfo && <DropdownMenuItem onClick={onInfo}><Info />Card info</DropdownMenuItem>}
   </>;
 }
 
-export function CardActionsMenu({ disabled, ...props }: CardActionsMenuProps & { disabled?: boolean }) {
+export function CardActionsMenu({ disabled, tooltip, size = "icon-sm", className, finalFocus, ...props }: CardActionsMenuProps & {
+  disabled?: boolean;
+  tooltip?: string;
+  size?: "icon-xs" | "icon-sm";
+  className?: string;
+  // Where focus goes when the menu closes, if not back to its button.
+  finalFocus?: () => HTMLElement | boolean;
+}) {
+  const trigger = <DropdownMenuTrigger render={<Button variant="ghost" size={size} className={className} aria-label="More card actions" disabled={disabled} />}>
+    <Ellipsis />
+  </DropdownMenuTrigger>;
   return <DropdownMenu>
-    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="More card actions" disabled={disabled} />}>
-      <Ellipsis />
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="end"><CardActionMenuItems {...props} /></DropdownMenuContent>
+    {tooltip ? <IconTooltip label={tooltip} side="bottom">{trigger}</IconTooltip> : trigger}
+    <DropdownMenuContent align="end" finalFocus={finalFocus}><CardActionMenuItems {...props} /></DropdownMenuContent>
   </DropdownMenu>;
 }
 
@@ -163,8 +188,10 @@ export function TagAutocomplete({ tags, onSelect, allowNew = false, includeParen
 type CardDialogProps = { count: number; onClose: () => void };
 type TagChanges = { add?: string[]; remove?: string[] };
 
-export function CardTagEditor({ count, tags, onClose, onApply }: CardDialogProps & {
+export function CardTagEditor({ count, tags, current, onClose, onApply }: CardDialogProps & {
   tags: readonly TagCount[];
+  // The tags of the only card edited, to show and to offer for removal.
+  current?: readonly string[];
   onApply: (changes: TagChanges) => void;
 }) {
   const [mode, setMode] = useState<"add" | "remove">("add");
@@ -174,13 +201,16 @@ export function CardTagEditor({ count, tags, onClose, onApply }: CardDialogProps
     <DialogContent showCloseButton={false} initialFocus={input}>
       <DialogHeader>
         <DialogTitle>Edit tags</DialogTitle>
-        <DialogDescription>{count.toLocaleString()} {count === 1 ? "card" : "cards"} selected</DialogDescription>
+        <DialogDescription className="[overflow-wrap:anywhere]">{current
+          ? current.length ? `This card has: ${current.join(", ")}` : "This card has no tags yet"
+          : `${count.toLocaleString()} ${count === 1 ? "card" : "cards"} selected`}</DialogDescription>
       </DialogHeader>
       <div className="flex gap-1" role="group" aria-label="Tag action">
         <Button size="sm" variant={mode === "add" ? "pressed" : "ghost"} aria-pressed={mode === "add"} onClick={() => { setMode("add"); setSelected([]); }}>Add tags</Button>
         <Button size="sm" variant={mode === "remove" ? "pressed" : "ghost"} aria-pressed={mode === "remove"} onClick={() => { setMode("remove"); setSelected([]); }}>Remove tags</Button>
       </div>
-      <TagAutocomplete key={mode} inputRef={input} tags={tags} allowNew={mode === "add"} selected={selected} onSelect={tag => setSelected(current => [...current, tag])} />
+      <TagAutocomplete key={mode} inputRef={input} allowNew={mode === "add"} selected={selected} onSelect={tag => setSelected(current => [...current, tag])}
+        tags={current && mode === "remove" ? current.map(tag => ({ tag, count: 1 })) : tags} />
       {selected.length > 0 && <div className="flex flex-wrap gap-1">
         {selected.map(tag => <Button key={tag} size="xs" variant="secondary" aria-label={`Remove ${tag} from this edit`}
           onClick={() => setSelected(current => current.filter(value => value !== tag))}><span className="max-w-56 truncate">{tag}</span><X /></Button>)}
@@ -221,7 +251,7 @@ export function CardForgetDialog({ count, onClose, onConfirm }: CardDialogProps 
     <DialogContent showCloseButton={false}>
       <DialogHeader>
         <DialogTitle>Forget {count === 1 ? "card" : `${count.toLocaleString()} cards`}?</DialogTitle>
-        <DialogDescription>Return the selection to the new card queue. Review history stays available.</DialogDescription>
+        <DialogDescription>Return {count === 1 ? "this card" : "the selection"} to the new card queue. Review history stays available.</DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button variant="ghost" onClick={onClose}>Cancel</Button>

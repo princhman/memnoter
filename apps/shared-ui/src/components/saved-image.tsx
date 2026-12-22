@@ -14,7 +14,7 @@ import { writeOperation, isWriteAdmitted, type WritePermit } from "@/lib/write-l
 import { OcclusionEditor } from "@/components/occlusion-editor";
 import { maskCards, validMasks } from "@/lib/occlusion";
 import { claimOcclusion } from "@/lib/occlusion-request";
-import { cardInfo, cardSchedulesOf } from "@/lib/flashcards";
+import { cardInfo, cardSchedulesOf, hasDueCard } from "@/lib/flashcards";
 import { CropDialog, type Crop as ImageCrop } from "./image-crop-dialog";
 import { copyImageAttrs } from "@/lib/editor-schema/images";
 import { figureNumbers } from "@/lib/figure-numbering";
@@ -243,9 +243,8 @@ export function SavedImageView(props: NodeViewProps) {
       answer: members.length > 1 ? `Card ${index + 1} (${members.length} masks)` : `Card ${index + 1}`,
       schedule: schedules.byId.get(occlusionCardId(imageId, owner.id)),
     }));
-    const due = entries.some(({ schedule }) => schedule && schedule.dueAt <= schedules.now);
-    element.replaceChildren(cardInfo(entries, due, schedules.now,
-      canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null));
+    element.replaceChildren(cardInfo(entries, hasDueCard(entries, schedules.now), schedules.now,
+      canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null, schedules.edit));
   }, [schedules, node.attrs.imageId, node.attrs.fileId, node.attrs.masks, isInline, canEditMasks, flashcards]);
 
   useEffect(() => {

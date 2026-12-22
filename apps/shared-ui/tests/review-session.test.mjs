@@ -205,3 +205,60 @@ test('refreshing retention changes a revealed preview without rewriting its sche
   assert.equal(updated.card.dueAt, shared.dueAt);
   assert.deepEqual(writes, []);
 });
+
+test('undo takes back a bury, suspend, flag and grade in order, each card coming back', async () => {
+  const cards = new Map(['first', 'second', 'third', 'fourth'].map(id => [id, { ...card(id), metadata: { flag: 0, suspended: false } }]));
+  const tokens = [];
+  mockIPC((_command, { command, args }) => {
+    if (command === 'due_cards') return [...cards.values()]
+      .filter(({ metadata, reps }) => !metadata.suspended && !metadata.buriedUntil && !reps)
+      .map(value => ({ ...value, metadata: { ...value.metadata } }));
+    if (command === 'set_card_state') {
+      const before = args.cardIds.map(id => [id, cards.get(id).metadata]);
+      for (const id of args.cardIds) for (const { field, value } of args.edits) {
+        cards.set(id, { ...cards.get(id), metadata: { ...cards.get(id).metadata, [field]: value } });
+      }
+      return tokens.push(before) - 1;
+    }
+    if (command === 'undo_card_state') {
+      for (const [id, metadata] of tokens[args.token.at]) cards.set(id, { ...cards.get(id), metadata });
+      return [];
+    }
+    if (command === 'review_card') cards.set(args.cardId, { ...cards.get(args.cardId), reps: 1 });
+    if (command === 'undo_review') cards.set(args.cardId, { ...cards.get(args.cardId), reps: 0 });
+    return [];
+  });
+  // A token is opaque to the session; it only has to be non-empty.
+  const ipc = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+    const result = await ipc(command, args);
+    return args?.command === 'set_card_state' ? { at: result, length: 1 } : result;
+  };
+  const session = new ReviewSession();
+  await session.load('a');
+  const shown = () => {
+    const { card: current, revealed } = session.getSnapshot();
+    return [current?.id, current?.metadata.flag, revealed];
+  };
+
+  session.reveal();
+  await session.rate(3);
+  session.reveal();
+  await session.editCurrentCard([{ field: 'flag', value: 2 }]);
+  assert.deepEqual(shown(), ['second', 2, true], 'a flag leaves the revealed card in place');
+  await session.editCurrentCard([{ field: 'suspended', value: true }]);
+  assert.deepEqual(shown(), ['third', 0, false]);
+  await session.editCurrentCard([{ field: 'buriedUntil', value: Date.now() + 60_000 }]);
+  assert.deepEqual(shown(), ['fourth', 0, false]);
+
+  await session.undo();
+  assert.deepEqual(shown(), ['third', 0, false]);
+  await session.undo();
+  assert.deepEqual(shown(), ['second', 2, false]);
+  session.reveal();
+  await session.undo();
+  assert.deepEqual(shown(), ['second', 0, true], 'taking back a flag keeps the answer shown');
+  await session.undo();
+  assert.deepEqual(shown(), ['first', 0, false]);
+  assert.equal(session.getSnapshot().canUndo, false);
+});
