@@ -117,7 +117,7 @@ function seed(db) {
 }
 
 async function open(route) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US" });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.clock.setFixedTime(new Date(today(15)));
@@ -214,7 +214,8 @@ test("Review's header opens it, and going back resumes the same review", async (
   await region("Today").getByText("on 4 cards").waitFor();
   assert.equal((await figures("Card states")).Mature, "2 | 22%");
   await region("Future due").getByRole("button", { name: "90 days" }).click();
-  await page.getByRole("button", { name: "Back to Review" }).click();
+  const backLabel = process.platform === "darwin" ? "Back" : "Back to Review";
+  await page.getByRole("button", { name: backLabel, exact: true }).click();
   await page.waitForURL(/review\?module=B$/);
   await page.getByRole("button", { name: /^Good/ }).waitFor();
 
@@ -239,12 +240,13 @@ test("Review's header opens it, and going back resumes the same review", async (
   // The command palette reaches it from another section, with that scope.
   await page.goto(url + "/cards?module=A");
   await page.getByRole("button", { name: "Select module section" }).waitFor();
-  await page.keyboard.press("Control+k");
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+k`);
   await page.getByRole("combobox", { name: "Search modules and commands" }).fill("statistics");
   await page.keyboard.press("Enter");
   await page.waitForURL(/statistics\?module=A/);
   await region("Today").waitFor();
-  await page.getByRole("button", { name: "Back to Review" }).click();
+  await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Review", exact: true }).click();
   await page.waitForURL(/review\?module=A$/);
   assert.deepEqual(errors, []);
   await page.close();

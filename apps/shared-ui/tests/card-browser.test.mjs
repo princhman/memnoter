@@ -239,7 +239,8 @@ test("Back from a card's note restores the grid search, sort, scroll and selecti
     await page.waitForURL(new RegExp(`/${moduleId}$`));
     await page.locator(".tiptap").first().waitFor();
 
-    await page.getByRole("button", { name: "Back to Cards" }).click();
+    const backLabel = process.platform === "darwin" ? "Back" : "Back to Cards";
+    await page.getByRole("button", { name: backLabel, exact: true }).click();
     await grid.locator(`[data-card-row="${id}"][aria-selected="true"]`).waitFor();
     assert.equal(await search.inputValue(), "orbit");
     assert.equal(await grid.getByRole("columnheader", { name: /Question/ }).getAttribute("aria-sort"), "ascending");

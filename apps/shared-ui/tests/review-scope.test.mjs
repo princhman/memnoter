@@ -591,7 +591,11 @@ async function openReviewOfNote(page) {
 }
 
 test("Space and Enter grade Good once, and controls left by a click give the keys back", async () => {
-  const page = await browser.newPage();
+  // This browser fixture exercises DOM shortcuts without a native macOS app menu.
+  const page = await browser.newPage({ userAgent: "Linux x86_64" });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
+  });
   try {
     await openReviewOfNote(page);
     const good = page.getByRole("button", { name: /^Good/ });
