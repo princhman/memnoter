@@ -674,15 +674,15 @@ test("editing a card from review opens a caret on it and comes back to the same 
     assert.equal(await page.getByRole("button", { name: /^Good/ }).count(), 1);
     assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled());
 
-    // Leaving the note for anywhere else drops the way back.
+    // Leaving the note for anywhere else drops that session and the way back.
     await page.keyboard.press("e");
     const back = page.getByRole("button", { name: "Back to review" });
     await back.waitFor();
-    await page.getByText("Files", { exact: true }).click();
-    await page.waitForURL(`${url}/files`);
-    await page.goBack();
-    await page.locator(".tiptap[contenteditable=true]").waitFor();
-    assert.equal(await back.count(), 0);
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+    await back.waitFor({ state: "detached" });
+    await page.locator('a[href="/review?module=a"]').click();
+    await page.getByText("Second", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled(), false);
   } finally {
     await page.close();
   }
