@@ -70,7 +70,7 @@ async function withTable(run) {
     const grid = page.getByRole("grid", { name: "Flashcards" });
     const search = page.getByRole("textbox", { name: "Search cards" });
     await grid.locator("[data-loaded=true]").first().waitFor();
-    await run({ call, page, moduleId, grid, search });
+    await run({ call, page, moduleId, grid, search, cards });
   } finally {
     await page.close();
     process.stdin.end();
@@ -97,6 +97,31 @@ test("select all reaches every matching card beyond the DOM window and bulk flag
     await toast.waitFor({ state: "hidden" });
     assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 0);
     await page.getByText("165 selected", { exact: true }).waitFor();
+  }));
+
+test("undo skips a deleted card and still reaches earlier edits", () =>
+  withTable(async ({ call, page, grid, moduleId, cards }) => {
+    const toast = page.locator("[data-sonner-toast]");
+    const surviving = grid.locator('[data-card-row="orbit-000"]');
+    const deleted = grid.locator('[data-card-row="orbit-001"]');
+    await surviving.click();
+    await page.keyboard.press(`${mod}+1`);
+    await toast.filter({ hasText: "Flagged 1 card" }).waitFor();
+    await deleted.click({ modifiers: ["Shift"] });
+    await page.getByText("2 selected", { exact: true }).waitFor();
+    await page.keyboard.press(`${mod}+2`);
+    await toast.filter({ hasText: "Flagged 2 cards" }).waitFor();
+
+    await call("sync_cards", { moduleId, cards: cards.filter(card => card.id !== "orbit-001") });
+    await page.keyboard.press(`${mod}+z`);
+    await toast.filter({ hasText: "Available changes undone" }).waitFor();
+    const flag = async () => (await call("browse_cards", { query: { cardIds: ["orbit-000"] } })).cards[0].metadata.flag;
+    assert.equal(await flag(), 1);
+    await page.keyboard.press(`${mod}+z`);
+    await page.waitForFunction(async () => {
+      const page = await window.rustCall("browse_cards", { query: { cardIds: ["orbit-000"] } });
+      return page.cards[0]?.metadata.flag === 0;
+    });
   }));
 
 test("Back from a card's note restores the grid search, sort, scroll and selection", () =>

@@ -234,10 +234,14 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       const to = redo ? undoStack : redoStack;
       const latest = from[from.length - 1];
       if (!latest || (expected && latest !== expected)) return;
-      const token = await undoCardState(latest);
+      const token = await undoCardState(latest, true);
       from.pop();
-      to.push(token);
+      if (token.length) to.push(token);
       toast.dismiss(changeToast);
+      if (token.length < latest.length) {
+        const verb = redo ? "redone" : "undone";
+        toast(token.length ? `Available changes ${verb}` : `No changes could be ${verb}`);
+      }
     });
   }
 

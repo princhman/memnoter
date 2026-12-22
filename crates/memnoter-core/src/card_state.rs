@@ -443,13 +443,19 @@ pub(crate) fn project_module(conn: &Connection, module: &str) -> CommandResult<(
     Ok(())
 }
 
+fn is_live(conn: &Connection, id: &str) -> CommandResult<bool> {
+    conn.prepare_cached("select exists(select 1 from cards where id=?1 and deleted_at is null)")
+        .map_err(db_err)?
+        .query_row([id], |row| row.get(0))
+        .map_err(db_err)
+}
+
 fn require_live(conn: &Connection, id: &str) -> CommandResult<()> {
-    conn.prepare_cached("select 1 from cards where id=?1 and deleted_at is null")
-        .map_err(db_err)?
-        .query_row([id], |_| Ok(()))
-        .optional()
-        .map_err(db_err)?
-        .ok_or_else(|| "The card no longer exists".into())
+    if is_live(conn, id)? {
+        Ok(())
+    } else {
+        Err("The card no longer exists".into())
+    }
 }
 
 fn edit_values(
@@ -665,7 +671,7 @@ pub(crate) fn revert_in(
 ) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
     for change in token.0 {
-        if require_live(conn, &change.card_id).is_err() {
+        if !is_live(conn, &change.card_id)? {
             if strict {
                 return Err("The card no longer exists".into());
             }
@@ -689,10 +695,10 @@ pub(crate) fn revert_in(
     batch.commit(conn)
 }
 
-pub fn revert(db: &Db, token: UndoToken) -> CommandResult<UndoToken> {
+pub fn revert(db: &Db, token: UndoToken, allow_partial: bool) -> CommandResult<UndoToken> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let inverse = revert_in(&tx, token, true)?;
+    let inverse = revert_in(&tx, token, !allow_partial)?;
     tx.commit().map_err(db_err)?;
     Ok(inverse)
 }

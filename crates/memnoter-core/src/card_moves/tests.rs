@@ -1655,14 +1655,14 @@ fn card_state_limits_and_reset_survive_a_released_writer_and_sync_undo() {
         assert_eq!(queue(d, Some("m2"))[0]["id"], "other");
     }
 
-    let redo = card_state::revert(&a.db, token).unwrap();
+    let redo = card_state::revert(&a.db, token, false).unwrap();
     a.push(&mut server);
     b.pull(&server);
     assert_eq!(history(&b)["schedule"]["reps"], 1);
     assert_eq!(history(&b)["schedule"]["metadata"]["flag"], 0);
     assert_eq!(history(&b)["schedule"]["metadata"]["tags"], json!(["exam"]));
     assert_eq!(history(&b)["logs"].as_array().unwrap().len(), 1);
-    card_state::revert(&a.db, redo).unwrap();
+    card_state::revert(&a.db, redo, false).unwrap();
     study::extend_new(&a.db, None, 1, now).unwrap();
     a.push(&mut server);
     b.pull(&server);

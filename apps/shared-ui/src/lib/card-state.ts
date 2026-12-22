@@ -117,8 +117,8 @@ export function setCardState(cardIds: string[], edits: CardStateEdit[]) {
   return writeStudyData<CardStateUndoToken>('set_card_state', { cardIds, edits });
 }
 
-export function undoCardState(token: CardStateUndoToken) {
-  return writeStudyData<CardStateUndoToken>('undo_card_state', { token });
+export function undoCardState(token: CardStateUndoToken, allowPartial?: boolean) {
+  return writeStudyData<CardStateUndoToken>('undo_card_state', { token, allowPartial });
 }
 
 /** Copy tags to the already indexed, fresh IDs of a duplicated note. */
