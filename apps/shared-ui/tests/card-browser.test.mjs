@@ -23,19 +23,23 @@ before(async () => {
   browser = await webkit.launch();
 });
 
-async function withTable(run, { timezoneId, now } = {}) {
+async function withTable(run, { timezoneId, now, count = 180 } = {}) {
   const child = spawn(`${workspace}/target/debug/examples/command-harness`, [], {
     stdio: ["pipe", "pipe", "inherit"],
     env: timezoneId ? { ...process.env, TZ: timezoneId } : process.env,
   });
   const exit = once(child, "exit");
   const pending = [];
-  createInterface({ input: child.stdout }).on("line", line => pending.shift()(JSON.parse(line)));
+  createInterface({ input: child.stdout }).on("line", line => pending.shift()(line));
+  const calls = [];
   const call = async (command, args = {}) => {
-    const response = await new Promise(resolve => {
+    const start = performance.now();
+    const line = await new Promise(resolve => {
       pending.push(resolve);
       child.stdin.write(JSON.stringify({ command, args }) + "\n");
     });
+    calls.push({ command, bytes: Buffer.byteLength(line), ms: performance.now() - start });
+    const response = JSON.parse(line);
     assert.equal(response.error, undefined, JSON.stringify(response.error));
     return response.value;
   };
@@ -45,7 +49,7 @@ async function withTable(run, { timezoneId, now } = {}) {
     const doc = new Y.Doc();
     const cards = [];
     const paragraphs = [];
-    for (let index = 0; index < 180; index++) {
+    for (let index = 0; index < count; index++) {
       const id = `orbit-${String(index).padStart(3, "0")}`;
       const front = `Orbit ${index} question`;
       const back = index % 12 === 0 ? "Moon only" : "Satellites are in orbit";
@@ -74,7 +78,7 @@ async function withTable(run, { timezoneId, now } = {}) {
     const grid = page.getByRole("grid", { name: "Flashcards" });
     const search = page.getByRole("textbox", { name: "Search cards" });
     await grid.locator("[data-loaded=true]").first().waitFor();
-    await run({ call, page, moduleId, grid, search, cards });
+    await run({ call, calls, page, moduleId, grid, search, cards });
   } finally {
     await page.close();
     child.stdin.end();
@@ -102,6 +106,44 @@ test("select all reaches every matching card beyond the DOM window and bulk flag
     assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 0);
     await page.getByText("165 selected", { exact: true }).waitFor();
   }));
+
+test("a 27,500-card edit and undo return small receipts and yield to the browser", () =>
+  withTable(async ({ call, calls, grid, page, search }) => {
+    await search.fill('"Satellites are in orbit" -moon');
+    await page.getByText("27,500 cards", { exact: true }).waitFor();
+    await grid.locator("[data-loaded=true]").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.getByText("27,500 selected", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Flag", exact: true }).click();
+    await page.evaluate(() => {
+      const cards = document.querySelector(".card-browser");
+      window.framesWhileWriting = 0;
+      const tick = () => {
+        if (cards.getAttribute("aria-busy") === "true") window.framesWhileWriting++;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    const startEdit = performance.now();
+    await page.getByRole("menuitemradio", { name: "Red", exact: true }).click();
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Flagged 27,500 cards" });
+    await toast.waitFor();
+    const uiEdit = performance.now() - startEdit;
+    assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 27500);
+    const firstFlag = grid.getByLabel("Red flag", { exact: true }).first();
+    await firstFlag.waitFor();
+    const startUndo = performance.now();
+    await toast.getByRole("button", { name: "Undo" }).click();
+    await firstFlag.waitFor({ state: "hidden" });
+    const uiUndo = performance.now() - startUndo;
+    assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 0);
+
+    const edit = calls.find(entry => entry.command === "set_card_browser_state");
+    const undo = calls.find(entry => entry.command === "undo_card_browser_state");
+    assert.ok(edit?.bytes < 256 && undo?.bytes < 256);
+    assert.ok(await page.evaluate(() => window.framesWhileWriting > 0));
+    console.log(`Cards 27,500 edit/undo ms, bridge ${edit.ms.toFixed(0)}/${undo.ms.toFixed(0)}, UI ${uiEdit.toFixed(0)}/${uiUndo.toFixed(0)}`);
+  }, { count: 30000 }));
 
 test("Set due date uses the first valid study-day minute in a DST gap", () =>
   withTable(async ({ call, page, grid }) => {

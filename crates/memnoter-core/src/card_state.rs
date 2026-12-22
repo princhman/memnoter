@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -393,6 +393,15 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
         return Ok(());
     }
     let entries = lineage_entries(conn, id)?;
+    project_entries(conn, id, &entries, true)
+}
+
+fn project_entries(
+    conn: &Connection,
+    id: &str,
+    entries: &Entries,
+    rewrite_tags: bool,
+) -> CommandResult<()> {
     if entries.is_empty() {
         conn.execute("delete from card_metadata where card_id=?1", [id])
             .map_err(db_err)?;
@@ -426,6 +435,9 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
             field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(),
             due["setAt"].as_i64(), active("resetAt"), active("dueOverride")],
     ).map_err(db_err)?;
+    if !rewrite_tags {
+        return Ok(());
+    }
     conn.prepare_cached("delete from card_tags where card_id=?1")
         .map_err(db_err)?
         .execute([id])
@@ -433,7 +445,7 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     let mut insert = conn
         .prepare_cached("insert into card_tags values (?1,?2,?3)")
         .map_err(db_err)?;
-    for (field, entry) in &entries {
+    for (field, entry) in entries {
         if let (Some(key), Some(name)) = (field.strip_prefix("tag:"), entry.value.as_str()) {
             insert.execute(params![id, key, name]).map_err(db_err)?;
         }
@@ -458,15 +470,19 @@ pub(crate) fn project_module(conn: &Connection, module: &str) -> CommandResult<(
     Ok(())
 }
 
-fn is_live(conn: &Connection, id: &str) -> CommandResult<bool> {
-    conn.prepare_cached("select exists(select 1 from cards where id=?1 and deleted_at is null)")
-        .map_err(db_err)?
-        .query_row([id], |row| row.get(0))
-        .map_err(db_err)
+fn live_lineage(conn: &Connection, id: &str) -> CommandResult<Option<bool>> {
+    conn.prepare_cached(
+        "select exists(select 1 from card_move_ends where card_id=?1)
+         from cards where id=?1 and deleted_at is null",
+    )
+    .map_err(db_err)?
+    .query_row([id], |row| row.get(0))
+    .optional()
+    .map_err(db_err)
 }
 
 fn require_live(conn: &Connection, id: &str) -> CommandResult<()> {
-    if is_live(conn, id)? {
+    if live_lineage(conn, id)?.is_some() {
         Ok(())
     } else {
         Err("The card no longer exists".into())
@@ -530,6 +546,7 @@ type Writes = BTreeMap<u8, Vec<(String, String, Entry)>>;
 struct WriteBatch {
     writes: Writes,
     token: UndoToken,
+    plain: BTreeMap<String, (Entries, bool)>,
 }
 
 impl WriteBatch {
@@ -573,17 +590,26 @@ impl WriteBatch {
         Ok(())
     }
 
-    fn commit(self, conn: &Connection) -> CommandResult<UndoToken> {
+    fn commit(mut self, conn: &Connection) -> CommandResult<UndoToken> {
         let synced = sync::is_enabled(conn)?;
         let mut changed = BTreeSet::new();
+        let mut plain_changed = BTreeSet::new();
         for (bucket, rows) in self.writes {
             let mut updates = Vec::new();
             for (id, field, entry) in rows {
-                store(conn, bucket, &id, &field, &entry)?;
+                if !store(conn, bucket, &id, &field, &entry)? {
+                    continue;
+                }
                 if synced {
                     updates.push(Ok(wire_entry(&id, &field, &entry)));
                 }
-                changed.insert(id);
+                if let Some((entries, rewrite_tags)) = self.plain.get_mut(&id) {
+                    *rewrite_tags |= field.starts_with("tag:");
+                    entries.insert(field, entry);
+                    plain_changed.insert(id);
+                } else {
+                    changed.insert(id);
+                }
             }
             if synced {
                 sync::queue_register_updates(conn, &doc_name(bucket), MAP, updates)?;
@@ -591,6 +617,10 @@ impl WriteBatch {
         }
         for id in &changed {
             crate::card_moves::materialize_metadata(conn, id)?;
+        }
+        for id in &plain_changed {
+            let (entries, rewrite_tags) = &self.plain[id];
+            project_entries(conn, id, entries, *rewrite_tags)?;
         }
         Ok(self.token)
     }
@@ -659,8 +689,12 @@ pub(crate) fn edit_each_in<'a>(
     let mut batch = WriteBatch::default();
     let distribution = RandomState::new();
     for (id, edits) in edits_by_card {
-        require_live(conn, id)?;
-        let prior = lineage_entries(conn, id)?;
+        let moved = live_lineage(conn, id)?.ok_or("The card no longer exists")?;
+        let prior = if moved {
+            lineage_entries(conn, id)?
+        } else {
+            entries(conn, &[id.to_owned()])?
+        };
         let mut fields = BTreeMap::new();
         for edit in edits {
             fields.extend(edit_values(edit, &prior, distribution.hash_one(id))?);
@@ -668,6 +702,9 @@ pub(crate) fn edit_each_in<'a>(
         for (field, value) in fields {
             let previous = prior.get(&field);
             batch.stage(id, field, value, previous, None)?;
+        }
+        if !moved {
+            batch.plain.insert(id.to_owned(), (prior, false));
         }
     }
     batch.commit(conn)
@@ -683,18 +720,22 @@ pub fn edit(db: &Db, ids: Vec<String>, edits: Vec<Edit>) -> CommandResult<UndoTo
 
 pub(crate) fn revert_in(
     conn: &Connection,
-    token: UndoToken,
+    token: &UndoToken,
     strict: bool,
 ) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
-    for change in token.0 {
-        if !is_live(conn, &change.card_id)? {
+    for change in &token.0 {
+        let Some(moved) = live_lineage(conn, &change.card_id)? else {
             if strict {
                 return Err("The card no longer exists".into());
             }
             continue;
-        }
-        let found = lineage_entries(conn, &change.card_id)?;
+        };
+        let found = if moved {
+            lineage_entries(conn, &change.card_id)?
+        } else {
+            entries(conn, std::slice::from_ref(&change.card_id))?
+        };
         let prior = found.get(&change.field);
         if prior.is_none_or(|entry| entry.origin != change.expected_origin) {
             if strict {
@@ -704,10 +745,20 @@ pub(crate) fn revert_in(
         }
         let (value, origin) = change
             .previous
+            .as_ref()
             .map_or((Value::Null, String::new()), |entry| {
-                (entry.value, entry.origin)
+                (entry.value.clone(), entry.origin.clone())
             });
-        batch.stage(&change.card_id, change.field, value, prior, Some(origin))?;
+        batch.stage(
+            &change.card_id,
+            change.field.clone(),
+            value,
+            prior,
+            Some(origin),
+        )?;
+        if !moved {
+            batch.plain.insert(change.card_id.clone(), (found, false));
+        }
     }
     batch.commit(conn)
 }
@@ -715,9 +766,65 @@ pub(crate) fn revert_in(
 pub fn revert(db: &Db, token: UndoToken, allow_partial: bool) -> CommandResult<UndoToken> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let inverse = revert_in(&tx, token, !allow_partial)?;
+    let inverse = revert_in(&tx, &token, !allow_partial)?;
     tx.commit().map_err(db_err)?;
     Ok(inverse)
+}
+
+#[derive(Serialize)]
+pub struct BrowserReceipt {
+    id: String,
+    changes: usize,
+}
+
+// Cards history is local to this app session. Large receipts stay out of the
+// webview bridge and only the latest 100,000 field changes are retained.
+pub(crate) type BrowserReceipts = VecDeque<(String, UndoToken)>;
+
+pub fn edit_browser(
+    db: &Db,
+    ids: Vec<String>,
+    edits: Vec<Edit>,
+    discard: Vec<String>,
+) -> CommandResult<Option<BrowserReceipt>> {
+    let mut conn = db.lock()?;
+    let mut history = db.card_browser_receipts.lock().map_err(db_err)?;
+    let tx = conn.transaction().map_err(db_err)?;
+    let token = edit_in(&tx, &ids, &edits)?;
+    tx.commit().map_err(db_err)?;
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let changes = token.0.len();
+    history.retain(|(id, _)| !discard.contains(id));
+    let mut total: usize = history.iter().map(|(_, token)| token.0.len()).sum();
+    while total + changes > 100_000 {
+        let Some((_, old)) = history.pop_front() else {
+            break;
+        };
+        total -= old.0.len();
+    }
+    history.push_back((id.clone(), token));
+    Ok(Some(BrowserReceipt { id, changes }))
+}
+
+pub fn revert_browser(db: &Db, id: String) -> CommandResult<BrowserReceipt> {
+    let mut conn = db.lock()?;
+    let mut history = db.card_browser_receipts.lock().map_err(db_err)?;
+    let Some(index) = history.iter().position(|(key, _)| key == &id) else {
+        return Ok(BrowserReceipt { id, changes: 0 });
+    };
+    let tx = conn.transaction().map_err(db_err)?;
+    let inverse = revert_in(&tx, &history[index].1, false)?;
+    tx.commit().map_err(db_err)?;
+    history.remove(index);
+    let changes = inverse.0.len();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    if changes > 0 {
+        history.push_back((id.clone(), inverse));
+    }
+    Ok(BrowserReceipt { id, changes })
 }
 
 pub fn copy_tags(db: &Db, copies: BTreeMap<String, String>) -> CommandResult<()> {

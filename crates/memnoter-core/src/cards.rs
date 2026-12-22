@@ -1005,7 +1005,7 @@ pub(crate) fn grade(
         Some(GradeGuard {
             replay_effects: Some(replay),
             ..
-        }) => (card_state::revert_in(&tx, replay, false)?, true),
+        }) => (card_state::revert_in(&tx, &replay, false)?, true),
         guard => {
             let mut effects = match guard {
                 Some(guard) => card_state::acknowledge(&tx, &card_id, guard.revision)?,
@@ -1258,7 +1258,7 @@ pub fn undo_grade(
     write_card_state(&tx, card_id, expected_reps, previous, previous_fsrs_model)?;
     crate::sync::record_review(&tx, card_id, None, sync_id.as_deref())?;
     let replay = match effects {
-        Some(effects) => card_state::revert_in(&tx, effects, false)?,
+        Some(effects) => card_state::revert_in(&tx, &effects, false)?,
         None => card_state::UndoToken::default(),
     };
     tx.commit().map_err(db_err)?;

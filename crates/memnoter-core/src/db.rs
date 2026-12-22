@@ -4,6 +4,7 @@ pub struct Db {
     pub(crate) conn: Mutex<Connection>,
     pub(crate) unavailable: AtomicBool,
     pub(crate) annotation_generation: Mutex<String>,
+    pub(crate) card_browser_receipts: Mutex<crate::card_state::BrowserReceipts>,
     pub(crate) outbox_callback: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     // Each note's Yjs snapshot as stored, keyed by what identifies that
     // storage, so a window's index write can be checked without a replay.
@@ -220,6 +221,7 @@ pub(crate) fn open_db(app_dir: &Path) -> CommandResult<Db> {
         conn: Mutex::new(conn),
         unavailable: AtomicBool::new(false),
         annotation_generation: Mutex::new(Uuid::new_v4().to_string()),
+        card_browser_receipts: Mutex::default(),
         outbox_callback: Mutex::new(None),
         note_snapshots: Mutex::new(Default::default()),
     })

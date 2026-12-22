@@ -8,7 +8,7 @@ import { FIND_EVENT, NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { cardDueTimes } from "@/lib/card-due-date";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { parseCardSearch } from "@/lib/card-search";
-import { browseCards, setCardState, studyDay, undoCardState, type BrowseCardSort, type CardFlag, type CardStateEdit, type CardStateUndoToken } from "@/lib/card-state";
+import { browseCards, editCardsInBrowser, studyDay, undoCardsInBrowser, type BrowseCardSort, type CardBrowserReceipt, type CardFlag, type CardStateEdit } from "@/lib/card-state";
 import { stageCardStudy } from "@/lib/card-study-selection";
 import { useModules } from "@/lib/modules";
 import { useNativeHistory } from "@/lib/native-history";
@@ -34,7 +34,7 @@ import { useBrowseCards, useBrowserTags, useCardSearchText } from "./use-browse-
 import "./card-browser.css";
 
 type EditingAction = "tags" | "due" | "forget";
-type HistoryEntry = CardStateUndoToken;
+type HistoryEntry = CardBrowserReceipt;
 const undoStack: HistoryEntry[] = [];
 const redoStack: HistoryEntry[] = [];
 const changeToast = "card-browser-change";
@@ -234,13 +234,13 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       const to = redo ? undoStack : redoStack;
       const latest = from[from.length - 1];
       if (!latest || (expected && latest !== expected)) return;
-      const token = await undoCardState(latest, true);
+      const token = await undoCardsInBrowser(latest.id);
       from.pop();
-      if (token.length) to.push(token);
+      if (token.changes) to.push(token);
       toast.dismiss(changeToast);
-      if (token.length < latest.length) {
+      if (token.changes < latest.changes) {
         const verb = redo ? "redone" : "undone";
-        toast(token.length ? `Available changes ${verb}` : `No changes could be ${verb}`);
+        toast(token.changes ? `Available changes ${verb}` : `No changes could be ${verb}`);
       }
     });
   }
@@ -259,8 +259,8 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
         toast("The selected cards no longer match");
         return;
       }
-      const token = await setCardState(targets, changes);
-      if (!token.length) return;
+      const token = await editCardsInBrowser(targets, changes, redoStack.map(receipt => receipt.id));
+      if (!token) return;
       redoStack.length = 0;
       undoStack.push(token);
       toast(label(cardCount(targets.length)), { id: changeToast, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
@@ -380,7 +380,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const empty = ids.length === 0 && !pending && !snapshot.isError;
   const closeEditor = () => { setEditing(undefined); requestAnimationFrame(() => scroll.current?.focus({ preventScroll: true })); };
 
-  return <section className="card-browser" aria-label="Cards" aria-busy={pending}>
+  return <section className="card-browser" aria-label="Cards" aria-busy={pending || busy}>
     {(!noCards || filtered) && <CardBrowserToolbar search={search} text={text} onSearch={updateSearch}
       invalid={parsed.invalid} filters={filters} onFilters={updateFilters} tags={tags}
       columns={columns} onColumns={updateColumns} details={details} toggleDetails={toggleDetails} canPreview={!!ids.length} />}
