@@ -1,3 +1,6 @@
+import { useSelector } from "@tanstack/react-store";
+import { inReviewSession } from "@/lib/review-resume";
+import { reviewActionsStore } from "@/lib/review-actions";
 import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
 import { RenameDocumentDialog } from "./document-actions";
 import { MiddleTruncate } from "./middle-truncate";
@@ -15,7 +18,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import { cardStudyTitle } from "@/lib/card-study-selection";
 import { cn } from "@/lib/utils";
-import { useMatchRoute, useNavigate, useSearch } from "@tanstack/react-router";
+import { useMatchRoute, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { useState } from "react";
@@ -40,23 +43,31 @@ export function FileBreadcrumb() {
   const isSettings = !!matchRoute({ to: "/settings" });
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
-  const studyTitle = isReview ? cardStudyTitle(search.cardStudy) : undefined;
+  const session = isReview && inReviewSession(search);
+  const home = useRouterState({ select: state => state.location.state.reviewHome });
+  const liveSection = useSelector(reviewActionsStore, state => state?.sectionTitle);
   const isCards = !!matchRoute({ to: "/cards" });
   const isStatistics = !!matchRoute({ to: "/statistics" });
-  const reviewSubview = isCards ? "Cards" : isStatistics ? "Statistics" : undefined;
+
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
   const isTodo = !!matchRoute({ to: "/todo" });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
-  const sharedSection = isFiles || isQuestions || isReview || !!reviewSubview || isTodo;
+  const sharedSection = isFiles || isQuestions || isReview || isCards || isStatistics || isTodo;
   const moduleId = match && !isSettings && !sharedSection ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
+  const studyTitle = session ? (
+    search.cardStudy ? cardStudyTitle(search.cardStudy) ?? "Selected cards" :
+    search.section ? liveSection ?? search.section[search.section.length - 1]
+      : search.part ? modules?.find(module => module.id === search.module)?.name || "Untitled module" : "Today"
+  ) : undefined;
+  const reviewSubview = isCards ? "Cards" : isStatistics ? "Statistics" : studyTitle;
   const bankEnabled = useBankGate();
   const page = isQuestions ? "questions" : isFiles ? "files" : isReview || reviewSubview ? "review" : isTodo ? "todo" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
-  const scopedModuleId = moduleId ?? pdf?.moduleId ?? (sharedSection ? search.module : undefined);
+  const scopedModuleId = moduleId ?? pdf?.moduleId ?? (session && home ? home.module : sharedSection ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
@@ -83,7 +94,6 @@ export function FileBreadcrumb() {
       case "todo":
       case "review":
         if (reviewSubview) { backToReview(); break; }
-        // Review is its own section root. Keep the current session.
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
     }
@@ -116,14 +126,8 @@ export function FileBreadcrumb() {
                 </BreadcrumbItem>
                 {reviewSubview && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
-                  <BreadcrumbItem className="shrink-0">
-                    <BreadcrumbPage data-tauri-drag-region="deep">{reviewSubview}</BreadcrumbPage>
-                  </BreadcrumbItem>
-                </>}
-                {studyTitle && <>
-                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0">
-                    <BreadcrumbPage className="min-w-0"><MiddleTruncate text={studyTitle} /></BreadcrumbPage>
+                    <BreadcrumbPage className="min-w-0" data-tauri-drag-region="deep"><MiddleTruncate text={reviewSubview} /></BreadcrumbPage>
                   </BreadcrumbItem>
                 </>}
                 {pdf && <>

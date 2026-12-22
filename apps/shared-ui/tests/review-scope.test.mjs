@@ -54,6 +54,10 @@ test("a grade finishing after a scope change leaves the new review alone", async
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command.startsWith("plugin:")) return callbacks;
         if (command === "modules") return [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }];
+        if (command === "review_modules") return [["a", 1], ["b", 1]];
+        if (command === "due_counts") return cards.map(c => ({
+          moduleId: c.moduleId, count: 1, new: 1, learning: 0, review: 0, laterNew: 0, laterLearning: 0, laterReview: 0,
+        }));
         if (command === "due_cards") return cards.filter((c) => !args.moduleId || c.moduleId === args.moduleId);
         // The grade's write waits until the test lets it finish.
         if (command === "review_card") return new Promise((resolve) => window.__grades.push(resolve));
@@ -63,7 +67,7 @@ test("a grade finishing after a scope change leaves the new review alone", async
 
   });
   try {
-    await page.goto(`${url}/review?module=a`);
+    await page.goto(`${url}/review?module=a&today=true`);
     await page.getByText("Alpha question").waitFor();
     await page.keyboard.press("Space");
     await page.keyboard.press("1");
@@ -73,6 +77,7 @@ test("a grade finishing after a scope change leaves the new review alone", async
     await page.getByRole("menuitemradio", { name: "Beta" }).click();
     await page.evaluate(() => window.__grades[0]());
 
+    await page.getByRole("button", { name: "Review today’s cards" }).click();
     await page.getByText("Beta question").waitFor();
     // Let anything the finished grade would do land.
     await page.waitForTimeout(300);
@@ -134,7 +139,7 @@ test("cutoff reloads preserve the current answer, reviewed count and undo/redo",
     await page.waitForTimeout(100);
   };
   try {
-    await page.goto(`${url}/review?module=a`);
+    await page.goto(`${url}/review?module=a&today=true`);
     await page.getByText("First", { exact: true }).waitFor();
     await page.keyboard.press("Space");
     await page.keyboard.press("4");
@@ -207,7 +212,7 @@ test("Redo replaces the current card when a learning card becomes due during the
       } } });
     });
 
-    await page.goto(`${url}/review?module=a`);
+    await page.goto(`${url}/review?module=a&today=true`);
     const newQuestion = page.getByText("New question", { exact: true });
     await newQuestion.waitFor();
     await page.getByRole("button", { name: "Show answer" }).click();
@@ -332,7 +337,7 @@ test("edit in note puts the caret after its sentence in a long note; counts read
       } } });
     }, { state, theme });
     try {
-      await page.goto(`${url}/review`);
+      await page.goto(`${url}/review?today=true`);
       await page.getByText('Go to the second cloze', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Edit card', exact: true }).count(), 0);
       const counts = page.locator('[aria-label="2 learn (+6 later today), 3 due (+7 later today), 5 new"]');
@@ -344,7 +349,7 @@ test("edit in note puts the caret after its sentence in a long note; counts read
         await page.screenshot({ path: `${process.env.PROOF_DIR}/PRI-317-${theme}.png` });
       }
       await page.evaluate(async () => (await import('/src/lib/store.ts')).setModulePage('a', 'questions'));
-      await page.getByRole("region", { name: "Review card" }).getByRole('button', { name: 'Edit in note', exact: true }).click();
+      await page.locator("header.app-header").getByRole('button', { name: 'Edit in note', exact: true }).click();
       await page.waitForURL(`${url}/a`);
       await page.waitForFunction(() => {
         const selection = document.getSelection();
@@ -385,7 +390,7 @@ test('a list reveals each step before one grade, and undo restores one review', 
     }}});
   });
   try {
-    await page.goto(`${url}/review?module=a`);
+    await page.goto(`${url}/review?module=a&today=true`);
     await page.getByText('Name the phases').waitFor();
     for (const [index, text] of ['Prophase','Metaphase','Anaphase'].entries()) {
       assert.equal(await page.getByText(text,{exact:true}).count(),0);
@@ -439,7 +444,7 @@ for (const scenario of ['deletion', 'schedule refresh']) {
           return [];
         } } });
       });
-      await page.goto(`${url}/review`);
+      await page.goto(`${url}/review?today=true`);
       const result = await page.evaluate(async scenario => {
         const { ReviewSession } = await import('/src/lib/review-session.ts');
         const session = new ReviewSession();
@@ -492,7 +497,7 @@ test("an empty review picks up the next day's cards with skip-today off", async 
         return [];
       } } });
     });
-    await page.goto(`${url}/review`);
+    await page.goto(`${url}/review?today=true`);
     await page.getByRole("heading", { name: "All caught up" }).waitFor();
     await page.clock.fastForward(14 * 60 * 60 * 1000);
     await page.getByText("Tomorrow's question").waitFor();
@@ -523,7 +528,7 @@ test("a missing image can be skipped, retried after sync and inspected by keyboa
         return [];
       } } });
     });
-    await page.goto(`${url}/review`);
+    await page.goto(`${url}/review?today=true`);
     await page.getByText(/Image unavailable/).waitFor();
     await page.keyboard.press("Space");
     assert.equal(await page.getByRole("button", { name: /Good/ }).count(), 0);
@@ -573,6 +578,10 @@ async function openReviewOfNote(page) {
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command.startsWith("plugin:")) return ++callbacks;
       if (command === "modules") return [{ id: "a", name: "Alpha" }];
+      if (command === "review_modules") return [["a", cards.length]];
+      if (command === "due_counts") return [{
+        moduleId: "a", count: 2, new: 2, learning: 0, review: 0, laterNew: 0, laterLearning: 0, laterReview: 0,
+      }];
       if (command === "due_cards") return structuredClone(cards.filter(card => card.dueAt <= args.now));
       if (command === "card_schedules") return structuredClone(cards);
       if (command === "browse_cards") return { cards: [], ids: [], total: 0, scopeTotal: 0 };
@@ -593,7 +602,7 @@ async function openReviewOfNote(page) {
       return null;
     } } });
   }, Array.from(Y.encodeStateAsUpdate(note)));
-  await page.goto(`${url}/review?module=a`);
+  await page.goto(`${url}/review?module=a&today=true`);
   await page.getByText("First", { exact: true }).waitFor();
 }
 
@@ -685,17 +694,13 @@ test("editing a card from review opens a caret on it and comes back to the same 
     assert.equal(await page.getByRole("button", { name: /^Good/ }).count(), 1);
     assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled());
 
-    // Leaving the note for anywhere else drops that session and the way back.
-    await page.keyboard.press("e");
-    const back = page.getByRole("button", { name: "Back to review" });
-    await back.waitFor();
-    await page.getByRole("link", { name: "Settings", exact: true }).click();
-    await back.waitFor({ state: "detached" });
-    await page.getByRole("button", { name: /^Review/ }).first().click();
-    await page.getByRole("button", { name: "Select review module" }).click();
-    await page.getByRole("menuitemradio", { name: "Alpha" }).click();
+    // A trip to the home parks the same card and its undo history.
+    const breadcrumb = page.getByRole("navigation", { name: "breadcrumb" });
+    await breadcrumb.getByRole("button", { name: "Review", exact: true }).click();
+    await page.getByRole("button", { name: "Resume today’s review" }).click();
     await page.getByText("Second", { exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled(), false);
+    await good.waitFor();
+    assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled());
   } finally {
     await page.close();
   }
@@ -708,10 +713,13 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
     const header = page.locator("header.app-header");
     const breadcrumb = header.getByRole("navigation", { name: "breadcrumb" });
     const good = page.getByRole("button", { name: /^Good/ });
-    const cards = header.getByRole("button", { name: "Cards", exact: true });
-    const reviewCard = page.getByRole("region", { name: "Review card" });
-    const actions = reviewCard.getByRole("button", { name: "More card actions" });
-    const redFlag = reviewCard.getByRole("img", { name: "Red flag" });
+    const cards = page.getByRole("button", { name: "Cards", exact: true });
+    assert.equal(await header.getByRole("button", { name: "Cards", exact: true }).count(), 0);
+    const actions = header.getByRole("button", { name: "More card actions" });
+    const redFlag = header.getByRole("img", { name: "Red flag" });
+    await header.getByRole("button", { name: "Edit in note" }).waitFor();
+    assert.equal(await header.getByRole("button", { name: "Statistics" }).count(), 0);
+    assert.equal((await header.boundingBox()).height, 32);
     await page.getByRole("button", { name: "Show answer" }).click();
     await good.click();
     await page.getByText("Second", { exact: true }).waitFor();
@@ -730,10 +738,18 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
     const undoToast = toast.getByRole("button", { name: "Undo", exact: true });
     await undoToast.waitFor();
     const appearance = element => {
-      const { fontFamily, fontSize, borderRadius } = getComputedStyle(element);
-      return { fontFamily, fontSize, borderRadius };
+      const { fontFamily, fontSize } = getComputedStyle(element);
+      return { fontFamily, fontSize };
     };
-    const buttonAppearance = await cards.evaluate(appearance);
+    const buttonAppearance = await page.evaluate(async () => {
+      const { buttonVariants } = await import("/src/components/ui/button.tsx");
+      const button = document.createElement("button");
+      button.className = buttonVariants({ size: "sm", variant: "secondary" });
+      document.body.append(button);
+      const { fontFamily, fontSize } = getComputedStyle(button);
+      button.remove();
+      return { fontFamily, fontSize };
+    });
     assert.deepEqual(await undoToast.evaluate(appearance), buttonAppearance);
     assert.equal(await toast.evaluate(element => getComputedStyle(element).fontFamily), buttonAppearance.fontFamily);
     const below = ({ y, height }) => y + height;
@@ -751,11 +767,13 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
 
     const resumed = async () => {
       await page.waitForURL(`${url}/review?module=a`);
+      await page.getByRole("button", { name: "Resume today’s review" }).click();
       await page.getByText("Second", { exact: true }).waitFor();
       await good.waitFor();
       await redFlag.waitFor();
       assert.ok(await page.getByLabel("Undo", { exact: true }).isEnabled());
     };
+    await breadcrumb.getByRole("button", { name: "Review", exact: true }).click();
     await cards.click();
     await page.waitForURL(`${url}/cards?module=a`);
     await breadcrumb.getByText("Cards", { exact: true }).waitFor();
@@ -813,15 +831,15 @@ test("module settings inherit and reset while custom practice keeps its own coun
         if (command === "due_cards") return args.selection?.flag === 1 ? [card] : [];
         if (command === "due_counts") return [{ moduleId: "a", count: 0, new: 0, learning: 0, review: 0,
           laterNew: 0, laterLearning: 0, laterReview: 0, dailyLimit: { new: 164, review: 0 } }];
+        if (command === "review_modules") return [["a", 1]];
         if (command === "card_schedules") return [card];
         if (command === "review_card") window.__writes.push(command);
         return [];
       } } });
     });
     await page.goto(`${url}/review?module=a`);
-    const limited = page.getByRole("heading", { name: "Daily limit reached" });
+    const limited = page.getByText("Daily limit reached", { exact: true });
     await limited.waitFor();
-    await page.getByText("164 new cards waiting", { exact: true }).waitFor();
     assert.equal(await page.getByText("All caught up", { exact: true }).count(), 0);
 
     const scope = page.getByRole("button", { name: "Select review module" });
@@ -859,4 +877,27 @@ test("module settings inherit and reset while custom practice keeps its own coun
   } finally {
     await page.close();
   }
+});
+
+test("the empty Review home offers importing while an idle collection offers practice", async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    const idle = location.search.includes("module=a");
+    window.installTestBridge({ tauri: { invoke: async command => {
+      if (command === "modules") return [{ id: "a", name: "Alpha" }];
+      if (command === "review_modules") return idle ? [["a", 1]] : [];
+      return [];
+    } } });
+  });
+  try {
+    await page.goto(`${url}/review`);
+    await page.getByText("No cards yet", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Import cards", exact: true }).click();
+    await page.getByRole("dialog", { name: "Import cards" }).waitFor();
+    assert.equal(await page.getByRole("region", { name: "Activity" }).count(), 0);
+    await page.goto(`${url}/review?module=a`);
+    await page.getByText("No cards due", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Study more", exact: true }).click();
+    await page.getByRole("dialog", { name: "Study more" }).waitFor();
+  } finally { await page.close(); }
 });

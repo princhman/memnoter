@@ -502,6 +502,7 @@ pub struct Selection {
     flag: Option<u8>,
     module_ids: Vec<String>,
     card_ids: Option<Vec<String>>,
+    section: Option<Vec<String>>,
     forgotten_days: Option<u32>,
     due_within_days: Option<u32>,
     due_ahead_days: Option<u32>,
@@ -526,6 +527,7 @@ impl Selection {
             sql.push_str(" and c.id in (select value from json_each(?))");
             args.push(json!(ids).to_string().into());
         }
+        add_section_filter(&mut sql, &mut args, self.section.as_deref());
         if !self.module_ids.is_empty() {
             sql.push_str(" and c.module_id in (select value from json_each(?))");
             args.push(json!(self.module_ids).to_string().into());
@@ -573,6 +575,22 @@ impl Selection {
     }
 }
 
+// Compare each title at its array position, including quotes, slashes and
+// other characters that have meaning in a SQL or JSON path.
+pub(crate) fn add_section_filter(
+    sql: &mut String,
+    args: &mut Vec<rusqlite::types::Value>,
+    section: Option<&[String]>,
+) {
+    if let Some(section) = section.filter(|path| !path.is_empty()) {
+        sql.push_str(
+            " and not exists (select 1 from json_each(?) prefix
+             where json_extract(c.section, '$[' || prefix.key || ']') is not prefix.value)",
+        );
+        args.push(json!(section).to_string().into());
+    }
+}
+
 pub(crate) fn add_filter<T: Into<rusqlite::types::Value>>(
     sql: &mut String,
     args: &mut Vec<rusqlite::types::Value>,
@@ -587,6 +605,7 @@ pub(crate) fn add_filter<T: Into<rusqlite::types::Value>>(
 
 #[derive(Debug, Clone)]
 pub(crate) struct Candidate {
+    pub section: Vec<String>,
     pub id: String,
     pub module: String,
     pub kind: i64,

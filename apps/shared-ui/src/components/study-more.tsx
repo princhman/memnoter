@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowRight, ChevronDown, X } from "lucide-react";
 import type { CardFlag } from "@/lib/card-state";
 import { extendNewCards, listTags, previewExtraNewCards, studySelectionCount } from "@/lib/card-state";
 import { dueCountsKey, flushCardSyncs, useCreatedAtCutoff } from "@/lib/card-sync";
+import { reviewHomeState } from "@/lib/review-resume";
 import { stageStudy } from "@/lib/card-study-selection";
 import { backfillCards } from "@/lib/card-backfill";
 import { useModules } from "@/lib/modules";
@@ -76,6 +77,7 @@ function StudyMoreRow({ choice, moduleId, cutoff, ready, busy, start, children }
 function StudyMoreDialog({ moduleId, close }: { moduleId?: string; close: () => void }) {
   const { data: modules } = useModules();
   const navigate = useNavigate();
+  const router = useRouter();
   const cutoff = useCreatedAtCutoff();
   const [extra, setExtra] = useState("10");
   const [ahead, setAhead] = useState("1");
@@ -113,7 +115,7 @@ function StudyMoreDialog({ moduleId, close }: { moduleId?: string; close: () => 
       const title = choice === choices.tag ? `Tag: ${tag}`
         : choice === choices.flag ? (flag ? `${CARD_FLAGS[flag].name} flag` : "Unflagged cards") : choice.label;
       const cardStudy = stageStudy({ moduleId, selection, reschedule: choice.reschedule }, title);
-      await navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: {}, replace: false });
+      await navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { reviewHome: reviewHomeState(router.state.location) } });
       close();
     } catch (error) {
       setError(String(error));

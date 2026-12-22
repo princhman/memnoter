@@ -1,19 +1,8 @@
-import { CheckCircle2, Clock, Layers } from "lucide-react";
+import { CheckCircle2, Clock } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "./ui/button";
 import type { DailyLimit } from "@/lib/card-sync";
 import { formatInterval } from "@/lib/fsrs";
-
-export function NoCards({ onImport }: { onImport?: () => void }) {
-  return (
-    <div className="grid justify-items-center gap-3 text-center">
-      <Layers className="size-10 text-muted-foreground" />
-      <h1 className="text-2xl font-semibold">No cards yet</h1>
-      <p className="text-muted-foreground">Write <code className="whitespace-nowrap rounded-md bg-muted px-1.5 py-0.5 text-sm text-foreground">question :: answer</code> on a line in a note.</p>
-      {onImport && <Button variant="secondary" className="mt-2" onClick={onImport}>Import cards</Button>}
-    </div>
-  );
-}
 
 export function ReviewStatus({ nextDueAt, now, reviewed, incomplete, held = false, dailyLimit, children }: {
   // The next card is the other side of a two-way card, which waits.

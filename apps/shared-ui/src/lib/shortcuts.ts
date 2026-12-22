@@ -33,6 +33,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "sidebar.toggle", title: "Toggle sidebar", keys: "Mod-d", menuId: "toggle-sidebar" },
   { id: "window.new", title: "New window", keys: "Mod-Shift-n", menuId: "new-window" },
   { id: "window.fullscreen", title: "Full screen", keys: "F11" },
+  { id: "review.today", title: "Review today’s cards", keys: "Space Enter" },
   { id: "review.good", title: "Show answer, then Good, in review", keys: "Space Enter" },
   { id: "review.grade", title: "Rate card, in review", keys: "1…4" },
   { id: "review.edit", title: "Edit in note, in review", keys: "e" },

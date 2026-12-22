@@ -42,6 +42,7 @@ import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
 import { editFromCardDot } from "@/lib/card-dot-actions";
+import { requestSectionReview } from "@/lib/review-resume";
 import { useCardReveal } from "@/lib/card-reveal";
 import {
   TableOfContents,
@@ -76,7 +77,8 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     insertAudio: (editor, files, position) => { void insertImages(editor, files, position, undefined, true); },
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
     notesShortcuts: true,
-  }), [insertImages, launchDrawing]);
+    reviewSection: host.isNative ? undefined : (section, heading) => requestSectionReview(moduleId, section, heading),
+  }), [insertImages, launchDrawing, host.isNative, moduleId]);
 
   const editor = useEditor(
     {

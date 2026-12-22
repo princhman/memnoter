@@ -6,7 +6,7 @@ let nextId = 0;
 
 // Keep potentially thousands of IDs out of route search and browser history.
 export function stageCardStudy(cardIds: string[], moduleId?: string) {
-  return stageStudy({ moduleId, selection: { cardIds } }, "Study selection");
+  return stageStudy({ moduleId, selection: { cardIds } }, "Selected cards");
 }
 
 export function stageStudy(source: ReviewSource, title: string) {

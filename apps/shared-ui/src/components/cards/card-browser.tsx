@@ -1,3 +1,4 @@
+import { reviewHomeState } from "@/lib/review-resume";
 import { requestCardExport } from "@/lib/card-export";
 import { isTauri } from "@/lib/backend";
 import { useRouter } from "@tanstack/react-router";
@@ -315,7 +316,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
         // The queue always respects suspensions and active burials.
         persistCardBrowserView(scope);
         const cardStudy = stageCardStudy([...selected], moduleId);
-        void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { returnTo: "cards" } });
+        void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { reviewHome: reviewHomeState(router.state.location) } });
         break;
       }
       case "tags":

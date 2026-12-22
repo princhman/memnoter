@@ -116,8 +116,8 @@ commands! { core;
     search_notes(query: String, limit: i64) => crate::search_notes(&core.db, query, limit);
     sync_cards(module_id: String, cards: Vec<CardContent>, update_id: Option<i64>, note_snapshot: Option<Vec<u8>>) => crate::cards::sync_cards_at_snapshot(&core.db, module_id, cards, update_id, note_snapshot);
     transfer_card(op: String, from: String, to: String, to_module: String) => crate::card_moves::transfer_card(&core.db, op, from, to, to_module);
-    due_cards(module_id: Option<String>, now: i64, created_at_cutoff: Option<i64>, study_now: Option<i64>, selection: Option<crate::study::Selection>, retained_id: Option<String>) =>
-        if let Some(study_now) = study_now { crate::cards::study_queue(&core.db, module_id, study_now, created_at_cutoff.is_some(), selection, retained_id.as_deref()) }
+    due_cards(module_id: Option<String>, now: i64, created_at_cutoff: Option<i64>, study_now: Option<i64>, selection: Option<crate::study::Selection>, retained_id: Option<String>, section: Option<Vec<String>>) =>
+        if let Some(study_now) = study_now { crate::cards::review_queue(&core.db, module_id, study_now, created_at_cutoff.is_some(), selection, retained_id.as_deref(), section.as_deref()) }
         else { crate::cards::legacy_due_cards(&core.db, module_id, now, created_at_cutoff) };
     browse_cards(query: crate::card_browser::BrowseQuery, now: Option<i64>) => crate::card_browser::browse(&core.db, query, now);
     card_history(card_id: String) => crate::cards::history(&core.db, card_id);
@@ -143,6 +143,8 @@ commands! { core;
             crate::study::extend_new(&core.db, module_id, count, now).map(|()| serde_json::Value::Null)
         };
     card_schedules(module_id: String) => crate::cards::card_schedules(&core.db, module_id);
+    review_modules(now: i64) => crate::cards::review_modules(&core.db, now);
+    review_sections(module_id: String, now: i64, created_at_cutoff: Option<i64>) => crate::cards::review_sections(&core.db, &module_id, now, created_at_cutoff.is_some());
     home_activity() => crate::activity::history(&core.db);
     statistics(module_id: Option<String>, now: i64, day_start_hour: Option<u32>) => crate::statistics::statistics(&core.db, module_id, now, day_start_hour.unwrap_or(0));
     due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::study_counts(&core.db, now, day_end, created_at_cutoff);

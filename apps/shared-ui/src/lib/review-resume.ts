@@ -1,33 +1,74 @@
-import { useEffect } from "react";
+import { useSyncExternalStore } from "react";
+import type { ParsedLocation } from "@tanstack/react-router";
 import type { ReviewSession } from "./review-session";
 
-// Which review a history entry goes back to. Its header offers the way back.
 declare module "@tanstack/react-router" {
   interface HistoryState {
     returnTo?: "cards" | "review";
-    reviewIndex?: number;
+    reviewHome?: { index: number; module?: string };
   }
 }
 
-// A review left for its note, Cards or Statistics. Going back picks it up,
-// with its undo history. Going anywhere else drops it.
-type ReviewScope = { module?: string; cardStudy?: string };
-let parked: (ReviewScope & { session: ReviewSession }) | null = null;
+export type ReviewSearch = {
+  module?: string;
+  today?: true;
+  part?: true;
+  section?: string[];
+  heading?: string;
+  cardStudy?: string;
+};
 
-export function parkReview(session: ReviewSession, { module, cardStudy }: ReviewScope) {
-  parked = { session, module, cardStudy };
+export function inReviewSession(search: ReviewSearch) {
+  return !!(search.today || search.part || search.section || search.cardStudy);
 }
 
-export function clearParkedReview() {
-  parked = null;
+export function reviewSessionKey({ module, part, section, heading, cardStudy }: ReviewSearch) {
+  return JSON.stringify([module, part, section, heading, cardStudy]);
 }
 
-export function parkedReview(scope: ReviewScope) {
-  return parked && parked.module === scope.module && parked.cardStudy === scope.cardStudy ? parked.session : undefined;
+// Keep the card and undo history while its home or note is open.
+const parked = new Map<string, ReviewSession>();
+const listeners = new Set<() => void>();
+
+function subscribeParked(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 }
 
-export function useExpireParkedReview(pathname: string, returnTo: string | undefined) {
-  useEffect(() => {
-    if (pathname !== "/review" && returnTo !== "review") clearParkedReview();
-  }, [pathname, returnTo]);
+export function parkReview(session: ReviewSession, scope: ReviewSearch) {
+  const key = reviewSessionKey(scope);
+  parked.delete(key);
+  if (session.getSnapshot().card) parked.set(key, session);
+  if (parked.size > 8) {
+    const first = parked.keys().next();
+    if (!first.done) parked.delete(first.value);
+  }
+  for (const listener of listeners) listener();
+}
+
+export function clearParkedReview(scope: ReviewSearch) {
+  if (parked.delete(reviewSessionKey(scope))) for (const listener of listeners) listener();
+}
+
+export function parkedReview(scope: ReviewSearch) {
+  return parked.get(reviewSessionKey(scope));
+}
+
+export function useParkedReview(scope: ReviewSearch) {
+  return useSyncExternalStore(subscribeParked, () => parkedReview(scope));
+}
+
+export function reviewHomeState(location: ParsedLocation) {
+  return location.pathname === "/review" && !inReviewSession(location.search)
+    ? { index: location.state.__TSR_index, module: (location.search as ReviewSearch).module }
+    : location.state.reviewHome;
+}
+
+
+export const REVIEW_SECTION_EVENT = "memnoter:review-section";
+
+export function requestSectionReview(module: string, section: string[], heading?: string) {
+  window.dispatchEvent(new CustomEvent<ReviewSearch>(REVIEW_SECTION_EVENT, {
+    detail: { module, section, heading, part: true },
+  }));
 }

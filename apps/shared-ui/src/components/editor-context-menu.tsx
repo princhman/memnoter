@@ -4,9 +4,11 @@ import { Plugin, Selection, type EditorState, type PluginKey } from "@tiptap/pm/
 import type { EditorView } from "@tiptap/pm/view";
 import { exitSuggestion } from "@tiptap/suggestion";
 import { useRef, useState } from "react";
-import { BookPlus } from "lucide-react";
+import { BookPlus, Layers } from "lucide-react";
 import { toast } from "sonner";
 import { call, capabilities } from "../lib/backend.ts";
+import { extractCards } from "@/lib/cards";
+import { outline } from "@/lib/outline";
 import { menuRowClass } from "./ui/surface";
 import { EditorContextSurface, pasteClipboard } from "./editor-context-surface";
 import { InsertMenu, filterItems, clozeSelectionActions, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
@@ -20,6 +22,7 @@ type ContextMenuProps = {
   x: number;
   y: number;
   close: () => void;
+  reviewSection?: () => void;
 };
 
 const WORD_CHARACTER = /[\p{L}\p{M}'’]/u;
@@ -98,11 +101,15 @@ function SpellingSection({ editor, misspelling, dismiss }: { editor: Editor; mis
   );
 }
 
-function EditorContextMenu({ editor, options, misspelling, x, y, close }: ContextMenuProps) {
+function EditorContextMenu({ editor, options, misspelling, x, y, close, reviewSection }: ContextMenuProps) {
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<InsertMenuHandle>(null);
   const items = [...(options.flashcards === false ? [] : [...clozeSelectionActions, ...groupCardActions]).filter(item => item.when?.(editor) && item.title.toLowerCase().includes(query.toLowerCase())), ...filterItems(query, editor, options)];
+  if (reviewSection && "review section".includes(query.trim().toLowerCase())) items.unshift({
+    group: "Card actions", icon: Layers, title: "Review section", hint: "", keywords: [],
+    retainSelection: true, run: reviewSection,
+  });
   const dismiss = () => {
     close();
     editor.view.focus();
@@ -178,14 +185,14 @@ export function editorContextMenu(editor: Editor, options: InsertCommandOptions,
           }
           exitSuggestion(view, suggestionKey);
           if (!capabilities.spelling) {
-            open(view, event, null);
+            open(view, event, hit.pos, null);
             return true;
           }
           const request = opening;
           const state = view.state;
           void findMisspelling(state, hit.pos).then(misspelling => {
             // A newer menu, an edit, or a selection change cancelled this one.
-            if (request === opening && view.state === state) open(view, event, misspelling);
+            if (request === opening && view.state === state) open(view, event, hit.pos, misspelling);
           });
           return true;
         },
@@ -199,9 +206,18 @@ export function editorContextMenu(editor: Editor, options: InsertCommandOptions,
     }),
   });
 
-  function open(view: EditorView, event: MouseEvent, misspelling: Misspelling | null) {
+  function open(view: EditorView, event: MouseEvent, pos: number, misspelling: Misspelling | null) {
+    const review = options.reviewSection;
+    const doc = view.state.doc;
+    const hit = doc.resolve(pos);
+    const heading = review && hit.depth === 1 && hit.parent.type.name === "heading"
+      ? outline(doc).find(item => item.pos === hit.before(1)) : undefined;
+    const path = heading && [...heading.ancestors.map(item => item.title), heading.title];
+    const reviewSection = review && path && extractCards(doc).some(card => path.every((title, i) => card.section[i] === title))
+      ? () => review(path, heading?.id ?? undefined) : undefined;
+
     renderer = new ReactRenderer(EditorContextMenu, {
-      editor, props: { editor, options, misspelling, x: event.clientX, y: event.clientY, close },
+      editor, props: { editor, options, misspelling, x: event.clientX, y: event.clientY, close, reviewSection },
     });
     const element = renderer.element;
     const document = view.dom.ownerDocument;

@@ -10,7 +10,7 @@ import { updatePdfPane } from "@/lib/pdf-pane";
 import { useOpenModuleId } from "@/lib/open-module";
 import { useDocuments } from "@/lib/use-documents";
 import { action, formatKeys } from "@/lib/shortcuts";
-import { reviewActionsStore } from "@/lib/review-actions";
+import { reviewHomeState } from "@/lib/review-resume";
 import { IconTooltip } from "./ui/icon-tooltip";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -42,17 +42,13 @@ export function useModuleSectionNavigation() {
     if (section === "review") {
       await openReview(() => navigate({ to: "/review", search: moduleId ? { module: moduleId } : {} }));
     } else if (section === "cards") {
-      const { pathname, search } = router.state.location;
-      if (pathname === "/review" && moduleId === search.module && reviewActionsStore.state) {
-        await reviewActionsStore.state.openSubview("/cards");
-      } else {
-        await navigate({
-          to: "/cards",
-          search: { module: moduleId },
-          replace: pathname === "/cards",
-          state: pathname === "/cards" ? true : undefined,
-        });
-      }
+      const location = router.state.location;
+      await navigate({
+        to: "/cards",
+        search: { module: moduleId },
+        replace: location.pathname === "/cards",
+        state: { reviewHome: reviewHomeState(location) },
+      });
     } else if (section === "todo") {
       await navigate({ to: "/todo", search: moduleId ? { module: moduleId } : {} });
     } else if (section === "files") {

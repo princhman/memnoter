@@ -96,6 +96,7 @@ export type StudySelection = {
   dueWithinDays?: number;
   dueAheadDays?: number;
   random?: boolean;
+  section?: string[];
 };
 
 /**
@@ -105,8 +106,8 @@ export type StudySelection = {
  * and learning or relearning grades use neither. Undo gives the slot back.
  */
 export type ReviewSource =
-  | { moduleId?: string; selection?: undefined; reschedule?: true }
-  | { moduleId?: string; selection: StudySelection; reschedule?: boolean };
+  | { moduleId?: string; selection?: undefined; reschedule?: true; section?: string[]; headingId?: string }
+  | { moduleId?: string; selection: StudySelection; reschedule?: boolean; section?: undefined; headingId?: undefined };
 
 async function writeStudyData<T>(command: string, args: Record<string, unknown>, permit?: WritePermit) {
   const result = await writeCards<T>(command, args, permit);

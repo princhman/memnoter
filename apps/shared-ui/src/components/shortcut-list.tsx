@@ -4,7 +4,7 @@ import { action, formatKeys, HOME_ACTION_IDS } from "@/lib/shortcuts";
 
 const HOME_ACTIONS = HOME_ACTION_IDS.map(action);
 // Desktop only: the iPhone and iPad list comes from HOME_ACTION_IDS.
-const CARD_ACTIONS = ["navigation.cards", "navigation.all.cards", "navigation.statistics", "review.good", "review.grade", "review.edit", "review.replay", "review.suspend", "review.bury", "review.flag", "history.undo", "history.redo"].map(action);
+const CARD_ACTIONS = ["navigation.review", "navigation.all.review", "navigation.cards", "navigation.all.cards", "navigation.statistics", "review.today", "review.good", "review.grade", "review.edit", "review.replay", "review.suspend", "review.bury", "review.flag", "history.undo", "history.redo"].map(action);
 const TODO_ACTIONS = ["navigation.todo", "navigation.all.todo", "todo.add"].map(action);
 const MAC_NAVIGATION_ACTIONS = ["navigation.back", "navigation.forward"].map(action);
 

@@ -24,6 +24,7 @@ export type InsertCommandOptions = {
   insertImages: (editor: Editor, files: File[], position: number) => void;
   insertAudio?: InsertCommandOptions["insertImages"];
   insertDrawing?: (editor: Editor) => void;
+  reviewSection?: (section: string[], heading?: string) => void;
   // Only answer editors opt into the embedded iOS worksheet bridge.
   nativeDrawing?: boolean;
   allowedActions?: readonly string[];

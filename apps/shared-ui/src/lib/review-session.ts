@@ -55,6 +55,7 @@ export class ReviewSession {
   private schedulers = new Map<string, Scheduler>();
   private source: ReviewSource = {};
   private selectionKey: string | undefined;
+  private sectionPath: string[] | undefined;
   private consumed = new Set<string>();
   private dayEnd = Infinity;
   private undoSteps: HistoryStep[] = [];
@@ -153,12 +154,12 @@ export class ReviewSession {
   }
   private readQueue(moduleId: string | undefined, createdAtCutoff: number | null, studyNow: number, retainedId?: string) {
     return call<StoredCard[]>('due_cards', {
-      moduleId: moduleId ?? null, now: endOfDay(studyNow), studyNow, createdAtCutoff, retainedId, selection: this.source.selection,
+      section: this.sectionPath, moduleId: moduleId ?? null, now: endOfDay(studyNow), studyNow, createdAtCutoff, retainedId, selection: this.source.selection,
     });
   }
   async loadSource(source: ReviewSource, createdAtCutoff: number | null = null) {
     const moduleId = source.moduleId;
-    const key = source.selection ? JSON.stringify([source.selection, source.reschedule === true]) : undefined;
+    const key = source.selection ? JSON.stringify([source.selection, source.reschedule === true]) : source.section ? JSON.stringify([source.section, source.headingId]) : undefined;
     const switched = this.scope !== moduleId || key !== this.selectionKey;
     const same = this.loadedGeneration === this.generation && !switched;
     this.source = source;
@@ -179,6 +180,12 @@ export class ReviewSession {
       await backfillCards();
       await flushCardSyncs();
       if (token !== this.loadGeneration) return;
+      const { section, headingId } = source;
+      const path = section && headingId && moduleId
+        ? await import('./review-sections').then(({ currentSection }) => currentSection(moduleId, headingId, section)).catch(() => section)
+        : section;
+      if (token !== this.loadGeneration) return;
+      this.sectionPath = path;
       const previous = this.snapshot.card ?? this.historyReload?.restored;
       const studyNow = Date.now();
       const [day, unindexed, loadedCards] = await Promise.all([

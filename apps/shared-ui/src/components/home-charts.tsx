@@ -1,8 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { dateKey, offsetDay, shadeScale, type Activity, type homeActivity } from "@/lib/home-activity";
 import { Button } from "./ui/button";
 
-type Scope = { names: Map<string, string>; onSelect: (id?: string) => void };
 type Summary = ReturnType<typeof homeActivity>;
 const tint = (percent: number) => `color-mix(in srgb, var(--control-accent) ${percent}%, var(--background))`;
 const monthName = (date: Date) => date.toLocaleDateString(undefined, { month: "short" });
@@ -16,9 +15,9 @@ function describe(rows: Activity[]) {
   return reviews.toLocaleString() + (reviews === 1 ? " review" : " reviews");
 }
 
-export function ActivityCalendar({ days, today, names, onSelect, heading: Heading = "h1" }: Scope & { days: Summary; today: Date; heading?: "h1" | "h2" }) {
+export function ActivityCalendar({ days, today, names, onSelect, action, heading: Heading = "h1" }: { days: Summary; today: Date; names: Map<string, string>; onSelect?: (id?: string) => void; action?: ReactNode; heading?: "h1" | "h2" }) {
   const thisYear = today.getFullYear();
-  const [year, setYear] = useState(thisYear);
+  const [year, setYear] = useState(action ? 0 : thisYear);
   const first = Math.min(year || thisYear, ...Array.from(days.keys(), key => Number(key.slice(0, 4))));
   const [picked, setPicked] = useState<string>();
   const [hover, setHover] = useState<string>();
@@ -40,6 +39,7 @@ export function ActivityCalendar({ days, today, names, onSelect, heading: Headin
   const colors = ["var(--muted)", tint(28), tint(50), tint(73), tint(100)];
   return <section aria-label="Activity" className="space-y-3">
     <div className="flex items-center justify-between">
+      {action ? <><h2 className="text-base font-semibold">Activity</h2>{action}</> : <>
       <div>
         <Heading className={`font-heading font-semibold ${Heading === "h1" ? "text-xl" : "text-base"}`}>{active} active {active === 1 ? "day" : "days"}</Heading>
         <p className="text-sm text-muted-foreground">{describe(dates.flatMap(d => days.get(d.key) ?? []))} {year ? "in " + year : "in the last year"}</p>
@@ -49,16 +49,22 @@ export function ActivityCalendar({ days, today, names, onSelect, heading: Headin
         <option value={0}>Last 365 days</option>
         {Array.from({ length: thisYear - first + 1 }, (_, i) => <option key={i}>{thisYear - i}</option>)}
       </select>
+      </>}
     </div>
     <div className="overflow-x-auto py-1 px-0.5">
-      <div className="grid min-w-[540px] gap-[3px] text-[11px] text-muted-foreground"
+      <div className={`grid gap-[3px] text-[11px] text-muted-foreground ${action ? "min-w-[460px]" : "min-w-[540px]"}`}
         style={{ gridTemplateColumns: `30px repeat(${Math.ceil((length + pad) / 7)},minmax(0,1fr))` }}>
         {dates.map(({ date, key }, i) => date.getDate() === 1 && i < 355 &&
           <span key={key} style={{ gridRow: 1, gridColumn: 2 + Math.floor((i + pad) / 7) }}>{monthName(date)}</span>)}
         {["Mon", "Wed", "Fri"].map((name, i) => <span key={name} className="relative" style={{ gridColumn: 1, gridRow: 2 + i * 2 }}>
           <span className="absolute top-1/2 -translate-y-1/2">{name}</span>
         </span>)}
-        {dates.map(({ key, label, count, future }, i) => <button disabled={future} key={key} aria-label={label} aria-pressed={picked === key}
+        {action ? dates.map(({ key, count, future }, i) => <span key={key}
+          className="aspect-square w-full rounded-[3px]"
+          style={{ gridColumn: 2 + Math.floor((i + pad) / 7), gridRow: 2 + (i + pad) % 7,
+            background: future ? undefined : colors[shade(count)] }}
+          onMouseEnter={() => setHover(key)} onMouseLeave={() => setHover(undefined)} />)
+          : dates.map(({ key, label, count, future }, i) => <button disabled={future} key={key} aria-label={label} aria-pressed={picked === key}
           className="disabled:invisible aspect-square w-full cursor-pointer rounded-[3px] hover:outline-1 aria-pressed:outline-2 outline-foreground"
           style={{ gridColumn: 2 + Math.floor((i + pad) / 7), gridRow: 2 + (i + pad) % 7,
             background: colors[shade(count)] }}
@@ -78,7 +84,7 @@ export function ActivityCalendar({ days, today, names, onSelect, heading: Headin
       <span>{current.label}</span>
       <span className="flex items-center gap-1">Less {colors.map(color => <i key={color} className="size-3 rounded-[3px]" style={{ background: color }} />)} More</span>
     </div>
-    {picked && <div className="flex flex-wrap gap-1">
+    {picked && onSelect && <div className="flex flex-wrap gap-1">
       {[...new Set(days.get(picked)?.map(row => row.moduleId))].map(id =>
         <Button key={id} size="sm" variant="ghost" onClick={() => onSelect(id)}>
           {names.get(id)} <span className="text-muted-foreground">{describe(days.get(picked)!.filter(row => row.moduleId === id))}</span>

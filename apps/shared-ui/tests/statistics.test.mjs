@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import * as Y from "yjs";
 import { fileURLToPath } from "node:url";
 import { browserHarness } from "./support/browser.mjs";
 import { intervalSummary, reviewBins } from "../src/lib/statistics.ts";
@@ -192,12 +193,18 @@ test("every number matches the fixture", async () => {
   await page.close();
 });
 
-test("Review's header opens it, and going back resumes the same review", async () => {
+test("the Review home opens Statistics and resumes today’s revealed card", async () => {
   const { page, errors, region, figures, rows } = await open("/review?module=B");
   const active = () => page.locator('[data-sidebar="menu-button"][data-active]').allTextContents();
+  await page.getByRole("button", { name: "Review today’s cards" }).waitFor();
+  await page.keyboard.press("Space");
+  const breadcrumb = page.getByRole("navigation", { name: "breadcrumb" });
+  await breadcrumb.getByText("Today", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Show answer" }).click();
   await page.getByRole("button", { name: /^Good/ }).waitFor();
-  await page.getByRole("button", { name: "Statistics", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "Statistics", exact: true }).count(), 0);
+  await breadcrumb.getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("region", { name: "Activity" }).getByRole("button", { name: "Statistics", exact: true }).click();
   await page.waitForURL(/statistics\?module=B/);
   await region("Today").waitFor();
   assert.equal((await figures("Today")).Reviews, "0 | none yet");
@@ -208,7 +215,7 @@ test("Review's header opens it, and going back resumes the same review", async (
   assert.match((await active())[0], /^Review/);
   assert.equal((await active())[1], "B");
 
-  // Changing what is shown keeps the way back: the answer is still revealed.
+  // A Statistics filter has its own scope, independent of the Review home.
   await page.getByRole("button", { name: "Select statistics module" }).click();
   await page.getByRole("menuitemradio", { name: "A", exact: true }).click();
   await page.waitForURL(/module=A/);
@@ -217,24 +224,26 @@ test("Review's header opens it, and going back resumes the same review", async (
   await region("Future due").getByRole("button", { name: "90 days" }).click();
   await page.getByRole("button", { name: /^Back(?: to Review)?$/ }).click();
   await page.waitForURL(/review\?module=B$/);
+  await page.getByRole("button", { name: "Resume today’s review" }).waitFor();
+  await page.keyboard.press("Enter");
   await page.getByRole("button", { name: /^Good/ }).waitFor();
 
-  // Alt-S is the same door, and the breadcrumb names where it leads back to.
+  // Keyboard navigation from the session uses the same home on the way back.
   await page.keyboard.press("Alt+s");
   await page.waitForURL(/statistics\?module=B/);
-  await page.getByRole("navigation", { name: "breadcrumb" }).getByText("Statistics", { exact: true }).waitFor();
-  await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Review", exact: true }).click();
+  await breadcrumb.getByText("Statistics", { exact: true }).waitFor();
+  await breadcrumb.getByRole("button", { name: "Review", exact: true }).click();
   await page.waitForURL(/review\?module=B$/);
-  await page.getByRole("button", { name: /^Good/ }).waitFor();
+  await page.getByRole("button", { name: "Resume today’s review" }).waitFor();
 
-  // Statistics in Cards still belongs to the review that opened the table.
-  await page.locator("header.app-header").getByRole("button", { name: "Cards", exact: true }).click();
+  await page.getByRole("button", { name: "Cards", exact: true }).click();
   await page.waitForURL(/cards\?module=B/);
-  await page.locator("header.app-header").getByRole("button", { name: "Statistics", exact: true }).click();
+  await breadcrumb.getByText("Cards", { exact: true }).waitFor();
+  await page.keyboard.press("Alt+s");
   await page.waitForURL(/statistics\?module=B/);
-  await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Review", exact: true }).click();
+  await breadcrumb.getByRole("button", { name: "Review", exact: true }).click();
   await page.waitForURL(/review\?module=B$/);
-  await page.getByRole("button", { name: /^Good/ }).waitFor();
+  await page.getByRole("button", { name: "Resume today’s review" }).waitFor();
 
   // For all modules Review stays the sidebar's entry, and a day narrows the page.
   await page.goto(url + "/review");
@@ -257,8 +266,121 @@ test("Review's header opens it, and going back resumes the same review", async (
   await region("Today").waitFor();
   await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Review", exact: true }).click();
   await page.waitForURL(/review\?module=A$/);
+
+  await page.getByRole("button", { name: "Cards", exact: true }).click();
+  await page.getByRole("grid", { name: "Flashcards" }).locator("[data-loaded=true]").first().click();
+  await page.getByRole("group", { name: "Selection actions" }).getByRole("button", { name: "More card actions" }).click();
+  await page.getByRole("menuitem", { name: "Study selection" }).click();
+  await breadcrumb.getByText("Selected cards", { exact: true }).waitFor();
+  await page.locator("header.app-header").getByText("1 left", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /^Back(?: to Review)?$/ }).click();
+  await page.waitForURL(/review\?module=A$/);
   assert.deepEqual(errors, []);
   await page.close();
+});
+
+test("expanding modules restores their place and a section grades only its own cards", async () => {
+  const moduleId = await call("create_module", { name: "Clinical review" });
+  const note = new Y.Doc();
+  const blocks = [
+    ["heading", "Zebra findings", 1, "zebra"],
+    ["heading", "Rhythms / ECG", 2, "rhythms"],
+    ["paragraph", "Which tracing? :: ECG", 0, "ecg"],
+    ["heading", "Earlier alphabetically", 1, "other"],
+    ["paragraph", "Which tissue? :: Muscle", 0, "tissue"],
+    ["heading", "No cards here", 1, "empty"],
+  ].map(([type, text, level, id]) => {
+    const node = new Y.XmlElement(type);
+    const child = new Y.XmlText();
+    child.insert(0, text);
+    node.insert(0, [child]);
+    if (level) {
+      node.setAttribute("level", level);
+      node.setAttribute("data-toc-id", id);
+    } else node.setAttribute("cardId", id);
+    return node;
+  });
+  note.getXmlFragment("default").insert(0, blocks);
+  await call("save_compaction", { moduleId, newState: Array.from(Y.encodeStateAsUpdate(note)), updateId: 0 });
+  note.destroy();
+  const insert = db.prepare(`insert into cards(id,module_id,kind,front,back,section,due_at,created_at,updated_at)
+    values (?,?,'basic',?,?,?,?,0,0)`);
+  for (const [id, front, back, section] of [
+    ["ecg", "Which tracing?", "ECG", ["Zebra findings", "Rhythms / ECG"]],
+    ["tissue", "Which tissue?", "Muscle", ["Earlier alphabetically"]],
+  ]) insert.run(id, moduleId, JSON.stringify([{ type: "text", text: front }]), JSON.stringify([{ type: "text", text: back }]), JSON.stringify(section), today(14));
+  db.prepare("insert or replace into card_indexed_modules (module_id) values (?)").run(moduleId);
+
+  const { page } = await open("/review");
+  try {
+    await page.setViewportSize({ width: 1280, height: 440 });
+    const part = page.getByRole("region", { name: "Review one part" });
+    const expand = part.getByRole("button", { name: "Show sections for Clinical review" });
+    await expand.waitFor();
+    assert.equal(await part.getByRole("button", { name: /^Rhythms/ }).count(), 0);
+    await expand.click();
+    const rhythm = part.getByRole("button", { name: /^Rhythms/ });
+    await rhythm.waitFor();
+    assert.deepEqual(
+      (await part.getByRole("button").allTextContents()).filter(text => /Zebra|Rhythms|Earlier/.test(text))
+        .map(text => text.match(/^[^0-9]+/)[0].trim()),
+      ["Zebra findings", "Rhythms / ECG", "Earlier alphabetically"],
+    );
+    assert.equal(await part.getByText("No cards here", { exact: true }).count(), 0);
+    await rhythm.scrollIntoViewIfNeeded();
+    const scroll = await page.locator("main.app-scroll-container").evaluate(main => main.scrollTop);
+    assert.ok(scroll > 0);
+    await rhythm.click();
+    await page.getByRole("navigation", { name: "breadcrumb" }).getByText("Rhythms / ECG", { exact: true }).waitFor();
+    await page.getByText("Which tracing?", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Show answer" }).click();
+    await page.getByText("ECG", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Easy/ }).click();
+    await page.getByText("You reviewed 1 card.", { exact: true }).waitFor();
+    assert.deepEqual(db.prepare("select id, reps from cards where module_id=? order by id").all(moduleId)
+      .map(({ id, reps }) => [id, reps]), [["ecg", 1], ["tissue", 0]]);
+    await page.getByRole("button", { name: "Return to review" }).click();
+    await part.getByRole("button", { name: "Hide sections for Clinical review", expanded: true }).waitFor();
+    await page.waitForFunction(scroll => document.querySelector("main.app-scroll-container")?.scrollTop === scroll, scroll);
+    await rhythm.getByText("Practice", { exact: true }).waitFor();
+    await rhythm.click();
+    await page.getByRole("navigation", { name: "breadcrumb" }).getByText("Practice Rhythms / ECG", { exact: true }).waitFor();
+    await page.getByText("Which tracing?", { exact: true }).waitFor();
+
+    await page.goto(url + "/" + moduleId);
+    const empty = page.locator('.tiptap [data-toc-id="empty"]');
+    const filter = page.getByRole("combobox", { name: "Filter insert commands" });
+    await empty.click({ button: "right", timeout: 8000 });
+    await filter.waitFor();
+    assert.equal(await page.getByRole("option", { name: "Review section", exact: true }).count(), 0);
+    await filter.press("Escape");
+    await page.locator('.tiptap [data-toc-id="other"]').click({ button: "right" });
+    await page.getByRole("option", { name: "Review section", exact: true }).click();
+    const breadcrumb = page.getByRole("navigation", { name: "breadcrumb" });
+    await breadcrumb.getByText("Earlier alphabetically", { exact: true }).waitFor();
+    await page.getByText("Which tissue?", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Show answer" }).click();
+    await page.getByRole("button", { name: "Edit in note", exact: true }).click();
+    const heading = page.locator('.tiptap [data-toc-id="other"]');
+    await heading.click();
+    await heading.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page.keyboard.insertText("Tissue basics");
+    await heading.filter({ hasText: "Tissue basics" }).waitFor();
+    await page.getByRole("button", { name: "Back to review", exact: true }).click();
+    await breadcrumb.getByText("Tissue basics", { exact: true }).waitFor();
+    await page.getByText("Which tissue?", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Good/ }).waitFor();
+
+  } finally {
+    await page.close();
+    await call("delete_module", { moduleId });
+  }
 });
 
 // Last: it changes the collection the tests above read.

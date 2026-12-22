@@ -1,29 +1,28 @@
 import { MiddleTruncate } from "@/components/middle-truncate";
 import { Kbd } from "@/components/ui/kbd";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { NoCards, ReviewStatus, StudyFinished, UnindexedNotes } from "@/components/review-status";
+import { ReviewStatus, StudyFinished, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
+import { ToolButton } from "@/components/ui/tool-button";
 import { reserveToastBottomBar } from "@/components/ui/sonner";
 import { CardFace } from "@/components/card-face";
 import { CardInfoSheet } from "@/components/card-info-sheet";
 import { ReviewControls } from "@/components/review-controls";
-import { createdAtCutoff, dueCountsKey, flushCardSyncs, useDueCounts } from "@/lib/card-sync";
+import { createdAtCutoff, flushCardSyncs } from "@/lib/card-sync";
 import { GRADES, type Grade } from "@/lib/fsrs";
 import { appStore, setModulePage } from "@/lib/store";
 import { requestCardReveal } from "@/lib/card-reveal";
+import { capabilities } from "@/lib/backend";
 import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { useReviewSession } from "@/lib/use-review-session";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
-import { capabilities, call, isTauri } from "@/lib/backend";
-import { IMPORT_ANKI_EVENT, requestApp } from "@/lib/app-events";
 import { focusedByTab } from "@/lib/input-modality";
-import { clearParkedReview, parkedReview, parkReview } from "@/lib/review-resume";
+import { clearParkedReview, inReviewSession, parkedReview, parkReview, reviewSessionKey, type ReviewSearch } from "@/lib/review-resume";
 import { action, formatKeys } from "@/lib/shortcuts";
-import type { Module } from "@/lib/types";
 import { PencilLine, TriangleAlert } from "lucide-react";
 import { isLeech } from "@/lib/card-leech";
 import { TypedAnswer, UNTOUCHED_ANSWER } from "@/components/typed-answer";
@@ -40,35 +39,44 @@ import { studyDay, type CardFlag, type CardStateEdit } from "@/lib/card-state";
 import type { HistoryStep } from "@/lib/review-session";
 import { REVIEW_CARD_KEYS, reviewCardKey } from "@/lib/review-keys";
 
-import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
 import { cardStudySource } from "@/lib/card-study-selection";
 
-type ReviewSearch = { module?: string; cardStudy?: string };
+import { flushSaves } from "@/lib/saves";
+import { ReviewHome } from "@/components/review-home";
+import { useBackToReview } from "@/hooks/use-statistics";
+import type { ReviewSource } from "@/lib/card-state";
+
+function reviewSource(search: ReviewSearch): ReviewSource | undefined {
+  return search.cardStudy ? cardStudySource(search.cardStudy)
+    : { moduleId: search.module, section: search.section, headingId: search.heading };
+}
 
 export const Route = createFileRoute("/review")({
   validateSearch: (search: Record<string, unknown>): ReviewSearch => ({
     module: typeof search.module === "string" ? search.module : undefined,
+    today: search.today === true ? true : undefined,
+    part: search.part === true ? true : undefined,
+    section: typeof search.module === "string" && Array.isArray(search.section) && search.section.length
+      && search.section.every(title => typeof title === "string") ? search.section : undefined,
+    heading: typeof search.heading === "string" ? search.heading : undefined,
     cardStudy: typeof search.cardStudy === "string" ? search.cardStudy : undefined,
   }),
   beforeLoad: async ({ search }) => {
+    if (!inReviewSession(search)) return;
+    if (!await flushSaves()) throw new Error("Could not save the note. Try again.");
     await flushCardSyncs();
-    // Reload a resumed review first, so it never shows the card as it was before the edit.
+    // After Edit in note, read the current card before showing its answer.
     const session = parkedReview(search);
-    const source = search.cardStudy ? cardStudySource(search.cardStudy) : { moduleId: search.module };
+    const source = reviewSource(search);
     if (session && source) await session.loadSource(source, createdAtCutoff());
   },
-  component: () => {
-    const { cardStudy } = Route.useSearch();
-    return <Review key={cardStudy ?? "ordinary"} />;
-  },
+  component: ReviewPage,
 });
 
-async function hasCards(moduleId: string | undefined) {
-  const ids = moduleId ? [moduleId] : (await call<Module[]>("modules")).map(module => module.id);
-  for (const id of ids) {
-    if ((await call<unknown[]>("card_schedules", { moduleId: id })).length) return true;
-  }
-  return false;
+function ReviewPage() {
+  const search = Route.useSearch();
+  return inReviewSession(search) ? <Review key={reviewSessionKey(search)} search={search} />
+    : <ReviewHome key={search.module} moduleId={search.module} />;
 }
 
 // Keys typed here belong to the field, dialog or menu, not to the review.
@@ -93,18 +101,26 @@ function isTypingInField() {
 // One toast at a time names the last card action and offers to take it back.
 const REVIEW_TOAST = "review-card-action";
 
-function Review() {
-  const { module: moduleId, cardStudy } = Route.useSearch();
-  const selection = cardStudySource(cardStudy);
+function Review({ search }: { search: ReviewSearch }) {
+  const { module: moduleId, cardStudy, section } = search;
+  const [source] = useState(() => reviewSource(search));
+  const selection = source?.selection;
   const router = useRouter();
-  const [resumed] = useState(() => parkedReview({ module: moduleId, cardStudy }));
-  useEffect(() => clearParkedReview(), []);
+  const [scope] = useState(search);
+  const [resumed] = useState(() => parkedReview(scope));
   const { session, queue, card, cardReady, skipped, loading, busy, now, revealed, reviewed, error, unindexed, preview,
-    nextDueAt, canShowNow, counts, selectionRemaining, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !cardStudy || !!selection, selection, resumed);
+    nextDueAt, canShowNow, counts, selectionRemaining, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !!source, source, resumed);
+  const backToReview = useBackToReview();
+  useLayoutEffect(() => {
+    clearParkedReview(scope);
+    return () => parkReview(session, scope);
+  }, [session, scope]);
   const { reveal, showNow } = session;
   const tags = useBrowserTags(moduleId);
   const [editing, setEditing] = useState<{ action: "tags" | "due" | "forget"; cardId: string }>();
   const [info, setInfo] = useState(false);
+  const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setHeaderActions(document.getElementById("page-actions-slot")), []);
   const typeAnswer = useSelector(appStore, state => state.typeAnswer);
   const answerInput = useRef<HTMLInputElement>(null);
   // A closed dialog or sheet hands the keyboard back to the answer box, a frame
@@ -161,7 +177,10 @@ function Review() {
     const setAt = Date.now();
     return [{ field: "dueRange", value: { dates: await cardDueTimes(date, setAt), setAt } }];
   });
-  const source = card ? [...(moduleId ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
+  const provenance = card ? [
+    ...(moduleId ? [] : [card.moduleName || "Untitled module"]),
+    ...card.section.filter((_, index) => !section || index !== section.length - 1),
+  ] : [];
 
   const finished = queue !== null && !card && !loading && (nextDueAt !== null || (!error && skipped === 0));
 
@@ -169,22 +188,14 @@ function Review() {
     reviewActionsStore.setState(() => ({
       counts,
       selectionRemaining,
-      studyFinished: !!selection && finished,
+      sectionTitle: section && (card?.section[section.length - 1] ?? section[section.length - 1]),
       current: currentKind,
       canUndo,
       canRedo,
       undo: () => void undo(),
       redo: () => void redo(),
-      openSubview: async to => {
-        parkReview(session, { module: moduleId, cardStudy });
-        await router.navigate({
-          to,
-          search: { module: moduleId },
-          state: { returnTo: "review", reviewIndex: router.state.location.state.__TSR_index },
-        });
-      },
     }));
-  }, [counts, selectionRemaining, selection, finished, currentKind, canUndo, canRedo, undo, redo, router, session, moduleId, cardStudy]);
+  }, [counts, selectionRemaining, section, card, currentKind, canUndo, canRedo, undo, redo]);
   useEffect(() => () => reviewActionsStore.setState(() => null), []);
 
   // The app menu's Undo and Redo, and ⌘Z and ⌘⇧Z, act on grades here.
@@ -196,7 +207,7 @@ function Review() {
 
   const edit = () => {
     if (!card) return;
-    parkReview(session, { module: moduleId, cardStudy });
+    parkReview(session, search);
     setModulePage(card.moduleId, "notes");
     requestCardReveal({ moduleId: card.moduleId, cardId: card.id, caret: true });
     void router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnTo: "review" } });
@@ -262,20 +273,6 @@ function Review() {
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
-  // Only an untouched, empty review asks whether there is a card anywhere.
-  const checkForCards = !selection && finished && nextDueAt === null && reviewed === 0;
-  const due = useDueCounts(!selection && finished && nextDueAt === null);
-  const leaveStudy = () => {
-    clearParkedReview();
-    void router.navigate({ to: "/review", search: { module: moduleId }, replace: true, state: {} });
-  };
-  const anyCards = useQuery({
-    queryKey: [...dueCountsKey, "any-cards", moduleId ?? null],
-    queryFn: () => hasCards(moduleId),
-    enabled: checkForCards,
-    gcTime: 0,
-  });
-
   const expected = typeAnswer && card ? expectedAnswer(card.kind, card.back) : null;
   // A closing menu hands the keyboard back to the answer box, but never takes it
   // from a dialog or sheet the menu has just opened.
@@ -293,13 +290,29 @@ function Review() {
     keys: REVIEW_CARD_KEYS,
     onInfo: () => { toast.dismiss(REVIEW_TOAST); setInfo(true); },
   };
-  if (cardStudy && !selection) return <div className="grid justify-items-center gap-3 text-center">
+  const cardActions = menu && (
+    <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Current card">
+      <span className="flex w-4 shrink-0 items-center justify-center">
+        {flag > 0 && <IconTooltip label={flagLabel} hint={formatKeys(REVIEW_CARD_KEYS.flag(flag))} side="bottom">
+          <span role="img" aria-label={flagLabel} className="flex [&_svg]:size-3.5"><CardFlagIcon flag={flag} /></span>
+        </IconTooltip>}
+      </span>
+      <ToolButton size="sm" label="Edit in note" hint={formatKeys(action("review.edit").keys)} side="bottom" onClick={edit}>
+        <PencilLine />
+        Edit in note
+      </ToolButton>
+      <CardActionsMenu {...menu} finalFocus={menuFocus} size="icon-sm" tooltip="Card actions" />
+    </div>
+  );
+
+  if (cardStudy && !source) return <div className="grid justify-items-center gap-3 text-center">
     <p className="text-sm text-muted-foreground">This study selection has expired.</p>
-    <Button variant="secondary" onClick={leaveStudy}>Return to review</Button>
+    <Button variant="secondary" onClick={backToReview}>Return to review</Button>
   </div>;
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
+      {headerActions && cardActions && createPortal(<div className="mr-2">{cardActions}</div>, headerActions)}
       <div className="flex flex-col gap-5">
         {!selection && unindexed.length > 0 && (
           <UnindexedNotes notes={unindexed} onOpen={moduleId => {
@@ -316,20 +329,16 @@ function Review() {
         {!card && (loading || queue === null) && !error && (
           <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
         )}
-        {finished && selection && <StudyFinished reviewed={reviewed} onLeave={leaveStudy} />}
-        {finished && !selection && (!checkForCards || !anyCards.isPending) && (nextDueAt !== null || !due.isPending) && (
-          checkForCards && anyCards.data === false && unindexed.length === 0
-            ? <NoCards onImport={capabilities.folderImport ? () => requestApp(IMPORT_ANKI_EVENT) : undefined} />
-            : <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}
-                dailyLimit={due.limitFor(moduleId)}>
-                {nextDueAt === null && isTauri() && <Button variant="secondary" className="mt-2" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>}
-                {nextDueAt !== null && canShowNow && (
-                  <Button variant="secondary" className="mt-2" onClick={() => showNow()}>
-                    Show now
-                    <Kbd>Space</Kbd>
-                  </Button>
-                )}
-              </ReviewStatus>
+        {finished && selection && <StudyFinished reviewed={reviewed} onLeave={backToReview} />}
+        {finished && !selection && (
+          <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}>
+            <div className="flex flex-wrap justify-center gap-2">
+              {nextDueAt !== null && canShowNow && (
+                <Button onClick={() => showNow()}>Show now<Kbd>Space</Kbd></Button>
+              )}
+              <Button variant="secondary" onClick={backToReview}>Return to review</Button>
+            </div>
+          </ReviewStatus>
         )}
         {!card && skipped > 0 && (
           <Button variant="secondary" onClick={session.retrySkipped}>Retry skipped cards ({skipped})</Button>
@@ -339,21 +348,8 @@ function Review() {
           <ContextMenuTrigger className="select-text" render={<section className="min-w-0 py-7 sm:py-8" aria-label="Review card" />}>
             {/* Where the card is written. */}
             <div className="relative mb-8 flex min-h-6 items-center gap-3">
-              <p className="min-w-0 flex-1 text-xs text-muted-foreground">{source.length > 0 && <MiddleTruncate text={source.join(" / ")} />}</p>
-              <span className="-mr-1 flex w-3.5 shrink-0 items-center">
-                {flag > 0 && (
-                  <IconTooltip label={flagLabel} hint={formatKeys(REVIEW_CARD_KEYS.flag(flag))} side="bottom">
-                    <span role="img" aria-label={flagLabel} className="flex [&_svg]:size-3.5"><CardFlagIcon flag={flag} /></span>
-                  </IconTooltip>
-                )}
-              </span>
-              <IconTooltip label="Edit in note" hint={formatKeys(action("review.edit").keys)} side="bottom">
-                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={edit}>
-                  <PencilLine />
-                  Edit in note
-                </Button>
-              </IconTooltip>
-              <CardActionsMenu {...menu} finalFocus={menuFocus} size="icon-xs" className="-mr-2 -ml-2 text-muted-foreground" tooltip="Card actions" />
+              <p className="min-w-0 flex-1 text-xs text-muted-foreground">{provenance.length > 0 && <MiddleTruncate text={provenance.join(" / ")} />}</p>
+              {!headerActions && cardActions}
               {/* In the space above the card, so the card does not move. */}
               {isLeech(card) && (
                 <p className="absolute inset-x-0 top-full mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">

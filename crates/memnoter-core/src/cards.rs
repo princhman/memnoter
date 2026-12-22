@@ -536,18 +536,30 @@ fn due_cards(
     legacy_due_cards(db, module_id, now, created_at_cutoff)
 }
 
+#[derive(Default)]
+struct QueueScope<'a> {
+    module: Option<&'a str>,
+    section: Option<&'a [String]>,
+    with_paths: bool,
+}
+
 fn queue_candidates(
     conn: &Connection,
     policy: &study::Policy,
-    module: Option<&str>,
+    scope: QueueScope<'_>,
     now: i64,
     cutoff: Option<i64>,
     selection: Option<&study::Selection>,
     retained: Option<&str>,
 ) -> CommandResult<Vec<study::Candidate>> {
     use rusqlite::types::Value;
+    let section_column = if scope.with_paths {
+        "c.section"
+    } else {
+        "null"
+    };
     let mut sql = format!(
-        "{} select c.id,c.module_id,c.state,c.due_at,c.available_at,c.created_at
+        "{} select c.id,c.module_id,c.state,c.due_at,c.available_at,c.created_at,{section_column}
            from review_cards c where c.deleted_at is null and not c.suspended and coalesce(c.buried_until,0)<=?",
         review_availability(),
     );
@@ -555,9 +567,10 @@ fn queue_candidates(
     study::add_filter(
         &mut sql,
         &mut args,
-        module.map(str::to_owned),
+        scope.module.map(str::to_owned),
         " and c.module_id=?",
     );
+    study::add_section_filter(&mut sql, &mut args, scope.section);
     if let Some(selection) = selection {
         let (filter, values) = selection.filter_sql(now, &policy.day)?;
         // The card on screen stays when flagging or tagging it takes it out of
@@ -590,6 +603,10 @@ fn queue_candidates(
                 due: row.get(3)?,
                 available: row.get(4)?,
                 created: row.get(5)?,
+                section: row
+                    .get::<_, Option<String>>(6)?
+                    .and_then(|path| serde_json::from_str(&path).ok())
+                    .unwrap_or_default(),
                 queue_due: 0,
                 random_order: false,
             })
@@ -620,6 +637,7 @@ fn queue_candidates(
     Ok(cards)
 }
 
+#[cfg(test)]
 pub fn study_queue(
     db: &Db,
     module: Option<String>,
@@ -628,10 +646,30 @@ pub fn study_queue(
     selection: Option<study::Selection>,
     retained: Option<&str>,
 ) -> CommandResult<Vec<Card>> {
+    review_queue(
+        db,
+        module,
+        now,
+        skip_created_today,
+        selection,
+        retained,
+        None,
+    )
+}
+
+pub fn review_queue(
+    db: &Db,
+    module: Option<String>,
+    now: i64,
+    skip_created_today: bool,
+    selection: Option<study::Selection>,
+    retained: Option<&str>,
+    section: Option<&[String]>,
+) -> CommandResult<Vec<Card>> {
     let conn = db.lock()?;
     let policy = study::Policy::read(&conn, now)?;
     let cutoff = skip_created_today.then_some(policy.day.start);
-    if selection.is_none() && policy.simple_queue() {
+    if selection.is_none() && section.is_none() && policy.simple_queue() {
         let mut cards = read_due_cards(
             &conn,
             module.as_deref(),
@@ -646,7 +684,11 @@ pub fn study_queue(
     let mut candidates = queue_candidates(
         &conn,
         &policy,
-        module.as_deref(),
+        QueueScope {
+            module: module.as_deref(),
+            section,
+            ..QueueScope::default()
+        },
         now,
         cutoff,
         selection.as_ref(),
@@ -697,7 +739,10 @@ pub fn study_selection_count(
     Ok(queue_candidates(
         &conn,
         &policy,
-        module.as_deref(),
+        QueueScope {
+            module: module.as_deref(),
+            ..QueueScope::default()
+        },
         now,
         None,
         Some(&selection),
@@ -722,7 +767,18 @@ pub fn extra_new_cards(
         return Ok(Vec::new());
     }
     let cutoff = skip_created_today.then_some(policy.day.start);
-    let candidates = queue_candidates(&tx, &policy, module.as_deref(), now, cutoff, None, None)?;
+    let candidates = queue_candidates(
+        &tx,
+        &policy,
+        QueueScope {
+            module: module.as_deref(),
+            ..QueueScope::default()
+        },
+        now,
+        cutoff,
+        None,
+        None,
+    )?;
     let all = module.is_none();
     let existing = policy
         .allocate(&candidates, all, 0)?
@@ -809,7 +865,15 @@ pub fn study_counts(
             })
             .collect());
     }
-    let candidates = queue_candidates(&conn, &policy, None, now, cutoff, None, None)?;
+    let candidates = queue_candidates(
+        &conn,
+        &policy,
+        QueueScope::default(),
+        now,
+        cutoff,
+        None,
+        None,
+    )?;
     let counts = |all| -> CommandResult<BTreeMap<String, DueCount>> {
         let mut counts: BTreeMap<String, DueCount> = BTreeMap::new();
         let mut admitted = policy.allocate(&candidates, all, 0)?.into_iter().peekable();
@@ -849,6 +913,102 @@ pub fn study_counts(
                 module_id: id,
                 ..DueCount::default()
             }),
+        })
+        .collect())
+}
+
+#[derive(Default, serde::Serialize)]
+pub struct ReviewSection {
+    path: Vec<String>,
+    #[serde(flatten)]
+    counts: DueCount,
+    practice: i64,
+}
+
+pub fn review_modules(db: &Db, now: i64) -> CommandResult<Vec<(String, i64)>> {
+    let conn = db.lock()?;
+    let mut stmt = conn.prepare_cached(
+        "select c.module_id, sum(not coalesce(m.suspended, 0) and coalesce(m.buried_until, 0)<=?1)
+         from cards c left join card_metadata m on m.card_id=c.id
+         where c.deleted_at is null group by c.module_id",
+    ).map_err(db_err)?;
+    let rows = stmt
+        .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(db_err)?;
+    rows.collect::<Result<_>>().map_err(db_err)
+}
+
+pub fn review_sections(
+    db: &Db,
+    module: &str,
+    now: i64,
+    skip_created_today: bool,
+) -> CommandResult<Vec<ReviewSection>> {
+    let conn = db.lock()?;
+    let policy = study::Policy::read(&conn, now)?;
+    let cutoff = skip_created_today.then_some(policy.day.start);
+    let mut rows: BTreeMap<Vec<String>, ReviewSection> = BTreeMap::new();
+    {
+        let mut stmt = conn.prepare_cached(
+            "select c.section, sum(not coalesce(m.suspended, 0) and coalesce(m.buried_until, 0)<=?2)
+             from cards c left join card_metadata m on m.card_id=c.id
+             where c.module_id=?1 and c.deleted_at is null group by c.section",
+        ).map_err(db_err)?;
+        let paths = stmt
+            .query_map(params![module, now], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(db_err)?;
+        for path in paths {
+            let (path, practice) = path.map_err(db_err)?;
+            let path = serde_json::from_str::<Vec<String>>(&path).unwrap_or_default();
+            for depth in 1..=path.len() {
+                rows.entry(path[..depth].to_vec()).or_default().practice += practice;
+            }
+        }
+    }
+    let candidates = queue_candidates(
+        &conn,
+        &policy,
+        QueueScope {
+            module: Some(module),
+            with_paths: true,
+            ..QueueScope::default()
+        },
+        now,
+        cutoff,
+        None,
+        None,
+    )?;
+    let mut by_path: BTreeMap<Vec<String>, Vec<study::Candidate>> = BTreeMap::new();
+    for card in candidates {
+        for depth in 1..=card.section.len() {
+            by_path
+                .entry(card.section[..depth].to_vec())
+                .or_default()
+                .push(card.clone());
+        }
+    }
+    for (path, cards) in by_path {
+        let counts = &mut rows.entry(path).or_default().counts;
+        let mut admitted = policy.allocate(&cards, false, 0)?.into_iter().peekable();
+        for (index, card) in cards.iter().enumerate() {
+            if admitted.peek() == Some(&index) {
+                admitted.next();
+                counts.add(card, now);
+            } else if card.kind == 0 {
+                counts.daily_limit.new += 1;
+            } else if card.kind == 2 {
+                counts.daily_limit.review += 1;
+            }
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(path, mut row)| {
+            row.path = path;
+            row.counts.module_id = module.to_owned();
+            row
         })
         .collect())
 }
@@ -2312,6 +2472,88 @@ mod tests {
         card.section = vec!["Proofs".into()];
         f.sync("a", &[card], 20);
         assert_eq!(f.due(None, 20)[0].section, ["Proofs"]);
+    }
+
+    #[test]
+    fn section_review_counts_match_its_queue_including_nested_titles_and_limits() {
+        let f = Fixture::new();
+        let now = study::now();
+        let title = r#"Core / 'quotes' "and" [a]*"#;
+        let in_section = vec![title.to_owned()];
+        let nested = vec![title.to_owned(), "Quantifiers".to_owned()];
+        let elsewhere = vec!["Other".to_owned(), title.to_owned()];
+        let with_path = |id, path: &[String]| CardContent {
+            section: path.to_vec(),
+            ..basic(id, "Q", "A")
+        };
+        f.sync(
+            "a",
+            &[
+                with_path("root", &in_section),
+                with_path("nested", &nested),
+                with_path("round-two", &nested),
+                with_path("other", &elsewhere),
+            ],
+            now,
+        );
+        f.sync("b", &[with_path("different-module", &in_section)], now);
+        let queue = |path: &[String]| {
+            review_queue(&f.db, Some("a".into()), now, false, None, None, Some(path)).unwrap()
+        };
+
+        assert_eq!(queue(&in_section).len(), 3);
+        assert_eq!(queue(&nested).len(), 2);
+        assert_eq!(queue(&elsewhere).len(), 1);
+        assert!(queue(&["Core".into()]).is_empty());
+
+        let mut introduced = log(4);
+        introduced.review_time = now;
+        grade(
+            &f.db,
+            "round-two".into(),
+            0,
+            reviewed(now, 2),
+            introduced,
+            None,
+        )
+        .unwrap();
+        study::set(
+            &f.db,
+            Some("a".into()),
+            BTreeMap::from([("newPerDay".into(), json!(2))]),
+            vec![],
+        )
+        .unwrap();
+
+        let rows = review_sections(&f.db, "a", now, false).unwrap();
+        for path in [&in_section, &nested, &elsewhere] {
+            let row = rows.iter().find(|row| &row.path == path).unwrap();
+            let cards = queue(path);
+            assert_eq!(row.counts.count, cards.len() as i64);
+            assert_eq!(
+                row.counts.new,
+                cards.iter().filter(|card| card.fsrs.state == 0).count() as i64
+            );
+        }
+        let parent = rows.iter().find(|row| row.path == in_section).unwrap();
+        assert_eq!(parent.counts.new, 1);
+        assert_eq!(parent.counts.review, 1);
+        assert_eq!(parent.counts.daily_limit.new, 1);
+        assert_eq!(parent.practice, 3);
+
+        card_state::edit(
+            &f.db,
+            vec!["root".into()],
+            serde_json::from_value(json!([{"field":"buriedUntil","value":now + 60_000}])).unwrap(),
+        )
+        .unwrap();
+        let cards = queue(&in_section);
+        assert!(cards.iter().all(|card| card.id != "root"));
+        let rows = review_sections(&f.db, "a", now, false).unwrap();
+        let parent = rows.iter().find(|row| row.path == in_section).unwrap();
+        assert_eq!(parent.counts.count, cards.len() as i64);
+        assert_eq!(parent.counts.daily_limit.new, 0);
+        assert_eq!(parent.practice, 2);
     }
 
     #[test]
