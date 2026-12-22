@@ -298,6 +298,66 @@ extension DrawingImageTests {
         XCTAssertEqual(try HandwritingArchive.decode(bytes).images, [image])
     }
 
+    @MainActor func testCloseSavesExistingEditsWhenTheClipboardTimesOut() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        try await client.write("sync_enable", ImageSyncAccount(account: "handwriting-image-timeout-test"))
+        let module: String = try await client.call("create_module", NameArgs(name: "Image timeout"))
+        let file = try await HandwritingLayout.continuous.create(in: module, client: client)
+        let suite = "handwriting.images.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let model = HandwritingModel(document: file, client: client, directory: root, preferences: preferences)
+        model.canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        await model.load()
+        let layer = try XCTUnwrap(model.canvas.imageLayer)
+        let png = samplePNG()
+        let working = NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)
+        let centre = CGPoint(x: model.canvas.bounds.midX, y: model.canvas.bounds.midY)
+        layer.importImage(from: [working], at: centre)
+        try await layer.finishImport()
+        let existing = try XCTUnwrap(layer.images.first)
+        model.paper = .grid
+
+        let lateResponse = AsyncStream<Void>.makeStream()
+        defer { lateResponse.continuation.finish() }
+        let lateCallback = expectation(description: "Provider sent its late response")
+        let providerProgress = Progress(totalUnitCount: 1)
+        providerProgress.isCancellable = true
+        let slow = NSItemProvider()
+        slow.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            Task {
+                for await _ in lateResponse.stream {
+                    completion(png, nil)
+                    lateCallback.fulfill()
+                }
+            }
+            return providerProgress
+        }
+        layer.importImage(from: [slow], at: centre, acquisitionTimeout: .milliseconds(250))
+        XCTAssertTrue(layer.isImporting)
+
+        let dismissed = expectation(description: "Close finished after the clipboard deadline")
+        let close = Task { await model.save(.close, dismiss: { dismissed.fulfill() }) }
+        defer { close.cancel() }
+        await fulfillment(of: [dismissed], timeout: 3)
+        XCTAssertFalse(layer.isImporting)
+        XCTAssertTrue(providerProgress.isCancelled)
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.imageError, DrawingImage.Failure.clipboardTimeout.localizedDescription)
+
+        lateResponse.continuation.yield(())
+        lateResponse.continuation.finish()
+        await fulfillment(of: [lateCallback], timeout: 3)
+        XCTAssertEqual(layer.images, [existing])
+        let stored: ImageFileContent = try await client.call("read_document_content", ImageFileID(id: file.id))
+        XCTAssertFalse(stored.dirty)
+        let archive = try HandwritingArchive.decode(XCTUnwrap(Data(base64Encoded: stored.base64)))
+        XCTAssertEqual(archive.paper, .grid)
+        XCTAssertEqual(archive.images, [existing])
+    }
+
     func testImageOnlyHandwritingPublishesPreviewAndRestoresWorldCoordinates() throws {
         var photo = try DrawingImage.prepare(samplePNG())
         for layout in HandwritingLayout.allCases {

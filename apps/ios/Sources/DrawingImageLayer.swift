@@ -11,7 +11,7 @@ private final class ImageSelectionOutline: UIView {
 /// Images use scroll content coordinates. Whiteboard positions are stored in
 /// world coordinates and adjusted only when the PencilKit workspace recentres.
 @MainActor
-final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcurrency UIEditMenuInteractionDelegate, UIDropInteractionDelegate {
+final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcurrency UIEditMenuInteractionDelegate {
     // The file model checks its current revision and calls the commit in the
     // same main-actor turn. A changed revision retries with a fresh candidate.
     typealias ValidatePaste = @MainActor ([DrawingImage], @MainActor () -> Void) async throws -> Bool
@@ -102,7 +102,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         canvas.panGestureRecognizer.require(toFail: pan)
         menu = UIEditMenuInteraction(delegate: self)
         canvas.addInteraction(menu)
-        canvas.addInteraction(UIDropInteraction(delegate: self))
     }
 
     func keepControlsInFront() {
@@ -281,16 +280,18 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         provider.registeredContentTypes.first { $0.conforms(to: .image) }?.identifier
     }
 
-    func importImage(from providers: [NSItemProvider], at location: CGPoint, clipboardData: (() -> Data?)? = nil) {
+    func importImage(from providers: [NSItemProvider], at location: CGPoint, acquisitionTimeout: Duration = .seconds(10),
+                     clipboardData: (() -> Data?)? = nil) {
         guard canEdit(), !isDragging, importing == nil, let canvas, !canvas.bounds.isEmpty,
               clipboardData != nil || providers.contains(where: { imageType(for: $0) != nil }) else { return }
         let centre = worldPoint(location)
         let visible = canvas.bounds.size
         let scale = max(canvas.zoomScale, 0.001)
+        let deadline = ContinuousClock.now + acquisitionTimeout
         importing = Task { [weak self] in
             defer { self?.importing = nil }
             do {
-                let image = try await Self.loadImage(from: providers, clipboardData: clipboardData)
+                let image = try await Self.loadImage(from: providers, deadline: deadline, clipboardData: clipboardData)
                 try Task.checkCancellation()
                 try await self?.insert(image, at: centre, visibleSize: CGSize(width: visible.width / scale, height: visible.height / scale))
             } catch is CancellationError {
@@ -301,26 +302,61 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         }
     }
 
-    private static func loadImage(from providers: [NSItemProvider], clipboardData: (() -> Data?)?) async throws -> DrawingImage {
+    private static func loadImage(from providers: [NSItemProvider], deadline: ContinuousClock.Instant,
+                                  clipboardData: (() -> Data?)?) async throws -> DrawingImage {
         for provider in providers {
             for type in provider.registeredContentTypes where type.conforms(to: .image) {
                 try Task.checkCancellation()
-                let data = await withCheckedContinuation { continuation in
-                    _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                        continuation.resume(returning: data)
+                let data = try await providerData(before: deadline) { complete in
+                    provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                        complete(data)
                     }
                 }
                 if let image = await prepare(data) { return image }
-                let fileData = await withCheckedContinuation { continuation in
-                    _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                        continuation.resume(returning: url.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) })
+                let fileData = try await providerData(before: deadline) { complete in
+                    provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                        guard ContinuousClock.now < deadline else { return }
+                        complete(url.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) })
                     }
                 }
                 if let image = await prepare(fileData) { return image }
             }
         }
+        guard ContinuousClock.now < deadline else { throw DrawingImage.Failure.clipboardTimeout }
         if let image = await prepare(clipboardData?()) { return image }
         throw DrawingImage.Failure.invalidImage
+    }
+
+    private static func providerData(
+        before deadline: ContinuousClock.Instant,
+        load: (@escaping @Sendable (Data?) -> Void) -> Progress
+    ) async throws -> Data? {
+        guard ContinuousClock.now < deadline else { throw DrawingImage.Failure.clipboardTimeout }
+        // Finishing the stream releases the waiter even if the provider ignores
+        // cancellation. A callback after that can only yield to a closed stream.
+        let (stream, response) = AsyncThrowingStream<Data?, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let progress = load { data in
+            guard ContinuousClock.now < deadline else { return }
+            response.yield(data)
+            response.finish()
+        }
+        let timeout = Task {
+            try await ContinuousClock().sleep(until: deadline)
+            response.finish(throwing: DrawingImage.Failure.clipboardTimeout)
+        }
+        defer {
+            timeout.cancel()
+            response.finish()
+        }
+        do {
+            var iterator = stream.makeAsyncIterator()
+            let data = try await iterator.next() ?? nil
+            try Task.checkCancellation()
+            return data
+        } catch {
+            progress.cancel()
+            throw error
+        }
     }
 
     private static func prepare(_ data: Data?) async -> DrawingImage? {
@@ -454,18 +490,5 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         default:
             break
         }
-    }
-
-    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
-        canEdit() && !isDragging && importing == nil && session.items.contains { imageType(for: $0.itemProvider) != nil }
-    }
-
-    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession) -> UIDropProposal {
-        UIDropProposal(operation: .copy)
-    }
-
-    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
-        guard let canvas else { return }
-        importImage(from: session.items.map(\.itemProvider), at: session.location(in: canvas))
     }
 }

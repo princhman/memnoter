@@ -76,12 +76,13 @@ struct DrawingImage: Sendable, Equatable {
     }
 
     enum Failure: LocalizedError {
-        case invalidImage, imageLimit, fileLimit
+        case invalidImage, imageLimit, fileLimit, clipboardTimeout
         var errorDescription: String? {
             switch self {
             case .invalidImage: "The image format couldn't be read."
             case .imageLimit: "This document has reached its image limit."
             case .fileLimit: "This image would exceed the 50 MB handwriting file limit."
+            case .clipboardTimeout: "The clipboard took too long to provide the image. Try pasting again."
             }
         }
     }
