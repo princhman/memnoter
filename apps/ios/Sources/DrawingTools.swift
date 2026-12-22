@@ -334,7 +334,7 @@ struct WorksheetToolPalette<Model: WorksheetToolPaletteModel>: View {
                 .padding(vertical ? EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4) : EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
                 .contentShape(Capsule())
                 .modifier(DrawingGlass(interactive: false))
-                .simultaneousGesture(move(from: origin), including: compact ? .none : .all)
+                .simultaneousGesture(move(from: origin), including: compact ? .subviews : .all)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(placement.coordinateSpace)) } action: {
                     model.canvas.toolOverlayFrameInViewport = $0
                 }
