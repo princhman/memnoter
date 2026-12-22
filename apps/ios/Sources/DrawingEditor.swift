@@ -360,7 +360,7 @@ final class DrawingCanvas: PKCanvasView {
 
 }
 
-@MainActor @Observable final class DrawingModel: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+@MainActor @Observable final class DrawingModel: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate, DrawingToolBarModel {
     static let page = CGSize(width: 1024, height: 1440)
     let canvas = DrawingCanvas()
     let request: DrawingRequest
@@ -400,12 +400,6 @@ final class DrawingCanvas: PKCanvasView {
     var ink: DrawingInk = .black { didSet { updateTool(); preferences.set(ink.rawValue, forKey: "drawing.ink") } }
     var inkWidth: CGFloat = 3 { didSet { updateTool(); preferences.set(Double(inkWidth), forKey: "drawing.width") } }
     var eraserWidth: CGFloat = 20 { didSet { updateTool(); preferences.set(Double(eraserWidth), forKey: "drawing.eraserWidth") } }
-    /// The width control sizes whichever tool is active: ink strokes or the pixel eraser.
-    var activeWidth: CGFloat {
-        get { tool == .eraser ? eraserWidth : inkWidth }
-        set { if tool == .eraser { eraserWidth = newValue } else { inkWidth = newValue } }
-    }
-    var activeWidthRange: ClosedRange<CGFloat> { tool == .eraser ? 4...80 : 1...10 }
     var paperStyle = "blank" {
         didSet {
             canvas.paperStyle = paperStyle
@@ -419,6 +413,7 @@ final class DrawingCanvas: PKCanvasView {
     var loaded = false
     var loadFailed = false
     var saving = false
+    var drawingToolsEnabled: Bool { loaded && !saving }
     var status = "Opening drawing…"
     var error: String?
     var canUndo = false
@@ -877,8 +872,7 @@ struct DrawingEditor: View {
                     drawingActions
                     Spacer()
                     DrawingToolBar(model: model)
-                        .frame(maxWidth: min(780, max(0, geometry.size.width - 24)))
-                        .padding(.horizontal, 12).padding(.bottom, 16)
+                        .modifier(DrawingToolBarDock(viewportWidth: geometry.size.width))
                 }
                 if !model.loaded {
                     VStack(spacing: 16) {
@@ -954,9 +948,7 @@ struct DrawingEditor: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.primary.opacity(0.7)).frame(width: 44, height: 44)
-                .modifier(DrawingGlass())
+            DrawingOptionsLabel().modifier(DrawingGlass())
         }
         .accessibilityLabel("Drawing options")
         .disabled(!model.loaded || model.saving)
