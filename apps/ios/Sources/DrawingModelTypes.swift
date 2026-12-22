@@ -25,7 +25,9 @@ struct DrawingSnapshot: Sendable {
     }
 
     func preview(in rect: CGRect, maxPixels: CGFloat, images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> Data? {
-        previewImage(in: rect, maxPixels: maxPixels, images: images, imageOffset: imageOffset)?.pngData()
+        // The renderer rounds up fractional dimensions. Leave room for the
+        // floating-point division and multiplication at the thumbnail limit.
+        previewImage(in: rect, maxPixels: maxPixels.nextDown, images: images, imageOffset: imageOffset)?.pngData()
     }
 
     private func previewImage(in rect: CGRect, maxPixels: CGFloat, images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> UIImage? {

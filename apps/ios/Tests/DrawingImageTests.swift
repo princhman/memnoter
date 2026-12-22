@@ -191,7 +191,18 @@ extension DrawingImageTests {
             defer { try? FileManager.default.removeItem(at: url) }
             try bytes.write(to: url)
             let png = try XCTUnwrap(HandwritingArchive.readThumbnail(at: url.path))
-            XCTAssertEqual(UIImage(data: png)?.size.width, 176)
+            let bitmap = try XCTUnwrap(UIImage(data: png)?.cgImage)
+            XCTAssertEqual(bitmap.width, 176)
+            let centre = CGRect(x: bitmap.width / 2, y: bitmap.height / 2, width: 1, height: 1)
+            let sample = try XCTUnwrap(bitmap.cropping(to: centre))
+            let rgba = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                               space: CGColorSpaceCreateDeviceRGB(),
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            rgba.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let colour = try XCTUnwrap(rgba.data?.assumingMemoryBound(to: UInt8.self))
+            XCTAssertGreaterThan(colour[0], 200)
+            XCTAssertLessThan(colour[1], 40)
+            XCTAssertLessThan(colour[2], 40)
         }
     }
 }
