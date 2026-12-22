@@ -1,6 +1,6 @@
 import { useCallback, type ReactElement } from "react";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
-import { ChevronDown, FileText, Files, CircleHelp, Layers } from "lucide-react";
+import { ChevronDown, FileText, Files, CircleHelp, Layers, ListTodo } from "lucide-react";
 import { openReview } from "./card-navigation-guard";
 import { call } from "@/lib/backend";
 import type { Module } from "@/lib/types";
@@ -15,7 +15,7 @@ import { IconTooltip } from "./ui/icon-tooltip";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
-export type ModuleSection = "notes" | "files" | "questions" | "review" | "cards";
+export type ModuleSection = MenuSection | "cards";
 
 // Shared pages retain their explicit scope, including All modules. A PDF
 // reader inherits its document's module rather than the last note's module.
@@ -25,7 +25,7 @@ export function useModuleSectionScope() {
   const { data: documents = [] } = useDocuments();
   const readerId = location.pathname.match(/^\/files\/([^/]+)\/?$/)?.[1];
   if (readerId) return documents.find(doc => doc.id === decodeURIComponent(readerId))?.moduleId ?? undefined;
-  if (/^\/(files|questions|review|cards|statistics)\/?$/.test(location.pathname)) {
+  if (/^\/(files|questions|review|cards|statistics|todo)\/?$/.test(location.pathname)) {
     const scope = (location.search as { module?: unknown }).module;
     return typeof scope === "string" ? scope : undefined;
   }
@@ -53,6 +53,8 @@ export function useModuleSectionNavigation() {
           state: pathname === "/cards" ? true : undefined,
         });
       }
+    } else if (section === "todo") {
+      await navigate({ to: "/todo", search: moduleId ? { module: moduleId } : {} });
     } else if (section === "files") {
       await navigate({ to: "/files", search: moduleId ? { module: moduleId } : {} });
     } else if (section === "questions") {
@@ -77,7 +79,7 @@ export function useModuleSectionNavigation() {
   }, [navigate, router, openModuleId, bankEnabled]);
 }
 
-const sectionLabels = { notes: "Notes", files: "Files", questions: "Questions", review: "Review" };
+const sectionLabels = { notes: "Notes", files: "Files", questions: "Questions", review: "Review", todo: "Todo" };
 type MenuSection = keyof typeof sectionLabels;
 
 export function SectionTooltip({ section, children, allModules = false }: { section: MenuSection; children: ReactElement; allModules?: boolean }) {
@@ -118,6 +120,7 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onReview, onSection
         <SectionTooltip section="files"><DropdownMenuRadioItem value="files" closeOnClick onClick={() => { if (page === "files") void navigateSection("files", moduleId); }}><Files aria-hidden="true" />Files</DropdownMenuRadioItem></SectionTooltip>
         {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}
         <SectionTooltip section="review"><DropdownMenuRadioItem value="review" closeOnClick onClick={() => { if (page === "review") onReview?.(); }}><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
+        <SectionTooltip section="todo"><DropdownMenuRadioItem value="todo" closeOnClick><ListTodo aria-hidden="true" />Todo</DropdownMenuRadioItem></SectionTooltip>
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
   </DropdownMenu>;

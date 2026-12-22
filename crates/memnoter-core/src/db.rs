@@ -328,12 +328,14 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     |_| Ok(()),
     documents::migrate_word,
     documents::migrate_word_recovery,
-    migrate_card_state,
+    crate::todos::migrate, // 17
+    migrate_card_state,    // 18
 ];
+const SCHEMA_VERSION: usize = MIGRATIONS.len();
 
 fn migrate_card_state(conn: &Connection) -> CommandResult<()> {
     crate::card_state::migrate(conn)?;
-    crate::sync::project_cached_study_state(conn)
+    crate::sync::project_cached_metadata(conn)
 }
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {
@@ -378,17 +380,17 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     let version: i64 = conn
         .query_row("pragma user_version", [], |r| r.get(0))
         .map_err(db_err)?;
-    if version > MIGRATIONS.len() as i64 {
+    if version > SCHEMA_VERSION as i64 {
         return Err("Database schema is newer than this build".into());
     }
     // Only the release that introduces the fence can leave this reserved
     // migration unapplied. Later schema changes must still run on both paths.
-    let target = if MIGRATIONS.len() as i64 == OWNERSHIP_SCHEMA_VERSION
+    let target = if SCHEMA_VERSION as i64 == OWNERSHIP_SCHEMA_VERSION
         && version < OWNERSHIP_SCHEMA_VERSION
     {
         OWNERSHIP_SCHEMA_VERSION as usize - 1
     } else {
-        MIGRATIONS.len()
+        SCHEMA_VERSION
     };
     for (index, migration) in MIGRATIONS
         .iter()
@@ -490,5 +492,126 @@ impl Drop for DbGuard<'_> {
 impl std::fmt::Debug for DbGuard<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DbGuard").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yrs::{updates::decoder::Decode, GetString, ReadTxn, Text, Transact, Update};
+
+    fn schema_at_18(conn: &Connection) -> Vec<(String, String, String)> {
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            18
+        );
+        assert!(conn
+            .prepare("pragma foreign_key_check")
+            .unwrap()
+            .query([])
+            .unwrap()
+            .next()
+            .unwrap()
+            .is_none());
+        conn.prepare("select type, name, sql from sqlite_schema where name not like 'sqlite_%' order by type, name")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn v16_and_main_v17_upgrade_to_the_fresh_v18_schema_without_losing_data() {
+        let fresh = tempfile::tempdir().unwrap();
+        let fresh_db = open_db(fresh.path()).unwrap();
+        let fresh_schema = schema_at_18(&fresh_db.lock().unwrap());
+        let note = yrs::Doc::new();
+        note.get_or_insert_text("note")
+            .push(&mut note.transact_mut(), "Keep my note");
+        let state = note
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        let todo = serde_json::json!({
+            "id": "task.1",
+            "title": "Keep my todo",
+            "module_id": "m",
+            "due_on": "2026-12-26",
+            "created_at": 12,
+            "deleted": false
+        });
+
+        for version in [16, 17] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = Connection::open(dir.path().join("main.db")).unwrap();
+            for migration in &MIGRATIONS[..16] {
+                migration(&legacy).unwrap();
+            }
+            if version == 17 {
+                // Main's last migration adds Todo's materialized rows.
+                crate::todos::migrate(&legacy).unwrap();
+                crate::todos::store(&legacy, &serde_json::from_value(todo.clone()).unwrap())
+                    .unwrap();
+            }
+            legacy.pragma_update(None, "user_version", version).unwrap();
+            legacy.execute_batch(
+                "insert into modules(id, name) values ('m', 'History');
+                 insert into cards(id, module_id, kind, front, back, due_at, reps, created_at, updated_at)
+                 values ('card', 'm', 'basic', '[]', '[]', 42, 1, 10, 20);
+                 insert into review_log(card_id, rating, review_time, fsrs_model, state, schedule_status,
+                                        due_at, stability, stability_fast, difficulty, scheduled_days, learning_step)
+                 values ('card', 3, 20, 'fsrs6', 0, 'new', 10, 0, 0, 0, 0, 0);",
+            ).unwrap();
+            legacy
+                .execute("insert into contents values ('m', ?1)", [&state])
+                .unwrap();
+            drop(legacy);
+
+            let db = open_db(dir.path()).unwrap();
+            let conn = db.lock().unwrap();
+            assert_eq!(schema_at_18(&conn), fresh_schema, "upgrade from v{version}");
+            let (name, saved): (String, Vec<u8>) = conn
+                .query_row(
+                    "select name, state from modules join contents on module_id=id where id='m'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(name, "History");
+            let note = yrs::Doc::new();
+            note.transact_mut()
+                .apply_update(Update::decode_v1(&saved).unwrap())
+                .unwrap();
+            assert_eq!(
+                note.get_or_insert_text("note").get_string(&note.transact()),
+                "Keep my note"
+            );
+            let card: (i64, i64) = conn
+                .query_row(
+                    "select due_at, reps from cards where id='card'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(card, (42, 1));
+            let review: (i64, i64) = conn
+                .query_row(
+                    "select rating, review_time from review_log where card_id='card'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(review, (3, 20));
+            let todos = crate::todos::read(&conn).unwrap();
+            if version == 17 {
+                assert_eq!(
+                    serde_json::to_value(todos).unwrap(),
+                    serde_json::json!([todo])
+                );
+            } else {
+                assert!(todos.is_empty());
+            }
+        }
     }
 }

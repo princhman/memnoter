@@ -28,13 +28,13 @@ export function PdfHeaderActions() {
 
 // Right of Review on a note: opens the panel with the module's files.
 export function FilesPanelButton() {
-  const matchRoute = useMatchRoute();
-  const questions = !!matchRoute({ to: "/questions" });
-  const scope = useRouterState({ select: state => (state.location.search as { module?: string }).module });
-  const isPage = questions || !!matchRoute({ to: "/settings" }) || !!matchRoute({ to: "/cards" }) || !!matchRoute({ to: "/review" }) || !!matchRoute({ to: "/statistics" }) || !!matchRoute({ to: "/files", fuzzy: true });
-  const note = isPage ? false : matchRoute({ to: "/$moduleId" });
-  if (questions && scope) return <PanelToggle moduleId={scope} />;
-  return note ? <PanelToggle moduleId={note.moduleId} /> : null;
+  // Read from the page on screen: matchRoute trails it while a navigation
+  // settles, and the button arriving late pushed the other actions along.
+  const page = useRouterState({ select: state => state.matches[state.matches.length - 1] });
+  const moduleId = page?.routeId === "/questions"
+    ? (page.search as { module?: string }).module
+    : (page?.params as { moduleId?: string } | undefined)?.moduleId;
+  return moduleId ? <PanelToggle moduleId={moduleId} /> : null;
 }
 
 function PanelToggle({ moduleId }: { moduleId: string }) {

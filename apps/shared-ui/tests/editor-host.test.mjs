@@ -781,6 +781,29 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
         });
       }
     }
+    await t.test('Todo capture reads the selected text and heading without moving the caret or scroll', async () => {
+      const capture = await context.newPage();
+      await capture.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+      await capture.waitForFunction(() => window.messages.some(m => m.event === 'ready'));
+      await capture.evaluate(() => window.memnoterEditor.open('one'));
+      const result = await capture.evaluate(() => {
+        const node = document.querySelector('.tiptap');
+        const editor = node.editor;
+        editor.commands.setContent('<h1>Induction</h1><p>Read examples together</p>');
+        const start = editor.state.doc.firstChild.nodeSize + 1;
+        editor.commands.setTextSelection({ from: start, to: start + 'Read examples'.length });
+        const scroll = node.closest('.app-scroll-container');
+        const before = [editor.state.selection.toJSON(), editor.getJSON(), scroll?.scrollTop];
+        const todo = window.memnoterEditor.readTodoCapture('one', 'Logic');
+        const after = [editor.state.selection.toJSON(), editor.getJSON(), scroll?.scrollTop];
+        return { before, todo, after };
+      });
+      assert.equal(result.todo.title, 'Read examples');
+      assert.equal(result.todo.source?.label, 'Logic / Induction');
+      assert.ok(result.todo.source?.heading_id);
+      assert.deepEqual(result.after, result.before);
+      await capture.close();
+    });
     await t.test('numbering in the note and native outline follows module preferences and the whole document', async () => {
       const numbered = await context.newPage();
       await numbered.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);

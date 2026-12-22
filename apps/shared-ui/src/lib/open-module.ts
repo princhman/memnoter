@@ -8,7 +8,7 @@ export function openModuleId(matches: readonly Match[]): string | undefined {
 }
 export function isShowingModule(matches: readonly Match[], moduleId: string) {
   return openModuleId(matches) === moduleId || matches.some(match =>
-    ["/questions", "/files/", "/review", "/cards", "/statistics"].includes(match.routeId) &&
+    ["/questions", "/files/", "/review", "/cards", "/statistics", "/todo"].includes(match.routeId) &&
     "module" in match.search && match.search.module === moduleId);
 }
 export function useOpenModuleId() {

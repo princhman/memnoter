@@ -45,16 +45,18 @@ export function FileBreadcrumb() {
   const isStatistics = !!matchRoute({ to: "/statistics" });
   const reviewSubview = isCards ? "Cards" : isStatistics ? "Statistics" : undefined;
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
+  const isTodo = !!matchRoute({ to: "/todo" });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
-  const moduleId = match && !isSettings && !isReview && !isCards && !isStatistics && !isFiles && !isQuestions ? match.moduleId : null;
+  const sharedSection = isFiles || isQuestions || isReview || !!reviewSubview || isTodo;
+  const moduleId = match && !isSettings && !sharedSection ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const bankEnabled = useBankGate();
-  const page = isQuestions ? "questions" : isFiles ? "files" : isReview || reviewSubview ? "review" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
-  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isCards || isStatistics || isQuestions) ? search.module : undefined);
+  const page = isQuestions ? "questions" : isFiles ? "files" : isReview || reviewSubview ? "review" : isTodo ? "todo" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
+  const scopedModuleId = moduleId ?? pdf?.moduleId ?? (sharedSection ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
@@ -78,9 +80,10 @@ export function FileBreadcrumb() {
           void navigateSection("questions", scopedModuleId, { sharedQuestions: true });
         }
         break;
+      case "todo":
       case "review":
         if (reviewSubview) { backToReview(); break; }
-        // The review page is also its section root. Keep the current session.
+        // Review is its own section root. Keep the current session.
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
     }
@@ -92,7 +95,7 @@ export function FileBreadcrumb() {
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
           <FileBreadcrumbList>
-            {moduleId || isFiles || isReview || isCards || isStatistics || isQuestions ? (
+            {moduleId || sharedSection ? (
               <>
                 <BreadcrumbItem className={cn("overflow-visible!", studyTitle && "max-w-1/2 shrink-0")}>
                   {isStatistics

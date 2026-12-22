@@ -8,13 +8,14 @@ import {
   ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
   BetweenVerticalStart, BookMinus, BookPlus, Braces, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
-  ListOrdered, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
+  ListOrdered, ListTodo, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
   Table2, Trash2, Type, Volume2, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
 import { capabilities, isNativeHost } from "@/lib/backend";
 import { cardGroupsOf, groupOpener, isCardBlock } from "@/lib/cards";
 import { requestOcclusion } from "@/lib/occlusion-request";
+import { openTodoCapture } from "./todo/open-capture";
 import { cn } from "@/lib/utils";
 import { useActiveDescendant } from "@/hooks/use-active-descendant";
 
@@ -107,6 +108,24 @@ const ITEMS: InsertItem[] = [
     hint: "Hide a word",
     when: (editor, options) => options?.flashcards !== false && canStartCloze(editor),
     run: (editor, range) => { editor.chain().focus().deleteRange(range).insertContent("{{}}").setTextSelection(range.from + 2).run(); },
+  },
+  {
+    // Adds to the Todo list and leaves nothing in the note. No group: a label
+    // would only repeat the name.
+    group: "", title: "Add to Todo", icon: ListTodo, keywords: ["todo", "task", "remind"],
+    hint: formatKeys(action("todo.add").keys), retainSelection: true,
+    // Quick capture belongs to note editors, and the iOS host has none.
+    when: (_editor, options) => !!options?.notesShortcuts && !isNativeHost(),
+    run: (editor, range) => {
+      // Untracked, so undo never brings the command back. On a line made for it, one
+      // press of undo then only removes the empty text node: removing that here
+      // would erase what another device had typed into it.
+      editor.chain().deleteRange(range).setMeta("addToHistory", false).run();
+      // Capture reads the caret and selection from the focused note, and returns
+      // to them. Focusing through the view leaves the scroll where it is.
+      editor.view.focus();
+      openTodoCapture();
+    },
   },
   {
     group: "Sections",
@@ -424,13 +443,13 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
             {empty && <div role="status" className="px-2 py-1 text-sm text-muted-foreground">{empty}</div>}
             {items.map((item, index) => (
               <Fragment key={item.id ?? item.title}>
-                {item.group && item.group !== items[index - 1]?.group && (
+                {item.group !== items[index - 1]?.group && (item.group || index > 0) && (
                   // Each option's name says what it is; the label is visual only.
                   <div
                     aria-hidden="true"
                   >
                     {!wide && index > 0 && <div className="my-1 h-px bg-border" />}
-                    <div className="px-1.5 py-0.5 text-xs text-muted-foreground">{item.group}</div>
+                    {item.group && <div className="px-1.5 py-0.5 text-xs text-muted-foreground">{item.group}</div>}
                   </div>
                 )}
                 <button

@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as TodoRouteImport } from './routes/todo'
 import { Route as StatisticsRouteImport } from './routes/statistics'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ReviewRouteImport } from './routes/review'
@@ -19,6 +20,11 @@ import { Route as FilesIndexRouteImport } from './routes/files/index'
 import { Route as ModuleIdIndexRouteImport } from './routes/$moduleId/index'
 import { Route as FilesDocumentIdRouteImport } from './routes/files/$documentId'
 
+const TodoRoute = TodoRouteImport.update({
+  id: '/todo',
+  path: '/todo',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const StatisticsRoute = StatisticsRouteImport.update({
   id: '/statistics',
   path: '/statistics',
@@ -72,6 +78,7 @@ export interface FileRoutesByFullPath {
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
   '/statistics': typeof StatisticsRoute
+  '/todo': typeof TodoRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId/': typeof ModuleIdIndexRoute
   '/files/': typeof FilesIndexRoute
@@ -83,6 +90,7 @@ export interface FileRoutesByTo {
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
   '/statistics': typeof StatisticsRoute
+  '/todo': typeof TodoRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId': typeof ModuleIdIndexRoute
   '/files': typeof FilesIndexRoute
@@ -95,6 +103,7 @@ export interface FileRoutesById {
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
   '/statistics': typeof StatisticsRoute
+  '/todo': typeof TodoRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId/': typeof ModuleIdIndexRoute
   '/files/': typeof FilesIndexRoute
@@ -108,6 +117,7 @@ export interface FileRouteTypes {
     | '/review'
     | '/settings'
     | '/statistics'
+    | '/todo'
     | '/files/$documentId'
     | '/$moduleId/'
     | '/files/'
@@ -119,6 +129,7 @@ export interface FileRouteTypes {
     | '/review'
     | '/settings'
     | '/statistics'
+    | '/todo'
     | '/files/$documentId'
     | '/$moduleId'
     | '/files'
@@ -130,6 +141,7 @@ export interface FileRouteTypes {
     | '/review'
     | '/settings'
     | '/statistics'
+    | '/todo'
     | '/files/$documentId'
     | '/$moduleId/'
     | '/files/'
@@ -142,6 +154,7 @@ export interface RootRouteChildren {
   ReviewRoute: typeof ReviewRoute
   SettingsRoute: typeof SettingsRoute
   StatisticsRoute: typeof StatisticsRoute
+  TodoRoute: typeof TodoRoute
   FilesDocumentIdRoute: typeof FilesDocumentIdRoute
   ModuleIdIndexRoute: typeof ModuleIdIndexRoute
   FilesIndexRoute: typeof FilesIndexRoute
@@ -149,6 +162,13 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/todo': {
+      id: '/todo'
+      path: '/todo'
+      fullPath: '/todo'
+      preLoaderRoute: typeof TodoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/statistics': {
       id: '/statistics'
       path: '/statistics'
@@ -222,6 +242,7 @@ const rootRouteChildren: RootRouteChildren = {
   ReviewRoute: ReviewRoute,
   SettingsRoute: SettingsRoute,
   StatisticsRoute: StatisticsRoute,
+  TodoRoute: TodoRoute,
   FilesDocumentIdRoute: FilesDocumentIdRoute,
   ModuleIdIndexRoute: ModuleIdIndexRoute,
   FilesIndexRoute: FilesIndexRoute,

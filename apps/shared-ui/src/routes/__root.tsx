@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { ModuleStudySettings } from "@/components/settings/module-study-settings";
 import { ExportCards } from "@/components/export-cards";
 import CreateModule from "@/components/create-module";
+import { TodoCapture } from "@/components/todo/capture";
 import {
   SidebarInset,
   SidebarProvider,
@@ -207,11 +208,13 @@ const NormalRootLayout = () => {
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
   const returnTo = useRouterState({ select: state => state.location.state.returnTo });
   const pathname = useRouterState({ select: state => state.location.pathname });
+  // Keep the visible page's geometry until the next route resolves.
+  const visiblePath = useRouterState({ select: state => state.matches[state.matches.length - 1]?.pathname ?? state.location.pathname });
   useExpireParkedReview(pathname, returnTo);
-  const reviewPage = pathname === "/review";
+  const reviewPage = visiblePath === "/review";
   const reviewSubview = pathname === "/cards" || pathname === "/statistics";
-  const isPdfReader = /^\/files\/[^/]+/.test(pathname);
-  const ownScroll = !["/", "/review", "/settings", "/statistics"].includes(pathname);
+  const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
+  const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
   const backToReview = useBackToReview();
   const openStatistics = useOpenStatistics();
   useStatisticsShortcut(openStatistics);
@@ -354,6 +357,7 @@ const NormalRootLayout = () => {
             </div>
           </div>
           <CommandPalette cardScope={sectionScope} />
+          <TodoCapture />
           <BackupEditsDialog />
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>
