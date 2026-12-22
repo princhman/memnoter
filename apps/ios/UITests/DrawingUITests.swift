@@ -51,13 +51,10 @@ final class DrawingUITests: XCTestCase {
                 XCTAssertTrue(undo.isEnabled, "Pinching leaves the ink unchanged")
                 XCTAssertFalse(redo.isEnabled)
             }
-            // XCTest can treat the continuous canvas's PencilKit tiles as
-            // occluding its scroll view. The window center is on the canvas.
-            let drawingWindow = app.windows.firstMatch
-            drawingWindow.tap(withNumberOfTaps: 1, numberOfTouches: 2)
+            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 2)
             XCTAssertFalse(undo.isEnabled, "A two-finger tap removed the only stroke in \(layout)")
             XCTAssertTrue(redo.isEnabled)
-            drawingWindow.tap(withNumberOfTaps: 1, numberOfTouches: 3)
+            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 3)
             XCTAssertTrue(undo.isEnabled, "A three-finger tap restored the stroke in \(layout)")
             XCTAssertFalse(redo.isEnabled)
             app.buttons["Close handwriting"].tap()
