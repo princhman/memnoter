@@ -15,7 +15,8 @@ import { stageCardStudy } from "@/lib/card-study-selection";
 import { useModules } from "@/lib/modules";
 import { useNativeHistory } from "@/lib/native-history";
 import { queryClient } from "@/lib/query-client";
-import { action, matchesShortcut } from "@/lib/shortcuts";
+import { REVIEW_CARD_KEYS } from "@/lib/review-keys";
+import { action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { setModulePage } from "@/lib/store";
 import { useModuleSectionNavigation } from "../module-section-menu";
 import { Button } from "../ui/button";
@@ -40,6 +41,8 @@ type HistoryEntry = CardBrowserReceipt;
 const undoStack: HistoryEntry[] = [];
 const redoStack: HistoryEntry[] = [];
 const changeToast = "card-browser-change";
+// Clear of the footer's selection actions and the menus that open above them.
+const changeToastPlace = { position: "bottom-center" as const, style: { marginBottom: 32 } };
 
 function cardCount(count: number) {
   return `${count.toLocaleString()} ${count === 1 ? "card" : "cards"}`;
@@ -242,7 +245,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       toast.dismiss(changeToast);
       if (token.changes < latest.changes) {
         const verb = redo ? "redone" : "undone";
-        toast(token.changes ? `Available changes ${verb}` : `No changes could be ${verb}`);
+        toast(token.changes ? `Available changes ${verb}` : `No changes could be ${verb}`, changeToastPlace);
       }
     });
   }
@@ -258,18 +261,20 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
         targets = targets.filter(id => matching.has(id));
       }
       if (!targets.length) {
-        toast("The selected cards no longer match");
+        toast("The selected cards no longer match", changeToastPlace);
         return;
       }
       const token = await editCardsInBrowser(targets, changes, redoStack.map(receipt => receipt.id));
       if (!token) return;
       redoStack.length = 0;
       undoStack.push(token);
-      toast(label(cardCount(targets.length)), { id: changeToast, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
+      toast(label(cardCount(targets.length)), { id: changeToast, ...changeToastPlace, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
     });
   }
 
   useNativeHistory({ enabled: () => !isTyping(), undo: () => reverse(), redo: () => reverse(true) }, true);
+  // Leaving Cards takes its toast along, so it never covers another screen's controls.
+  useEffect(() => () => { toast.dismiss(changeToast); }, []);
 
   useEffect(() => {
     const focusSearch = () => { search.current?.focus(); search.current?.select(); };
@@ -314,7 +319,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       case "forget": setEditing({ action: command, ids: [...selected] }); break;
       case "suspend": apply(count => `Suspended ${count}`, [{ field: "suspended", value: true }]); break;
       case "unsuspend": apply(count => `Unsuspended ${count}`, [{ field: "suspended", value: false }]); break;
-      case "bury": apply(count => `Buried ${count}`, async () => [{ field: "buriedUntil", value: (await studyDay()).end }]); break;
+      case "bury": apply(count => `Buried ${count} until tomorrow`, async () => [{ field: "buriedUntil", value: (await studyDay()).end }]); break;
       case "unbury": apply(count => `Unburied ${count}`, [{ field: "buriedUntil", value: null }]); break;
     }
   }
@@ -354,11 +359,11 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
     } else if (key === "Enter" && focused) {
       event.preventDefault();
       if (!event.repeat) void openCard(focused);
-    } else if ((key === "@" || key === "-") && selected.size) {
+    } else if ((key === "@" || key === "!" || key === "-") && selected.size) {
       event.preventDefault();
-      if (!event.repeat) runAction(key === "@"
-        ? focusedCard?.metadata.suspended ? "unsuspend" : "suspend"
-        : (focusedCard?.metadata.buriedUntil ?? 0) > Date.now() ? "unbury" : "bury");
+      if (!event.repeat) runAction(key === "-"
+        ? (focusedCard?.metadata.buriedUntil ?? 0) > Date.now() ? "unbury" : "bury"
+        : focusedCard?.metadata.suspended ? "unsuspend" : "suspend");
     }
   }
 
@@ -369,6 +374,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
 
   const single = selected.size === 1 ? focusedCard : undefined;
   const menuProps = {
+    keys: REVIEW_CARD_KEYS,
     onAction: runAction,
     onFlag,
     onExport: isTauri() && selected.size ? () => requestCardExport({ moduleId, selected: [...selected] }) : undefined,
@@ -391,7 +397,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       {snapshot.isError && <div className="cards-empty" role="status">
         <p>Cards could not be loaded</p><Button variant="secondary" size="sm" onClick={() => void snapshot.refetch()}>Try again</Button>
       </div>}
-      {empty && (noCards ? <NoCards action={noteModule ? "Go to notes" : "Create module"}
+      {empty && (noCards ? <NoCards action={noteModule ? "Go to notes" : "New module"}
         onAction={() => { if (noteModule) void navigateSection("notes", noteModule); else requestApp(NEW_MODULE_EVENT); }} /> : <div className="cards-empty">
         <p>No cards match your filters</p>
         <Button variant="secondary" size="sm" onClick={() => { updateSearch(""); updateFilters({ states: [] }); }}>Clear filters</Button>
@@ -423,9 +429,9 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
         <Button variant="secondary" size="sm" disabled={busy || actionsPending || !menuProps.canStudy} onClick={() => runAction("study")}><Play />Study</Button>
         <CardFlagPicker value={menuProps.flag} onSelect={onFlag} disabled={busy || actionsPending} />
         <Button size="sm" variant="ghost" disabled={busy || actionsPending} onClick={() => runAction("tags")}><Tag />Tags</Button>
-        <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} disabled={busy || actionsPending}
+        <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} hint={formatKeys(REVIEW_CARD_KEYS.suspend)} disabled={busy || actionsPending}
           onClick={() => runAction(menuProps.canSuspend ? "suspend" : "unsuspend")}>{menuProps.canSuspend ? <CirclePause /> : <CirclePlay />}</ToolButton>
-        <CardActionsMenu {...menuProps} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || actionsPending} />
+        <CardActionsMenu {...menuProps} keys={{ ...REVIEW_CARD_KEYS, suspend: "" }} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || actionsPending} />
         <ToolButton label="Clear selection" onClick={clearSelection}><X /></ToolButton>
       </div>}
     </div>}

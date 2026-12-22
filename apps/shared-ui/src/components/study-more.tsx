@@ -22,10 +22,12 @@ function CountInput({ label, value, max, onChange, suffix }: {
   onChange: (value: string) => void;
   suffix?: string;
 }) {
+  // The unit keeps its width when empty, so every number box lines up.
   return <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
     <Input type="number" min={1} max={max} step={1} value={value} aria-label={label}
-      className="w-16 px-2 text-right tabular-nums" onChange={event => onChange(event.currentTarget.value)} />
-    {suffix}
+      className="w-16 appearance-textfield px-2 text-right tabular-nums [&::-webkit-inner-spin-button]:appearance-none"
+      onChange={event => onChange(event.currentTarget.value)} />
+    <span className="w-7">{suffix}</span>
   </label>;
 }
 
@@ -54,13 +56,14 @@ function StudyMoreRow({ choice, moduleId, cutoff, ready, busy, start, children }
   const count = enabled && !info.isError ? info.data ?? 0 : 0;
   const countLabel = `${count.toLocaleString()} ${count === 1 ? "card" : "cards"}`;
   const reason = info.isError ? "Could not count cards" : !enabled || info.isSuccess ? choice.unavailable : "Checking cards…";
-  return <div className="flex items-start justify-between gap-3">
+  // Tall enough for the reason, so a count that loads moves nothing.
+  return <div className="flex min-h-10 items-center justify-between gap-3">
     <div className="min-w-0">
       <h3 className="font-medium">{choice.label}</h3>
       {!count && <p className="text-xs text-muted-foreground">{reason}</p>}
     </div>
     <div className="flex shrink-0 items-center justify-end gap-2">
-      {children}
+      {children && <div className="flex w-32 justify-end">{children}</div>}
       <Button size="sm" variant="secondary" className="min-w-24 justify-end tabular-nums"
         aria-label={`${choice.label}, ${countLabel}${count ? "" : `, ${reason}`}`}
         disabled={busy || count === 0 || info.isError} onClick={() => start(choice)}>
@@ -144,7 +147,7 @@ function StudyMoreDialog({ moduleId, close }: { moduleId?: string; close: () => 
           <CountInput label="Days to look back for forgotten cards" value={forgotten} max={365} onChange={setForgotten} suffix="days" />
         </StudyMoreRow>
         <StudyMoreRow {...row} choice={choices.tag}>
-          <div className="w-32">
+          <div className="flex w-full justify-end">
             {tag ? <Button className="max-w-full" variant="ghost" size="sm" onClick={() => setTag("")} aria-label={`Change tag, currently ${tag}`}>
               <span className="truncate">{tag}</span><X />
             </Button> : <TagAutocomplete label="Choose a tag" tags={tags} onSelect={setTag} includeParents />}

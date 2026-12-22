@@ -25,9 +25,9 @@ export function Welcome() {
     if (modules?.length) void router.invalidate();
   }, [modules?.length, router]);
   if (!isSuccess || modules.length) return null;
-  return <div className="mx-auto flex min-h-full w-full max-w-xs flex-col justify-center gap-1 pb-16">
+  return <div className="mx-auto flex min-h-full w-full max-w-sm flex-col justify-center gap-1 pb-16">
     <h1 className="sr-only">Get started</h1>
     <Start icon={Plus} title="New module" line="Notes, files and cards for a subject" event={NEW_MODULE_EVENT} />
-    {capabilities.folderImport && <Start icon={Layers} title="Import cards" line="From Anki, Quizlet or a CSV file" event={IMPORT_ANKI_EVENT} />}
+    {capabilities.folderImport && <Start icon={Layers} title="Import cards" line="From Anki, RemNote, Quizlet or a CSV file" event={IMPORT_ANKI_EVENT} />}
   </div>;
 }

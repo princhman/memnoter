@@ -464,7 +464,7 @@ export function prepareAnkiImport(pkg: AnkiPackage, selection: AnkiSelection): A
     });
   }
   const adapted = [
-    ...(typed ? [`${typed} type-in ${typed === 1 ? "card became" : "cards became"} basic cards.`] : []),
+    ...(typed ? [`${typed} type-in ${typed === 1 ? "card became a basic card" : "cards became basic cards"}. To keep typing answers, turn on Type the answer in Settings.`] : []),
     ...(buried ? [`${buried} ${buried === 1 ? "card’s temporary burial was cleared." : "cards’ temporary burials were cleared."}`] : []),
     ...(hints ? [`${hints} cloze ${hints === 1 ? "hint was kept" : "hints were kept"} beneath the cards.`] : []),
   ];

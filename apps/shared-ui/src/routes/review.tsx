@@ -289,7 +289,6 @@ function Review() {
     canUnbury: false,
     keys: REVIEW_CARD_KEYS,
     onInfo: () => { toast.dismiss(REVIEW_TOAST); setInfo(true); },
-    buryLabel: "Bury until tomorrow",
   };
 
   if (cardStudy && !selection) return <div className="grid justify-items-center gap-3 text-center">

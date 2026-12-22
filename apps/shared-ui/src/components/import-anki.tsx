@@ -17,6 +17,8 @@ import { importCheckboxClass } from "./import-note-list";
 import { modulesCache } from "@/lib/modules";
 import { queryClient } from "@/lib/query-client";
 
+// "a", "a and b", "a, b and c".
+const listLabel = (items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 const countLabel = (count: number, noun: string) => `${count.toLocaleString()} ${count === 1 ? noun : noun.endsWith("entry") ? noun.slice(0, -1) + "ies" : noun + "s"}`;
 
 type Source = "choose" | "anki" | "table" | "remnote";
@@ -47,10 +49,10 @@ function ImportSummary({ result, plan, settings }: { result: CardImportResult; p
   ];
   return <>
     <p>Imported {countLabel(result.modules.length, "module")} and {countLabel(result.cards, "card")}.</p>
-    {preserved.some(([count]) => count > 0) && <p className="text-muted-foreground">Kept {preserved.filter(([count]) => count).map(([count, noun]) => countLabel(count, noun)).join(", ")}.</p>}
+    {preserved.some(([count]) => count > 0) && <p className="text-muted-foreground">Kept {listLabel(preserved.filter(([count]) => count).map(([count, noun]) => countLabel(count, noun)))}.</p>}
     {settings && <p className="text-muted-foreground">Applied Anki study settings{result.settingsModules > 0 ? ` with deck options for ${countLabel(result.settingsModules, "module")}` : ""}.</p>}
     {!!plan.adapted?.length && <ul className="space-y-1 text-muted-foreground">{plan.adapted.map(message => <li key={message}>{message}</li>)}</ul>}
-    {!!skipped.length && <p className="text-muted-foreground">Left out {skipped.join(", ")}.</p>}
+    {!!skipped.length && <p className="text-muted-foreground">Left out {listLabel(skipped)}.</p>}
     {(result.warnings.length > 0 || result.scheduled > 0) && <details>
       <summary className="cursor-pointer font-medium">Import details</summary>
       <ul className="mt-2 list-disc space-y-1 pl-5">
@@ -429,7 +431,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
       </div>
       {(source !== "choose" || busy || summary) && <DialogFooter className="shrink-0 sm:items-center">
         {busy && <p role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">{progress || "Importing…"}</p>}
-        {summary ? <Button onClick={finish}>{summary.result.modules.length ? "Open imported cards" : "Done"}</Button> : <>
+        {summary ? <Button autoFocus onClick={finish}>{summary.result.modules.length ? "Open imported cards" : "Done"}</Button> : <>
           {source !== "choose" && <Button variant="outline" disabled={busy} onClick={() => {
             setError("");
             if (step > 0) setStep(step - 1); else reset("choose");
