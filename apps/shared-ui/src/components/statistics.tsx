@@ -280,7 +280,7 @@ function History({ data, period }: { data: Data; period: number }) {
           {untimed > 0 && <Figure label="Without time" value={untimed.toLocaleString()} sub="answers left out" />}
         </Figures>
         <BarChart label={`Study time ${byUnit ?? "by day"}, ${range.toLowerCase()}`} colors={[ACCENT]} height={88}
-          format={value => `${value.toLocaleString()}${inHours ? "h" : "m"}`}
+          format={value => `${value.toLocaleString()} ${inHours ? "h" : "min"}`}
           bars={bins.map((bin, i) => ({ key: bin.key, values: [bin.timeMs / timeUnit],
             label: `${binName(bin, unit, i === bins.length - 1)}: ${formatTime(bin.timeMs)}` }))}
           ticks={ticks} summary={`Longest ${unit}: ${formatTime(Math.max(...bins.map(bin => bin.timeMs)))}`} />

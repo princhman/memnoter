@@ -23,6 +23,8 @@ export function browseDueDate(value: number, now: number) {
   return (new Date(value).getFullYear() === new Date(now).getFullYear() ? dateShort : date).format(value);
 }
 export const browseInterval = (value: number) => value ? `${days.format(value)}d` : "";
+// FSRS counts 1 to 10; shown as 0% to 100%, as Statistics does.
+export const browseDifficulty = (value: number) => value ? `${Math.round((value - 1) / 9 * 100)}%` : "";
 
 function usableMath(tex: string) {
   const html = renderLatex(tex);
@@ -92,9 +94,10 @@ export function CardDetails({ card, now }: { card: StoredCard; now: number }) {
       <h2>Schedule</h2>
       <dl>
         <dt>State</dt><dd>{cardStateLabel(schedule, now)}</dd>
-        <dt>Due</dt><dd>{schedule.state || schedule.metadata?.dueOverride ? time.format(schedule.dueAt) : "New card"}</dd>
+        {/* Only learning steps are due at a time of day worth showing. */}
+        <dt>Due</dt><dd>{schedule.state || schedule.metadata?.dueOverride ? (schedule.state === 1 || schedule.state === 3 ? time : date).format(schedule.dueAt) : "New card"}</dd>
         <dt>Interval</dt><dd>{browseInterval(schedule.scheduledDays) || "None"}</dd>
-        <dt>Difficulty</dt><dd>{schedule.difficulty ? schedule.difficulty.toFixed(1) : "None"}</dd>
+        <dt>Difficulty</dt><dd>{browseDifficulty(schedule.difficulty) || "None"}</dd>
         <dt>Reviews / lapses</dt><dd>{schedule.reps.toLocaleString()} / {schedule.lapses.toLocaleString()}</dd>
       </dl>
     </section>

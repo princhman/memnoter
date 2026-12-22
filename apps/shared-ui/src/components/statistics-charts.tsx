@@ -15,6 +15,7 @@ export type Bar = { key: string; label: string; values: number[] };
 
 // The next round number above whose middle gridline is whole too.
 function ceiling(value: number) {
+  if (value <= 2) return 2;
   if (value <= 4) return 4;
   const step = 10 ** Math.floor(Math.log10(value));
   return [1, 1.2, 1.6, 2, 3, 4, 5, 6, 8, 10, 12].map(factor => Math.round(factor * step))
@@ -44,7 +45,7 @@ export function BarChart({ label, bars, colors, ticks, summary, height = 128, ma
   const active = bars[hover ?? focus ?? -1];
   return <div className="space-y-1">
     <div className="flex gap-2 text-[11px] text-muted-foreground">
-      <div aria-hidden="true" className="relative w-9 shrink-0 tabular-nums" style={{ height }}>
+      <div aria-hidden="true" className="relative w-9 shrink-0 whitespace-nowrap tabular-nums" style={{ height }}>
         {[top, top / 2, 0].map((value, i) => <span key={i} className="absolute right-0 -translate-y-1/2" style={{ top: `${i * 50}%` }}>{format(value)}</span>)}
       </div>
       <div className="relative min-w-0 flex-1" style={{ height }}>
