@@ -12,11 +12,24 @@ final class DrawingUITests: XCTestCase {
         name.tap()
         name.typeText("Handwriting history")
         app.buttons["Save"].tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5), "Wait for the module form to dismiss")
+        XCTAssertTrue(app.buttons["New folder"].firstMatch.waitForNonExistence(timeout: 5),
+                      "Wait for the module creation menu to dismiss")
+        XCTAssertTrue(app.webViews.textViews.firstMatch.existsOrWait(timeout: 15))
         app.revealEditorIfCovered()
+        XCTAssertTrue(app.buttons["Hide Sidebar"].firstMatch.waitForNonExistence(timeout: 5),
+                      "Wait for the sidebar to dismiss before opening the module section picker")
+
+        let hittable = NSPredicate(format: "exists == true AND hittable == true")
         let section = app.navigationBars.buttons["Select module section"].firstMatch
-        XCTAssertTrue(section.existsOrWait(timeout: 15))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: section)],
+                                     timeout: 8), .completed)
         section.tap()
-        app.buttons["Files"].firstMatch.tap()
+        let files = app.buttons["Files"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: files)],
+                                     timeout: 5), .completed)
+        files.tap()
+        XCTAssertTrue(files.waitForNonExistence(timeout: 5), "Wait for the module section picker to dismiss")
 
         for layout in ["Continuous", "Whiteboard"] {
             let create = app.buttons["Create or add files"].firstMatch
@@ -38,10 +51,13 @@ final class DrawingUITests: XCTestCase {
                 XCTAssertTrue(undo.isEnabled, "Pinching leaves the ink unchanged")
                 XCTAssertFalse(redo.isEnabled)
             }
-            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 2)
+            // XCTest can treat the continuous canvas's PencilKit tiles as
+            // occluding its scroll view. The window center is on the canvas.
+            let drawingWindow = app.windows.firstMatch
+            drawingWindow.tap(withNumberOfTaps: 1, numberOfTouches: 2)
             XCTAssertFalse(undo.isEnabled, "A two-finger tap removed the only stroke in \(layout)")
             XCTAssertTrue(redo.isEnabled)
-            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 3)
+            drawingWindow.tap(withNumberOfTaps: 1, numberOfTouches: 3)
             XCTAssertTrue(undo.isEnabled, "A three-finger tap restored the stroke in \(layout)")
             XCTAssertFalse(redo.isEnabled)
             app.buttons["Close handwriting"].tap()
