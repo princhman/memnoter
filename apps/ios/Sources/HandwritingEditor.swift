@@ -427,6 +427,9 @@ import SwiftUI
         do { try result.get() }
         catch HandwritingArchive.Failure.tooLarge { throw DrawingImage.Failure.fileLimit }
         commit()
+        // Imported bytes cannot be recreated from the PencilKit drawing. Start
+        // the crash checkpoint as soon as the image is on the canvas.
+        await checkpoint()
         return true
     }
 
