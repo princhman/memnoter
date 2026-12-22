@@ -24,3 +24,13 @@ test("a card expects its answer text, only the asked clozes, and nothing it cann
   assert.equal(expectedAnswer("basic", [{ type: "image", fileId: "f", alt: "" }]), null);
   assert.equal(expectedAnswer("list", [text("first")]), null);
 });
+
+test("an overlong answer shows the excess as a mismatch", () => {
+  const expected = "a".repeat(500);
+  assert.equal(compareAnswer(` ${expected.toUpperCase()} `, expected).correct, true);
+  const extra = " extra🙂" + "x".repeat(10_000);
+  const result = compareAnswer(expected + extra, expected);
+  assert.equal(result.correct, false);
+  assert.deepEqual(result.typed, [{ text: expected, match: true }, { text: extra, match: false }]);
+  assert.deepEqual(result.expected, [{ text: expected, match: true }]);
+});

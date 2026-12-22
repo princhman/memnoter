@@ -65,26 +65,44 @@ function markShared(a: string[], b: string[], aShared: boolean[], bShared: boole
   markShared(a, b, aShared, bShared, aStart + length, aTo, bStart + length, bTo);
 }
 
-function parts(letters: string[], shared: boolean[]) {
+function boundedAnswer(input: string) {
+  const text = tidy(input);
+  const letters: string[] = [];
+  let offset = 0;
+  for (const letter of text) {
+    if (letters.length === MAX_LENGTH) break;
+    letters.push(letter);
+    offset += letter.length;
+  }
+  return { letters, excess: text.slice(offset) };
+}
+
+function parts(letters: string[], shared: boolean[], excess: string) {
   const result: AnswerPart[] = [];
   letters.forEach((letter, index) => {
     const last = result[result.length - 1];
     if (last && last.match === shared[index]) last.text += letter;
     else result.push({ text: letter, match: shared[index] });
   });
+  if (excess) {
+    const last = result[result.length - 1];
+    if (last && !last.match) last.text += excess;
+    else result.push({ text: excess, match: false });
+  }
   return result;
 }
 
 // Case and surrounding spaces do not count. In `typed`, what does not match is
 // wrong; in `expected`, it is missing.
 export function compareAnswer(typed: string, expected: string) {
-  const a = Array.from(tidy(typed).slice(0, MAX_LENGTH)), b = Array.from(tidy(expected));
+  const { letters: a, excess: aExcess } = boundedAnswer(typed);
+  const { letters: b, excess: bExcess } = boundedAnswer(expected);
   const fold = (letter: string) => letter.toLocaleLowerCase();
   const aShared = a.map(() => false), bShared = b.map(() => false);
   markShared(a.map(fold), b.map(fold), aShared, bShared);
   return {
-    correct: aShared.every(Boolean) && bShared.every(Boolean),
-    typed: parts(a, aShared),
-    expected: parts(b, bShared),
+    correct: !aExcess && !bExcess && aShared.every(Boolean) && bShared.every(Boolean),
+    typed: parts(a, aShared, aExcess),
+    expected: parts(b, bShared, bExcess),
   };
 }
