@@ -46,10 +46,10 @@ export function TypedAnswer({ expected, revealed, onReveal, inputRef }: {
     </p> : <>
       <h3 className="text-xs text-muted-foreground">You typed</h3>
       <p className={row}>{result.typed.map((part, index) => part.match ? <span key={index}>{part.text}</span>
-        : <del key={index} className="rounded-sm bg-destructive/15 text-destructive decoration-2">{part.text}</del>)}</p>
+        : <del key={index} className="rounded-[3px] bg-destructive/15 text-destructive decoration-2">{part.text}</del>)}</p>
       <h3 className="text-xs text-muted-foreground">Answer</h3>
       <p className={row}>{result.expected.map((part, index) => part.match ? <span key={index}>{part.text}</span>
-        : <ins key={index} className="rounded-sm bg-amber-500/20 font-semibold underline decoration-2 underline-offset-4">{part.text}</ins>)}</p>
+        : <ins key={index} className="rounded-[3px] bg-amber-500/20 font-semibold underline decoration-2 underline-offset-4">{part.text}</ins>)}</p>
     </>}
   </section>;
 }
