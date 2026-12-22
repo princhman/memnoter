@@ -69,7 +69,11 @@ function StudyNumber({ field, value, disabled, describedBy, onChange }: {
       placeholder={"empty" in bounds ? bounds.empty : undefined}
       onFocus={() => { editing.current = true; }}
       onChange={event => setDraft(event.target.value)}
-      onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+      onKeyDown={event => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        event.currentTarget.blur();
+      }}
       onBlur={event => {
         editing.current = false;
         const input = event.currentTarget;

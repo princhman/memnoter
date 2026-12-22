@@ -18,7 +18,8 @@ function AnkiDefaults() {
       if (!Object.keys(previous).length) return;
       toast("Anki study settings applied", { action: {
         label: "Undo",
-        onClick: async () => {
+        onClick: async event => {
+          event.currentTarget.blur();
           try {
             await undoAnkiStudyDefaults(previous);
           } catch (error) {
