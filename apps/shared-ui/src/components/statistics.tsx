@@ -5,12 +5,13 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ChevronDown, Plus } from "lucide-react";
 import { NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { call } from "@/lib/backend";
+import { getStudyOptions } from "@/lib/card-state";
 import { dueCountsKey } from "@/lib/card-sync";
 import { startOfDay, subscribeDay } from "@/lib/day-clock";
 import { homeModule, offsetDay } from "@/lib/home-activity";
 import { useModules } from "@/lib/modules";
 import {
-  addShares, DAY_START_HOUR, DESIRED_RETENTION, formatInterval, formatRate, formatTime, intervalSummary, parseDay, percent, PERIODS,
+  addShares, formatInterval, formatRate, formatTime, intervalSummary, parseDay, percent, PERIODS,
   plural, reviewBins, type BinUnit, type ReviewBin, type Share, type Statistics as Data,
 } from "@/lib/statistics";
 import { useModuleSectionNavigation } from "./module-section-menu";
@@ -27,8 +28,9 @@ const STATES = [
   { key: "learning", name: "Learning", color: "var(--stat-learning)" },
   { key: "young", name: "Young", color: "var(--stat-young)" },
   { key: "mature", name: "Mature", color: "var(--stat-mature)" },
+  { key: "suspended", name: "Suspended", color: "var(--stat-suspended)" },
 ] as const;
-const REVIEWED = STATES.slice(1);
+const REVIEWED = STATES.slice(1, 4);
 const ANSWERS = [
   { name: "Again", color: "var(--stat-again)" },
   { name: "Hard", color: "var(--stat-hard)" },
@@ -124,7 +126,7 @@ function FutureDue({ data, range, onRange }: { data: Data; range: number; onRang
   const { overdue, dailyLoad } = data.futureDue;
   const name = (index: number) => index === 0 ? "Today" : longDate(offsetDay(today, index));
   const step = range === 30 ? 7 : 15;
-  return <Section title="Future due" about="Studied cards by the day they next fall due. New cards have no due day yet."
+  return <Section title="Future due" about="Cards by the day they next fall due, following due dates you set. New cards appear only once you set one. Suspended cards are left out, and so are buried cards due today."
     aside={<div role="group" aria-label="Future due range" className="flex gap-0.5">
       {[30, 90].map(value => <Button key={value} size="xs" variant={range === value ? "pressed" : "ghost"}
         aria-pressed={range === value} onClick={() => onRange(value)}>{value} days</Button>)}
@@ -136,7 +138,7 @@ function FutureDue({ data, range, onRange }: { data: Data; range: number; onRang
       <Figure label="Per day" value={formatRate(total / range)}
         about={`Cards due in the next ${range} days, today included, divided by ${range}. Overdue cards are left out.`} />
       <Figure label="Daily load" value={formatRate(dailyLoad)}
-        about="About how many reviews a day your studied cards will keep asking for: the sum of 1 / interval in days, as in Anki." />
+        about="About how many reviews a day your studied cards will keep asking for: the sum of 1 / interval in days, as in Anki. Suspended cards are left out." />
     </Figures>
     <BarChart key={range} label={`Cards due on each of the next ${range} days`} colors={[ACCENT]} start="first"
       bars={days.map((count, index) => ({ key: String(index), label: `${name(index)}: ${plural(count, "card")} due`, values: [count] }))}
@@ -146,10 +148,10 @@ function FutureDue({ data, range, onRange }: { data: Data; range: number; onRang
   </Section>;
 }
 
-function RetentionCell({ share }: { share: Share }) {
+function RetentionCell({ share, target }: { share: Share; target: number }) {
   const value = percent(share);
   if (value === null) return <td className="py-2 pl-4 align-top text-xs leading-5 text-muted-foreground">No reviews</td>;
-  const below = share.passed / share.total < DESIRED_RETENTION;
+  const below = share.passed / share.total < target;
   return <td className="py-2 pl-4 align-top">
     <div className="flex flex-col @2xl:flex-row @2xl:items-baseline @2xl:justify-between @2xl:gap-x-2">
       <span className={`text-sm font-medium ${below ? BEHIND : ""}`}>{value}%</span>
@@ -157,12 +159,13 @@ function RetentionCell({ share }: { share: Share }) {
     </div>
     <div aria-hidden="true" className="relative mt-1 h-1 rounded-full bg-muted">
       <div className="h-full rounded-full bg-control-accent" style={{ width: `${value}%` }} />
-      <i className="absolute -top-0.5 h-2 w-0.5 -translate-x-1/2 rounded-full bg-foreground" style={{ left: `${DESIRED_RETENTION * 100}%` }} />
+      <i className="absolute -top-0.5 h-2 w-0.5 -translate-x-1/2 rounded-full bg-foreground" style={{ left: `${target * 100}%` }} />
     </div>
   </td>;
 }
 
-function TrueRetention({ data, period }: { data: Data; period: number }) {
+// `shared` means some modules in view set a target of their own.
+function TrueRetention({ data, period, target, shared }: { data: Data; period: number; target: number; shared: boolean }) {
   const { days, range } = PERIODS[period];
   const selected = data.periods[period].retention;
   const rows = [
@@ -173,19 +176,20 @@ function TrueRetention({ data, period }: { data: Data; period: number }) {
   ];
   const overall = addShares(selected.young, selected.mature);
   const value = percent(overall);
-  const target = Math.round(DESIRED_RETENTION * 100);
-  const gap = value === null ? 0 : Math.round((value - target) * 10) / 10;
+  const goal = Math.round(target * 1000) / 10;
+  const gap = value === null ? 0 : Math.round((value - goal) * 10) / 10;
   const ever = addShares(data.periods[3].retention.young, data.periods[3].retention.mature).total;
-  const about = "Share of answers other than Again on cards in review. Young cards have an interval under 21 days, mature ones 21 days or more. Learning and relearning steps are left out.";
+  const about = "Share of answers other than Again on cards in review. Young cards have an interval under 21 days, mature ones 21 days or more. Learning and relearning steps are left out."
+    + (shared ? " Some modules set their own target; pick one to compare with it." : "");
   if (!ever) return <Section title="True retention" about={about}>
     <Nothing>Shows once you review cards that have left learning.</Nothing>
   </Section>;
-  return <Section title="True retention" detail={`Target ${target}%`} about={about}>
+  return <Section title="True retention" detail={`${shared ? "Default target" : "Target"} ${goal}%`} about={about}>
     <p className="flex flex-wrap items-baseline gap-x-3">
       <span className="font-heading text-4xl font-semibold">{value === null ? "No data" : `${value}%`}</span>
       <span className="text-sm text-muted-foreground">
         {value === null ? `No reviews of learnt cards in the ${range.toLowerCase()}.`
-          : <>{days === null ? "All time" : range}, <span className={overall.passed / overall.total < DESIRED_RETENTION ? BEHIND : ""}>
+          : <>{days === null ? "All time" : range}, <span className={overall.passed / overall.total < target ? BEHIND : ""}>
             {gap === 0 ? "on target" : `${Math.abs(gap)} points ${gap < 0 ? "under" : "over"} target`}
           </span></>}
       </span>
@@ -200,9 +204,9 @@ function TrueRetention({ data, period }: { data: Data; period: number }) {
       <tbody>
         {rows.map(({ name, retention }) => <tr key={name}>
           <th scope="row" className="py-2 text-left align-top text-sm font-normal">{name}</th>
-          <RetentionCell share={retention.young} />
-          <RetentionCell share={retention.mature} />
-          <RetentionCell share={addShares(retention.young, retention.mature)} />
+          <RetentionCell share={retention.young} target={target} />
+          <RetentionCell share={retention.mature} target={target} />
+          <RetentionCell share={addShares(retention.young, retention.mature)} target={target} />
         </tr>)}
       </tbody>
     </table>
@@ -244,7 +248,7 @@ function History({ data, period }: { data: Data; period: number }) {
       </>}
     </Section>
     {total.reviews > 0 && <Section title="Time" detail={byUnit}
-      about="From seeing a card to answering it, at most 60 s per answer. Imported reviews have no time and are left out of every time figure.">
+      about="From seeing a card to answering it, at most 60 s per answer. Reviews without a recorded time, as in some imports, are left out of every time figure.">
       {!total.timed ? <Nothing>These reviews have no recorded time.</Nothing> : <>
         <Figures>
           <Figure label="Total" value={formatTime(total.timeMs)} />
@@ -324,13 +328,13 @@ function Hours({ data, period }: { data: Data; period: number }) {
 function CardStates({ data }: { data: Data }) {
   const total = STATES.reduce((sum, state) => sum + data.cards[state.key], 0);
   return <Section title="Card states" detail={plural(total, "card")}
-    about="The cards you have now. Learning includes relearning. Young cards are in review with an interval under 21 days, mature ones 21 days or more.">
+    about="The cards you have now. Reset cards count as new, and suspended ones only as suspended. Learning includes relearning. Young cards are in review with an interval under 21 days, mature ones 21 days or more.">
     <div aria-hidden="true" className="flex h-3 gap-0.5 overflow-hidden rounded-full">
       {STATES.map(state => data.cards[state.key] > 0 &&
         <span key={state.key} className="min-w-1" style={{ flex: `${data.cards[state.key]} 1 0`, background: state.color }} />)}
     </div>
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 @md:grid-cols-4">
-      {STATES.map(state => <div key={state.key}>
+    <dl className={`grid grid-cols-2 gap-x-4 gap-y-3 ${data.cards.suspended ? "@md:grid-cols-3 @2xl:grid-cols-5" : "@md:grid-cols-4"}`}>
+      {STATES.filter(state => state.key !== "suspended" || data.cards.suspended > 0).map(state => <div key={state.key}>
         <dt className="flex items-center gap-1.5 text-sm text-muted-foreground">
           <i aria-hidden="true" className="size-2.5 rounded-[3px]" style={{ background: state.color }} />{state.name}
         </dt>
@@ -346,7 +350,7 @@ function CardStates({ data }: { data: Data }) {
 function Intervals({ data }: { data: Data }) {
   const summary = intervalSummary(data.cards.intervals);
   const name = (from: number, to: number) => from === to ? formatInterval(from) : `${from} to ${to} days`;
-  return <Section title="Intervals" about="Days from one review to the next, for cards in review now.">
+  return <Section title="Intervals" about="Days from one review to the next, for cards in review, suspended ones included.">
     <Figures columns="">
       <Figure label="Median" value={formatInterval(summary.median)} />
       <Figure label="Longest" value={formatInterval(summary.longest)} sub={`average ${formatInterval(Math.round(summary.average))}`} />
@@ -363,7 +367,7 @@ function Intervals({ data }: { data: Data }) {
 
 function Difficulty({ data }: { data: Data }) {
   const median = data.cards.medianDifficulty!;
-  return <Section title="Difficulty" about="How hard FSRS finds each studied card, from 0% (easiest) to 100%. Harder cards grow their intervals more slowly.">
+  return <Section title="Difficulty" about="How hard FSRS finds each studied card, from 0% (easiest) to 100%. Harder cards grow their intervals more slowly. Suspended cards are included.">
     <Figures>
       <Figure label="Median" value={`${Math.round(median)}%`} sub={plural(data.cards.difficulty.reduce((sum, count) => sum + count, 0), "card")} />
     </Figures>
@@ -392,11 +396,19 @@ export function Statistics() {
   }, []);
   const { data: modules = [], isSuccess: modulesReady } = useModules();
   const moduleId = homeModule(modules, search.module) ?? null;
-  const day = useSyncExternalStore(subscribeDay, () => startOfDay(Date.now()));
+  const options = useQuery({ queryKey: [...dueCountsKey, "study-options"], queryFn: getStudyOptions });
+  const hour = options.data?.global.dayStartHour;
+  const day = useSyncExternalStore(subscribeDay, () => startOfDay(Date.now() - (hour ?? 0) * 3_600_000));
+  const ownTarget = moduleId ? options.data?.overrides[moduleId]?.desiredRetention : undefined;
+  const target = ownTarget ?? options.data?.global.desiredRetention ?? 0.9;
+  const sharedTarget = !moduleId && modules.some(module => {
+    const own = options.data?.overrides[module.id]?.desiredRetention;
+    return own !== undefined && own !== target;
+  });
   const stats = useQuery({
-    queryKey: [...dueCountsKey, "statistics", moduleId, day],
-    queryFn: () => call<Data>("statistics", { moduleId, now: Date.now(), dayStartHour: DAY_START_HOUR }),
-    enabled: modulesReady,
+    queryKey: [...dueCountsKey, "statistics", moduleId, day, hour],
+    queryFn: () => call<Data>("statistics", { moduleId, now: Date.now(), dayStartHour: hour }),
+    enabled: modulesReady && hour !== undefined,
     placeholderData: keepPreviousData,
     gcTime: 0,
   });
@@ -405,11 +417,11 @@ export function Statistics() {
   const data = stats.data;
 
   let body: ReactNode = null;
-  if (stats.isError) {
-    body = <div role="alert">Couldn’t load statistics. <Button variant="link" onClick={() => void stats.refetch()}>Retry</Button></div>;
+  if (stats.isError || options.isError) {
+    body = <div role="alert">Couldn’t load statistics. <Button variant="link" onClick={() => void (options.isError ? options : stats).refetch()}>Retry</Button></div>;
   } else if (data) {
     const cards = STATES.reduce((sum, state) => sum + data.cards[state.key], 0);
-    const studied = cards - data.cards.new;
+    const scheduled = cards > data.cards.new || data.futureDue.overdue > 0 || data.futureDue.days.some(count => count > 0);
     const reviewed = data.days.length > 0;
     if (!cards && !reviewed) {
       body = <Empty line={moduleId ? "No cards in this module yet." : "No cards yet."} action={modules.length
@@ -421,9 +433,9 @@ export function Statistics() {
           <p className="text-sm text-muted-foreground">No reviews yet. Statistics fill in as you study.</p>
           <Button size="sm" onClick={() => void navigateSection("review", moduleId ?? undefined)}>Start reviewing</Button>
         </div>}
-        {studied > 0 && <FutureDue data={data} range={range} onRange={due => update({ due: due === 90 ? 90 : undefined })} />}
+        {scheduled && <FutureDue data={data} range={range} onRange={due => update({ due: due === 90 ? 90 : undefined })} />}
         {reviewed && <>
-          <TrueRetention data={data} period={period} />
+          <TrueRetention data={data} period={period} target={target} shared={sharedTarget} />
           <History data={data} period={period} />
           <AnswerButtons data={data} period={period} />
           <Hours data={data} period={period} />

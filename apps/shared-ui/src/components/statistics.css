@@ -5,6 +5,7 @@
     --stat-learning: #fb2c36;
     --stat-young: #00d492;
     --stat-mature: #007a55;
+    --stat-suspended: #a1a1aa;
     --stat-again: #e7000b;
     --stat-hard: #fe9a00;
     --stat-good: #00bc7d;
@@ -14,6 +15,7 @@
 .dark .statistics {
     --stat-new: #0092e0;
     --stat-young: #00b27a;
+    --stat-suspended: #71717a;
     --stat-hard: #d08700;
     --stat-good: #009966;
 }

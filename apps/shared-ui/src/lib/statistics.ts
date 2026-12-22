@@ -2,9 +2,6 @@
 // number) and the arithmetic that only concerns how they are drawn.
 import { dateKey, offsetDay } from "./home-activity.ts";
 
-export const DESIRED_RETENTION = 0.9;
-export const DAY_START_HOUR = 0;
-
 export type Share = { passed: number; total: number };
 export type Retention = { young: Share; mature: Share };
 export type StudyDay = { day: string; learning: number; young: number; mature: number; timeMs: number; timed: number };
@@ -23,6 +20,7 @@ export type Statistics = {
     learning: number;
     young: number;
     mature: number;
+    suspended: number;
     intervals: [number, number][];
     difficulty: number[];
     medianDifficulty: number | null;
