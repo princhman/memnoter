@@ -23,12 +23,11 @@ export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSec
 }
 
 export function ModuleScopeMenu({ page, selected: scope, onSelect }: {
-  page: ModuleSection | "home" | "statistics";
+  page: ModuleSection | "home";
   selected?: string;
   onSelect: (id?: string) => void;
 }) {
   const { data: modules = [] } = useModules();
-  // Home and Statistics fall back to all modules when theirs is gone.
   const selected = page === "home" || page === "statistics" ? homeModule(modules, scope) : scope;
   const selectedModule = modules.find(module => module.id === selected);
   return (

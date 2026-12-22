@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -8,12 +8,13 @@ import { call } from "@/lib/backend";
 import { getStudyOptions } from "@/lib/card-state";
 import { dueCountsKey } from "@/lib/card-sync";
 import { startOfDay, subscribeDay } from "@/lib/day-clock";
-import { homeModule, offsetDay } from "@/lib/home-activity";
+import { homeActivity, homeModule, offsetDay, type Activity } from "@/lib/home-activity";
 import { useModules } from "@/lib/modules";
 import {
   addShares, formatInterval, formatRate, formatTime, intervalSummary, parseDay, percent, PERIODS,
   plural, reviewBins, type BinUnit, type ReviewBin, type Share, type Statistics as Data,
 } from "@/lib/statistics";
+import { ActivityCalendar } from "./home-charts";
 import { useModuleSectionNavigation } from "./module-section-menu";
 import { BarChart, Explain } from "./statistics-charts";
 import { Button } from "./ui/button";
@@ -117,6 +118,27 @@ function Today({ data }: { data: Data }) {
       <Figure label="Longest streak" value={plural(streak.longest, "day")} />
     </Figures>
   </Section>;
+}
+
+// The year of study days, from the same command as the iOS heatmap. A day
+// opens its modules, which narrow the page.
+function Calendar({ data, moduleId, names, onSelect }: {
+  data: Data;
+  moduleId?: string;
+  names: Map<string, string>;
+  onSelect: (id?: string) => void;
+}) {
+  const history = useQuery({
+    queryKey: [...dueCountsKey, "home", data.day],
+    queryFn: () => call<Activity[]>("home_activity"),
+    gcTime: 0,
+  });
+  const today = useMemo(() => parseDay(data.day), [data.day]);
+  const activity = useMemo(() => homeActivity((history.data ?? []).filter(row => names.has(row.moduleId)), today, moduleId),
+    [history.data, names, today, moduleId]);
+  if (history.isError) return <div role="alert">Couldn’t load activity. <Button variant="link" onClick={() => void history.refetch()}>Retry</Button></div>;
+  if (!history.isSuccess) return null;
+  return <ActivityCalendar key={today.getFullYear()} heading="h2" days={activity} today={today} names={names} onSelect={onSelect} />;
 }
 
 function FutureDue({ data, range, onRange }: { data: Data; range: number; onRange: (range: number) => void }) {
@@ -415,6 +437,7 @@ export function Statistics() {
   const period = Math.max(0, PERIODS.findIndex(item => item.id === search.period));
   const range = search.due === 90 ? 90 : 30;
   const data = stats.data;
+  const names = useMemo(() => new Map(modules.map(m => [m.id, m.name || "Untitled module"])), [modules]);
 
   let body: ReactNode = null;
   if (stats.isError || options.isError) {
@@ -433,6 +456,7 @@ export function Statistics() {
           <p className="text-sm text-muted-foreground">No reviews yet. Statistics fill in as you study.</p>
           <Button size="sm" onClick={() => void navigateSection("review", moduleId ?? undefined)}>Start reviewing</Button>
         </div>}
+        {reviewed && <Calendar data={data} moduleId={moduleId ?? undefined} names={names} onSelect={module => update({ module })} />}
         {scheduled && <FutureDue data={data} range={range} onRange={due => update({ due: due === 90 ? 90 : undefined })} />}
         {reviewed && <>
           <TrueRetention data={data} period={period} target={target} shared={sharedTarget} />

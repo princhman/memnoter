@@ -2,7 +2,7 @@ import { useModuleSectionScope } from "@/components/module-section-menu";
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
-import { isShowingModule, openModuleId } from "@/lib/open-module";
+import { isShowingModule } from "@/lib/open-module";
 import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
 import { FilesPanelButton, PdfHeaderActions } from "@/components/pdf-header-actions";
@@ -191,17 +191,12 @@ const NormalRootLayout = () => {
   useCommand({ id: "review.all", icon: Layers, title: "Review all cards", keywords: ["flashcards"],
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
   });
-  // Scoped to the module in view, like Anki's statistics for the current deck.
-  const openStatistics = useCallback(() => {
-    const scope = openModuleId(router.state.matches) ?? (router.state.location.search as { module?: string }).module;
-    return navigate({ to: "/statistics", search: scope ? { module: scope } : {} });
-  }, [navigate, router]);
-  useCommand({ id: "statistics.open", icon: ChartColumn, title: "Statistics", keywords: ["stats", "retention", "reviews"],
-    run: openStatistics,
-  });
-  const cardScope = useModuleSectionScope();
+  const sectionScope = useModuleSectionScope();
   useCommand({ ...action("navigation.cards"), icon: PanelsTopLeft, keywords: ["browse", "flashcards", "anki"],
-    run: async () => { await navigate({ to: "/cards", search: { module: cardScope } }); },
+    run: async () => { await navigate({ to: "/cards", search: { module: sectionScope } }); },
+  });
+  useCommand({ ...action("navigation.statistics"), icon: ChartColumn, keywords: ["stats", "retention", "reviews", "activity"],
+    run: async () => { await navigate({ to: "/statistics", search: { module: sectionScope } }); },
   });
   useCommand({
     ...action("settings.open"), icon: Settings,

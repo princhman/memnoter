@@ -18,6 +18,8 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "navigation.review", title: "Go to Review", keys: "Alt-r" },
   { id: "navigation.cards", title: "Go to Cards", keys: "Alt-c" },
   { id: "navigation.all.cards", title: "Go to Cards in all modules", keys: "Alt-Shift-c" },
+  { id: "navigation.statistics", title: "Go to Statistics", keys: "Alt-s" },
+  { id: "navigation.all.statistics", title: "Go to Statistics in all modules", keys: "Alt-Shift-s" },
   { id: "navigation.all.files", title: "Go to Files in all modules", keys: "Alt-Shift-f" },
   { id: "navigation.all.questions", title: "Go to Questions in all modules", keys: "Alt-Shift-q" },
   { id: "navigation.all.review", title: "Go to Review in all modules", keys: "Alt-Shift-r" },

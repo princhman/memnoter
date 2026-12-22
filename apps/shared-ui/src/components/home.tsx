@@ -58,7 +58,7 @@ export function Home() {
         </div>, actions)}
       {history.isError ? <div role="alert">Couldn’t load activity. <Button variant="link" onClick={() => void history.refetch()}>Retry</Button></div>
         : history.isSuccess &&
-          <ActivityCalendar key={today.getFullYear()} days={activity} today={today} names={names} onSelect={setScope} module={selected} />}
+          <ActivityCalendar key={today.getFullYear()} days={activity} today={today} names={names} onSelect={setScope} />}
     </div>
   );
 }
