@@ -7,7 +7,7 @@ import { NoCards, ReviewStatus, StudyFinished, UnindexedNotes } from "@/componen
 import { Button } from "@/components/ui/button";
 import { CardFace } from "@/components/card-face";
 import { ReviewControls } from "@/components/review-controls";
-import { createdAtCutoff, dueCountsKey, flushCardSyncs } from "@/lib/card-sync";
+import { createdAtCutoff, dueCountsKey, flushCardSyncs, useDueCounts } from "@/lib/card-sync";
 import { GRADES } from "@/lib/fsrs";
 import { setModulePage } from "@/lib/store";
 import { requestCardReveal } from "@/lib/card-reveal";
@@ -166,6 +166,7 @@ function Review() {
 
   // Only an untouched, empty review asks whether there is a card anywhere.
   const checkForCards = !selection && finished && nextDueAt === null && reviewed === 0;
+  const due = useDueCounts(!selection && finished && nextDueAt === null);
   const leaveStudy = () => {
     clearParkedReview();
     void router.navigate({ to: "/review", search: { module: moduleId }, replace: true, state: {} });
@@ -201,10 +202,11 @@ function Review() {
           <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
         )}
         {finished && selection && <StudyFinished reviewed={reviewed} onLeave={leaveStudy} />}
-        {finished && !selection && (!checkForCards || !anyCards.isPending) && (
+        {finished && !selection && (!checkForCards || !anyCards.isPending) && (nextDueAt !== null || !due.isPending) && (
           checkForCards && anyCards.data === false && unindexed.length === 0
             ? <NoCards onImport={capabilities.folderImport ? () => requestApp(IMPORT_ANKI_EVENT) : undefined} />
-            : <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}>
+            : <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}
+                dailyLimit={due.limitFor(moduleId)}>
                 {nextDueAt === null && isTauri() && <Button variant="secondary" className="mt-2" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>}
                 {nextDueAt !== null && canShowNow && (
                   <Button variant="secondary" className="mt-2" onClick={() => showNow()}>
