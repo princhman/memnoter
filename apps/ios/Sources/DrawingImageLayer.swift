@@ -1,6 +1,13 @@
 import PencilKit
 import UniformTypeIdentifiers
 
+private final class ImageSelectionOutline: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || CGRect(x: bounds.maxX - 22, y: bounds.maxY - 22,
+                                                         width: 44, height: 44).contains(point)
+    }
+}
+
 /// Images use scroll content coordinates. Whiteboard positions are stored in
 /// world coordinates and adjusted only when the PencilKit workspace recentres.
 @MainActor
@@ -10,7 +17,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     typealias ValidatePaste = @MainActor ([DrawingImage], @MainActor () -> Void) async throws -> Bool
 
     let content = UIView()
-    private let outline = UIView()
+    private let outline = ImageSelectionOutline()
     private let handle = UIView()
     let removeButton = UIButton(type: .system)
     private weak var canvas: DrawingCanvas?
@@ -62,7 +69,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         content.isUserInteractionEnabled = false
         content.bounds.size = CGSize(width: 1, height: 1)
         content.layer.anchorPoint = .zero
-        outline.isUserInteractionEnabled = false
         outline.layer.borderWidth = 2
         outline.layer.borderColor = UIColor(named: "BrandAccent")?.cgColor ?? UIColor.systemBlue.cgColor
         handle.backgroundColor = UIColor(named: "BrandAccent") ?? .systemBlue
@@ -86,10 +92,12 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         rightClick = UITapGestureRecognizer(target: self, action: #selector(showMenu(_:)))
         rightClick.buttonMaskRequired = .secondary
         rightClick.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
-        for gesture in [tap!, pan!, hold!, rightClick!] {
+        for gesture in [tap!, hold!, rightClick!] {
             gesture.delegate = self
             canvas.addGestureRecognizer(gesture)
         }
+        pan.delegate = self
+        outline.addGestureRecognizer(pan)
         tap.isEnabled = false
         pan.isEnabled = false
         canvas.panGestureRecognizer.require(toFail: pan)
@@ -378,11 +386,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard canEdit(), !(touch.view is UIControl) else { return false }
         if gestureRecognizer === hold { return acceptsLongPress() && (canPaste || canDelete) }
-        if gestureRecognizer === pan {
-            guard importing == nil, selection != nil, zoom > 0 else { return false }
-            let point = touch.location(in: canvas)
-            return outline.frame.contains(point) || isOverHandle(point)
-        }
+        if gestureRecognizer === pan { return importing == nil && selection != nil && zoom > 0 }
         return true
     }
 
