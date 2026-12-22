@@ -45,8 +45,15 @@ export function browserHarness(file) {
       try {
         server = await viteServer({
           root, ...options, cacheDir,
+          plugins: [{
+            name: 'test-no-file-watcher',
+            configResolved(config) {
+              // Vite drops null overrides when merging the test and app configs.
+              config.server.watch = null;
+            },
+          }, ...(options.plugins ?? [])],
           optimizeDeps: { ...options.optimizeDeps, entries: ['*.html', 'tests/browser/*.html'] },
-          server: { port: 0, strictPort: false, ...options.server, hmr: false, watch: null },
+          server: { port: 0, strictPort: false, ...options.server, hmr: false },
         });
         // Finish the full entry scan and prebundle before the first navigation.
         // This avoids newly discovered dependencies invalidating a live page.
