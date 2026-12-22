@@ -93,7 +93,7 @@ struct TabletBreadcrumb: View {
     // A popover lets both selectors share a separate trailing indicator.
     private func choices(includeModules: Bool, includeSections: Bool) -> some View {
         let moduleCount = includeModules ? modules.count + 1 : 0
-        let sectionCount = includeSections ? (questionsEnabled ? 4 : 3) : 0
+        let sectionCount = includeSections ? (questionsEnabled ? 5 : 4) : 0
         let combined = includeModules && includeSections
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -118,6 +118,7 @@ struct TabletBreadcrumb: View {
                     sectionButton("files", icon: "doc.text")
                     if questionsEnabled { sectionButton("questions", icon: "questionmark.circle") }
                     sectionButton("review", icon: "rectangle.stack")
+                    sectionButton("todo", icon: "checklist")
                 }
             }
             .padding(.horizontal, 18)

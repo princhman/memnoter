@@ -14,6 +14,7 @@ struct RootView: View {
     private var phoneSplitLayout: Bool { isPhone && horizontalSizeClass == .regular }
     private var showCompactSidebarButton: Bool {
         isPhone && horizontalSizeClass == .compact && !returnToFiles
+            && !returningToTodo
             && !(selected == "questions" && session?.worksheetChrome != nil)
     }
     private var canToggleSidebar: Bool { !isPhone || horizontalSizeClass == .regular }
@@ -33,6 +34,15 @@ struct RootView: View {
         nonmutating set { savedQuestionsScope = newValue ?? "" }
     }
     @State private var reviewModule: String?
+    @AppStorage("todoModuleScope") private var savedTodoScope = ""
+    private var todoScope: String? {
+        get { store.modules.contains { $0.id == savedTodoScope } ? savedTodoScope : nil }
+        nonmutating set { savedTodoScope = newValue ?? "" }
+    }
+    @State private var todos = TodoStore()
+    @State private var todoCapture: TodoCapture?
+    @State private var returningToTodo = false
+    @State private var todoPdf: TodoPdfDestination?
     @State private var search = ""
     @State private var hits: [SearchHit] = []
     @State private var showSearch = false
@@ -87,6 +97,7 @@ struct RootView: View {
         case "questions": questionsModule
         case "files": filesModuleFilter
         case "review": reviewModule
+        case "todo": todoScope
         default: module?.id
         }
     }
@@ -132,10 +143,11 @@ struct RootView: View {
     }
     private var sectionTitle: String {
         if selected == "questions" { return "Questions" }
+        if selected == "todo" { return "Todo" }
         return module?.name ?? (selected == "review" ? "Review" : selected == "files" ? "Files" : "Home")
     }
     private var sidebarDestination: String? {
-        if ["questions", "files", "review"].contains(selected ?? ""), let sectionScope { return sectionScope }
+        if ["questions", "files", "review", "todo"].contains(selected ?? ""), let sectionScope { return sectionScope }
         return selected
     }
     private var navigationWithPresentations: AnyView {
@@ -156,7 +168,7 @@ struct RootView: View {
                         for id in updated.intersection(expandedSidebarModules) { sidebarSectionRevisions[id, default: 0] += 1 }
                     }
                     await store.refresh()
-                    if let selected, selected != "home", selected != "review", selected != "files", selected != "questions", !store.modules.contains(where: { $0.id == selected }) { self.selected = "home" }
+                    if let selected, !isDestination(selected) { self.selected = "home"; returningToTodo = false }
                 } catch { store.error = error.localizedDescription }
             }
         }
@@ -189,6 +201,10 @@ struct RootView: View {
                 else { restored.onReady = restoreNavigation }
             }
         }
+        .task(id: store.client != nil) { await refreshTodos() }
+        .onReceive(NotificationCenter.default.publisher(for: .syncDidApply)) { _ in Task { await refreshTodos() } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in todos.today = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in todos.today = Date() }
         .task(id: SidebarTrackingRequest(generation: session?.generation, ready: session?.ready == true, enabled: sidebarSectionsEnabled)) {
             if !sidebarSectionsEnabled {
                 expandedSidebarModules.removeAll()
@@ -290,6 +306,13 @@ struct RootView: View {
     private var navigationWithAlerts: AnyView {
         navigationWithPresentations
             .background { UpdateNoticeView(required: store.sync?.updateRequired == true) }
+        .sheet(item: $todoCapture) { capture in
+            if let client = store.client { TodoCaptureSheet(client: client, store: todos, capture: capture) }
+        }
+        .alert("Todo", isPresented: Binding(get: { todos.error != nil && todoCapture == nil },
+                                           set: { if !$0 { todos.error = nil } })) {
+            Button("OK") { todos.error = nil }
+        } message: { Text(todos.error ?? "") }
         .alert("Memnoter", isPresented: Binding(get: { store.error != nil || session?.error != nil }, set: { if !$0 { store.error = nil; session?.error = nil } })) { Button("OK") { store.error = nil; session?.error = nil } } message: { Text(store.error ?? session?.error ?? "") }
         .rootViewBoundary()
     }
@@ -299,6 +322,17 @@ struct RootView: View {
         .onChange(of: session?.questionsOpen) { _, _ in synchronizeQuestions() }
         .onChange(of: session?.questionsModuleId) { _, _ in synchronizeQuestions() }
         .onChange(of: session?.requestedModule) { _, _ in handleModuleRequest() }
+        .onChange(of: session?.generation, initial: true) { _, _ in
+            session?.noteTodoAction = { [weak session] in
+                if let session { captureNoteTodo(session) }
+            }
+        }
+        .onChange(of: session?.requestedTodoCapture?.id) { _, _ in
+            guard selected == "questions", let capture = session?.requestedTodoCapture,
+                  store.modules.contains(where: { $0.id == capture.moduleId }) else { return }
+            session?.requestedTodoCapture = nil
+            todoCapture = capture
+        }
         .onChange(of: librarySession?.requestedModule) { _, destination in
             guard let destination, let viewer = librarySession else { return }
             viewer.requestedModule = nil
@@ -409,7 +443,10 @@ struct RootView: View {
                     } catch is CancellationError { }
                     catch { store.error = String(describing: error) }
                 }
-            } else { backgroundWork?.cancel(); store.sync?.resume(); Task { await store.refresh() } }
+            } else {
+                todos.today = Date()
+                backgroundWork?.cancel(); store.sync?.resume(); Task { await store.refresh(); await refreshTodos() }
+            }
         }
         .rootViewBoundary()
     }
@@ -441,7 +478,7 @@ struct RootView: View {
     }
 
     private var sidebar: AnyView {
-        RootSidebarList(selection: Binding(get: { sidebarDestination }, set: { if let destination = $0, isDestination(destination) { if destination == "review" { reviewModule = nil }; if destination == "files" { filesModuleFilter = nil }; navigate(destination) } }), destinations: sidebarDestinations, modules: sidebarModules, results: sidebarResults)
+        RootSidebarList(selection: Binding(get: { sidebarDestination }, set: { if let destination = $0, isDestination(destination) { selectSidebarDestination(destination) } }), destinations: sidebarDestinations, modules: sidebarModules, results: sidebarResults)
         .listStyle(.sidebar)
         .background { SidebarPresenceProbe(onScreen: $sidebarOnScreen) }
         .refreshable { await manualSync() }
@@ -513,6 +550,13 @@ struct RootView: View {
         .rootViewBoundary()
     }
 
+    private func selectSidebarDestination(_ destination: String) {
+        if destination == "review" { reviewModule = nil }
+        if destination == "files" { filesModuleFilter = nil }
+        if destination == "todo" { todoScope = nil }
+        navigate(destination)
+    }
+
     private var sidebarDestinations: AnyView {
         AnyView(Group {
             destinationLink("home") { Label("Home", systemImage: "house") }
@@ -531,6 +575,17 @@ struct RootView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
+            }
+            destinationLink("todo") {
+                HStack {
+                    Label("Todo", systemImage: "checklist")
+                    Spacer()
+                    if todos.dueCount > 0 {
+                        Text(todos.dueCount.formatted()).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                            .accessibilityLabel("\(todos.dueCount) due")
+                    }
+                }
+                .accessibilityIdentifier("sidebar.todo")
             }
         })
     }
@@ -684,8 +739,11 @@ struct RootView: View {
     @AppStorage("worksheet.drawing.height") private var worksheetDrawingHeight = 0.55
 
     private var detail: AnyView {
-        VStack(spacing: 0) {
-            if selected == "review", let client = store.client {
+        ZStack {
+          VStack(spacing: 0) {
+            if selected == "todo" {
+                Color(uiColor: .systemBackground)
+            } else if selected == "review", let client = store.client {
                 ReviewView(client: client, directory: store.directory, moduleId: reviewModule,
                            preferences: store.preferences,
                            compactBreadcrumb: usesCompactReviewToolbar ? { width in AnyView(compactReviewBreadcrumb(width)) } : nil,
@@ -702,7 +760,7 @@ struct RootView: View {
                 library(client)
                     .fullScreenCover(item: $standaloneLibraryDocument) { document in
                         if document.kind == "pdf" {
-                            StandalonePdfReader(client: client, document: document)
+                            StandalonePdfReader(client: client, document: document, todos: todos)
                         } else {
                             StandaloneDocumentReader(client: client, directory: store.directory, preferences: store.preferences, document: document)
                         }
@@ -761,28 +819,46 @@ struct RootView: View {
                     .disabled(busy)
             }
         }
+          if let client = store.client, selected == "todo" || returningToTodo {
+              TodoView(client: client, store: todos, modules: store.modules, moduleId: todoScope, open: openTodoSource)
+                  .opacity(selected == "todo" ? 1 : 0)
+                  .allowsHitTesting(selected == "todo")
+                  .accessibilityHidden(selected != "todo")
+                  .fullScreenCover(item: $todoPdf) { target in
+                      StandalonePdfReader(client: client, document: target.document, todos: todos,
+                                          initialPage: target.page)
+                  }
+          }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
         .onChange(of: session?.filesOpen) { _, open in
             if open != true { primaryLibraryDocumentId = nil }
         }
-        .ignoresSafeArea(.keyboard)
+        .ignoresSafeArea(selected == "todo" ? [] : .keyboard)
         .ignoresSafeArea(.container, edges: immersive ? .all : (questionsUnderBar ? .top : []))
         .toolbar(immersive ? .hidden : .automatic, for: .navigationBar)
         .statusBarHidden(immersive)
         .toolbar(removing: .sidebarToggle)
         // In portrait the sidebar is the previous column. Keep its icon the
         // same as in landscape, reserving chevrons for in-content navigation.
-        .navigationBarBackButtonHidden(isPhone && (horizontalSizeClass == .compact || returnToFiles || (selected == "questions" && session?.worksheetChrome != nil)))
+        .navigationBarBackButtonHidden(isPhone && (horizontalSizeClass == .compact || returnToFiles || returningToTodo || (selected == "questions" && session?.worksheetChrome != nil)))
         // PDF controls own the iPad bar; a competing title can collapse to just an ellipsis.
         .modifier(QuestionScrollEdge(hidden: questionsUnderBar))
         .toolbarBackground(questionsUnderBar ? .hidden : .automatic, for: .navigationBar)
-        .navigationTitle(!isPhone || selected == "questions" || phoneSplitLayout || module != nil || ["files", "review"].contains(selected ?? "") ? "" : sectionTitle)
+        .navigationTitle(!isPhone || selected == "questions" || phoneSplitLayout || module != nil || ["files", "review", "todo"].contains(selected ?? "") ? "" : sectionTitle)
         .navigationBarTitleDisplayMode(.inline)
         .rootViewBoundary()
         .toolbar {
             if showCompactSidebarButton {
                 ToolbarItem(placement: .topBarLeading) {
                     CompactSidebarButton()
+                }
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+            }
+            if isPhone && returningToTodo && session?.pdfReader == nil {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: backToTodo) { Image(systemName: "chevron.backward") }
+                        .accessibilityLabel("Back to Todo")
                 }
                 if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
             }
@@ -869,7 +945,7 @@ struct RootView: View {
                     if module != nil || selected == "questions", let reader = session?.pdfReader {
                         Text(reader.title).lineLimit(1).truncationMode(.middle)
                             .accessibilityIdentifier("module.title")
-                    } else if module != nil || ["files", "review", "questions"].contains(selected ?? "") {
+                    } else if module != nil || ["files", "review", "questions", "todo"].contains(selected ?? "") {
                         phoneBreadcrumb
                     } else {
                         Text(sectionTitle)
@@ -898,7 +974,7 @@ struct RootView: View {
                 if isPhone, let reader = session.pdfReader {
                     ToolbarItem(placement: .topBarLeading) {
                         Button(action: leaveFile) {
-                            Label(returnToFiles ? "Files" : selected == "questions" ? "Questions" : "Note", systemImage: returnToFiles ? "chevron.backward" : "xmark")
+                            Label(returningToTodo ? "Todo" : returnToFiles ? "Files" : selected == "questions" ? "Questions" : "Note", systemImage: returningToTodo || returnToFiles ? "chevron.backward" : "xmark")
                         }
                         .labelStyle(.titleAndIcon)
                         .accessibilityLabel(fileBackLabel)
@@ -917,9 +993,9 @@ struct RootView: View {
                     }
                 } else if primaryFileContent, let reader = session.pdfReader {
                     ToolbarItem(placement: .primaryAction) {
-                        TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 }) {
-                            beginPdfImport(reader.moduleId)
-                        }
+                        TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth,
+                                       measuredWidth: { pdfToolsContentWidth = $0 }, addPdf: { beginPdfImport(reader.moduleId) },
+                                       addTodo: { capturePdfTodo(reader) })
                     }
 
                 }
@@ -1009,7 +1085,7 @@ struct RootView: View {
             pdfTools: AnyView(Group {
                 if let reader = session.pdfReader {
                     TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 },
-                                   addPdf: { beginPdfImport(reader.moduleId) }, library: preview)
+                                   addPdf: { beginPdfImport(reader.moduleId) }, library: preview, addTodo: { capturePdfTodo(reader) })
                     .padding(.horizontal, 4)
                     .disabled(preview != nil && (busy || !previewLoaded))
                 }
@@ -1035,13 +1111,15 @@ struct RootView: View {
     }
     private var returnToFiles: Bool { primaryLibraryDocumentId != nil && primaryFileContent }
     private var fileBackLabel: String {
-        returnToFiles ? "Back to files" : selected == "questions" ? "Back to questions" : "Back to note"
+        returningToTodo ? "Back to Todo" : returnToFiles ? "Back to files" : selected == "questions" ? "Back to questions" : "Back to note"
     }
     private func leaveFile() {
-        if returnToFiles { navigate("files") }
+        if returningToTodo { backToTodo() }
+        else if returnToFiles { navigate("files") }
         else { session?.pdfCommand(.backToNote) }
     }
     private var tabletBackAction: (() -> Void)? {
+        if returningToTodo { return backToTodo }
         if selected == "files" { return nil }
         if primaryFileContent, let reader = session?.pdfReader,
            returnToFiles || selected == "questions" || !reader.fullscreen || !reader.supportsReaderTools {
@@ -1128,6 +1206,7 @@ struct RootView: View {
                     Text("Files").tag("files")
                     if session != nil { Text("Questions").tag("questions") }
                     Text("Review").tag("review")
+                    Text("Todo").tag("todo")
                 }
             } label: {
                 Label(currentSection.capitalized, systemImage: "chevron.down")
@@ -1164,6 +1243,7 @@ struct RootView: View {
         case "questions": navigate("questions", questionScope: scope)
         case "files": filesModuleFilter = scope; navigate("files")
         case "review": reviewModule = scope; navigate("review")
+        case "todo": todoScope = scope; navigate("todo")
         default: break
         }
     }
@@ -1178,6 +1258,7 @@ struct RootView: View {
         case "questions": navigate("questions", questionScope: scope)
         case "files": filesModuleFilter = scope
         case "review": reviewModule = scope
+        case "todo": todoScope = scope
         default:
             if let scope { navigate(scope) } else { navigate("home") }
         }
@@ -1209,7 +1290,8 @@ struct RootView: View {
 
     @ViewBuilder private func compactPdfActions(_ session: WebSession, reader: PdfReaderState) -> some View {
         Section("Document") {
-            PdfFileMenu(session: session, reader: reader) { beginPdfImport(reader.moduleId) }.actions
+            PdfFileMenu(session: session, reader: reader, addPdf: { beginPdfImport(reader.moduleId) },
+                        addTodo: { capturePdfTodo(reader) }).actions
         }
         if reader.supportsReaderTools {
             Section("Tools") {
@@ -1253,6 +1335,7 @@ struct RootView: View {
                 .disabled(!session.state.canRedo).menuActionDismissBehavior(.disabled)
         }
         Section {
+            addNoteTodoButton(session)
             Button { showingContents = true } label: { Label("Contents", systemImage: "list.bullet.indent") }
             Button { showingFind = true; findFocused = true } label: { Label("Find in note", systemImage: "magnifyingglass") }
         }
@@ -1278,6 +1361,7 @@ struct RootView: View {
     }
 
     @ViewBuilder private func noteActions(_ session: WebSession, includePdf: Bool = true) -> some View {
+        addNoteTodoButton(session)
         if session.state.inTable {
             Menu {
                 TableEditingActions(session: session)
@@ -1303,7 +1387,7 @@ struct RootView: View {
     // iPad keeps its existing selection-driven NavigationLinks.
     @ViewBuilder private func destinationLink<Content: View>(_ destination: String, @ViewBuilder label: () -> Content) -> some View {
         if isPhone {
-            Button { if destination == "review" { reviewModule = nil }; if destination == "files" { filesModuleFilter = nil }; navigate(destination) } label: { label() }
+            Button { selectSidebarDestination(destination) } label: { label() }
                 .foregroundStyle(.primary)
         } else {
             NavigationLink(value: destination, label: label)
@@ -1427,7 +1511,7 @@ struct RootView: View {
     }
     /// Folder rows are tagged by the List's ForEach too; only pages and modules navigate.
     private func isDestination(_ id: String) -> Bool {
-        ["home", "review", "files", "questions"].contains(id) || store.modules.contains { $0.id == id }
+        ["home", "review", "files", "questions", "todo"].contains(id) || store.modules.contains { $0.id == id }
     }
     @ViewBuilder private func folderRow(_ item: SidebarItem) -> some View {
         Button {
@@ -1555,6 +1639,7 @@ struct RootView: View {
             Button("Questions", systemImage: "questionmark.circle") { navigate("questions", questionScope: module.id) }
         }
         Button("Review", systemImage: "rectangle.stack") { reviewModule = module.id; navigate("review") }
+        Button("Todo", systemImage: "checklist") { todoScope = module.id; navigate("todo") }
         Button("Add files", systemImage: "doc.badge.plus") { beginPdfImport(module.id) }
         let items = store.sidebarItems
         let folders = items.filter(\.isFolder)
@@ -1784,7 +1869,7 @@ struct RootView: View {
         try await session.open(document.moduleId)
         _ = try await session.callEditor(.openDocument, ["documentId": document.id], parameters: ["documentId"])
     }
-    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false, mentionReference: NoteMentionReference? = nil) {
+    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false, mentionReference: NoteMentionReference? = nil, fromTodo: Bool = false) {
         guard !busy else { return }
         if (sidebarTarget != nil || mentionReference != nil) && session?.ready != true { return }
         let generation = session?.generation
@@ -1858,6 +1943,7 @@ struct RootView: View {
                 }
                 if moduleExists { store.recordOpenedModule(destination) }
                 selected = destination
+                returningToTodo = fromTodo
                 if isPhone { phoneColumn = .detail }
                 if let sidebarTarget, let session, session.generation == generation {
                     try await applySidebarDestination(sidebarTarget, to: destination, in: session)
@@ -1869,6 +1955,67 @@ struct RootView: View {
                 await store.refresh()
             } catch { store.error = String(describing: error) }
         }
+    }
+
+    private func refreshTodos() async {
+        guard let client = store.client else { return }
+        await todos.refresh(client)
+    }
+
+    private func backToTodo() { navigate("todo") }
+
+    private func openTodoSource(_ item: TodoItem) {
+        guard let source = item.source, let client = store.client, !busy else { return }
+        switch source.type {
+        case .heading, .question:
+            guard let owner = source.moduleId, store.modules.contains(where: { $0.id == owner }) else {
+                store.error = "The linked module is no longer available."
+                return
+            }
+            guard session?.ready == true else { store.error = "The editor is loading. Try again."; return }
+            let heading = source.type == .heading
+            guard let id = heading ? source.headingId : source.questionId else { return }
+            navigate(heading ? owner : "questions", questionScope: heading ? nil : owner,
+                     mentionReference: NoteMentionReference(kind: heading ? .heading : .question, nodeId: id), fromTodo: true)
+        case .pdf:
+            guard let id = source.documentId, let page = source.page else { return }
+            Task {
+                do {
+                    let documents: [LibraryDocument] = try await client.call("list_documents", Empty())
+                    guard selected == "todo" else { return }
+                    guard let document = documents.first(where: { $0.id == id && $0.kind == "pdf" }),
+                          page > 0, document.pageCount.map({ page <= $0 }) ?? true else {
+                        store.error = "The linked PDF page is no longer available."
+                        return
+                    }
+                    todoPdf = TodoPdfDestination(document: document, page: page)
+                } catch { store.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func addNoteTodoButton(_ session: WebSession) -> some View {
+        Button("Add to Todo", systemImage: "checklist") { captureNoteTodo(session) }
+            .disabled(busy || !session.ready)
+    }
+
+    private func captureNoteTodo(_ session: WebSession) {
+        guard let module, session.ready, !busy, !session.questionsOpen else { return }
+        Task {
+            do {
+                let capture = try await session.readTodoCapture(module)
+                guard selected == module.id, self.session === session else { return }
+                todoCapture = capture
+            } catch { store.error = error.localizedDescription }
+        }
+    }
+
+    private func capturePdfTodo(_ reader: PdfReaderState) {
+        guard let id = reader.activeId, reader.supportsReaderTools, reader.page > 0 else { return }
+        let module = reader.moduleId.isEmpty ? nil : reader.moduleId
+        let source = TodoSource(type: .pdf, label: "\(reader.title), page \(reader.page)",
+                                moduleId: module, documentId: id, page: reader.page)
+        todoCapture = TodoCapture(moduleId: module, source: source)
     }
 
     private func applySidebarDestination(_ target: SidebarNoteDestination, to id: String, in session: WebSession) async throws {
@@ -1895,10 +2042,21 @@ struct RootView: View {
     }
 }
 
+private struct TodoPdfDestination: Identifiable {
+    let document: LibraryDocument
+    let page: Int
+    var id: String { document.id }
+}
+
 struct NoteMentionReference {
     enum Kind: String { case heading, image, question, worksheet }
     let kind: Kind
     let nodeId: String
+
+    init(kind: Kind, nodeId: String) {
+        self.kind = kind
+        self.nodeId = nodeId
+    }
 
     init?(_ payload: [String: Any]?) {
         guard let rawKind = payload?["kind"] as? String, let kind = Kind(rawValue: rawKind),
@@ -1938,6 +2096,7 @@ private struct PdfFileMenu: View {
     var iconOnly = false
     let addPdf: () -> Void
     var library: LibraryPdfActions? = nil
+    var addTodo: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -1958,6 +2117,9 @@ private struct PdfFileMenu: View {
         .accessibilityValue(reader.title)
     }
     @ViewBuilder var actions: some View {
+            if let addTodo, reader.supportsReaderTools, reader.activeId != nil, reader.page > 0 {
+                Button("Add to Todo", systemImage: "checklist", action: addTodo)
+            }
             if library == nil && reader.fullscreen {
                 Button { session.pdfCommand(.backToNote) } label: {
                     Label(session.questionsOpen ? "Back to questions" : "Back to note", systemImage: "chevron.backward")
@@ -2228,6 +2390,7 @@ private struct TabletPdfTools: View {
     let measuredWidth: (CGFloat) -> Void
     let addPdf: () -> Void
     var library: LibraryPdfActions? = nil
+    var addTodo: (() -> Void)? = nil
     private var expanded: Bool { library?.expanded ?? reader.fullscreen }
     // Stay compact until measured so the system doesn't overflow the whole group first.
     @State private var controlsWidth: CGFloat = 36
@@ -2308,7 +2471,7 @@ private struct TabletPdfTools: View {
 
     private var controls: some View {
         HStack(spacing: 4) {
-            PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library)
+            PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library, addTodo: addTodo)
                 .frame(minWidth: 36, minHeight: 44)
             if reader.supportsReaderTools {
                 if reader.pageCount > 1 {

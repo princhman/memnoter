@@ -230,6 +230,12 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   const addToTodo = (questionId: string, title: string) => {
     const name = modules?.find(module => module.id === moduleId)?.name || "Untitled module";
     const label = `${name} / ${/^\d+$/.test(title) ? `Question ${title}` : title}`;
+    if (isNativeHost()) {
+      postNativeEvent("captureTodo", {
+        module_id: moduleId, title: "", source: { type: "question", module_id: moduleId, question_id: questionId, label },
+      });
+      return;
+    }
     openTodoCapture({ moduleId, label, source: { type: "question", moduleId, questionId, label } });
   };
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
@@ -693,8 +699,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
               { partStyle: style, label: `Label parts ${example}`, icon: <ListOrdered />, disabled: busy, run: () => void relabelParts(qid, part.id, style) })) : []),
             { label: "Move up", icon: <ArrowUp />, disabled: busy || rowIndex === 0, run: () => move(rowIndex - 1) },
             { label: "Move down", icon: <ArrowDown />, disabled: busy || rowIndex === rowCount - 1, run: () => move(rowIndex + 1) },
-            // Todo has no page in the iPhone and iPad app.
-            ...(root && !isNativeHost() ? [{ label: "Add to Todo", icon: <ListTodo />, run: () => addToTodo(qid, label) }] : []),
+            ...(root ? [{ label: "Add to Todo", icon: <ListTodo />, run: () => addToTodo(qid, label) }] : []),
             { label: root ? "Delete question" : "Delete part", icon: <Trash2 />, disabled: busy, destructive: true,
               run: () => void run({ kind: root ? "deleteQuestion" : "deletePart", ...pin, partId: root ? undefined : part.id }) },
           ];
