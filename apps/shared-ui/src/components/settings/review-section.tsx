@@ -3,7 +3,7 @@ import { useSelector } from "@tanstack/react-store";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { isTauri } from "@/lib/backend";
-import { applyAnkiStudyDefaults, getStudyOptions, setStudyOptions, type GlobalStudyOptions } from "@/lib/card-state";
+import { applyAnkiStudyDefaults, undoAnkiStudyDefaults } from "@/lib/card-state";
 import { appStore, setAutoplayAudio, setLearnAhead, setSkipCardsCreatedToday } from "@/lib/store";
 import { SettingSwitch } from "./setting-switch";
 import { settingsCopy, studyCopy } from "./settings-copy";
@@ -14,18 +14,13 @@ function AnkiDefaults() {
   const apply = async () => {
     setBusy(true);
     try {
-      const { global: previous } = await getStudyOptions();
-      await applyAnkiStudyDefaults();
-      const { global: applied } = await getStudyOptions();
-      const changed = (Object.keys(applied) as (keyof GlobalStudyOptions)[]).filter(field => previous[field] !== applied[field]);
-      if (!changed.length) return;
+      const previous = await applyAnkiStudyDefaults();
+      if (!Object.keys(previous).length) return;
       toast("Anki study settings applied", { action: {
         label: "Undo",
         onClick: async () => {
           try {
-            const { global: current } = await getStudyOptions();
-            const restore = changed.filter(field => current[field] === applied[field]);
-            if (restore.length) await setStudyOptions(null, Object.fromEntries(restore.map(field => [field, previous[field]])));
+            await undoAnkiStudyDefaults(previous);
           } catch (error) {
             toast.error("Could not undo Anki study settings", { description: String(error) });
           }

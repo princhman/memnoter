@@ -162,7 +162,11 @@ export function setStudyOptions(moduleId: string | null, patch: Partial<GlobalSt
 }
 
 export function applyAnkiStudyDefaults(permit?: WritePermit) {
-  return writeStudyData<void>('apply_anki_study_defaults', {}, permit);
+  return writeStudyData<Partial<GlobalStudyOptions>>('apply_anki_study_defaults', {}, permit);
+}
+
+export function undoAnkiStudyDefaults(previous: Partial<GlobalStudyOptions>) {
+  return writeStudyData<void>("undo_anki_study_defaults", { previous });
 }
 
 export function studyDay(now = Date.now()) {

@@ -1510,6 +1510,35 @@ mod tests {
     }
 
     #[test]
+    fn undoing_the_anki_preset_keeps_other_edits() {
+        let f = Fixture::new();
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(9))]),
+            vec![],
+        )
+        .unwrap();
+        let previous = study::apply_anki_defaults(&f.db).unwrap();
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([
+                ("newPerDay".into(), json!(14)),
+                ("desiredRetention".into(), json!(0.85)),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        study::undo_anki_defaults(&f.db, previous).unwrap();
+        let global = &json!(study::get(&f.db).unwrap())["global"];
+        assert_eq!(global["newPerDay"], 14);
+        assert_eq!(global["desiredRetention"], 0.85);
+        assert_eq!(global["reviewsPerDay"], serde_json::Value::Null);
+        assert_eq!(global["wholeDayAtOnce"], false);
+    }
+
+    #[test]
     fn extra_new_preview_matches_the_grant_and_respects_module_overrides() {
         let f = Fixture::new();
         let now = study::now();
