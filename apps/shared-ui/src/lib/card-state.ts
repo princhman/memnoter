@@ -94,6 +94,7 @@ export type StudySelection = {
   cardIds?: string[];
   forgottenDays?: number;
   dueWithinDays?: number;
+  dueAheadDays?: number;
   random?: boolean;
 };
 
@@ -168,6 +169,18 @@ export function studyDay(now = Date.now()) {
   return call<StudyDay>('study_day', { now });
 }
 
-export function extendNewCards(moduleId: string | null, count: number, now = Date.now()) {
-  return writeStudyData<void>('extend_new_cards', { moduleId, count, now });
+export function studySelectionCount(moduleId: string | undefined, selection: StudySelection, now = Date.now()) {
+  return call<number>("study_selection_count", { moduleId, selection, now });
+}
+
+export function previewExtraNewCards(moduleId: string | undefined, count: number, createdAtCutoff: number | null, now = Date.now()) {
+  return call<number>("preview_extra_new_cards", { moduleId, count, createdAtCutoff, now });
+}
+
+export function extendNewCards(moduleId: string | null, count: number, now?: number): Promise<void>;
+export function extendNewCards(moduleId: string | null, count: number, now: number, session: { createdAtCutoff: number | null }): Promise<string[]>;
+export function extendNewCards(moduleId: string | null, count: number, now = Date.now(), session?: { createdAtCutoff: number | null }) {
+  return writeStudyData<void | string[]>("extend_new_cards", {
+    moduleId, count, now, forSession: !!session, createdAtCutoff: session?.createdAtCutoff,
+  });
 }

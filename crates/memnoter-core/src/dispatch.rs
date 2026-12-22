@@ -130,7 +130,15 @@ commands! { core;
     set_study_options(module_id: Option<String>, patch: std::collections::BTreeMap<String, serde_json::Value>, inherit: Option<Vec<String>>) => crate::study::set(&core.db, module_id, patch, inherit.unwrap_or_default());
     apply_anki_study_defaults() => crate::study::apply_anki_defaults(&core.db);
     study_day(now: i64) => crate::study::current_day(&core.db, now);
-    extend_new_cards(module_id: Option<String>, count: u32, now: i64) => crate::study::extend_new(&core.db, module_id, count, now);
+    study_selection_count(module_id: Option<String>, now: i64, selection: crate::study::Selection) => crate::cards::study_selection_count(&core.db, module_id, now, selection);
+    preview_extra_new_cards(module_id: Option<String>, count: u32, now: i64, created_at_cutoff: Option<i64>) =>
+        crate::cards::extra_new_cards(&core.db, module_id, now, created_at_cutoff.is_some(), count, false).map(|ids| ids.len());
+    extend_new_cards(module_id: Option<String>, count: u32, now: i64, for_session: Option<bool>, created_at_cutoff: Option<i64>) =>
+        if for_session == Some(true) {
+            crate::cards::extra_new_cards(&core.db, module_id, now, created_at_cutoff.is_some(), count, true).map(serde_json::Value::from)
+        } else {
+            crate::study::extend_new(&core.db, module_id, count, now).map(|()| serde_json::Value::Null)
+        };
     card_schedules(module_id: String) => crate::cards::card_schedules(&core.db, module_id);
     home_activity() => crate::activity::history(&core.db);
     due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::study_counts(&core.db, now, day_end, created_at_cutoff);

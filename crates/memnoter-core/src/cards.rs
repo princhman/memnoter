@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 
 use super::{db_err, CommandResult, Db};
 use crate::{card_state, study};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn migrate_flashcards(conn: &Connection) -> CommandResult<()> {
     conn.execute_batch(
@@ -182,6 +182,20 @@ pub struct DueCount {
     later_new: i64,
     later_learning: i64,
     later_review: i64,
+    #[serde(skip_serializing_if = "DailyLimit::empty")]
+    daily_limit: DailyLimit,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct DailyLimit {
+    new: i64,
+    review: i64,
+}
+
+impl DailyLimit {
+    fn empty(&self) -> bool {
+        self.new == 0 && self.review == 0
+    }
 }
 
 // When a live card is next due and when it was last reviewed, for the info
@@ -635,7 +649,7 @@ pub fn study_queue(
         {
             candidates[..=index].rotate_right(1);
         }
-        policy.allocate(&candidates, module.is_none())?
+        policy.allocate(&candidates, module.is_none(), 0)?
     };
     let keys = admitted
         .iter()
@@ -658,6 +672,61 @@ pub fn study_queue(
     }
     add_study_options(&policy, &mut cards)?;
     Ok(cards)
+}
+
+pub fn study_selection_count(
+    db: &Db,
+    module: Option<String>,
+    now: i64,
+    selection: study::Selection,
+) -> CommandResult<usize> {
+    let conn = db.lock()?;
+    let policy = study::Policy::read(&conn, now)?;
+    Ok(queue_candidates(
+        &conn,
+        &policy,
+        module.as_deref(),
+        now,
+        None,
+        Some(&selection),
+        None,
+    )?
+    .len())
+}
+
+/// Preview or grant new slots against the same admission rules as ordinary review.
+pub fn extra_new_cards(
+    db: &Db,
+    module: Option<String>,
+    now: i64,
+    skip_created_today: bool,
+    count: u32,
+    grant: bool,
+) -> CommandResult<Vec<String>> {
+    let mut conn = db.lock()?;
+    let tx = conn.transaction().map_err(db_err)?;
+    let policy = study::Policy::read(&tx, now)?;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let cutoff = skip_created_today.then_some(policy.day.start);
+    let candidates = queue_candidates(&tx, &policy, module.as_deref(), now, cutoff, None, None)?;
+    let all = module.is_none();
+    let existing = policy
+        .allocate(&candidates, all, 0)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let extra = policy
+        .allocate(&candidates, all, count)?
+        .into_iter()
+        .filter(|i| !existing.contains(i) && candidates[*i].kind == 0)
+        .map(|i| candidates[i].id.clone())
+        .collect::<Vec<_>>();
+    if grant && !extra.is_empty() {
+        study::save_extension(&tx, module.as_deref(), count, &policy.day)?;
+    }
+    tx.commit().map_err(db_err)?;
+    Ok(extra)
 }
 
 fn add_study_options(policy: &study::Policy, cards: &mut [Card]) -> CommandResult<()> {
@@ -731,15 +800,22 @@ pub fn study_counts(
     let candidates = queue_candidates(&conn, &policy, None, now, cutoff, None, None)?;
     let counts = |all| -> CommandResult<BTreeMap<String, DueCount>> {
         let mut counts: BTreeMap<String, DueCount> = BTreeMap::new();
-        for i in policy.allocate(&candidates, all)? {
-            let card = &candidates[i];
-            counts
+        let mut admitted = policy.allocate(&candidates, all, 0)?.into_iter().peekable();
+        for (i, card) in candidates.iter().enumerate() {
+            let row = counts
                 .entry(card.module.clone())
                 .or_insert_with(|| DueCount {
                     module_id: card.module.clone(),
                     ..DueCount::default()
-                })
-                .add(card, now);
+                });
+            if admitted.peek() == Some(&i) {
+                admitted.next();
+                row.add(card, now);
+            } else if card.kind == 0 {
+                row.daily_limit.new += 1;
+            } else if card.kind == 2 {
+                row.daily_limit.review += 1;
+            }
         }
         Ok(counts)
     };
@@ -833,6 +909,7 @@ fn read_due_counts(
                 later_new: row.get(5)?,
                 later_learning: row.get(6)?,
                 later_review: row.get(7)?,
+                daily_limit: DailyLimit::default(),
             })
         })
         .map_err(db_err)?;
@@ -1430,6 +1507,144 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn extra_new_preview_matches_the_grant_and_respects_module_overrides() {
+        let f = Fixture::new();
+        let now = study::now();
+        f.sync("a", &[basic("a1", "Q", "A"), basic("a2", "Q", "A")], now);
+        f.sync("b", &[basic("b1", "Q", "A"), basic("b2", "Q", "A")], now);
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(0))]),
+            vec![],
+        )
+        .unwrap();
+        study::set(
+            &f.db,
+            Some("a".into()),
+            BTreeMap::from([("newPerDay".into(), json!(0))]),
+            vec![],
+        )
+        .unwrap();
+
+        assert_eq!(
+            extra_new_cards(&f.db, None, now, false, 10, false).unwrap(),
+            ["b1", "b2"]
+        );
+        assert!(study_queue(&f.db, None, now, false, None, None)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            extra_new_cards(&f.db, None, now, false, 10, true).unwrap(),
+            ["b1", "b2"]
+        );
+        assert!(extra_new_cards(&f.db, None, now, false, 10, true)
+            .unwrap()
+            .is_empty());
+        assert!(
+            extra_new_cards(&f.db, Some("a".into()), now, true, 1, false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            extra_new_cards(&f.db, Some("a".into()), now, false, 1, true).unwrap(),
+            ["a1"]
+        );
+
+        study::set(
+            &f.db,
+            Some("a".into()),
+            BTreeMap::new(),
+            vec!["newPerDay".into()],
+        )
+        .unwrap();
+        let options = serde_json::to_value(study::get(&f.db).unwrap()).unwrap();
+        assert!(options["overrides"].get("a").is_none());
+        assert_eq!(options["global"]["newPerDay"], 0);
+    }
+
+    #[test]
+    fn study_ahead_counts_only_available_reviews_on_future_study_days() {
+        let f = Fixture::new();
+        let now = study::now();
+        let day = study::current_day(&f.db, now).unwrap();
+        let cards = ["today", "tomorrow", "later", "new", "hidden"].map(|id| basic(id, "Q", "A"));
+        f.sync("a", &cards, now);
+        f.db.lock().unwrap().execute(
+            "update cards set reps=1, state=2, schedule_status='review', due_at=case id when 'today' then ?1 when 'later' then ?3 else ?2 end where id!='new'",
+            params![now, day.end, day.offset_boundary(2).unwrap()],
+        ).unwrap();
+        card_state::edit(
+            &f.db,
+            vec!["hidden".into()],
+            serde_json::from_value(json!([{"field":"suspended","value":true}])).unwrap(),
+        )
+        .unwrap();
+        let selection: study::Selection =
+            serde_json::from_value(json!({"dueAheadDays":1})).unwrap();
+        assert_eq!(
+            study_selection_count(&f.db, Some("a".into()), now, selection.clone()).unwrap(),
+            1
+        );
+        let queue =
+            study_queue(&f.db, Some("a".into()), now, false, Some(selection), None).unwrap();
+        assert_eq!(queue[0].id, "tomorrow");
+    }
+
+    #[test]
+    fn limit_waiting_counts_match_the_queue_in_each_scope_and_across_the_day() {
+        let f = Fixture::new();
+        let now = study::now();
+        let day = study::current_day(&f.db, now).unwrap();
+        f.sync("a", &[basic("a1", "Q", "A"), basic("a2", "Q", "A")], now);
+        f.sync("b", &[basic("b1", "Q", "A"), basic("b2", "Q", "A")], now);
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(1))]),
+            vec![],
+        )
+        .unwrap();
+        let mut introduced = log(4);
+        introduced.review_time = now;
+        grade(
+            &f.db,
+            "a1".into(),
+            0,
+            reviewed(day.end + 1, 1),
+            introduced,
+            None,
+        )
+        .unwrap();
+        let [a, b]: [ScopedCount; 2] = study_counts(&f.db, now, day.end, None)
+            .unwrap()
+            .try_into()
+            .ok()
+            .unwrap();
+        assert_eq!((a.module.new, a.module.daily_limit.new), (0, 1));
+        assert_eq!((b.module.new, b.module.daily_limit.new), (1, 1));
+        assert_eq!((a.all.new, a.all.daily_limit.new), (0, 1));
+        assert_eq!((b.all.new, b.all.daily_limit.new), (0, 2));
+        assert!(study_queue(&f.db, None, now, false, None, None)
+            .unwrap()
+            .is_empty());
+        let next = study_counts(&f.db, day.end, day.end, None).unwrap();
+        assert_eq!(next.iter().map(|row| row.all.new).sum::<i64>(), 1);
+        assert_eq!(
+            next.iter().map(|row| row.all.daily_limit.new).sum::<i64>(),
+            2
+        );
+        assert_eq!(
+            study_queue(&f.db, None, day.end, false, None, None)
+                .unwrap()
+                .iter()
+                .filter(|card| card.fsrs.state == 0)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -2070,6 +2285,7 @@ mod tests {
                     later_new: 0,
                     later_learning: 0,
                     later_review: 0,
+                    daily_limit: DailyLimit::default(),
                 },
                 DueCount {
                     module_id: "b".into(),
@@ -2080,6 +2296,7 @@ mod tests {
                     later_new: 0,
                     later_learning: 0,
                     later_review: 0,
+                    daily_limit: DailyLimit::default(),
                 },
             ]
         );
@@ -2095,6 +2312,7 @@ mod tests {
                 later_new: 0,
                 later_learning: 0,
                 later_review: 1,
+                daily_limit: DailyLimit::default(),
             }
         );
         assert_eq!(due_counts(&f.db, 12, 14, None).unwrap()[0].later_review, 0);
