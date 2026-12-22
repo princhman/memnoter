@@ -15,7 +15,7 @@ final class HandwritingArchiveTests: XCTestCase {
         func thumbnail(_ layout: HandwritingLayout, _ strokes: [PKStroke]) throws -> Data {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: file) }
-            let archive = HandwritingArchive(layout: layout, paper: .blank, origin: .zero, drawing: PKDrawing(strokes: strokes))
+            let archive = HandwritingArchive(layout: layout, paper: .blank, origin: .zero, drawing: PKDrawing(strokes: strokes), images: [])
             try archive.encoded().write(to: file)
             return try XCTUnwrap(HandwritingArchive.readThumbnail(at: file.path))
         }
@@ -39,7 +39,7 @@ final class HandwritingArchiveTests: XCTestCase {
     }
 
     func testInkOnlyReaderRejectsUnknownAndMissingVersions() throws {
-        let archive = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing())
+        let archive = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [])
         let bytes = try archive.encoded(includePreview: false)
         XCTAssertEqual(try HandwritingArchive.decode(bytes).layout, .whiteboard)
 
@@ -47,6 +47,10 @@ final class HandwritingArchiveTests: XCTestCase {
         let range = try XCTUnwrap(bytes.range(of: key))
         var future = bytes
         future[range.upperBound - 1] = UInt8(ascii: "2")
+        XCTAssertThrowsError(try HandwritingArchive.decode(future, maximumSupportedVersion: .inkOnly)) { error in
+            XCTAssertEqual(error as? HandwritingArchive.Failure, .unsupportedVersion)
+        }
+        future[range.upperBound - 1] = UInt8(ascii: "3")
         XCTAssertThrowsError(try HandwritingArchive.decode(future)) { error in
             XCTAssertEqual(error as? HandwritingArchive.Failure, .unsupportedVersion)
         }
@@ -62,10 +66,10 @@ final class HandwritingArchiveTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let client = try await CoreClient.open(root)
         let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
-        let archive = HandwritingArchive(layout: .continuous, paper: .blank, origin: .zero, drawing: PKDrawing())
+        let archive = HandwritingArchive(layout: .continuous, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [])
         var future = try archive.encoded(includePreview: false)
         let key = try XCTUnwrap(future.range(of: Data("\"version\":1".utf8)))
-        future[key.upperBound - 1] = UInt8(ascii: "2")
+        future[key.upperBound - 1] = UInt8(ascii: "3")
         let url = root.appendingPathComponent("Future.memink")
         try future.write(to: url)
         let doc: LibraryDocument = try await client.call("add_document", DocumentPathArgs(moduleId: module, path: url.path))
