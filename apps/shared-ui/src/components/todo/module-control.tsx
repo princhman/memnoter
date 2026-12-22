@@ -5,8 +5,10 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useModules } from "@/lib/modules";
 
-export function ModuleControl({ value, onChange, finalFocus }: {
+export function ModuleControl({ value, onChange, finalFocus, header = false }: {
   value?: string;
+  // An icon among the app header's actions; the name is shown elsewhere.
+  header?: boolean;
   onChange: (moduleId: string | undefined) => void;
   finalFocus: RefObject<HTMLElement | null>;
 }) {
@@ -17,10 +19,10 @@ export function ModuleControl({ value, onChange, finalFocus }: {
     <DropdownMenu>
       <IconTooltip label="Module">
         <DropdownMenuTrigger render={
-          <Button variant="ghost" size="xs" aria-label={name ? `Module: ${name}` : "Module"}
-            className="min-w-6 shrink-0 px-1 font-normal text-muted-foreground aria-expanded:bg-muted">
-            <BookOpen className="size-3.5" />
-            {name && <span className="max-w-32 truncate">{name}</span>}
+          <Button variant="ghost" size={header ? "icon-sm" : "xs"} aria-label={name ? `Module: ${name}` : "Module"}
+            className={header ? undefined : "min-w-6 shrink-0 px-1 font-normal text-muted-foreground aria-expanded:bg-muted"}>
+            <BookOpen className={header ? undefined : "size-3.5"} />
+            {!header && name && <span className="max-w-32 truncate">{name}</span>}
           </Button>
         } />
       </IconTooltip>

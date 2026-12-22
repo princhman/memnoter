@@ -40,7 +40,10 @@ export function HighlightField({ value, highlight, multiline = false, className,
     <div className={cn("relative min-w-0", className)}>
       {multiline
         ? <textarea {...props} placeholder={placeholder} ref={attach} rows={1} value={value} className={cn(fieldClass, "resize-none overflow-hidden")} onScroll={sync} />
-        : <input {...props} placeholder={placeholder} ref={attach} value={value} autoComplete="off" className={fieldClass} onScroll={sync} />}
+        : <input {...props} placeholder={placeholder} ref={attach} value={value} autoComplete="off" className={fieldClass} onScroll={sync}
+            // Leaving a long line scrolls it back to the start; a caret at the end
+            // would return out of sight.
+            onFocus={({ currentTarget: input }) => { if (input.selectionStart === input.value.length) input.scrollLeft = input.scrollWidth; }} />}
       <div ref={mirror} aria-hidden="true" className={cn(metrics, "pointer-events-none relative", !multiline && "overflow-hidden")}>
         {highlight
           ? <>{value.slice(0, highlight.start)}<span data-date-phrase className="text-control-accent">{value.slice(highlight.start, highlight.end)}</span>{value.slice(highlight.end)}</>

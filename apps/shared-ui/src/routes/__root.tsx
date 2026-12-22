@@ -19,6 +19,7 @@ import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
 import CreateModule from "@/components/create-module";
 import { TodoCapture } from "@/components/todo/capture";
+import { TODO_ACTIONS_SLOT } from "@/components/todo/composer";
 import {
   SidebarInset,
   SidebarProvider,
@@ -277,6 +278,7 @@ const NormalRootLayout = () => {
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
+                <div id={TODO_ACTIONS_SLOT} className="contents" />
                 <ReviewActions />
                 {isTauri() && IS_MAC && <UndoRedo />}
                 <FilesPanelButton />

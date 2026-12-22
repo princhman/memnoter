@@ -9,8 +9,10 @@ import { cn } from "@/lib/utils";
 import { Calendar } from "./calendar";
 
 // The one date control: a quiet calendar icon until a value is shown.
-export function DateControl({ value, children, today, open, onOpenChange, onChange, finalFocus, className, tabIndex }: {
+export function DateControl({ value, children, today, open, onOpenChange, onChange, finalFocus, className, tabIndex, header = false }: {
   value?: string;
+  // An icon among the app header's actions; the value is shown elsewhere.
+  header?: boolean;
   // What the button shows; a bare calendar icon by default.
   children?: ReactNode;
   today: Date;
@@ -25,9 +27,9 @@ export function DateControl({ value, children, today, open, onOpenChange, onChan
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <IconTooltip label="Date" disabled={open}>
         <Popover.Trigger render={
-          <Button variant="ghost" size="xs" tabIndex={tabIndex} aria-label={value ? `Date: ${formatDueLong(value, today)}` : "Date"}
-            className={cn("min-w-6 shrink-0 px-1 font-normal text-muted-foreground aria-expanded:bg-muted", className)}>
-            {children ?? <CalendarIcon className="size-3.5" />}
+          <Button variant="ghost" size={header ? "icon-sm" : "xs"} tabIndex={tabIndex} aria-label={value ? `Date: ${formatDueLong(value, today)}` : "Date"}
+            className={header ? undefined : cn("min-w-6 shrink-0 px-1 font-normal text-muted-foreground aria-expanded:bg-muted", className)}>
+            {header ? <CalendarIcon /> : children ?? <CalendarIcon className="size-3.5" />}
           </Button>
         } />
       </IconTooltip>

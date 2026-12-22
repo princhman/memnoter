@@ -112,7 +112,8 @@ test("a date typed at the end of a new todo becomes its due date", async () => {
   const before = await rects();
   await composer().pressSequentially(" tomorrow");
   await page.locator("[data-date-phrase]", { hasText: "tomorrow" }).waitFor();
-  await page.locator('[data-todo-composer] button[aria-label^="Date:"]').waitFor();
+  await page.locator('header button[aria-label^="Date:"]').waitFor();
+  assert.match(await page.locator("[data-todo-date]").textContent(), /^\w{3} \d{1,2} \w{3}/);
   assert.deepEqual(await rects(), before);
   await composer().press("Enter");
   await row("Read chapter four").waitFor();
@@ -122,6 +123,53 @@ test("a date typed at the end of a new todo becomes its due date", async () => {
   assert.equal(todo.due_on, dateKey(1));
   await page.getByRole("heading", { name: "Upcoming" }).waitFor();
   assert.match(await row("Read chapter four").textContent(), /Tomorrow/);
+});
+
+test("the header's module and date apply to the todo being typed and hand the field back", async () => {
+  await open("/todo");
+  await page.getByText("Nothing to do").waitFor();
+  await composer().pressSequentially("Read the appendix");
+  await composer().evaluate(input => input.setSelectionRange(4, 8));
+  const before = await rects();
+  const handedBack = () => page.waitForFunction(() => {
+    const input = document.activeElement;
+    return input?.getAttribute("aria-label") === "Add a todo" && input.value === "Read the appendix"
+      && input.selectionStart === 4 && input.selectionEnd === 8;
+  });
+  const header = page.locator("header");
+
+  // Back from the field by keyboard to the module.
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await header.getByRole("button", { name: "Module", exact: true }).evaluate(button => button === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitemradio", { name: "Logic" }).press("Enter");
+  await handedBack();
+  await header.getByRole("button", { name: "Date", exact: true }).click();
+  await page.getByRole("button", { name: /^Tomorrow/ }).click();
+  await handedBack();
+  assert.equal(await page.locator("[data-todo-module]").textContent(), "Logic");
+  assert.equal(await page.locator("[data-todo-composer] button").count(), 0);
+  assert.deepEqual(await rects(), before);
+
+  await composer().press("Enter");
+  const todo = await until(() => saved("Read the appendix"));
+  assert.deepEqual([todo.module_id, todo.due_on], [moduleId, dateKey(1)]);
+  await page.goto(`http://localhost:${server.httpServer.address().port}/${moduleId}`);
+  await page.locator(".tiptap").waitFor();
+  assert.equal(await header.getByRole("button", { name: /^(Date|Module)(:|$)/ }).count(), 0);
+});
+
+test("the end of a long new todo stays in view after a header menu", async () => {
+  await open("/todo");
+  await page.getByText("Nothing to do").waitFor();
+  await composer().pressSequentially("Prepare the seminar questions on compactness and connectedness ".repeat(3));
+  await page.locator("header").getByRole("button", { name: "Module", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Logic" }).click();
+  await page.waitForFunction(() => {
+    const input = document.activeElement;
+    return input?.getAttribute("aria-label") === "Add a todo" && input.scrollLeft > 0
+      && input.scrollWidth - input.clientWidth - input.scrollLeft < 2;
+  });
 });
 
 test("checked rows stay where they are, then settle together", async () => {
