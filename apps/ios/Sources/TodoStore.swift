@@ -1,0 +1,217 @@
+import Foundation
+import Observation
+
+struct TodoSource: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case heading, pdf, question }
+    let type: Kind
+    let label: String
+    var moduleId: String? = nil
+    var headingId: String? = nil
+    var documentId: String? = nil
+    var page: Int? = nil
+    var questionId: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case type, label, page
+        case moduleId = "module_id", headingId = "heading_id", documentId = "document_id", questionId = "question_id"
+    }
+
+    var icon: String {
+        switch type {
+        case .heading: "book.closed"
+        case .pdf: "doc.text"
+        case .question: "questionmark.circle"
+        }
+    }
+}
+
+struct TodoCapture: Identifiable, Decodable {
+    var id: UUID { token }
+    private let token = UUID()
+    let moduleId: String?
+    var source: TodoSource?
+    var title = ""
+
+    enum CodingKeys: String, CodingKey {
+        case moduleId = "module_id"
+        case source, title
+    }
+}
+
+struct TodoItem: Codable, Identifiable, Sendable {
+    let id: String
+    var title: String
+    var moduleId: String?
+    var source: TodoSource?
+    var dueOn: String?
+    let createdAt: Int64
+    var completedAt: Int64? = nil
+    var deleted = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, source, deleted
+        case moduleId = "module_id", dueOn = "due_on", createdAt = "created_at", completedAt = "completed_at"
+    }
+
+    static var timestamp: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+}
+
+enum TodoGroup: String, CaseIterable {
+    case overdue = "Overdue", today = "Today", upcoming = "Upcoming", none = "No date", done = "Done"
+
+    static func sections(_ items: [TodoItem], moduleId: String?, today: String, settling: Set<String> = []) -> [(TodoGroup, [TodoItem])] {
+        let groups = Dictionary(grouping: items.filter { !$0.deleted && (moduleId == nil || $0.moduleId == moduleId) }) { item -> TodoGroup in
+            if item.completedAt != nil && !settling.contains(item.id) { return .done }
+            guard let due = item.dueOn else { return .none }
+            if due < today { return .overdue }
+            return due == today ? .today : .upcoming
+        }
+        return allCases.compactMap { group in
+            guard let rows = groups[group] else { return nil }
+            let sorted = rows.sorted { a, b in
+                switch group {
+                case .done: (a.completedAt ?? 0, a.id) > (b.completedAt ?? 0, b.id)
+                case .none: (a.createdAt, a.id) > (b.createdAt, b.id)
+                default: (a.dueOn ?? "", a.createdAt, a.id) < (b.dueOn ?? "", b.createdAt, b.id)
+                }
+            }
+            return (group, group == .done ? Array(sorted.prefix(100)) : sorted)
+        }
+    }
+}
+
+enum TodoField: Encodable, Sendable {
+    case title(String), dueOn(String?), completedAt(Int64?), moduleId(String?), source(TodoSource?), deleted(Bool)
+    static func encode(_ fields: [Self], to encoder: Encoder) throws {
+        var box = encoder.container(keyedBy: TodoItem.CodingKeys.self)
+        for field in fields {
+            switch field {
+            case .title(let value): try box.encode(value, forKey: .title)
+            case .dueOn(let value): try box.encode(value, forKey: .dueOn)
+            case .completedAt(let value): try box.encode(value, forKey: .completedAt)
+            case .moduleId(let value): try box.encode(value, forKey: .moduleId)
+            case .source(let value): try box.encode(value, forKey: .source)
+            case .deleted(let value): try box.encode(value, forKey: .deleted)
+            }
+        }
+    }
+
+    func encode(to encoder: Encoder) throws { try Self.encode([self], to: encoder) }
+}
+
+struct TodoWrite: Encodable, Sendable {
+    struct Fields: Encodable, Sendable {
+        let values: [TodoField]
+        func encode(to encoder: Encoder) throws { try TodoField.encode(values, to: encoder) }
+    }
+
+    struct Patch: Encodable, Sendable {
+        let id: String
+        let change: Fields
+        let expected: Fields?
+    }
+
+    var todo: TodoItem? = nil
+    var patch: Patch? = nil
+}
+
+@MainActor @Observable
+final class TodoStore {
+    private(set) var items: [TodoItem] = []
+    private(set) var settling: Set<String> = []
+    private(set) var deletedId: String?
+    private var checkOverrides: [String: Check] = [:]
+    private var settleTask: Task<Void, Never>?
+    private var writeTail: Task<Bool, Never>?
+    private var refreshGeneration = 0
+    var today = Date()
+    var error: String?
+
+    private struct Check {
+        let token = UUID()
+        let checked: Bool
+    }
+
+    var dueCount: Int {
+        let key = TodoDate().key(today)
+        return items.filter { !$0.deleted && !isChecked($0) && ($0.dueOn.map { $0 <= key } ?? false) }.count
+    }
+
+    func isChecked(_ item: TodoItem) -> Bool {
+        checkOverrides[item.id]?.checked ?? (item.completedAt != nil)
+    }
+
+    func refresh(_ client: CoreClient) async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        do {
+            let records: [TodoItem] = try await client.call("todos", Empty())
+            if generation == refreshGeneration { items = records }
+        } catch {
+            if generation == refreshGeneration { self.error = error.localizedDescription }
+        }
+    }
+
+    @discardableResult
+    private func write(_ args: TodoWrite, with client: CoreClient) -> Task<Bool, Never> {
+        let previous = writeTail
+        let task = Task {
+            _ = await previous?.value
+            do {
+                let applied: Bool = try await client.call("save_todo", args)
+                await refresh(client)
+                return applied
+            } catch {
+                self.error = error.localizedDescription
+                return false
+            }
+        }
+        writeTail = task
+        return task
+    }
+
+    func add(_ title: String, module: String?, date: String?, source: TodoSource?, client: CoreClient) async -> Bool {
+        let item = TodoItem(id: UUID().uuidString.lowercased(), title: title, moduleId: module, source: source,
+                            dueOn: date, createdAt: TodoItem.timestamp)
+        return await write(TodoWrite(todo: item), with: client).value
+    }
+
+    @discardableResult
+    func update(_ id: String, _ changes: [TodoField], client: CoreClient, expected: [TodoField]? = nil) -> Task<Bool, Never> {
+        write(TodoWrite(patch: .init(id: id, change: .init(values: changes),
+                                     expected: expected.map { .init(values: $0) })), with: client)
+    }
+
+    func toggle(_ item: TodoItem, client: CoreClient) {
+        let check = Check(checked: !isChecked(item))
+        checkOverrides[item.id] = check
+        if check.checked { settling.insert(item.id) }
+        if check.checked || settling.contains(item.id) {
+            settleTask?.cancel()
+            settleTask = Task {
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                settling.removeAll()
+            }
+        }
+        let write = update(item.id, [.completedAt(check.checked ? TodoItem.timestamp : nil)], client: client)
+        Task {
+            let applied = await write.value
+            guard checkOverrides[item.id]?.token == check.token else { return }
+            checkOverrides[item.id] = nil
+            if !applied { settling.remove(item.id) }
+        }
+    }
+
+    func delete(_ item: TodoItem, client: CoreClient) {
+        let write = update(item.id, [.deleted(true)], client: client)
+        Task { if await write.value { deletedId = item.id } }
+    }
+
+    func undoDelete(client: CoreClient) {
+        guard let id = deletedId else { return }
+        deletedId = nil
+        update(id, [.deleted(false)], client: client, expected: [.deleted(true)])
+    }
+
+    func dismissUndo() { deletedId = nil }
+}

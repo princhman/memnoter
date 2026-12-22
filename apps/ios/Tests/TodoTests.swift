@@ -1,0 +1,78 @@
+import XCTest
+@testable import Memnoter
+
+final class TodoTests: XCTestCase {
+    func testTrailingDateMatchesDesktopCases() {
+        let dates = TodoDate(timeZone: TimeZone(secondsFromGMT: 0)!, locale: Locale(identifier: "en_GB"))
+        let now = dates.date("2026-12-21")!.addingTimeInterval(14.5 * 3600)
+        let cases = [
+            ("today", "2026-12-21"), ("TOD", "2026-12-21"), ("tonight", "2026-12-21"),
+            ("tomorrow", "2026-12-22"), ("tmrw", "2026-12-22"), ("tmr", "2026-12-22"),
+            ("Monday", "2026-12-28"), ("Sun", "2026-12-27"), ("next mon", "2026-12-28"),
+            ("next week", "2026-12-28"), ("in 3 days", "2026-12-24"), ("in 3d", "2026-12-24"),
+            ("in 2w", "2027-01-04"), ("by 3d", "2026-12-24"), ("BY 2w", "2027-01-04"),
+            ("sat", "2026-12-26"), ("by SAT", "2026-12-26"), ("on SAT", "2026-12-26"),
+            ("due SAT", "2026-12-26"), ("next SAT", "2027-01-02"), ("26 dec", "2026-12-26"), ("Dec 26", "2026-12-26"),
+            ("26/12", "2026-12-26"), ("on 2027-01-05", "2027-01-05"), ("4 dec", "2027-12-04"),
+            ("due 29 Feb", "2028-02-29"), ("by   next mon", "2026-12-28")
+        ]
+        for (phrase, dueOn) in cases {
+            XCTAssertEqual(dates.parse("  Read proofs \(phrase)  ", now: now),
+                           TodoDate.Match(range: NSRange(location: 14, length: phrase.utf16.count),
+                                          dueOn: dueOn, title: "Read proofs"), phrase)
+        }
+        for input in [
+            "today", "by today", "Proofs may", "Proofs mar", "Read tomorrow about logic", "Review 31 Apr", "Read 2027-02-29",
+            "Print the model in 3D", "Ask about it by 2W", "Prepare for the SAT", "Read 3d", "Revise 2w", "Read on 3d", "Read due 2w",
+            "Read in 99999999999999999999 weeks"
+        ] {
+            XCTAssertNil(dates.parse(input, now: now), input)
+        }
+        let us = TodoDate(timeZone: dates.calendar.timeZone, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(us.parse("Read proofs 12/26", now: now)?.dueOn, "2026-12-26")
+        XCTAssertEqual(dates.parse("📚 Read proofs today", now: now)?.range.location, 15)
+    }
+
+    func testLocalCalendarAcrossDaylightSaving() {
+        let dates = TodoDate(timeZone: TimeZone(identifier: "America/New_York")!, locale: Locale(identifier: "en_US"))
+        let now = dates.date("2026-03-07")!.addingTimeInterval(23.5 * 3600)
+        XCTAssertEqual(dates.parse("Read tomorrow", now: now)?.dueOn, "2026-03-08")
+    }
+
+    func testGroupingScopeSettlingMissingModuleAndDoneLimit() {
+        func row(_ id: String, due: String? = nil, created: Int64 = 0, module: String? = "a",
+                 completed: Int64? = nil, deleted: Bool = false) -> TodoItem {
+            TodoItem(id: id, title: id, moduleId: module, source: nil, dueOn: due, createdAt: created,
+                     completedAt: completed, deleted: deleted)
+        }
+        let today = "2026-12-21"
+        let items = [
+            row("today second", due: today, created: 2), row("upcoming", due: "2026-12-22"),
+            row("today first", due: today, created: 1, completed: 200), row("overdue", due: "2026-12-19"),
+            row("new undated", created: 8), row("old undated", created: 6),
+            row("missing module", module: "missing"), row("no module", module: nil), row("deleted", deleted: true)
+        ] + (0..<104).map { row("done \($0)", due: today, completed: Int64($0)) }
+
+        let groups = TodoGroup.sections(items, moduleId: "a", today: today, settling: ["today first"])
+        XCTAssertEqual(groups.map(\.0), [.overdue, .today, .upcoming, .none, .done])
+        XCTAssertEqual(groups.dropLast().map { $0.1.map(\.id) },
+                       [["overdue"], ["today first", "today second"], ["upcoming"], ["new undated", "old undated"]])
+        XCTAssertEqual(groups.last?.1.count, 100)
+        XCTAssertEqual(groups.last?.1.first?.id, "done 103")
+        XCTAssertEqual(groups.last?.1.last?.id, "done 4")
+        let all = TodoGroup.sections(items, moduleId: nil, today: today)
+        XCTAssertEqual(all.last?.1.first?.id, "today first")
+        XCTAssertTrue(all.first { $0.0 == .none }!.1.contains { $0.id == "missing module" })
+        XCTAssertTrue(all.first { $0.0 == .none }!.1.contains { $0.id == "no module" })
+    }
+
+    func testFieldPatchUsesExplicitNullWithoutResendingOtherFields() throws {
+        let patch = TodoWrite(patch: .init(id: "a", change: .init(values: [.title("Read"), .dueOn(nil)]), expected: nil))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(patch)) as? [String: Any])
+        let payload = try XCTUnwrap(object["patch"] as? [String: Any])
+        let change = try XCTUnwrap(payload["change"] as? [String: Any])
+        XCTAssertEqual(Set(change.keys), ["title", "due_on"])
+        XCTAssertTrue(change["due_on"] is NSNull)
+        XCTAssertNil(object["todo"])
+    }
+}
