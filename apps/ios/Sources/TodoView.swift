@@ -367,6 +367,8 @@ private struct TodoTitleField: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
+        view.textContainer.widthTracksTextView = true
+        view.textContainer.lineBreakMode = .byWordWrapping
         view.isScrollEnabled = false
         view.backgroundColor = .clear
         view.returnKeyType = .done
@@ -374,6 +376,11 @@ private struct TodoTitleField: UIViewRepresentable {
         view.accessibilityIdentifier = "todo.titleEditor"
         view.delegate = context.coordinator
         return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Field, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
     }
 
     func updateUIView(_ view: Field, context: Context) {
