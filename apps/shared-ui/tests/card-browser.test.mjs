@@ -23,20 +23,24 @@ before(async () => {
   browser = await webkit.launch();
 });
 
-async function withTable(run) {
-  const process = spawn(`${workspace}/target/debug/examples/command-harness`, [], { stdio: ["pipe", "pipe", "inherit"] });
-  const exit = once(process, "exit");
+async function withTable(run, { timezoneId, now } = {}) {
+  const child = spawn(`${workspace}/target/debug/examples/command-harness`, [], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: timezoneId ? { ...process.env, TZ: timezoneId } : process.env,
+  });
+  const exit = once(child, "exit");
   const pending = [];
-  createInterface({ input: process.stdout }).on("line", line => pending.shift()(JSON.parse(line)));
+  createInterface({ input: child.stdout }).on("line", line => pending.shift()(JSON.parse(line)));
   const call = async (command, args = {}) => {
     const response = await new Promise(resolve => {
       pending.push(resolve);
-      process.stdin.write(JSON.stringify({ command, args }) + "\n");
+      child.stdin.write(JSON.stringify({ command, args }) + "\n");
     });
     assert.equal(response.error, undefined, JSON.stringify(response.error));
     return response.value;
   };
-  const page = await browser.newPage({ viewport: { width: 1100, height: 740 } });
+  const page = await browser.newPage({ viewport: { width: 1100, height: 740 }, timezoneId });
+  if (now) await page.clock.setFixedTime(now);
   try {
     const doc = new Y.Doc();
     const cards = [];
@@ -73,7 +77,7 @@ async function withTable(run) {
     await run({ call, page, moduleId, grid, search, cards });
   } finally {
     await page.close();
-    process.stdin.end();
+    child.stdin.end();
     await exit;
   }
 }
@@ -98,6 +102,20 @@ test("select all reaches every matching card beyond the DOM window and bulk flag
     assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 0);
     await page.getByText("165 selected", { exact: true }).waitFor();
   }));
+
+test("Set due date uses the first valid study-day minute in a DST gap", () =>
+  withTable(async ({ call, page, grid }) => {
+    await call("set_study_options", { patch: { dayStartHour: 3 } });
+    await grid.locator('[data-card-row="orbit-000"]').click();
+    await page.getByRole("button", { name: "More card actions" }).click();
+    await page.getByRole("menuitem", { name: "Set due date…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox").fill("1");
+    await dialog.getByRole("button", { name: "Set due date" }).click();
+    await page.locator("[data-sonner-toast]").filter({ hasText: "Changed due date for 1 card" }).waitFor();
+    const { schedule } = await call("card_history", { cardId: "orbit-000" });
+    assert.equal(schedule.dueAt, Date.parse("2026-09-27T03:45:00+13:45"));
+  }, { timezoneId: "Pacific/Chatham", now: new Date("2026-09-26T12:00:00+12:45") }));
 
 test("undo skips a deleted card and still reaches earlier edits", () =>
   withTable(async ({ call, page, grid, moduleId, cards }) => {

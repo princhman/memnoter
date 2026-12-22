@@ -435,7 +435,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       onApply={date => {
         apply(count => `Changed due date for ${count}`, async () => {
           const setAt = Date.now();
-          const dates = cardDueTimes(date, await studyDay(setAt));
+          const dates = await cardDueTimes(date, setAt);
           return [{ field: "dueRange", value: { dates, setAt } }];
         }, editing.ids, true);
         closeEditor();

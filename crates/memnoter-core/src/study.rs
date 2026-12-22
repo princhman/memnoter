@@ -397,6 +397,27 @@ pub fn current_day(db: &Db, now: i64) -> CommandResult<StudyDay> {
     study_day(&*db.lock()?, now)
 }
 
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DueDate {
+    Absolute { date: String },
+    Relative { from: u32, to: u32 },
+}
+
+pub fn due_times(db: &Db, value: DueDate, now: i64) -> CommandResult<Vec<i64>> {
+    let day = current_day(db, now)?;
+    match value {
+        DueDate::Absolute { date } => {
+            let date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(db_err)?;
+            Ok(vec![day_boundary(date, day.hour)?])
+        }
+        DueDate::Relative { from, to } if from <= to && to <= 36_500 => (from..=to)
+            .map(|offset| day.offset_boundary(i64::from(offset)))
+            .collect(),
+        DueDate::Relative { .. } => Err("Invalid due range".into()),
+    }
+}
+
 pub(crate) fn day_start_hour(conn: &Connection) -> CommandResult<u32> {
     Ok(Settings::read(conn)?.global.day_start_hour)
 }

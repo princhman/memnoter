@@ -122,6 +122,7 @@ commands! { core;
     list_tags(module_id: Option<String>) => crate::card_browser::list_tags(&core.db, module_id);
     set_card_state(card_ids: Vec<String>, edits: Vec<crate::card_state::Edit>) => crate::card_state::edit(&core.db, card_ids, edits);
     undo_card_state(token: crate::card_state::UndoToken, allow_partial: Option<bool>) => crate::card_state::revert(&core.db, token, allow_partial.unwrap_or(false));
+    card_due_times(value: crate::study::DueDate, now: i64) => crate::study::due_times(&core.db, value, now);
     copy_card_tags(copies: std::collections::BTreeMap<String, String>) => crate::card_state::copy_tags(&core.db, copies);
     study_options() => crate::study::get(&core.db);
     set_study_options(module_id: Option<String>, patch: std::collections::BTreeMap<String, serde_json::Value>, inherit: Option<Vec<String>>) => crate::study::set(&core.db, module_id, patch, inherit.unwrap_or_default());
