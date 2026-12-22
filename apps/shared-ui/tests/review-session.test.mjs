@@ -52,6 +52,27 @@ test('a failed scope switch hides the old answer and cannot grade it', async () 
   assert.equal(session.getSnapshot().error, null);
 });
 
+test('a parked review requires a fresh reveal when the same card changes', async () => {
+  let current = { ...card('edited'), front: [{type: 'text', text: 'Original'}], back: [{type: 'text', text: 'Answer'}] };
+  const { session, writes } = review(() => [structuredClone(current)]);
+  await session.load('a');
+  session.reveal();
+  assert.equal(session.getSnapshot().revealed, true);
+  await session.load('a');
+  assert.equal(session.getSnapshot().revealed, true, 'the unchanged card stays revealed');
+
+  current = { ...current, back: [{type: 'text', text: 'Changed answer'}] };
+  await session.load('a');
+  assert.equal(session.getSnapshot().card.back[0].text, 'Changed answer');
+  assert.equal(session.getSnapshot().revealed, false);
+  assert.equal(session.getSnapshot().revealedSteps, 0);
+  await session.rate(3);
+  assert.deepEqual(writes, []);
+  session.reveal();
+  await session.rate(3);
+  assert.equal(writes.length, 1);
+});
+
 test('unloaded images cannot be graded and skipping is local to review', async () => {
   const { session, writes } = review(() => [card('image', 'occlusion'), card('text')]);
   await session.load('a');

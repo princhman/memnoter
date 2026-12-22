@@ -205,7 +205,14 @@ export class ReviewSession {
       this.now = Date.now();
       if (!this.retained) this.earlyUntil = null;
       const next = this.retained ?? this.next(cards.filter(card => !this.consumed.has(card.id)), this.now, this.learnAhead);
-      if (next?.id !== previous?.id || next?.reps !== previous?.reps) { this.revealed = false; this.revealedSteps = 0; }
+      if (next?.id !== previous?.id || next?.reps !== previous?.reps ||
+        next?.kind !== previous?.kind ||
+        (next && previous && (JSON.stringify(next.front) !== JSON.stringify(previous.front) ||
+          JSON.stringify(next.back) !== JSON.stringify(previous.back)))) {
+        this.revealed = false;
+        this.revealedSteps = 0;
+        this.shownAt = this.now;
+      }
       this.queue = cards; this.loadedGeneration = this.generation;
       // Loading a parked review: time spent in the note is not time on the card.
       if (!this.listeners.size) this.shownAt = this.now;
