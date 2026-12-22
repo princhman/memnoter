@@ -524,9 +524,9 @@ struct RootView: View {
                 HStack {
                     Label("Review", systemImage: "rectangle.stack")
                     Spacer()
-                    ReviewCountLabel(learning: store.counts.reduce(0) { $0 + $1.learning },
-                                     due: store.counts.reduce(0) { $0 + $1.review },
-                                     new: store.counts.reduce(0) { $0 + $1.new })
+                    ReviewCountLabel(learning: store.counts.reduce(0) { $0 + $1.allModules.learning },
+                                     due: store.counts.reduce(0) { $0 + $1.allModules.review },
+                                     new: store.counts.reduce(0) { $0 + $1.allModules.new })
                         .font(.subheadline)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)

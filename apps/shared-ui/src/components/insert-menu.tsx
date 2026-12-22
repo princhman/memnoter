@@ -1,4 +1,5 @@
 import { Kbd } from "@/components/ui/kbd";
+import { audioPickerAccept } from "@/lib/card-audio";
 import { IMAGE_TYPES } from "@/lib/editor-schema/images";
 import { menuItemClass, surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
@@ -8,7 +9,7 @@ import {
   BetweenVerticalStart, BookMinus, BookPlus, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
   ListOrdered, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Sigma,
-  Table2, Trash2, Type, type LucideIcon,
+  Table2, Trash2, Type, Volume2, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
 import { capabilities } from "@/lib/backend";
@@ -18,6 +19,7 @@ import { useActiveDescendant } from "@/hooks/use-active-descendant";
 export type InsertCommandOptions = {
   // Saves picked images and inserts them at a position, as pasting does.
   insertImages: (editor: Editor, files: File[], position: number) => void;
+  insertAudio?: InsertCommandOptions["insertImages"];
   insertDrawing?: (editor: Editor) => void;
   // Only answer editors opt into the embedded iOS worksheet bridge.
   nativeDrawing?: boolean;
@@ -45,17 +47,18 @@ export type InsertItem = {
 };
 
 
-function pickImages(onPick: (files: File[]) => void) {
+function pickMedia(accept: string, onPick: (files: File[]) => void, audio = false) {
   const input = document.createElement("input");
   input.type = "file";
-  input.accept = IMAGE_TYPES.join(",");
+  input.accept = accept;
   input.multiple = true;
   input.hidden = true;
-  input.dataset.imagePicker = "";
+  if (audio) input.dataset.audioPicker = "";
+  else input.dataset.imagePicker = "";
   input.addEventListener("change", () => {
     input.remove();
     const files = Array.from(input.files ?? []).filter((file) =>
-      IMAGE_TYPES.includes(file.type),
+      audio || IMAGE_TYPES.includes(file.type),
     );
     if (files.length) onPick(files);
   });
@@ -212,9 +215,17 @@ const ITEMS: InsertItem[] = [
     hint: "",
     run: (editor, range, options) => {
       editor.chain().focus().deleteRange(range).run();
-      pickImages((files) =>
+      pickMedia(IMAGE_TYPES.join(","), (files) =>
         options.insertImages(editor, files, editor.state.selection.from),
       );
+    },
+  },
+  {
+    group: "Blocks", title: "Audio", icon: Volume2, keywords: ["sound", "mp3", "recording"], hint: "",
+    when: (_editor, options) => !!options?.insertAudio,
+    run: (editor, range, options) => {
+      editor.chain().focus().deleteRange(range).run();
+      pickMedia(audioPickerAccept, files => options.insertAudio?.(editor, files, editor.state.selection.from), true);
     },
   },
   {

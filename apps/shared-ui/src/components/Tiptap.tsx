@@ -10,6 +10,7 @@ import { SavedImage as ImageWithView, InlineImage as InlineImageWithView } from 
 import { InlineMathView } from "./inline-math-view";
 import { registerCommand } from "@/lib/commands";
 import { noteInsertCommands } from "./note-shortcuts";
+import type { InsertCommandOptions } from "./insert-menu";
 import { SlashCommand } from "./slash-menu";
 import { LatexSuggest } from "./latex-menu";
 
@@ -69,8 +70,9 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     catch (error) { setDrawingError(error instanceof Error ? error.message : String(error)); }
   }, [moduleId]);
 
-  const insertOptions = useMemo(() => ({
+  const insertOptions = useMemo<InsertCommandOptions>(() => ({
     insertImages,
+    insertAudio: (editor, files, position) => { void insertImages(editor, files, position, undefined, true); },
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
     notesShortcuts: true,
   }), [insertImages, launchDrawing]);

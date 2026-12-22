@@ -12,6 +12,8 @@
 //!   `sync_docs`. Map "cards" holds each reviewed card's FSRS state as JSON
 //!   (the latest write wins); map "log" holds review log rows by `sync_id`, with
 //!   "" marking a review that was undone.
+//! - Card metadata lives in 256 identity-based "r-card-state-<hex>" shards.
+//!   Card moves project metadata across lineage without copying it into notes.
 //! - Images: the vault's "files" map records each file's module and type, and
 //!   `sync_file_uploads` queues files to upload. Other devices download what
 //!   they are missing; the bytes go to R2, encrypted, not through the log.
@@ -683,7 +685,12 @@ pub(crate) fn record_document_retention(
         return record_document(conn, id, false);
     }
     // This fallback is relevant only when that particular owner is deleted.
-    write_document_owner(conn, DOCUMENT_RETENTION_MAP, &format!("{id}.{deleted_owner}"), survivor)
+    write_document_owner(
+        conn,
+        DOCUMENT_RETENTION_MAP,
+        &format!("{id}.{deleted_owner}"),
+        survivor,
+    )
 }
 
 fn write_document_owner(conn: &Connection, map: &str, key: &str, owner: &str) -> CommandResult<()> {
@@ -808,7 +815,9 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         BTreeMap::new()
     };
     let retention: BTreeMap<_, _> = if ownership {
-        string_entries(doc, DOCUMENT_RETENTION_MAP).into_iter().collect()
+        string_entries(doc, DOCUMENT_RETENTION_MAP)
+            .into_iter()
+            .collect()
     } else {
         BTreeMap::new()
     };
@@ -1181,6 +1190,54 @@ pub fn record_review(
     Ok(true)
 }
 
+/// Records an imported module in one update using the existing review maps.
+pub(crate) fn record_imported_reviews<'a>(
+    conn: &Connection,
+    module_id: &str,
+    card_ids: impl Iterator<Item = &'a str>,
+    log_ids: &[i64],
+) -> CommandResult<()> {
+    let mut card_ids = card_ids.peekable();
+    if card_ids.peek().is_none() || !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc_id = review_doc_id(module_id);
+    let doc = load_doc(conn, &doc_id)?;
+    let cards = doc.get_or_insert_map(REVIEW_CARDS_MAP);
+    let logs = doc.get_or_insert_map(REVIEW_LOG_MAP);
+    let mut card_state = conn
+        .prepare(&format!(
+            "select {} from cards where id = ?1",
+            card_state_json()
+        ))
+        .map_err(db_err)?;
+    let mut review_log = conn
+        .prepare(&format!(
+            "select sync_id, {} from review_log where id = ?1",
+            log_json()
+        ))
+        .map_err(db_err)?;
+    let update = {
+        let mut txn = doc.transact_mut();
+        for id in card_ids {
+            let state: String = card_state
+                .query_row([id], |row| row.get(0))
+                .map_err(db_err)?;
+            cards.insert(&mut txn, id, state);
+        }
+        for id in log_ids {
+            let (key, value): (String, String) = review_log
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(db_err)?;
+            logs.insert(&mut txn, key, value);
+        }
+        txn.encode_update_v1()
+    };
+    save_doc(conn, &doc_id, &doc)?;
+    push_outbox(conn, &doc_id, &update)?;
+    Ok(())
+}
+
 pub(crate) fn load_doc(conn: &Connection, doc_id: &str) -> CommandResult<Doc> {
     let doc = Doc::new();
     let state: Option<Vec<u8>> = conn
@@ -1209,6 +1266,34 @@ fn save_doc(conn: &Connection, doc_id: &str, doc: &Doc) -> CommandResult<()> {
     )
     .map(|_| ())
     .map_err(db_err)
+}
+
+pub(crate) fn write_map(
+    conn: &Connection,
+    name: &str,
+    map_name: &str,
+    rows: Vec<(String, String)>,
+) -> CommandResult<()> {
+    let vault = name == VAULT_DOC;
+    let doc = if vault {
+        load_vault(conn)?
+    } else {
+        load_doc(conn, name)?
+    };
+    let map = doc.get_or_insert_map(map_name);
+    let update = {
+        let mut txn = doc.transact_mut();
+        for (key, value) in rows {
+            map.insert(&mut txn, key, value);
+        }
+        txn.encode_update_v1()
+    };
+    if vault {
+        save_vault(conn, &doc)?;
+    } else {
+        save_doc(conn, name, &doc)?;
+    }
+    push_outbox(conn, name, &update)
 }
 
 pub(crate) fn string_entries(doc: &Doc, map_name: &str) -> Vec<(String, String)> {
@@ -1253,15 +1338,17 @@ fn apply_review_doc(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
     }
     for (sync_id, row) in string_entries(doc, REVIEW_LOG_MAP) {
         if row.is_empty() {
-            conn.execute("delete from review_log where sync_id = ?1", [&sync_id])
-                .map_err(db_err)?;
+            changed |= conn
+                .execute("delete from review_log where sync_id = ?1", [&sync_id])
+                .map_err(db_err)?
+                > 0;
             continue;
         }
         let Some(card_id) = crate::card_moves::card_of(&row) else {
             continue;
         };
         if !crate::card_moves::involved(conn, &card_id)? {
-            insert_log(conn, &sync_id, &row, &card_id)?;
+            changed |= insert_log(conn, &sync_id, &row, &card_id)? > 0;
         }
     }
     Ok(changed)
@@ -1294,6 +1381,7 @@ pub(crate) fn insert_log(
 // After a note's cards were (re)indexed, gives new card rows their synced
 // review state.
 pub fn apply_reviews(conn: &Connection, module_id: &str) -> CommandResult<()> {
+    crate::card_state::project_module(conn, module_id)?;
     let moved = crate::card_moves::cards_in(conn, module_id)?;
     crate::card_moves::materialize(conn, moved)?;
     if !is_enabled(conn)? {
@@ -1308,7 +1396,8 @@ pub fn apply_reviews(conn: &Connection, module_id: &str) -> CommandResult<()> {
         .map_err(db_err)?
         .is_some();
     if exists {
-        apply_review_doc(conn, &load_doc(conn, &doc_id)?)?;
+        let doc = load_doc(conn, &doc_id)?;
+        apply_review_doc(conn, &doc)?;
     }
     Ok(())
 }
@@ -1634,7 +1723,8 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
             map.insert(&mut doc.transact_mut(), id, record);
         }
     }
-    conn.execute("delete from sync_file_uploads", []).map_err(db_err)?;
+    conn.execute("delete from sync_file_uploads", [])
+        .map_err(db_err)?;
     conn.execute(
         "insert into sync_file_uploads (file_id) select id from files
          where id not in (select file_id from sync_files_gone)
@@ -1643,6 +1733,7 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
         [scoped_deletes.is_some()],
     ).map_err(db_err)?;
     crate::pdf_annotations::seed(conn, &doc, scoped_deletes)?;
+    crate::study::seed_options(conn, &doc)?;
     save_vault(conn, &doc)?;
     let state = doc
         .transact()
@@ -1661,6 +1752,7 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
     )
     .map_err(db_err)?;
     seed_reviews(conn, &modules)?;
+    crate::card_state::seed(conn)?;
     crate::card_moves::seed(conn)
 }
 
@@ -1701,11 +1793,11 @@ fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResul
                 .map_err(db_err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
         };
+        let doc_id = review_doc_id(module_id);
+        let doc = Doc::new();
         if states.is_empty() && logs.is_empty() {
             continue;
         }
-        let doc_id = review_doc_id(module_id);
-        let doc = Doc::new();
         let cards = doc.get_or_insert_map(REVIEW_CARDS_MAP);
         let log = doc.get_or_insert_map(REVIEW_LOG_MAP);
         {
@@ -1972,7 +2064,9 @@ fn ownership_replay(conn: &Connection) -> CommandResult<Option<OwnershipReplay>>
 pub(crate) fn legacy_pdf_tombstones(conn: &Connection) -> CommandResult<Vec<String>> {
     let mut ids = crate::pdf_annotations::tombstones(conn)?;
     let detached: HashSet<_> = detached_ownership(conn)?
-        .into_iter().flat_map(|replay| replay.deleted_pdfs).collect();
+        .into_iter()
+        .flat_map(|replay| replay.deleted_pdfs)
+        .collect();
     ids.retain(|id| !detached.contains(id));
     Ok(ids)
 }
@@ -2008,7 +2102,8 @@ pub(crate) fn restore_sync(conn: &Connection) -> CommandResult<RestoreSync> {
     Ok(RestoreSync {
         account: get_value(conn, "account")?,
         offline_preview: offline_preview(conn)?,
-        fence: get_value::<String>(conn, OWNERSHIP_FENCE)?.or(get_value(conn, OWNERSHIP_QUARANTINE)?),
+        fence: get_value::<String>(conn, OWNERSHIP_FENCE)?
+            .or(get_value(conn, OWNERSHIP_QUARANTINE)?),
         replay: ownership_replay(conn)?,
         detached: detached_ownership(conn)?,
     })
@@ -2035,7 +2130,10 @@ pub(crate) fn reconcile_restored_account(
     let tx = conn.transaction().map_err(db_err)?;
     if !same {
         if fence.is_some() && restored_fence.is_none() && legacy_vault_writes_pending(&tx)? {
-            return Err("This backup still has pre-upgrade Files changes or deletes for another account.".into());
+            return Err(
+                "This backup still has pre-upgrade Files changes or deletes for another account."
+                    .into(),
+            );
         }
         clear_sync(&tx)?;
     }
@@ -2105,17 +2203,27 @@ pub(crate) fn reconcile_restored_account(
     tx.commit().map_err(db_err)
 }
 
-fn store_detached_ownership(conn: &Connection, replay: Option<&OwnershipReplay>) -> CommandResult<()> {
-    let Some(replay) = replay else { return Ok(()); };
+fn store_detached_ownership(
+    conn: &Connection,
+    replay: Option<&OwnershipReplay>,
+) -> CommandResult<()> {
+    let Some(replay) = replay else {
+        return Ok(());
+    };
     let mut saved = detached_ownership(conn)?;
     saved.retain(|old| !old.matches(&replay.account, &replay.fence));
     saved.push(replay.clone());
-    set_value(conn, DETACHED_OWNERSHIP, serde_json::to_string(&saved).map_err(db_err)?)
+    set_value(
+        conn,
+        DETACHED_OWNERSHIP,
+        serde_json::to_string(&saved).map_err(db_err)?,
+    )
 }
 
 fn clear_sync(conn: &Connection) -> CommandResult<()> {
     // Provenance belongs to local deletion records, not the active connection.
-    conn.execute("delete from sync_state where key<>?1", [DETACHED_OWNERSHIP]).map_err(db_err)?;
+    conn.execute("delete from sync_state where key<>?1", [DETACHED_OWNERSHIP])
+        .map_err(db_err)?;
     conn.execute_batch(
         "delete from sync_outbox; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes; delete from word_upload_receipts; delete from word_asset_retirements;",
     )
@@ -2194,6 +2302,7 @@ pub(crate) fn apply_remote(
         // Remote file tombstones leave local bytes intact: note/card references
         // and undo leases remain authoritative. Normal cleanup reclaims them.
         save_vault(&tx, &doc)?;
+        result.reviews_changed |= crate::study::apply_options(&tx, &doc)?;
     }
     let (changed, deleted) = reconcile(&tx, &doc)?;
     result.annotations_changed = crate::pdf_annotations::reconcile(&tx, &doc)?;
@@ -2262,7 +2371,8 @@ pub(crate) fn apply_remote(
     }
     for (doc_id, entries) in reviews {
         let module_id = &doc_id[REVIEW_PREFIX.len()..];
-        if vault.get(module_id).is_some_and(|module| module.deleted) {
+        let state_shard = doc_id.starts_with(crate::card_state::PREFIX);
+        if !state_shard && vault.get(module_id).is_some_and(|module| module.deleted) {
             continue;
         }
         let doc = load_doc(&tx, &doc_id)?;
@@ -2274,6 +2384,10 @@ pub(crate) fn apply_remote(
             }
         }
         save_doc(&tx, &doc_id, &doc)?;
+        if state_shard {
+            result.reviews_changed |= crate::card_state::apply_doc(&tx, &doc_id, &doc)?;
+            continue;
+        }
         result.reviews_changed |= apply_review_doc(&tx, &doc)?;
         for card in crate::card_moves::cards_in(&tx, module_id)? {
             crate::card_moves::fold(&tx, &card)?;
@@ -2567,7 +2681,11 @@ pub fn sync_status(db: &Db) -> CommandResult<SyncStatus> {
 // Turns sync on (seeding the outbox) or replaces the stored account, e.g. a
 // renewed token. `account` is the frontend's JSON.
 pub fn sync_enable(db: &Db, account: String) -> CommandResult<()> {
-    if db.data_dir.join(crate::worksheets::bank::DEV_MARKER).exists() {
+    if db
+        .data_dir
+        .join(crate::worksheets::bank::DEV_MARKER)
+        .exists()
+    {
         return Err("This development vault cannot sync".into());
     }
     enable(&mut *sync_lock(db)?, &account)
@@ -2586,8 +2704,11 @@ pub fn sync_enable_fenced(db: &Db, account: String, fence: String) -> CommandRes
     if is_enabled(&tx)? {
         return Err("Use the existing sync connection to upgrade this vault".into());
     }
-    let replay = ownership_replay(&tx)?.filter(|replay| replay.matches(&account, &fence))
-        .or(detached_ownership(&tx)?.into_iter().find(|replay| replay.matches(&account, &fence)));
+    let replay = ownership_replay(&tx)?
+        .filter(|replay| replay.matches(&account, &fence))
+        .or(detached_ownership(&tx)?
+            .into_iter()
+            .find(|replay| replay.matches(&account, &fence)));
     if replay.is_none() && !crate::pdf_annotations::tombstones(&tx)?.is_empty() {
         return Err("This local vault has older PDF deletions. Use a fresh vault to join the upgraded account and keep this device's database for recovery.".into());
     }
@@ -2598,7 +2719,14 @@ pub fn sync_enable_fenced(db: &Db, account: String, fence: String) -> CommandRes
     store_detached_ownership(&tx, None)?;
     rotate_generation(&tx)?;
     set_value(&tx, "cursor", 0)?;
-    seed(&tx, Some(replay.as_ref().map_or(&[][..], |r| r.deleted_pdfs.as_slice())))?;
+    seed(
+        &tx,
+        Some(
+            replay
+                .as_ref()
+                .map_or(&[][..], |r| r.deleted_pdfs.as_slice()),
+        ),
+    )?;
     if let Some(replay) = replay {
         replay.queue_deletes(&tx)?;
     }
@@ -2899,6 +3027,87 @@ mod tests {
         assert!(!record_update(&conn, "m", &[1]).unwrap());
         assert!(!record_module(&conn, "m", VaultChange::Name("N")).unwrap());
         assert_eq!(status(&conn).unwrap().pending, 0);
+    }
+
+    #[test]
+    fn a_thirty_thousand_card_tag_import_syncs_in_compactable_shards() {
+        use crate::card_state::{self, Edit};
+        use std::time::Instant;
+
+        let (a_dir, mut a) = db();
+        let (b_dir, mut b) = db();
+        let fixture = "with recursive n(i) as (values(1) union all select i+1 from n where i<30000)
+            insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+            select printf('00000000-0000-4000-8000-%012x',i),'m','basic','[]','[]',10,0,0 from n;";
+        a.execute("insert into modules(id,name) values ('m','Imported')", [])
+            .unwrap();
+        a.execute_batch(fixture).unwrap();
+        let ids = (1..=30_000)
+            .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
+            .collect::<Vec<_>>();
+        let tags = serde_json::from_str::<Edit>(
+            r#"{"field":"tags","value":{"add":["Biology::Cell", "Exam", "Archived::2024"]}}"#,
+        )
+        .unwrap();
+        let transaction = a.transaction().unwrap();
+        card_state::edit_in(&transaction, &ids, &[tags]).unwrap();
+        transaction.commit().unwrap();
+
+        let start = Instant::now();
+        enable(&mut a, "{}").unwrap();
+        let entries = outbox(&a, i64::MAX).unwrap();
+        let seed = start.elapsed();
+        let mut total = 0;
+        let mut largest = 0;
+        let mut vault = 0;
+        let mut shards = 0;
+        for entry in &entries {
+            if entry.doc == VAULT_DOC {
+                vault = entry.bytes.len();
+            } else {
+                assert!(entry.doc.starts_with(card_state::PREFIX));
+                assert!(session::snapshot_fits(entry.bytes.len()));
+                total += entry.bytes.len();
+                largest = largest.max(entry.bytes.len());
+                shards += 1;
+            }
+        }
+        assert_eq!(shards, 256);
+        assert!(vault < 1024);
+        enable(&mut b, "{}").unwrap();
+        let start = Instant::now();
+        let last = entries.last().unwrap().id;
+        apply_remote(
+            &mut b,
+            &b_dir.join("files"),
+            entries
+                .into_iter()
+                .map(|entry| RemoteEntry {
+                    doc: entry.doc,
+                    bytes: entry.bytes,
+                    seq: entry.id,
+                })
+                .collect(),
+            last,
+        )
+        .unwrap();
+        let receive = start.elapsed();
+        let start = Instant::now();
+        let transaction = b.transaction().unwrap();
+        transaction.execute_batch(fixture).unwrap();
+        apply_reviews(&transaction, "m").unwrap();
+        transaction.commit().unwrap();
+        let reindex = start.elapsed();
+        let tags: i64 = b
+            .query_row("select count(*) from card_tags", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tags, 90_000);
+        eprintln!(
+            "{shards} shards, {total} B total, {largest} B largest, {vault} B vault; seed {seed:.2?}, apply {receive:.2?}, index/project {reindex:.2?}"
+        );
+        drop((a, b));
+        std::fs::remove_dir_all(a_dir).unwrap();
+        std::fs::remove_dir_all(b_dir).unwrap();
     }
 
     #[test]
@@ -4269,13 +4478,19 @@ mod tests {
     }
 
     #[test]
-    fn identical_concurrent_word_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("docx"); }
+    fn identical_concurrent_word_saves_keep_a_durable_original_receipt() {
+        identical_concurrent_saves("docx");
+    }
 
     #[test]
-    fn identical_concurrent_latex_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("latex"); }
+    fn identical_concurrent_latex_saves_keep_a_durable_original_receipt() {
+        identical_concurrent_saves("latex");
+    }
 
     #[test]
-    fn identical_concurrent_powerpoint_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("pptx"); }
+    fn identical_concurrent_powerpoint_saves_keep_a_durable_original_receipt() {
+        identical_concurrent_saves("pptx");
+    }
 
     fn identical_concurrent_saves(kind: &str) {
         let project_bytes = |text: &str| editable_bytes(kind, text);
@@ -4286,7 +4501,10 @@ mod tests {
             &dir,
             &core.db,
             Some(module),
-            format!("Essay.{}",crate::documents::editable_kind(kind).unwrap().extension),
+            format!(
+                "Essay.{}",
+                crate::documents::editable_kind(kind).unwrap().extension
+            ),
             project_bytes("base"),
         )
         .unwrap();
@@ -4337,9 +4555,29 @@ mod tests {
             crate::list_documents(&dir, &core.db, None).unwrap().len(),
             1
         );
-        let stale = crate::resolve_document_conflict(&dir,&core.db,doc.id.clone(),crate::encode_document_content(&project_bytes("base")),doc.content_id.clone()).unwrap();
-        assert_eq!(crate::read_document_content(&dir,&core.db,stale.id.clone()).unwrap().base64,crate::encode_document_content(&project_bytes("base")),"a recovery receipt must name a committed copy");
-        crate::save_document_content(&dir,&core.db,stale.id,crate::encode_document_content(&project_bytes("recovered edit")),stale.content_id).unwrap();
+        let stale = crate::resolve_document_conflict(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            crate::encode_document_content(&project_bytes("base")),
+            doc.content_id.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::read_document_content(&dir, &core.db, stale.id.clone())
+                .unwrap()
+                .base64,
+            crate::encode_document_content(&project_bytes("base")),
+            "a recovery receipt must name a committed copy"
+        );
+        crate::save_document_content(
+            &dir,
+            &core.db,
+            stale.id,
+            crate::encode_document_content(&project_bytes("recovered edit")),
+            stale.content_id,
+        )
+        .unwrap();
         drop(core);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4428,7 +4666,10 @@ mod tests {
             let owner = crate::create_module(&core.db, "Owner".into()).unwrap();
             let survivor = crate::create_module(&core.db, "Survivor".into()).unwrap();
             let bytes = |text: &str| {
-                if kind.kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
+                if kind.kind == "latex" {
+                    return crate::latex_archive::import("main.tex", text.as_bytes().to_vec())
+                        .unwrap();
+                }
                 let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
                 zip.start_file(kind.zip_entry, zip::write::SimpleFileOptions::default())
                     .unwrap();
@@ -4558,7 +4799,9 @@ mod tests {
     }
 
     #[test]
-    fn latex_autosaves_publish_download_conflict_cleanup_and_delete() { editable_roundtrip("latex"); }
+    fn latex_autosaves_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("latex");
+    }
 
     fn editable_roundtrip(kind: &str) {
         use crate::documents::*;
@@ -4569,7 +4812,9 @@ mod tests {
         let b = crate::Core::open(&b_dir).unwrap();
         let module = crate::create_module(&a.db, "Words".into()).unwrap();
         let word_bytes = |text: &str| {
-            if kind == "latex" { return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap(); }
+            if kind == "latex" {
+                return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap();
+            }
             use std::io::Write;
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             zip.start_file(
@@ -4659,12 +4904,39 @@ mod tests {
             assert!(string_entries(&vault, DOCUMENTS_MAP).is_empty());
             // Released readers only touch known roots; checkpointing must retain this kind.
             let legacy = Doc::new();
-            legacy.transact_mut().apply_update(Update::decode_v1(&vault.transact().encode_state_as_update_v1(&StateVector::default())).unwrap()).unwrap();
-            legacy.get_or_insert_map(MODULES_MAP).insert(&mut legacy.transact_mut(), "legacy-name", "Legacy edit");
+            legacy
+                .transact_mut()
+                .apply_update(
+                    Update::decode_v1(
+                        &vault
+                            .transact()
+                            .encode_state_as_update_v1(&StateVector::default()),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            legacy.get_or_insert_map(MODULES_MAP).insert(
+                &mut legacy.transact_mut(),
+                "legacy-name",
+                "Legacy edit",
+            );
             let restored = Doc::new();
-            restored.transact_mut().apply_update(Update::decode_v1(&legacy.transact().encode_state_as_update_v1(&StateVector::default())).unwrap()).unwrap();
+            restored
+                .transact_mut()
+                .apply_update(
+                    Update::decode_v1(
+                        &legacy
+                            .transact()
+                            .encode_state_as_update_v1(&StateVector::default()),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
             let own_map = editable_kind(kind).unwrap().vault_map;
-            assert_eq!(string_entries(&restored, own_map), string_entries(&vault, own_map));
+            assert_eq!(
+                string_entries(&restored, own_map),
+                string_entries(&vault, own_map)
+            );
             for entry in EDITABLE_KINDS {
                 assert_eq!(
                     string_entries(&vault, entry.vault_map).len(),
@@ -4764,13 +5036,8 @@ mod tests {
             edited.content_id
         );
         assert_eq!(
-            publish_document(
-                &b_dir,
-                &b.db,
-                doc.id.clone(),
-                Some(two.content_id.clone()),
-            )
-            .unwrap_err(),
+            publish_document(&b_dir, &b.db, doc.id.clone(), Some(two.content_id.clone()),)
+                .unwrap_err(),
             STALE_DOCUMENT_CONTENT,
             "a stale {kind} editor cannot confirm publication of a remote revision"
         );
@@ -4807,7 +5074,13 @@ mod tests {
         let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
         assert_eq!(copies.len(), 2);
         let copy = copies.iter().find(|d| d.id != doc.id).unwrap();
-        assert_eq!(copy.name, format!("Book (conflicted copy).{}", editable_kind(kind).unwrap().extension));
+        assert_eq!(
+            copy.name,
+            format!(
+                "Book (conflicted copy).{}",
+                editable_kind(kind).unwrap().extension
+            )
+        );
         assert!(crate::file_folders::file_folder_items(&b.db).unwrap().iter().any(|item|matches!(item,crate::file_folders::FileFolderItem::Placement{id,folder_id:Some(folder),..} if id==&copy.id && folder=="word-folder")));
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())

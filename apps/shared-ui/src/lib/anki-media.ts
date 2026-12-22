@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AnkiSession, ModuleCardImport } from "./import-anki";
 
 type Image = { id: string; mimeType: string; bytes: Uint8Array<ArrayBuffer> };
 
@@ -28,9 +29,19 @@ export async function readAnkiMedia(sourceId: string, names: string[]): Promise<
   return images;
 }
 
-export function saveAnkiModule(name: string, note: Uint8Array, images: Image[]): Promise<string> {
+export async function openDroppedAnki(file: File) {
+  const name = new TextEncoder().encode(file.name);
+  const header = new Uint8Array(4 + name.byteLength);
+  new DataView(header.buffer).setUint32(0, name.byteLength, true);
+  header.set(name, 4);
+  const bytes = await new Blob([header, file]).arrayBuffer();
+  return invoke<AnkiSession>("open_anki_bytes", bytes);
+}
+
+export function saveAnkiModule(name: string, note: Uint8Array, images: Image[], cards: ModuleCardImport): Promise<string> {
   const header = new TextEncoder().encode(JSON.stringify({
     name,
+    cards,
     noteLength: note.length,
     images: images.map(({ id, mimeType, bytes }) => ({ id, mimeType, length: bytes.length })),
   }));

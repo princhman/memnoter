@@ -15,17 +15,26 @@ test("SM-2 history fallback preserves dates and counters and converts ease to di
     assert.equal(history.card.lapses, 2);
     assert.equal(history.logs.length, 0);
   }
-  for (const kind of ["new", "learning"]) assert.equal(await ankiHistory({ cardId: "a", anki: { ...anki, kind } }), null);
-  assert.equal(await ankiHistory({ cardId: "a", anki: { ...anki, suspended: true, reviews: [{ time: 1700000000000, rating: 3 }] } }), null);
+  assert.equal(await ankiHistory({ cardId: "a", anki: { ...anki, kind: "new" } }), null);
+  for (const [kind, state] of [["learning", 1], ["relearning", 3]]) {
+    const history = await ankiHistory({ cardId: "a", anki: { ...anki, kind, suspended: true,
+      reviews: [{ time: 1700000000000, rating: 3, durationMs: 4281 }] } });
+    assert.equal(history.card.state, state);
+    assert.equal(history.card.dueAt, anki.due);
+    assert.equal(history.card.lapses, anki.lapses);
+    assert.equal(history.logs[0].durationMs, 4281);
+  }
 });
 test("historic answers replay through FSRS and the resulting card can be reviewed again", async () => {
   const reviews = [{ time: 1700000000000, rating: 3 }, { time: 1700086400000, rating: 4 }, { time: 1701000000000, rating: 1 }];
   const history = await ankiHistory({ cardId: "a", anki: { ...anki, reviews } });
   assert.deepEqual(history.logs.map(l => [l.reviewTime, l.rating]), reviews.map(r => [r.time, r.rating]));
   assert.equal(history.logs[0].state, 0);
-  assert.equal(history.card.reps, 3);
+  assert.equal(history.card.reps, anki.reps);
+  assert.equal(history.card.dueAt, anki.due);
+  assert.equal(history.card.scheduledDays, anki.intervalDays);
   assert.equal(history.card.lastReviewAt, reviews[2].time);
   const next = scheduleReview(await getScheduler(), { ...history.card, id: "a" }, 3, 1701000060000);
-  assert.equal(next.card.reps, 4);
+  assert.equal(next.card.reps, anki.reps + 1);
   assert.ok(Number.isFinite(next.card.dueAt));
 });

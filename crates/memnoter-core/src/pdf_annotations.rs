@@ -143,9 +143,14 @@ fn deletion_only(old: Option<&[u8]>, state: &[u8]) -> CommandResult<bool> {
             if Uuid::parse_str(id).is_err() || value != Out::Any(Any::Bool(true)) {
                 return Ok(false);
             }
-            if old_map.get(&a, id).is_none() { fresh += 1; }
+            if old_map.get(&a, id).is_none() {
+                fresh += 1;
+            }
         }
-        if !old_map.iter(&a).all(|(id, value)| new_map.get(&b, id) == Some(value)) {
+        if !old_map
+            .iter(&a)
+            .all(|(id, value)| new_map.get(&b, id) == Some(value))
+        {
             return Ok(false);
         }
     }

@@ -547,6 +547,8 @@ describe("vault protocol", () => {
   it("serves snapshots in place of compacted entries", async () => {
     const { token } = await signIn("compact@example.com");
     const key = await keyPromise;
+    const shard = "r-card-state-4d";
+    const reviews = "r-source";
     const blob = async (doc: string, text: string) => {
       const yDoc = new Y.Doc();
       yDoc.getText("t").insert(0, text);
@@ -560,24 +562,24 @@ describe("vault protocol", () => {
       t: "push",
       id: 1,
       entries: [
-        { doc: "x", data: await blob("x", "a") },
-        { doc: "y", data: await blob("y", "b") },
-        { doc: "x", data: await blob("x", "c") },
+        { doc: shard, data: await blob(shard, "a") },
+        { doc: reviews, data: await blob(reviews, "b") },
+        { doc: shard, data: await blob(shard, "c") },
       ],
     });
     await waitFor(() => one.received.some((m) => m.t === "ack"));
     const ack = one.received.find((m) => m.t === "ack") as { seq: number };
-    const snapshot = await blob("x", "ac");
-    one.send({ t: "compact", doc: "x", upTo: ack.seq, data: snapshot });
+    const snapshot = await blob(shard, "ac");
+    one.send({ t: "compact", doc: shard, upTo: ack.seq, data: snapshot });
     // A stale snapshot does not replace a newer one.
-    one.send({ t: "compact", doc: "x", upTo: ack.seq - 1, data: await blob("x", "stale") });
+    one.send({ t: "compact", doc: shard, upTo: ack.seq - 1, data: await blob(shard, "stale") });
 
     const two = await rawSocket(token);
     two.send({ t: "hello", cursor: 0, v: PROTOCOL_VERSION });
     await waitFor(() => two.received.some((m) => m.t === "ready"));
     const entries = two.received.flatMap((m) => (m.t === "entries" ? m.entries : []));
-    expect(entries.map((entry) => entry.doc)).toEqual(["y", "x"]);
-    expect(entries[1]).toEqual({ seq: ack.seq, doc: "x", data: snapshot });
+    expect(entries.map((entry) => entry.doc)).toEqual([reviews, shard]);
+    expect(entries[1]).toEqual({ seq: ack.seq, doc: shard, data: snapshot });
     expect(two.received.at(-1)).toEqual({ t: "ready", head: ack.seq });
 
     // From a cursor past the compaction nothing is resent.
@@ -586,12 +588,12 @@ describe("vault protocol", () => {
     await waitFor(() => three.received.some((m) => m.t === "ready"));
     expect(three.received).toEqual([{ t: "ready", head: ack.seq }]);
 
-    // Dropping a document forgets it.
-    one.send({ t: "drop", doc: "x" });
+    // Dropping a note’s reviews leaves its compacted card metadata shard.
+    one.send({ t: "drop", doc: reviews });
     const four = await rawSocket(token);
     four.send({ t: "hello", cursor: 0, v: PROTOCOL_VERSION });
     await waitFor(() => four.received.some((m) => m.t === "ready"));
-    expect(four.received.flatMap((m) => (m.t === "entries" ? m.entries : [])).map((e) => e.doc)).toEqual(["y"]);
+    expect(four.received.flatMap((m) => (m.t === "entries" ? m.entries : [])).map((e) => e.doc)).toEqual([shard]);
     for (const socket of [one, two, three, four]) socket.ws.close();
   });
 

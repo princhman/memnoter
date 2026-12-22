@@ -15,6 +15,7 @@ pub struct RawCard {
     due: i64,
     interval: i64,
     factor: i64,
+    flag: u8,
     reps: i64,
     lapses: i64,
 }
@@ -25,7 +26,7 @@ fn db_err(error: rusqlite::Error) -> String {
 
 /// Every card, ordered by note and template, the review log by card id, and
 /// the collection's creation time.
-type Cards = (Vec<RawCard>, HashMap<i64, Vec<AnkiReview>>, i64);
+type Cards = (Vec<RawCard>, HashMap<i64, Vec<AnkiReview>>, i64, usize);
 
 pub fn read(conn: &Connection) -> CommandResult<Cards> {
     // Review dates count from creation day; rollover/creationOffset may shift this by hours.
@@ -36,7 +37,7 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
         .prepare(
             "select id, nid, ord, case when odid != 0 then odid else did end,
                     type, queue, case when odid != 0 then odue else due end,
-                    ivl, factor, reps, lapses
+                    ivl, factor, reps, lapses, flags & 7
              from cards order by nid, ord",
         )
         .map_err(db_err)?
@@ -53,31 +54,44 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
                 factor: row.get(8)?,
                 reps: row.get(9)?,
                 lapses: row.get(10)?,
+                flag: row.get(11)?,
             })
         })
         .map_err(db_err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
     let mut reviews: HashMap<i64, Vec<AnkiReview>> = HashMap::new();
-    // Types 3 (filtered-deck previews) and 4 (manual changes) are not answers.
     let rows = conn
-        .prepare("select cid, id, ease from revlog where ease between 1 and 4 and type in (0, 1, 2) order by cid, id")
+        .prepare("select cid, id, ease, time, type from revlog order by cid, id")
         .and_then(|mut statement| {
             statement
                 .query_map([], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()
         })
         // A package exported without history has no log.
         .unwrap_or_default();
-    for (cid, time, rating) in rows {
-        reviews
-            .entry(cid)
-            .or_default()
-            .push(AnkiReview { time, rating });
+    let mut omitted = 0;
+    for (cid, time, rating, duration_ms, kind) in rows {
+        // Type 3 includes rated reviews in rescheduling filtered decks.
+        if !(1..=4).contains(&rating) || !(0..=3).contains(&kind) {
+            omitted += 1;
+            continue;
+        }
+        reviews.entry(cid).or_default().push(AnkiReview {
+            time,
+            rating,
+            duration_ms,
+        });
     }
-    Ok((cards, reviews, created))
+    Ok((cards, reviews, created, omitted))
 }
 
 impl RawCard {
@@ -88,11 +102,17 @@ impl RawCard {
             3 => CardKind::Relearning,
             _ => CardKind::New,
         };
-        // Learning cards are due at a time in seconds; others on a day number.
+        // Suspended and buried queues hide the original queue. Epoch seconds
+        // are still distinguishable from collection-relative day numbers.
         let due = match (kind, self.queue) {
             (CardKind::New, _) => None,
-            (_, 1 | 4) => Some(self.due * 1000),
-            _ => Some((created + self.due * 86_400) * 1000),
+            (_, 1 | 4) => Some(self.due.saturating_mul(1000)),
+            _ if self.due >= 100_000_000 => Some(self.due.saturating_mul(1000)),
+            _ => Some(
+                created
+                    .saturating_add(self.due.saturating_mul(86_400))
+                    .saturating_mul(1000),
+            ),
         };
         AnkiCard {
             deck_id: self.did,
@@ -100,10 +120,15 @@ impl RawCard {
             mask: None,
             kind,
             suspended: self.queue == -1,
+            buried: matches!(self.queue, -2 | -3),
+            flag: self.flag,
+            guid: String::new(),
+            tags: Vec::new(),
+            original_ord: self.ord,
             due,
             // A negative interval counts seconds.
             interval_days: if self.interval < 0 {
-                -self.interval as f64 / 86_400.0
+                -(self.interval as f64) / 86_400.0
             } else {
                 self.interval as f64
             },
