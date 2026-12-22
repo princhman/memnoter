@@ -848,6 +848,13 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
         serde_json::to_value(cards::history(&device.db, card.into()).unwrap()).unwrap()
     }
 
+    fn counter(device: &Device, table: &str, field: &str) -> i64 {
+        let conn = device.db.lock().unwrap();
+        let sql =
+            format!("select cast(substr(version,1,19) as integer) from {table} where field=?1");
+        conn.query_row(&sql, [field], |row| row.get(0)).unwrap()
+    }
+
     fn grade(device: &Device, at: i64) {
         let before = history(device, "moved")["schedule"].clone();
         let mut after = before.clone();
@@ -883,10 +890,13 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (mut server, mut a, mut b) = pair();
         let mut c = Device::new();
+        let skew = 365 * 24 * 60 * 60 * 1000_i64;
+        let future = 10_000 + skew;
         let a_edits = json!([
             {"field":"flag","value":random.next(7)+1},
             {"field":"tags","value":{"add":["a"]}},
-            {"field":"resetAt","value":5000}
+            {"field":"resetAt","value":future},
+            {"field":"dueOverride","value":{"setAt":future,"due":future+1000}}
         ]);
         let b_edits = json!([
             {"field":"flag","value":random.next(7)+1},
@@ -899,6 +909,23 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
             edit(&b, "old", b_edits);
             edit(&a, "old", a_edits);
         }
+        assert_eq!(counter(&a, "card_state_entries", "flag"), 1);
+        assert_eq!(counter(&b, "card_state_entries", "flag"), 1);
+        // The slower clock edits an observed due date before either device
+        // grades it. Its earlier timestamp carries the higher revision.
+        a.push(&mut server);
+        b.pull(&server);
+        edit(
+            &b,
+            "old",
+            json!([
+                {"field":"dueOverride","value":{"setAt":1000,"due":2000}}
+            ]),
+        );
+        assert_eq!(counter(&b, "card_state_entries", "dueOverride"), 2);
+        b.push(&mut server);
+        a.pull(&server);
+        assert_eq!(history(&a, "old")["schedule"]["dueAt"], 2000);
         sync::disable(&b.db.lock().unwrap()).unwrap();
         edit(
             &b,
@@ -927,6 +954,12 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
             vec![],
         )
         .unwrap();
+        assert_eq!(counter(&c, "study_options", "newPerDay"), 1);
+        // Compaction must shrink the flag and options even with stale seeds,
+        // concurrent grades and copies crossing between modules.
+        for i in 0..24 {
+            edit(&a, "moved", json!([{"field":"flag","value":i % 8}]));
+        }
 
         {
             let mut conn = a.db.lock().unwrap();
@@ -1655,14 +1688,14 @@ fn card_state_limits_and_reset_survive_a_released_writer_and_sync_undo() {
         assert_eq!(queue(d, Some("m2"))[0]["id"], "other");
     }
 
-    let redo = card_state::revert(&a.db, token).unwrap();
+    let redo = card_state::revert(&a.db, token, false).unwrap();
     a.push(&mut server);
     b.pull(&server);
     assert_eq!(history(&b)["schedule"]["reps"], 1);
     assert_eq!(history(&b)["schedule"]["metadata"]["flag"], 0);
     assert_eq!(history(&b)["schedule"]["metadata"]["tags"], json!(["exam"]));
     assert_eq!(history(&b)["logs"].as_array().unwrap().len(), 1);
-    card_state::revert(&a.db, redo).unwrap();
+    card_state::revert(&a.db, redo, false).unwrap();
     study::extend_new(&a.db, None, 1, now).unwrap();
     a.push(&mut server);
     b.pull(&server);

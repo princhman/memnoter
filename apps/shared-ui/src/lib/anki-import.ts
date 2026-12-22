@@ -9,7 +9,11 @@ import { maskCards, validMasks, type Mask } from "./occlusion.ts";
 
 // The contract with `memnoter-core`'s anki module: decks and notes as Anki
 // stores them, field values being Anki's HTML.
-export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; buried?: boolean; flag?: number; guid?: string; sourceKey?: string; tags?: string[]; originalOrd?: number; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number; durationMs?: number }[] };
+export type AnkiModelIdentity = {
+  id: number; kind: "basic" | "reversed" | "cloze" | "occlusion";
+  fields: (string | null)[]; templates: (string | null)[];
+};
+export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; buried?: boolean; flag?: number; guid?: string; sourceKey?: string; tags?: string[]; originalOrd?: number; originalModel?: AnkiModelIdentity; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number; durationMs?: number }[] };
 export type CardMapping = { cardId: string; anki: AnkiCard };
 export type AnkiDeck = { id: number; name: string; cardCount: number; options?: Partial<StudyOptions> };
 export type AnkiContent =
@@ -283,6 +287,9 @@ function occlusionBlocks(context: Context, item: Extract<AnkiItem, { kind: "occl
   const { audio } = inlineMedia(context, context.images);
   const header = htmlToLines(item.header, undefined, audio);
   const extra = htmlToLines(item.extra, undefined, audio);
+  if (hasImage(header.lines) || hasImage(extra.lines)) {
+    warn(context, "Image occlusion audio from Header or Back Extra stayed in the note.");
+  }
   return {
     blocks: [
       ...(hasContent(header.lines) ? [paragraph(defuse(joinLines(header.lines)))] : []),

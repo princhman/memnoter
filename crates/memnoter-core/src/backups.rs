@@ -349,6 +349,7 @@ pub fn restore_backup(
     // Restored notes can reuse ids and lengths the remembered snapshots had.
     db.note_snapshots.lock().map_err(db_err)?.clear();
     if result.is_ok() {
+        db.card_browser_receipts.lock().map_err(db_err)?.clear();
         *db.annotation_generation.lock().map_err(db_err)? = Uuid::new_v4().to_string();
     }
     if result

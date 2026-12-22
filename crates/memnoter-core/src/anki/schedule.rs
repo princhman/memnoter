@@ -125,6 +125,7 @@ impl RawCard {
             guid: String::new(),
             tags: Vec::new(),
             original_ord: self.ord,
+            original_model: None,
             due,
             // A negative interval counts seconds.
             interval_days: if self.interval < 0 {

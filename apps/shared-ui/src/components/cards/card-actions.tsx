@@ -1,9 +1,10 @@
 import { Combobox } from "@base-ui/react/combobox";
 import {
-  Archive, ArchiveRestore, CalendarDays, CirclePause, CirclePlay, Ellipsis, Flag, Pencil,
+  Archive, ArchiveRestore, CalendarDays, CirclePause, CirclePlay, Download, Ellipsis, Flag, Pencil,
   Play, Plus, RotateCcw, Tag, X,
 } from "lucide-react";
 import { useMemo, useRef, useState, type RefObject } from "react";
+import { exportCardsLabel } from "@/lib/card-export";
 import type { CardFlag, TagCount } from "@/lib/card-state";
 import { parseCardDueDate, type CardDueDate } from "@/lib/card-due-date";
 import { cn } from "@/lib/utils";
@@ -55,6 +56,7 @@ export type CardAction =
 export type CardActionsMenuProps = {
   onAction: (action: CardAction) => void;
   onFlag: (flag: CardFlag) => void;
+  onExport?: () => void;
   flag?: CardFlag;
   canSuspend?: boolean;
   canUnsuspend?: boolean;
@@ -67,7 +69,7 @@ export type CardActionsMenuProps = {
 
 // Context menus and dropdowns use the same Base UI menu primitives.
 export function CardActionMenuItems({
-  onAction, onFlag, flag, canSuspend = true, canUnsuspend = true, canBury = true,
+  onAction, onFlag, onExport, flag, canSuspend = true, canUnsuspend = true, canBury = true,
   canUnbury = true, canStudy = true, canEdit = false, include = "all",
 }: CardActionsMenuProps) {
   return <>
@@ -84,6 +86,7 @@ export function CardActionMenuItems({
       </DropdownMenuSub>
       <DropdownMenuItem onClick={() => onAction("tags")}><Tag />Edit tags…</DropdownMenuItem>
     </>}
+    {onExport && <DropdownMenuItem onClick={onExport}><Download />{exportCardsLabel}</DropdownMenuItem>}
     <DropdownMenuItem onClick={() => onAction("due")}><CalendarDays />Set due date…</DropdownMenuItem>
     <DropdownMenuItem onClick={() => onAction("forget")}><RotateCcw />Forget…</DropdownMenuItem>
   </>;

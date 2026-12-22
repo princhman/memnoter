@@ -1,4 +1,4 @@
-import type { StudyDay } from "./card-state";
+import { call } from "./backend";
 
 export type CardDueDate = { from: number; to: number } | { date: string };
 
@@ -19,12 +19,6 @@ export function parseCardDueDate(text: string): CardDueDate | undefined {
   return { from, to };
 }
 
-export function cardDueTimes(value: CardDueDate, day: StudyDay): number[] {
-  const [year, month, date] = ("date" in value ? value.date : day.label).split("-").map(Number);
-  const from = "date" in value ? 0 : value.from;
-  const to = "date" in value ? 0 : value.to;
-  return Array.from({ length: to - from + 1 }, (_, index) => {
-    const offset = from + index;
-    return offset === 0 && !("date" in value) ? day.start : new Date(year, month - 1, date + offset, day.hour).getTime();
-  });
+export function cardDueTimes(value: CardDueDate, now: number) {
+  return call<number[]>("card_due_times", { value, now });
 }

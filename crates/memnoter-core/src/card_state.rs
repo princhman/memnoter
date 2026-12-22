@@ -1,7 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 
-use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,14 +25,15 @@ fn doc_name(shard: u8) -> String {
     format!("{PREFIX}{shard:02x}")
 }
 
-pub(crate) fn next_version(previous: Option<&str>) -> String {
-    let prior_clock = previous
+pub(crate) fn next_version(previous: Option<&str>) -> CommandResult<String> {
+    // The field's highest observed revision orders causal edits. Concurrent
+    // edits use the same counter and converge by ordering their unique IDs.
+    let counter = previous
         .and_then(|version| version.split_once(':')?.0.parse::<i64>().ok())
-        .unwrap_or(0);
-    let clock = Utc::now()
-        .timestamp_millis()
-        .max(prior_clock.saturating_add(1));
-    format!("{clock:019}:{}", uuid::Uuid::new_v4().simple())
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or("Card state revision exhausted")?;
+    Ok(format!("{counter:019}:{}", uuid::Uuid::new_v4().simple()))
 }
 
 pub(crate) fn valid_version(version: &str) -> bool {
@@ -129,6 +129,15 @@ pub enum Edit {
     ResetAt(Option<i64>),
     DueOverride(Option<DueOverride>),
     DueRange(DueRange),
+    AnkiSource(AnkiSource),
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct AnkiSource {
+    pub guid: String,
+    pub ord: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::anki::AnkiModelIdentity>,
 }
 
 #[derive(Deserialize)]
@@ -205,7 +214,7 @@ fn valid_field(field: &str, value: &Value) -> bool {
         return value.is_boolean() || value.is_null();
     }
     if value.is_null() {
-        return matches!(field, "buriedUntil" | "resetAt" | "dueOverride" | "flag")
+        return matches!(field, "buriedUntil" | "resetAt" | "dueOverride" | "flag" | "ankiSource")
             || field.starts_with("tag:");
     }
     match field {
@@ -214,6 +223,11 @@ fn valid_field(field: &str, value: &Value) -> bool {
             .as_i64()
             .is_some_and(|v| (0..=8_640_000_000_000_000).contains(&v)),
         "flag" => value.as_u64().is_some_and(|v| v <= 7),
+        "ankiSource" => serde_json::from_value::<AnkiSource>(value.clone()).is_ok_and(|source| {
+            !source.guid.is_empty() && source.guid.len() <= 128
+                && !source.guid.chars().any(char::is_control) && source.ord < 500
+                && source.model.as_ref().is_none_or(crate::anki::AnkiModelIdentity::valid)
+        }),
         "dueOverride" => serde_json::from_value::<DueOverride>(value.clone()).is_ok_and(|v| {
             valid_field("resetAt", &json!(v.set_at)) && valid_field("resetAt", &json!(v.due))
         }),
@@ -303,31 +317,46 @@ pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResu
     Ok(!changed.is_empty())
 }
 
+fn shard_rows(conn: &Connection) -> CommandResult<rusqlite::CachedStatement<'_>> {
+    conn.prepare_cached(
+        "select card_id, field, version, origin, value from card_state_entries where shard=?1",
+    )
+    .map_err(db_err)
+}
+
+fn wire_row(row: &rusqlite::Row) -> rusqlite::Result<(String, String)> {
+    let id: String = row.get(0)?;
+    let field: String = row.get(1)?;
+    Ok(wire_entry(&id, &field, &read_entry(row, 2)?))
+}
+
 pub(crate) fn seed(conn: &Connection) -> CommandResult<()> {
-    let mut stmt = conn.prepare(
-        "select shard, card_id, field, version, origin, value from card_state_entries order by shard",
-    ).map_err(db_err)?;
-    let mut rows = stmt.query([]).map_err(db_err)?;
-    let mut current = None;
-    let mut updates = Vec::new();
-    while let Some(row) = rows.next().map_err(db_err)? {
-        let bucket: u8 = row.get(0).map_err(db_err)?;
-        if let Some(prior) = current.filter(|prior| *prior != bucket) {
-            sync::write_map(conn, &doc_name(prior), MAP, std::mem::take(&mut updates))?;
-        }
-        current = Some(bucket);
-        let id: String = row.get(1).map_err(db_err)?;
-        let field: String = row.get(2).map_err(db_err)?;
-        updates.push(wire_entry(
-            &id,
-            &field,
-            &read_entry(row, 3).map_err(db_err)?,
-        ));
-    }
-    if let Some(last) = current {
-        sync::write_map(conn, &doc_name(last), MAP, updates)?;
+    let mut stmt = shard_rows(conn)?;
+    for bucket in 0..=u8::MAX {
+        let rows = stmt.query_map([bucket], wire_row).map_err(db_err)?;
+        sync::queue_register_updates(
+            conn,
+            &doc_name(bucket),
+            MAP,
+            rows.map(|row| row.map_err(db_err)),
+        )?;
     }
     Ok(())
+}
+
+pub(crate) fn snapshot(conn: &Connection, bucket: &str) -> CommandResult<Option<Vec<u8>>> {
+    let Ok(bucket) = u8::from_str_radix(bucket, 16) else {
+        return Ok(None);
+    };
+    // Keep per-ID winners and clear markers, even when no local card exists.
+    // A move from an older device can arrive after its source note was deleted.
+    let mut stmt = shard_rows(conn)?;
+    let rows = stmt
+        .query_map([bucket], wire_row)
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_err)?;
+    Ok(Some(sync::register_update(MAP, rows)))
 }
 
 fn read_entry(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Entry> {
@@ -368,6 +397,12 @@ fn lineage_entries(conn: &Connection, id: &str) -> CommandResult<Entries> {
     entries(conn, &path)
 }
 
+pub(crate) fn moved_anki_source(conn: &Connection, id: &str) -> CommandResult<Option<AnkiSource>> {
+    Ok(lineage_entries(conn, id)?
+        .remove("ankiSource")
+        .and_then(|entry| serde_json::from_value(entry.value).ok()))
+}
+
 pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     if !conn
         .prepare_cached("select exists(select 1 from cards where id=?1)")
@@ -378,6 +413,15 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
         return Ok(());
     }
     let entries = lineage_entries(conn, id)?;
+    project_entries(conn, id, &entries, true)
+}
+
+fn project_entries(
+    conn: &Connection,
+    id: &str,
+    entries: &Entries,
+    rewrite_tags: bool,
+) -> CommandResult<()> {
     if entries.is_empty() {
         conn.execute("delete from card_metadata where card_id=?1", [id])
             .map_err(db_err)?;
@@ -411,6 +455,9 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
             field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(),
             due["setAt"].as_i64(), active("resetAt"), active("dueOverride")],
     ).map_err(db_err)?;
+    if !rewrite_tags {
+        return Ok(());
+    }
     conn.prepare_cached("delete from card_tags where card_id=?1")
         .map_err(db_err)?
         .execute([id])
@@ -418,7 +465,7 @@ pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     let mut insert = conn
         .prepare_cached("insert into card_tags values (?1,?2,?3)")
         .map_err(db_err)?;
-    for (field, entry) in &entries {
+    for (field, entry) in entries {
         if let (Some(key), Some(name)) = (field.strip_prefix("tag:"), entry.value.as_str()) {
             insert.execute(params![id, key, name]).map_err(db_err)?;
         }
@@ -443,13 +490,23 @@ pub(crate) fn project_module(conn: &Connection, module: &str) -> CommandResult<(
     Ok(())
 }
 
+fn live_lineage(conn: &Connection, id: &str) -> CommandResult<Option<bool>> {
+    conn.prepare_cached(
+        "select exists(select 1 from card_move_ends where card_id=?1)
+         from cards where id=?1 and deleted_at is null",
+    )
+    .map_err(db_err)?
+    .query_row([id], |row| row.get(0))
+    .optional()
+    .map_err(db_err)
+}
+
 fn require_live(conn: &Connection, id: &str) -> CommandResult<()> {
-    conn.prepare_cached("select 1 from cards where id=?1 and deleted_at is null")
-        .map_err(db_err)?
-        .query_row([id], |_| Ok(()))
-        .optional()
-        .map_err(db_err)?
-        .ok_or_else(|| "The card no longer exists".into())
+    if live_lineage(conn, id)?.is_some() {
+        Ok(())
+    } else {
+        Err("The card no longer exists".into())
+    }
 }
 
 fn edit_values(
@@ -462,6 +519,7 @@ fn edit_values(
         Edit::Suspended(v) => one("suspended", json!(v)),
         Edit::BuriedUntil(v) => one("buriedUntil", json!(v)),
         Edit::Flag(v) => one("flag", json!(v)),
+        Edit::AnkiSource(source) => one("ankiSource", json!(source)),
         Edit::ResetAt(v) => one("resetAt", json!(v)),
         Edit::DueOverride(v) => one("dueOverride", json!(v)),
         Edit::DueRange(range) => {
@@ -509,6 +567,7 @@ type Writes = BTreeMap<u8, Vec<(String, String, Entry)>>;
 struct WriteBatch {
     writes: Writes,
     token: UndoToken,
+    plain: BTreeMap<String, (Entries, bool)>,
 }
 
 impl WriteBatch {
@@ -532,7 +591,7 @@ impl WriteBatch {
         if *prior == value && restore_origin.is_none() {
             return Ok(());
         }
-        let version = next_version(previous.map(|entry| entry.version.as_str()));
+        let version = next_version(previous.map(|entry| entry.version.as_str()))?;
         let origin = restore_origin.unwrap_or_else(|| version.clone());
         self.token.0.push(Change {
             card_id: id.into(),
@@ -552,22 +611,37 @@ impl WriteBatch {
         Ok(())
     }
 
-    fn commit(self, conn: &Connection) -> CommandResult<UndoToken> {
+    fn commit(mut self, conn: &Connection) -> CommandResult<UndoToken> {
         let synced = sync::is_enabled(conn)?;
         let mut changed = BTreeSet::new();
+        let mut plain_changed = BTreeSet::new();
         for (bucket, rows) in self.writes {
             let mut updates = Vec::new();
             for (id, field, entry) in rows {
-                store(conn, bucket, &id, &field, &entry)?;
-                updates.push(wire_entry(&id, &field, &entry));
-                changed.insert(id);
+                if !store(conn, bucket, &id, &field, &entry)? {
+                    continue;
+                }
+                if synced {
+                    updates.push(Ok(wire_entry(&id, &field, &entry)));
+                }
+                if let Some((entries, rewrite_tags)) = self.plain.get_mut(&id) {
+                    *rewrite_tags |= field.starts_with("tag:");
+                    entries.insert(field, entry);
+                    plain_changed.insert(id);
+                } else {
+                    changed.insert(id);
+                }
             }
             if synced {
-                sync::write_map(conn, &doc_name(bucket), MAP, updates)?;
+                sync::queue_register_updates(conn, &doc_name(bucket), MAP, updates)?;
             }
         }
         for id in &changed {
             crate::card_moves::materialize_metadata(conn, id)?;
+        }
+        for id in &plain_changed {
+            let (entries, rewrite_tags) = &self.plain[id];
+            project_entries(conn, id, entries, *rewrite_tags)?;
         }
         Ok(self.token)
     }
@@ -636,8 +710,12 @@ pub(crate) fn edit_each_in<'a>(
     let mut batch = WriteBatch::default();
     let distribution = RandomState::new();
     for (id, edits) in edits_by_card {
-        require_live(conn, id)?;
-        let prior = lineage_entries(conn, id)?;
+        let moved = live_lineage(conn, id)?.ok_or("The card no longer exists")?;
+        let prior = if moved {
+            lineage_entries(conn, id)?
+        } else {
+            entries(conn, &[id.to_owned()])?
+        };
         let mut fields = BTreeMap::new();
         for edit in edits {
             fields.extend(edit_values(edit, &prior, distribution.hash_one(id))?);
@@ -645,6 +723,9 @@ pub(crate) fn edit_each_in<'a>(
         for (field, value) in fields {
             let previous = prior.get(&field);
             batch.stage(id, field, value, previous, None)?;
+        }
+        if !moved {
+            batch.plain.insert(id.to_owned(), (prior, false));
         }
     }
     batch.commit(conn)
@@ -660,18 +741,22 @@ pub fn edit(db: &Db, ids: Vec<String>, edits: Vec<Edit>) -> CommandResult<UndoTo
 
 pub(crate) fn revert_in(
     conn: &Connection,
-    token: UndoToken,
+    token: &UndoToken,
     strict: bool,
 ) -> CommandResult<UndoToken> {
     let mut batch = WriteBatch::default();
-    for change in token.0 {
-        if require_live(conn, &change.card_id).is_err() {
+    for change in &token.0 {
+        let Some(moved) = live_lineage(conn, &change.card_id)? else {
             if strict {
                 return Err("The card no longer exists".into());
             }
             continue;
-        }
-        let found = lineage_entries(conn, &change.card_id)?;
+        };
+        let found = if moved {
+            lineage_entries(conn, &change.card_id)?
+        } else {
+            entries(conn, std::slice::from_ref(&change.card_id))?
+        };
         let prior = found.get(&change.field);
         if prior.is_none_or(|entry| entry.origin != change.expected_origin) {
             if strict {
@@ -681,20 +766,86 @@ pub(crate) fn revert_in(
         }
         let (value, origin) = change
             .previous
+            .as_ref()
             .map_or((Value::Null, String::new()), |entry| {
-                (entry.value, entry.origin)
+                (entry.value.clone(), entry.origin.clone())
             });
-        batch.stage(&change.card_id, change.field, value, prior, Some(origin))?;
+        batch.stage(
+            &change.card_id,
+            change.field.clone(),
+            value,
+            prior,
+            Some(origin),
+        )?;
+        if !moved {
+            batch.plain.insert(change.card_id.clone(), (found, false));
+        }
     }
     batch.commit(conn)
 }
 
-pub fn revert(db: &Db, token: UndoToken) -> CommandResult<UndoToken> {
+pub fn revert(db: &Db, token: UndoToken, allow_partial: bool) -> CommandResult<UndoToken> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let inverse = revert_in(&tx, token, true)?;
+    let inverse = revert_in(&tx, &token, !allow_partial)?;
     tx.commit().map_err(db_err)?;
     Ok(inverse)
+}
+
+#[derive(Serialize)]
+pub struct BrowserReceipt {
+    id: String,
+    changes: usize,
+}
+
+// Cards history is local to this app session. Large receipts stay out of the
+// webview bridge and only the latest 100,000 field changes are retained.
+pub(crate) type BrowserReceipts = VecDeque<(String, UndoToken)>;
+
+pub fn edit_browser(
+    db: &Db,
+    ids: Vec<String>,
+    edits: Vec<Edit>,
+    discard: Vec<String>,
+) -> CommandResult<Option<BrowserReceipt>> {
+    let mut conn = db.lock()?;
+    let mut history = db.card_browser_receipts.lock().map_err(db_err)?;
+    let tx = conn.transaction().map_err(db_err)?;
+    let token = edit_in(&tx, &ids, &edits)?;
+    tx.commit().map_err(db_err)?;
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let changes = token.0.len();
+    history.retain(|(id, _)| !discard.contains(id));
+    let mut total: usize = history.iter().map(|(_, token)| token.0.len()).sum();
+    while total + changes > 100_000 {
+        let Some((_, old)) = history.pop_front() else {
+            break;
+        };
+        total -= old.0.len();
+    }
+    history.push_back((id.clone(), token));
+    Ok(Some(BrowserReceipt { id, changes }))
+}
+
+pub fn revert_browser(db: &Db, id: String) -> CommandResult<BrowserReceipt> {
+    let mut conn = db.lock()?;
+    let mut history = db.card_browser_receipts.lock().map_err(db_err)?;
+    let Some(index) = history.iter().position(|(key, _)| key == &id) else {
+        return Ok(BrowserReceipt { id, changes: 0 });
+    };
+    let tx = conn.transaction().map_err(db_err)?;
+    let inverse = revert_in(&tx, &history[index].1, false)?;
+    tx.commit().map_err(db_err)?;
+    history.remove(index);
+    let changes = inverse.0.len();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    if changes > 0 {
+        history.push_back((id.clone(), inverse));
+    }
+    Ok(BrowserReceipt { id, changes })
 }
 
 pub fn copy_tags(db: &Db, copies: BTreeMap<String, String>) -> CommandResult<()> {

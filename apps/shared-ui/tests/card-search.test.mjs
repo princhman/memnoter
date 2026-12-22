@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseCardSearch } from "../src/lib/card-search.ts";
-import { cardDueTimes, parseCardDueDate } from "../src/lib/card-due-date.ts";
+import { parseCardDueDate } from "../src/lib/card-due-date.ts";
 
 test("card search intersects an Anki-style query with words and quoted phrases", () => {
   const query = String.raw`water "ion \"pump\"" -reverse deck:"Cell Biology" tag:Biology::Cell flag:1 prop:lapses>3 prop:ivl>=10 -prop:due<=1`;
@@ -42,9 +42,8 @@ test("a mistyped term reports a hint and keeps the valid part of the query", () 
 });
 
 test("the due date form validates real dates and inclusive day ranges", () => {
-  const day = { label: "2026-12-21", start: new Date(2026, 11, 21, 4).getTime(), hour: 4 };
-  assert.deepEqual(cardDueTimes(parseCardDueDate("0"), day), [day.start]);
-  assert.deepEqual(cardDueTimes(parseCardDueDate("3 - 5"), day), [24, 25, 26].map(date => new Date(2026, 11, date, 4).getTime()));
-  assert.deepEqual(cardDueTimes(parseCardDueDate("2026-12-25"), day), [new Date(2026, 11, 25, 4).getTime()]);
+  assert.deepEqual(parseCardDueDate("0"), { from: 0, to: 0 });
+  assert.deepEqual(parseCardDueDate("3 - 5"), { from: 3, to: 5 });
+  assert.deepEqual(parseCardDueDate("2026-12-25"), { date: "2026-12-25" });
   for (const invalid of ["5-3", "10000000000", "2026-02-29", "0.5", "2026-13-02"]) assert.equal(parseCardDueDate(invalid), undefined);
 });

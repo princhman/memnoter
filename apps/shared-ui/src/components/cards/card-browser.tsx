@@ -1,3 +1,5 @@
+import { requestCardExport } from "@/lib/card-export";
+import { isTauri } from "@/lib/backend";
 import { useRouter } from "@tanstack/react-router";
 import { CirclePause, CirclePlay, Play, Tag, X } from "lucide-react";
 import {
@@ -8,7 +10,7 @@ import { FIND_EVENT, NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { cardDueTimes } from "@/lib/card-due-date";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { parseCardSearch } from "@/lib/card-search";
-import { browseCards, setCardState, studyDay, undoCardState, type BrowseCardSort, type CardFlag, type CardStateEdit, type CardStateUndoToken } from "@/lib/card-state";
+import { browseCards, editCardsInBrowser, studyDay, undoCardsInBrowser, type BrowseCardSort, type CardBrowserReceipt, type CardFlag, type CardStateEdit } from "@/lib/card-state";
 import { stageCardStudy } from "@/lib/card-study-selection";
 import { useModules } from "@/lib/modules";
 import { useNativeHistory } from "@/lib/native-history";
@@ -34,7 +36,7 @@ import { useBrowseCards, useBrowserTags, useCardSearchText } from "./use-browse-
 import "./card-browser.css";
 
 type EditingAction = "tags" | "due" | "forget";
-type HistoryEntry = CardStateUndoToken;
+type HistoryEntry = CardBrowserReceipt;
 const undoStack: HistoryEntry[] = [];
 const redoStack: HistoryEntry[] = [];
 const changeToast = "card-browser-change";
@@ -81,10 +83,25 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const tags = useBrowserTags(moduleId);
   const visibleColumns = useMemo(() => CARD_COLUMNS.filter(column => !columns.hidden.includes(column.id)), [columns.hidden]);
   const pending = text !== appliedText || snapshot.isPending || snapshot.isPlaceholderData;
+  const actionsPending = pending || snapshot.isFetching || snapshot.isError;
   const noCards = snapshot.data?.scopeTotal === 0;
   const filtered = !!text || !!filters.states.length || filters.flag !== undefined || !!filters.tag;
   const now = snapshot.dataUpdatedAt || Date.now();
   const focusedCard = focused ? cards.get(focused) : undefined;
+  const editingCount = editing?.ids.reduce((count, id) => count + Number(positions.has(id)), 0) ?? 0;
+
+  useLayoutEffect(() => {
+    if (pending || snapshot.isError) return;
+    setSelected(current => {
+      for (const id of current) {
+        if (!positions.has(id)) return new Set([...current].filter(id => positions.has(id)));
+      }
+      return current;
+    });
+    setFocused(id => id && positions.has(id) ? id : undefined);
+    if (anchor.current && !positions.has(anchor.current)) anchor.current = undefined;
+    rangeBase.current = undefined;
+  }, [pending, positions, snapshot.isError]);
 
   useLayoutEffect(() => {
     rememberCardBrowserView(moduleId, { text, filters, sort, descending, focused, anchor: anchor.current, selected, details, top, left: scrollLeft.current });
@@ -219,21 +236,36 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       const to = redo ? undoStack : redoStack;
       const latest = from[from.length - 1];
       if (!latest || (expected && latest !== expected)) return;
-      const token = await undoCardState(latest);
+      const token = await undoCardsInBrowser(latest.id);
       from.pop();
-      to.push(token);
+      if (token.changes) to.push(token);
       toast.dismiss(changeToast);
+      if (token.changes < latest.changes) {
+        const verb = redo ? "redone" : "undone";
+        toast(token.changes ? `Available changes ${verb}` : `No changes could be ${verb}`);
+      }
     });
   }
 
-  function apply(label: string, edits: CardStateEdit[] | (() => Promise<CardStateEdit[]>), idsToChange = [...selected]) {
-    if (pending || !idsToChange.length) return;
+  function apply(label: (count: string) => string, edits: CardStateEdit[] | (() => Promise<CardStateEdit[]>), idsToChange = [...selected], confirm = false) {
+    if ((!confirm && actionsPending) || !idsToChange.length) return;
     void runWrite(async () => {
-      const token = await setCardState(idsToChange, typeof edits === "function" ? await edits() : edits);
-      if (!token.length) return;
+      const changes = typeof edits === "function" ? await edits() : edits;
+      let targets = idsToChange;
+      if (confirm || typeof edits === "function") {
+        const fresh = await snapshot.refetch({ throwOnError: true });
+        const matching = new Set(fresh.data?.ids);
+        targets = targets.filter(id => matching.has(id));
+      }
+      if (!targets.length) {
+        toast("The selected cards no longer match");
+        return;
+      }
+      const token = await editCardsInBrowser(targets, changes, redoStack.map(receipt => receipt.id));
+      if (!token) return;
       redoStack.length = 0;
       undoStack.push(token);
-      toast(label, { id: changeToast, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
+      toast(label(cardCount(targets.length)), { id: changeToast, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
     });
   }
 
@@ -263,12 +295,11 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   });
 
   function onFlag(flag: CardFlag) {
-    apply(flag ? `Flagged ${cardCount(selected.size)}` : `Cleared flags on ${cardCount(selected.size)}`, [{ field: "flag", value: flag }]);
+    apply(count => flag ? `Flagged ${count}` : `Cleared flags on ${count}`, [{ field: "flag", value: flag }]);
   }
 
   function runAction(command: CardAction) {
-    if (pending || writing.current || !selected.size) return;
-    const count = cardCount(selected.size);
+    if (actionsPending || writing.current || !selected.size) return;
     switch (command) {
       case "edit": if (focused) void openCard(focused); break;
       case "study": {
@@ -281,10 +312,10 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       case "tags":
       case "due":
       case "forget": setEditing({ action: command, ids: [...selected] }); break;
-      case "suspend": apply(`Suspended ${count}`, [{ field: "suspended", value: true }]); break;
-      case "unsuspend": apply(`Unsuspended ${count}`, [{ field: "suspended", value: false }]); break;
-      case "bury": apply(`Buried ${count}`, async () => [{ field: "buriedUntil", value: (await studyDay()).end }]); break;
-      case "unbury": apply(`Unburied ${count}`, [{ field: "buriedUntil", value: null }]); break;
+      case "suspend": apply(count => `Suspended ${count}`, [{ field: "suspended", value: true }]); break;
+      case "unsuspend": apply(count => `Unsuspended ${count}`, [{ field: "suspended", value: false }]); break;
+      case "bury": apply(count => `Buried ${count}`, async () => [{ field: "buriedUntil", value: (await studyDay()).end }]); break;
+      case "unbury": apply(count => `Unburied ${count}`, [{ field: "buriedUntil", value: null }]); break;
     }
   }
 
@@ -340,6 +371,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const menuProps = {
     onAction: runAction,
     onFlag,
+    onExport: isTauri() && selected.size ? () => requestCardExport({ moduleId, selected: [...selected] }) : undefined,
     flag: single?.metadata.flag,
     canSuspend: !single || !single.metadata.suspended,
     canUnsuspend: !single || single.metadata.suspended,
@@ -351,7 +383,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const empty = ids.length === 0 && !pending && !snapshot.isError;
   const closeEditor = () => { setEditing(undefined); requestAnimationFrame(() => scroll.current?.focus({ preventScroll: true })); };
 
-  return <section className="card-browser" aria-label="Cards" aria-busy={pending}>
+  return <section className="card-browser" aria-label="Cards" aria-busy={pending || busy}>
     {(!noCards || filtered) && <CardBrowserToolbar search={search} text={text} onSearch={updateSearch}
       invalid={parsed.invalid} filters={filters} onFilters={updateFilters} tags={tags}
       columns={columns} onColumns={updateColumns} details={details} toggleDetails={toggleDetails} canPreview={!!ids.length} />}
@@ -388,32 +420,32 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
         {failedWindow && <Button size="xs" variant="secondary" onClick={() => void queryClient.refetchQueries({ queryKey: ["card-browser-rows"], type: "active" })}>Retry rows</Button>}
       </div>
       {selected.size > 0 && <div className="cards-selection-tools" role="group" aria-label="Selection actions">
-        <Button variant="secondary" size="sm" disabled={busy || pending || !menuProps.canStudy} onClick={() => runAction("study")}><Play />Study</Button>
-        <CardFlagPicker value={menuProps.flag} onSelect={onFlag} disabled={busy || pending} />
-        <Button size="sm" variant="ghost" disabled={busy || pending} onClick={() => runAction("tags")}><Tag />Tags</Button>
-        <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} disabled={busy || pending}
+        <Button variant="secondary" size="sm" disabled={busy || actionsPending || !menuProps.canStudy} onClick={() => runAction("study")}><Play />Study</Button>
+        <CardFlagPicker value={menuProps.flag} onSelect={onFlag} disabled={busy || actionsPending} />
+        <Button size="sm" variant="ghost" disabled={busy || actionsPending} onClick={() => runAction("tags")}><Tag />Tags</Button>
+        <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} disabled={busy || actionsPending}
           onClick={() => runAction(menuProps.canSuspend ? "suspend" : "unsuspend")}>{menuProps.canSuspend ? <CirclePause /> : <CirclePlay />}</ToolButton>
-        <CardActionsMenu {...menuProps} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || pending} />
+        <CardActionsMenu {...menuProps} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || actionsPending} />
         <ToolButton label="Clear selection" onClick={clearSelection}><X /></ToolButton>
       </div>}
     </div>}
-    {editing?.action === "tags" && <CardTagEditor tags={tags} count={editing.ids.length} onClose={closeEditor}
+    {editing?.action === "tags" && <CardTagEditor tags={tags} count={editingCount} onClose={closeEditor}
       onApply={changes => {
-        apply(`Updated tags on ${cardCount(editing.ids.length)}`, [{ field: "tags", value: changes }], editing.ids);
+        apply(count => `Updated tags on ${count}`, [{ field: "tags", value: changes }], editing.ids, true);
         closeEditor();
       }} />}
-    {editing?.action === "due" && <CardSetDueDialog count={editing.ids.length} onClose={closeEditor}
+    {editing?.action === "due" && <CardSetDueDialog count={editingCount} onClose={closeEditor}
       onApply={date => {
-        apply(`Changed due date for ${cardCount(editing.ids.length)}`, async () => {
+        apply(count => `Changed due date for ${count}`, async () => {
           const setAt = Date.now();
-          const dates = cardDueTimes(date, await studyDay(setAt));
+          const dates = await cardDueTimes(date, setAt);
           return [{ field: "dueRange", value: { dates, setAt } }];
-        }, editing.ids);
+        }, editing.ids, true);
         closeEditor();
       }} />}
-    {editing?.action === "forget" && <CardForgetDialog count={editing.ids.length} onClose={closeEditor}
+    {editing?.action === "forget" && <CardForgetDialog count={editingCount} onClose={closeEditor}
       onConfirm={() => {
-        apply(`Reset ${cardCount(editing.ids.length)}`, [{ field: "resetAt", value: Date.now() }, { field: "dueOverride", value: null }], editing.ids);
+        apply(count => `Reset ${count}`, [{ field: "resetAt", value: Date.now() }, { field: "dueOverride", value: null }], editing.ids, true);
         closeEditor();
       }} />}
   </section>;

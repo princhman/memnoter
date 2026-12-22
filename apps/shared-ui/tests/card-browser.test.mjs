@@ -23,25 +23,33 @@ before(async () => {
   browser = await webkit.launch();
 });
 
-async function withTable(run) {
-  const process = spawn(`${workspace}/target/debug/examples/command-harness`, [], { stdio: ["pipe", "pipe", "inherit"] });
-  const exit = once(process, "exit");
+async function withTable(run, { timezoneId, now, count = 180, width = 1100 } = {}) {
+  const child = spawn(`${workspace}/target/debug/examples/command-harness`, [], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: timezoneId ? { ...process.env, TZ: timezoneId } : process.env,
+  });
+  const exit = once(child, "exit");
   const pending = [];
-  createInterface({ input: process.stdout }).on("line", line => pending.shift()(JSON.parse(line)));
+  createInterface({ input: child.stdout }).on("line", line => pending.shift()(line));
+  const calls = [];
   const call = async (command, args = {}) => {
-    const response = await new Promise(resolve => {
+    const start = performance.now();
+    const line = await new Promise(resolve => {
       pending.push(resolve);
-      process.stdin.write(JSON.stringify({ command, args }) + "\n");
+      child.stdin.write(JSON.stringify({ command, args }) + "\n");
     });
+    calls.push({ command, bytes: Buffer.byteLength(line), ms: performance.now() - start });
+    const response = JSON.parse(line);
     assert.equal(response.error, undefined, JSON.stringify(response.error));
     return response.value;
   };
-  const page = await browser.newPage({ viewport: { width: 1100, height: 740 } });
+  const page = await browser.newPage({ viewport: { width, height: 740 }, locale: "en-US", timezoneId });
+  if (now) await page.clock.setFixedTime(now);
   try {
     const doc = new Y.Doc();
     const cards = [];
     const paragraphs = [];
-    for (let index = 0; index < 180; index++) {
+    for (let index = 0; index < count; index++) {
       const id = `orbit-${String(index).padStart(3, "0")}`;
       const front = `Orbit ${index} question`;
       const back = index % 12 === 0 ? "Moon only" : "Satellites are in orbit";
@@ -70,10 +78,10 @@ async function withTable(run) {
     const grid = page.getByRole("grid", { name: "Flashcards" });
     const search = page.getByRole("textbox", { name: "Search cards" });
     await grid.locator("[data-loaded=true]").first().waitFor();
-    await run({ call, page, moduleId, grid, search });
+    await run({ call, calls, page, moduleId, grid, search, cards });
   } finally {
     await page.close();
-    process.stdin.end();
+    child.stdin.end();
     await exit;
   }
 }
@@ -97,6 +105,120 @@ test("select all reaches every matching card beyond the DOM window and bulk flag
     await toast.waitFor({ state: "hidden" });
     assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 0);
     await page.getByText("165 selected", { exact: true }).waitFor();
+  }));
+
+test("a 27,500-card edit and undo return small receipts and yield to the browser", () =>
+  withTable(async ({ call, calls, grid, page, search }) => {
+    await search.fill('"Satellites are in orbit" -moon');
+    await page.getByText("27,500 cards", { exact: true }).waitFor();
+    await grid.locator("[data-loaded=true]").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.getByText("27,500 selected", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Flag", exact: true }).click();
+    await page.evaluate(() => {
+      const cards = document.querySelector(".card-browser");
+      window.framesWhileWriting = 0;
+      const tick = () => {
+        if (cards.getAttribute("aria-busy") === "true") window.framesWhileWriting++;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    const startEdit = performance.now();
+    await page.getByRole("menuitemradio", { name: "Red", exact: true }).click();
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Flagged 27,500 cards" });
+    await toast.waitFor();
+    const uiEdit = performance.now() - startEdit;
+    assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 27500);
+    const firstFlag = grid.getByLabel("Red flag", { exact: true }).first();
+    await firstFlag.waitFor();
+    const startUndo = performance.now();
+    await toast.getByRole("button", { name: "Undo" }).click();
+    await firstFlag.waitFor({ state: "hidden" });
+    const uiUndo = performance.now() - startUndo;
+    assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 0);
+
+    const edit = calls.find(entry => entry.command === "set_card_browser_state");
+    const undo = calls.find(entry => entry.command === "undo_card_browser_state");
+    assert.ok(edit?.bytes < 256 && undo?.bytes < 256);
+    assert.ok(await page.evaluate(() => window.framesWhileWriting > 0));
+    console.log(`Cards 27,500 edit/undo ms, bridge ${edit.ms.toFixed(0)}/${undo.ms.toFixed(0)}, UI ${uiEdit.toFixed(0)}/${uiUndo.toFixed(0)}`);
+  }, { count: 30000 }));
+
+test("Set due date uses the first valid study-day minute in a DST gap", () =>
+  withTable(async ({ call, page, grid }) => {
+    await call("set_study_options", { patch: { dayStartHour: 3 } });
+    await grid.locator('[data-card-row="orbit-000"]').click();
+    await page.getByRole("button", { name: "More card actions" }).click();
+    await page.getByRole("menuitem", { name: "Set due date…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox").fill("1");
+    await dialog.getByRole("button", { name: "Set due date" }).click();
+    await page.locator("[data-sonner-toast]").filter({ hasText: "Changed due date for 1 card" }).waitFor();
+    const { schedule } = await call("card_history", { cardId: "orbit-000" });
+    assert.equal(schedule.dueAt, Date.parse("2026-09-27T03:45:00+13:45"));
+  }, { timezoneId: "Pacific/Chatham", now: new Date("2026-09-26T12:00:00+12:45") }));
+
+test("Cards shows its initial sort, the full due year and newest reviews first", () =>
+  withTable(async ({ call, page, grid }) => {
+    const id = "orbit-000";
+    const dueAt = Date.parse("2027-02-16T12:00:00Z");
+    const reviewTimes = ["2026-12-01", "2026-12-05", "2026-12-19"].map(date => Date.parse(date));
+    const { schedule } = await call("card_history", { cardId: id });
+    const fsrsModel = "fsrs-7";
+    await call("import_card_history", { histories: [{
+      card_id: id, fsrs_model: fsrsModel,
+      card: { ...schedule, dueAt, state: 2, scheduleStatus: "review", reps: 3, lastReviewAt: reviewTimes[2] },
+      logs: reviewTimes.map((reviewTime, index) => ({ ...schedule, fsrsModel, reviewTime, rating: index + 2 })),
+    }] });
+    await page.evaluate(async () => {
+      const { cardsChanged } = await import("/src/lib/card-events.ts");
+      cardsChanged();
+    });
+    const sort = grid.getByRole("columnheader", { name: "Created" });
+    assert.equal(await sort.getAttribute("aria-sort"), "descending");
+    const row = grid.locator(`[data-card-row="${id}"]`);
+    const due = row.getByText("Feb 16, 2027", { exact: true });
+    await due.waitFor();
+    assert.ok(await due.evaluate(cell => cell.scrollWidth <= cell.clientWidth));
+    await row.click();
+    await page.getByRole("button", { name: "Show card details" }).click();
+    const history = page.getByRole("table");
+    await history.getByText("Dec 19, 2026").waitFor();
+    const dates = await history.locator("tbody tr td:first-child").allTextContents();
+    assert.deepEqual(dates, ["Dec 19, 2026", "Dec 5, 2026", "Dec 1, 2026"]);
+    if (process.env.CARD_TABLE_PROOF_DIR) {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
+        await page.screenshot({ path: `${process.env.CARD_TABLE_PROOF_DIR}/cards-round-2-${colorScheme}.png`, animations: "disabled" });
+      }
+    }
+  }, { timezoneId: "UTC", now: new Date("2026-12-22T12:00:00Z"), width: 1440 }));
+
+test("undo skips a deleted card and still reaches earlier edits", () =>
+  withTable(async ({ call, page, grid, moduleId, cards }) => {
+    const toast = page.locator("[data-sonner-toast]");
+    const surviving = grid.locator('[data-card-row="orbit-000"]');
+    const deleted = grid.locator('[data-card-row="orbit-001"]');
+    await surviving.click();
+    await page.keyboard.press(`${mod}+1`);
+    await toast.filter({ hasText: "Flagged 1 card" }).waitFor();
+    await deleted.click({ modifiers: ["Shift"] });
+    await page.getByText("2 selected", { exact: true }).waitFor();
+    await page.keyboard.press(`${mod}+2`);
+    await toast.filter({ hasText: "Flagged 2 cards" }).waitFor();
+
+    await call("sync_cards", { moduleId, cards: cards.filter(card => card.id !== "orbit-001") });
+    await page.keyboard.press(`${mod}+z`);
+    await toast.filter({ hasText: "Available changes undone" }).waitFor();
+    const flag = async () => (await call("browse_cards", { query: { cardIds: ["orbit-000"] } })).cards[0].metadata.flag;
+    assert.equal(await flag(), 1);
+    await page.keyboard.press(`${mod}+z`);
+    await page.waitForFunction(async () => {
+      const page = await window.rustCall("browse_cards", { query: { cardIds: ["orbit-000"] } });
+      return page.cards[0]?.metadata.flag === 0;
+    });
   }));
 
 test("Back from a card's note restores the grid search, sort, scroll and selection", () =>
@@ -123,4 +245,33 @@ test("Back from a card's note restores the grid search, sort, scroll and selecti
     assert.equal(await grid.getByRole("columnheader", { name: /Question/ }).getAttribute("aria-sort"), "ascending");
     assert.equal(await grid.evaluate(element => element.scrollTop), scrollTop);
     await page.getByText("1 selected", { exact: true }).waitFor();
+  }));
+
+test("sync removes cards from the selection and confirmation checks the latest matches", () =>
+  withTable(async ({ call, grid, page, search }) => {
+    const ids = ["orbit-000", "orbit-001", "orbit-002"];
+    const flag = (cardIds, value) => call("set_card_state", { cardIds, edits: [{ field: "flag", value }] });
+    await flag(ids, 1);
+    await search.fill("flag:1");
+    await page.getByText("3 cards", { exact: true }).waitFor();
+    await grid.locator("[data-loaded=true]").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.getByText("3 selected", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "More card actions" }).click();
+    await page.getByRole("menuitem", { name: "Forget…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("heading", { name: "Forget 3 cards?" }).waitFor();
+    await flag([ids[0]], 2);
+    await page.evaluate(async () => {
+      const { cardsChanged } = await import("/src/lib/card-events.ts");
+      cardsChanged();
+    });
+    await page.getByText("2 selected", { exact: true }).waitFor();
+    await dialog.getByRole("heading", { name: "Forget 2 cards?" }).waitFor();
+    // A second change lands immediately before the dialog is confirmed.
+    await flag([ids[1]], 2);
+    await dialog.getByRole("button", { name: "Forget cards" }).click();
+    await page.locator("[data-sonner-toast]").filter({ hasText: "Reset 1 card" }).waitFor();
+    const { cards } = await call("browse_cards", { query: { cardIds: ids } });
+    assert.deepEqual(cards.map(card => card.metadata.resetAt !== null), [false, false, true]);
   }));

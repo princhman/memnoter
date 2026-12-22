@@ -10,17 +10,15 @@ import { Button } from "../ui/button";
 import { ToolButton } from "../ui/tool-button";
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const dueYear = new Intl.DateTimeFormat(undefined, { year: "2-digit", month: "short", day: "numeric" });
 const dateShort = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const thisYear = new Date().getFullYear();
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const days = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const dayMs = 86_400_000;
 
 export const browseDate = (value: number) => value ? date.format(value) : "";
-export function browseDueDate(value: number) {
+export function browseDueDate(value: number, now: number) {
   if (!value) return "";
-  return (new Date(value).getFullYear() === thisYear ? dateShort : dueYear).format(value);
+  return (new Date(value).getFullYear() === new Date(now).getFullYear() ? dateShort : date).format(value);
 }
 export const browseInterval = (value: number) => value ? `${days.format(value)}d` : "";
 
@@ -121,7 +119,7 @@ export function CardPreview({ card, close, edit, now }: {
         {history.isError && <p className="text-sm text-muted-foreground">History could not be loaded.</p>}
         {history.data && (history.data.logs.length ? <table className="cards-history">
           <thead><tr><th>Date</th><th>Rating</th><th>Interval</th><th>Time</th></tr></thead>
-          <tbody>{history.data.logs.map((log, index) => <tr key={`${log.reviewTime}:${index}`}>
+          <tbody>{[...history.data.logs].reverse().map((log, index) => <tr key={`${log.reviewTime}:${index}`}>
             <td>{browseDate(log.reviewTime)}</td>
             <td>{GRADES.find(grade => grade.rating === log.rating)?.label}</td>
             <td>{log.scheduledDays > 0 ? formatInterval(log.scheduledDays * dayMs) : formatInterval(Math.max(0, log.dueAt - log.reviewTime))}</td>

@@ -117,8 +117,18 @@ export function setCardState(cardIds: string[], edits: CardStateEdit[]) {
   return writeStudyData<CardStateUndoToken>('set_card_state', { cardIds, edits });
 }
 
-export function undoCardState(token: CardStateUndoToken) {
-  return writeStudyData<CardStateUndoToken>('undo_card_state', { token });
+export function undoCardState(token: CardStateUndoToken, allowPartial?: boolean) {
+  return writeStudyData<CardStateUndoToken>('undo_card_state', { token, allowPartial });
+}
+
+export type CardBrowserReceipt = { id: string; changes: number };
+
+export function editCardsInBrowser(cardIds: string[], edits: CardStateEdit[], discard: string[]) {
+  return writeStudyData<CardBrowserReceipt | null>('set_card_browser_state', { cardIds, edits, discard });
+}
+
+export function undoCardsInBrowser(id: string) {
+  return writeStudyData<CardBrowserReceipt>('undo_card_browser_state', { id });
 }
 
 /** Copy tags to the already indexed, fresh IDs of a duplicated note. */

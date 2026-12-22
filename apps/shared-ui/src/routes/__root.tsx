@@ -19,6 +19,7 @@ import { startSync } from "@/lib/sync/manager";
 import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
+import { ExportCards } from "@/components/export-cards";
 import CreateModule from "@/components/create-module";
 import {
   SidebarInset,
@@ -272,6 +273,7 @@ const NormalRootLayout = () => {
           <SectionShortcuts />
           <AppSidebar />
           <CreateModule />
+          {isTauri() && <ExportCards />}
           <AddPdf />
 
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
@@ -311,7 +313,7 @@ const NormalRootLayout = () => {
               <div id="history-actions">{!(isTauri() && IS_MAC) && <UndoRedo />}</div>
             </div>
           </div>
-          <CommandPalette />
+          <CommandPalette cardScope={cardScope} />
           <BackupEditsDialog />
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>

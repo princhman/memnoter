@@ -27,7 +27,7 @@ function CellValue({ card, id, showState, showFlag, now }: {
       {state === "Buried" && <Archive aria-hidden="true" />}
       {state}
     </span>;
-    case "due": return card.state || card.metadata.dueOverride ? browseDueDate(card.dueAt) : "";
+    case "due": return card.state || card.metadata.dueOverride ? browseDueDate(card.dueAt, now) : "";
     case "interval": return browseInterval(card.scheduledDays);
     case "lapses": return card.lapses;
     case "reviews": return card.reps;
