@@ -2,7 +2,7 @@ import MemnoterCore
 import PencilKit
 import SwiftUI
 
-@MainActor @Observable final class HandwritingModel: NSObject, PKCanvasViewDelegate {
+@MainActor @Observable final class HandwritingModel: NSObject, PKCanvasViewDelegate, WorksheetToolPaletteModel {
     let canvas = DrawingCanvas()
     let document: LibraryDocument
     private let client: CoreClient
@@ -52,10 +52,24 @@ import SwiftUI
     private(set) var recoveredCopy = false
     var error: String?
     var imageError: String?
-    var tool: DrawingTool = .pen { didSet { updateInput() } }
+    private(set) var lastPen: DrawingTool = .pen
+    private(set) var lastEraser: DrawingTool = .eraser
+    var tool: DrawingTool = .pen {
+        didSet {
+            if tool.usesInk { lastPen = tool }
+            if tool == .eraser || tool == .objectEraser { lastEraser = tool }
+            updateInput()
+        }
+    }
     var ink: DrawingInk = .black { didSet { updateInput() } }
     var inkWidth: CGFloat = 3 { didSet { updateInput() } }
     var eraserWidth: CGFloat = 20 { didSet { updateInput() } }
+    var activeWidth: CGFloat {
+        get { tool == .eraser ? eraserWidth : inkWidth }
+        set { if tool == .eraser { eraserWidth = newValue } else { inkWidth = newValue } }
+    }
+    var activeWidthRange: ClosedRange<CGFloat> { tool == .eraser ? 4...80 : 1...10 }
+    var showInkOptions = false
     var paper: DrawingPaperStyle = .blank {
         didSet {
             canvas.paperStyle = paper.rawValue
@@ -76,7 +90,15 @@ import SwiftUI
         }
     }
     var usingTool: Bool { useStart != nil }
+    var paletteEnabled: Bool { layout != nil }
+    var paletteDrawingToolSelected: Bool { !navigating && !selectingImages }
     var canCloseWithRecovery: Bool { checkpointRevision == revision }
+
+    func selectPaletteTool(_ tool: DrawingTool) {
+        self.tool = tool
+        if navigating { navigating = false }
+        if selectingImages { selectingImages = false }
+    }
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults,
          maximumSaveDelay: Duration = .seconds(8)) {
@@ -187,6 +209,9 @@ import SwiftUI
                 pendingViewport = initial
             } else {
                 setDrawing(archive.drawing)
+                // A top-docked palette can cover the first line. Keep room to
+                // scroll it clear without moving the ink or the palette.
+                canvas.contentInset.top = DrawingPalettePlacement.thickness + 2 * DrawingPalettePlacement.inset
                 let inkBounds = archive.drawing.bounds
                 let inkBottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : inkBounds.maxY
                 let bottom = archive.images.reduce(inkBottom) { max($0, $1.frame.maxY) }
@@ -250,7 +275,7 @@ import SwiftUI
             return HandwritingViewport(x: origin.x + (canvas.contentOffset.x + canvas.bounds.width / 2) / zoom,
                                        y: origin.y + (canvas.contentOffset.y + canvas.bounds.height / 2) / zoom, zoom: zoom)
         }
-        return HandwritingViewport(x: 0, y: max(0, canvas.contentOffset.y) / zoom, zoom: 1)
+        return HandwritingViewport(x: 0, y: max(-canvas.adjustedContentInset.top, canvas.contentOffset.y) / zoom, zoom: 1)
     }
 
     func checkpointViewport() {
@@ -604,29 +629,45 @@ struct HandwritingEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: HandwritingModel
     @State private var closing = false
-    @State private var inkOptions = false
+    private let preferences: UserDefaults
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults) {
         _model = State(initialValue: HandwritingModel(document: document, client: client, directory: directory, preferences: preferences))
+        self.preferences = preferences
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if model.layout != nil {
-                    toolbar.padding(.vertical, 4)
-                    if model.recoveredCopy {
-                        Text("Edits saved in a conflicted copy").font(.caption).foregroundStyle(.secondary)
-                    }
+                if model.recoveredCopy {
+                    Text("Edits saved in a conflicted copy").font(.caption).foregroundStyle(.secondary)
                 }
-                HandwritingCanvasSurface(model: model)
-                    .allowsHitTesting(!closing)
-                    .overlay {
+                GeometryReader { geometry in
+                    ZStack {
+                        HandwritingCanvasSurface(model: model)
+                            .allowsHitTesting(!closing)
+                        if model.layout != nil {
+                            WorksheetToolPalette(model: model, viewport: geometry.size,
+                                                 placement: .handwriting, preferences: preferences, extraTools: [
+                                .init(id: "pan", title: "Pan", symbol: "hand.raised", selected: model.navigating) {
+                                    model.selectingImages = false
+                                    model.navigating.toggle()
+                                },
+                                .init(id: "select-images", title: "Select images", symbol: "photo.on.rectangle",
+                                      selected: model.selectingImages) {
+                                    model.navigating = false
+                                    model.selectingImages.toggle()
+                                }
+                            ])
+                            .allowsHitTesting(!closing)
+                        }
                         if model.loading { ProgressView("Opening handwriting…") }
                         else if model.layout == nil, let error = model.error {
                             ContentUnavailableView("Can't open handwriting", systemImage: "signature", description: Text(error))
                         }
                     }
+                    .coordinateSpace(name: DrawingPalettePlacement.handwriting.coordinateSpace)
+                }
             }
             .navigationTitle(model.document.displayName)
             .navigationBarTitleDisplayMode(.inline)
@@ -635,6 +676,9 @@ struct HandwritingEditor: View {
                     Button("Close handwriting", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly)
                         .disabled(closing || model.usingTool)
+                }
+                if model.layout != nil {
+                    ToolbarItem(placement: .topBarTrailing) { optionsMenu }
                 }
             }
         }
@@ -663,78 +707,28 @@ struct HandwritingEditor: View {
         } message: { Text(model.imageError ?? "") }
     }
 
-    private var toolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                toolButton("Undo", "arrow.uturn.backward", action: model.undo).disabled(!model.canUndo)
-                toolButton("Redo", "arrow.uturn.forward", action: model.redo).disabled(!model.canRedo)
-                ForEach(DrawingTool.allCases) { tool in
-                    toolButton(tool.title, tool.symbol, selected: !model.navigating && !model.selectingImages && model.tool == tool) {
-                        model.tool = tool
-                        model.navigating = false
-                        model.selectingImages = false
-                    }
-                }
-                toolButton("Pan", "hand.raised", selected: model.navigating) {
-                    model.selectingImages = false
-                    model.navigating.toggle()
-                }
-                toolButton("Select images", "photo.on.rectangle", selected: model.selectingImages) {
-                    model.navigating = false
-                    model.selectingImages.toggle()
-                }
-                toolButton("Ink options", "slider.horizontal.3") { inkOptions = true }
-                    .popover(isPresented: $inkOptions) { inkSettings }
-                Menu {
-                    if model.layout == .continuous {
-                        Picker("Paper", selection: $model.paper) {
-                            ForEach(DrawingPaperStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                        }
-                    }
-                    Button("Paste image", systemImage: "clipboard") { model.canvas.imageLayer?.paste() }
-                        .disabled(model.canvas.imageLayer?.canPaste != true)
-                    Toggle("Draw with finger", isOn: $model.fingerDrawing)
-                } label: {
-                    Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Handwriting options")
-            }
-            .padding(.horizontal, 10)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .disabled(closing || model.usingTool)
-    }
-
-    private var inkSettings: some View {
+    private var optionsMenu: some View {
         @Bindable var model = model
-        return VStack(alignment: .leading, spacing: 12) {
-            InkColourChoices(selected: model.ink) {
-                model.ink = $0
-                if !model.tool.usesInk { model.tool = .pen }
-                model.navigating = false
-                model.selectingImages = false
+        return Menu {
+            Button("Paste image", systemImage: "clipboard") { model.canvas.imageLayer?.paste() }
+                .disabled(model.canvas.imageLayer?.canPaste != true)
+            Toggle("Draw with finger", isOn: $model.fingerDrawing)
+            if model.layout == .continuous {
+                Picker("Paper style", selection: $model.paper) {
+                    ForEach(DrawingPaperStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
             }
-            if model.tool == .eraser {
-                Text("Eraser size").font(.headline)
-                Slider(value: $model.eraserWidth, in: 4...80, step: 0.5).accessibilityLabel("Eraser size")
+        } label: {
+            if #available(iOS 26.0, *) {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44)
             } else {
-                Text("Stroke width").font(.headline)
-                Slider(value: $model.inkWidth, in: 1...10, step: 0.5).accessibilityLabel("Stroke width")
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).modifier(DrawingGlass())
             }
-        }
-        .padding(16)
-        .frame(width: 320)
-    }
-
-    private func toolButton(_ name: String, _ icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).frame(width: 44, height: 44)
-                .background(selected ? DrawingStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 12))
-                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel("Handwriting options")
+        .disabled(closing)
+        .allowsHitTesting(!model.usingTool)
     }
 
     private func save(publish: Bool = false) async {
