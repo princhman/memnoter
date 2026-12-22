@@ -290,6 +290,7 @@ struct WorksheetToolPalette<Model: WorksheetToolPaletteModel>: View {
     var body: some View {
         let inset = DrawingPalettePlacement.inset
         let thickness = DrawingPalettePlacement.thickness
+        let coordinateSpace = placement.coordinateSpace
         // The handle is 28 points along the bar, with 6 points at each end.
         let idealLength = 40 + CGFloat(6 + extraTools.count) * 36
         let availableLength = vertical ? viewport.height - topInset - 2 * thickness : viewport.width - 2 * inset
@@ -335,7 +336,7 @@ struct WorksheetToolPalette<Model: WorksheetToolPaletteModel>: View {
                 .contentShape(Capsule())
                 .modifier(DrawingGlass(interactive: false))
                 .simultaneousGesture(move(from: origin), including: compact ? .subviews : .all)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(placement.coordinateSpace)) } action: {
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinateSpace)) } action: {
                     model.canvas.toolOverlayFrameInViewport = $0
                 }
             }
