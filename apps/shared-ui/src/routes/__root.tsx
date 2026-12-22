@@ -19,6 +19,7 @@ import { startSync } from "@/lib/sync/manager";
 import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
+import { ModuleStudySettings } from "@/components/settings/module-study-settings";
 import { ExportCards } from "@/components/export-cards";
 import CreateModule from "@/components/create-module";
 import {
@@ -273,7 +274,7 @@ const NormalRootLayout = () => {
           <SectionShortcuts />
           <AppSidebar />
           <CreateModule />
-          {isTauri() && <ExportCards />}
+          {isTauri() && <><ExportCards /><ModuleStudySettings /></>}
           <AddPdf />
 
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
