@@ -283,6 +283,9 @@ function occlusionBlocks(context: Context, item: Extract<AnkiItem, { kind: "occl
   const { audio } = inlineMedia(context, context.images);
   const header = htmlToLines(item.header, undefined, audio);
   const extra = htmlToLines(item.extra, undefined, audio);
+  if (hasImage(header.lines) || hasImage(extra.lines)) {
+    warn(context, "Image occlusion audio from Header or Back Extra stayed in the note.");
+  }
   return {
     blocks: [
       ...(hasContent(header.lines) ? [paragraph(defuse(joinLines(header.lines)))] : []),

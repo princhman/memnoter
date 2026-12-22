@@ -279,6 +279,26 @@ test("basic imports keep pictures and sound in order on both faces and warn abou
   } finally { editor.destroy(); }
 });
 
+test("the import summary reports image occlusion audio preserved in the note", () => {
+  const decks = [{ id: 1, name: "Listening", cardCount: 1 }];
+  const media = ["scan.jpg", "header.mp3", "extra.ogg"];
+  const plan = prepareAnkiImport({ decks, media, warnings: [], items: [
+    { noteId: 1, deckId: 1, kind: "occlusion", image: "scan.jpg", masks: [mask("a", 0.1)],
+      header: "[sound:header.mp3]", extra: "[sound:extra.ogg]", cards: [{ ord: 0, mask: "a" }] },
+  ] }, defaultSelection(decks));
+  assert.deepEqual(plan.warnings, ["Image occlusion audio from Header or Back Extra stayed in the note."]);
+  assert.deepEqual(plan.images, media);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const audio = [];
+    editor.state.doc.descendants(node => {
+      if (audioLabel(node.attrs.alt)) audio.push(node.attrs.fileId);
+    });
+    assert.deepEqual(audio, media.slice(1));
+    assert.equal(extractCards(editor.state.doc)[0].kind, "occlusion");
+  } finally { editor.destroy(); }
+});
+
 test("a selected deck imports only its own directions, blanks and masks with their schedules", () => {
   const cards = [{ ord: 0, deckId: 1 }, { ord: 1, deckId: 2 }];
   const source = {
