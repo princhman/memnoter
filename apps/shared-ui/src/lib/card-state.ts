@@ -94,6 +94,7 @@ export type StudySelection = {
   cardIds?: string[];
   forgottenDays?: number;
   dueWithinDays?: number;
+  dueAheadDays?: number;
   random?: boolean;
 };
 
@@ -148,6 +149,8 @@ export function cardHistory(cardId: string) {
   return call<CardHistory>('card_history', { cardId });
 }
 
+export const studyOptionsKey = [...dueCountsKey, "study-options"];
+
 export function getStudyOptions() {
   return call<StudyOptionsSnapshot>('study_options');
 }
@@ -159,13 +162,29 @@ export function setStudyOptions(moduleId: string | null, patch: Partial<GlobalSt
 }
 
 export function applyAnkiStudyDefaults(permit?: WritePermit) {
-  return writeStudyData<void>('apply_anki_study_defaults', {}, permit);
+  return writeStudyData<Partial<GlobalStudyOptions>>('apply_anki_study_defaults', {}, permit);
+}
+
+export function undoAnkiStudyDefaults(previous: Partial<GlobalStudyOptions>) {
+  return writeStudyData<void>("undo_anki_study_defaults", { previous });
 }
 
 export function studyDay(now = Date.now()) {
   return call<StudyDay>('study_day', { now });
 }
 
-export function extendNewCards(moduleId: string | null, count: number, now = Date.now()) {
-  return writeStudyData<void>('extend_new_cards', { moduleId, count, now });
+export function studySelectionCount(moduleId: string | undefined, selection: StudySelection, now = Date.now()) {
+  return call<number>("study_selection_count", { moduleId, selection, now });
+}
+
+export function previewExtraNewCards(moduleId: string | undefined, count: number, createdAtCutoff: number | null, now = Date.now()) {
+  return call<number>("preview_extra_new_cards", { moduleId, count, createdAtCutoff, now });
+}
+
+export function extendNewCards(moduleId: string | null, count: number, now?: number): Promise<void>;
+export function extendNewCards(moduleId: string | null, count: number, now: number, session: { createdAtCutoff: number | null }): Promise<string[]>;
+export function extendNewCards(moduleId: string | null, count: number, now = Date.now(), session?: { createdAtCutoff: number | null }) {
+  return writeStudyData<void | string[]>("extend_new_cards", {
+    moduleId, count, now, forSession: !!session, createdAtCutoff: session?.createdAtCutoff,
+  });
 }

@@ -687,3 +687,85 @@ test("editing a card from review opens a caret on it and comes back to the same 
     await page.close();
   }
 });
+
+test("module settings inherit and reset while custom practice keeps its own count and finish", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => {
+      const card = {
+        id: "cram", moduleId: "a", moduleName: "Alpha", section: [], kind: "basic",
+        front: [{ type: "text", text: "Flagged question" }], back: [{ type: "text", text: "Flagged answer" }],
+        dueAt: Date.now() - 1_000, queueDueAt: 0, stability: 0, stabilityFast: 0, difficulty: 0, scheduledDays: 0,
+        learningStep: 0, state: 0, scheduleStatus: "new", lastReviewAt: null, reps: 0, lapses: 0, fsrsModel: null,
+      };
+      const options = {
+        global: {
+          newPerDay: 5, reviewsPerDay: null, wholeDayAtOnce: false, dayStartHour: 4, desiredRetention: 0.9,
+          burySiblings: false, newCardOrder: "created", maxInterval: 36_500, leechThreshold: 8, leechAction: "off",
+        },
+        overrides: {},
+      };
+      window.__writes = [];
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "a", name: "Alpha" }];
+        if (command === "study_options") return structuredClone(options);
+        if (command === "set_study_options") {
+          const fields = options.overrides[args.moduleId] ??= {};
+          Object.assign(fields, args.patch);
+          for (const field of args.inherit ?? []) delete fields[field];
+          return null;
+        }
+        if (command === "study_selection_count") return args.selection.flag === 1 || args.selection.random ? 1 : 0;
+        if (command === "preview_extra_new_cards") return 10;
+        if (command === "study_day") return { start: Date.now() - 100_000, end: Date.now() + 100_000 };
+        if (command === "due_cards") return args.selection?.flag === 1 ? [card] : [];
+        if (command === "due_counts") return [{ moduleId: "a", count: 0, new: 0, learning: 0, review: 0,
+          laterNew: 0, laterLearning: 0, laterReview: 0, dailyLimit: { new: 164, review: 0 } }];
+        if (command === "card_schedules") return [card];
+        if (command === "review_card") window.__writes.push(command);
+        return [];
+      } } });
+    });
+    await page.goto(`${url}/review?module=a`);
+    const limited = page.getByRole("heading", { name: "Daily limit reached" });
+    await limited.waitFor();
+    await page.getByText("164 new cards waiting", { exact: true }).waitFor();
+    assert.equal(await page.getByText("All caught up", { exact: true }).count(), 0);
+
+    const scope = page.getByRole("button", { name: "Select review module" });
+    await scope.click();
+    await page.getByRole("menuitem", { name: "Study settings" }).click();
+    const dialog = page.getByRole("dialog");
+    const limit = dialog.getByRole("spinbutton", { name: "New cards per day", exact: true });
+    assert.equal(await limit.inputValue(), "5");
+    await limit.fill("");
+    await limit.press("Enter");
+    const reset = dialog.getByRole("button", { name: "Reset New cards per day to inherited" });
+    await reset.waitFor();
+    assert.equal(await limit.getAttribute("placeholder"), "No limit");
+    await reset.click();
+    await reset.waitFor({ state: "detached" });
+    assert.equal(await limit.inputValue(), "5");
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "Study more", exact: true }).click();
+    const ahead = dialog.getByRole("button", { name: /Review ahead, 0 cards, No reviews due/ });
+    await ahead.waitFor();
+    assert.equal(await ahead.isDisabled(), true);
+    assert.equal(await dialog.getByRole("checkbox", { name: "Reschedule reviews studied ahead" }).isChecked(), false);
+    await dialog.getByRole("button", { name: "Study by flag, 1 card", exact: true }).click();
+    const header = page.locator("header.app-header");
+    await header.getByText("Red flag", { exact: true }).waitFor();
+    await header.getByText("1 left", { exact: true }).waitFor();
+    assert.equal(await header.locator('[aria-label*=" learn,"]').count(), 0);
+    await page.getByRole("button", { name: /^Show answer/ }).click();
+    await page.getByRole("button", { name: /^Easy/ }).click();
+    await page.getByRole("heading", { name: "Study session finished" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__writes), []);
+    await page.getByRole("button", { name: "Return to review" }).click();
+    await limited.waitFor();
+  } finally {
+    await page.close();
+  }
+});
