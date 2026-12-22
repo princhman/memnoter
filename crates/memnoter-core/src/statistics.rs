@@ -7,13 +7,16 @@
 //!   an interval under, or at least, 21 days. Everything else (new, learning,
 //!   relearning) is learning.
 //! - A study day starts at `day_start_hour` on the local clock.
+//! - Cards are counted as they are scheduled now: a reset card is new, and a
+//!   due date set by hand replaces the scheduler's. Suspended cards are a state
+//!   of their own and are never due.
 
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{params, Connection};
 
-use crate::{db_err, CommandResult, Db};
+use crate::{cards::review_availability, db_err, CommandResult, Db};
 
 // Every UTC offset and daylight saving change falls on a quarter hour, so all
 // reviews in one quarter hour share a study day and an hour of the day.
@@ -113,7 +116,7 @@ struct Period {
 #[derive(Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FutureDue {
-    /// Cards whose due day has passed.
+    /// Cards whose due day has passed, apart from buried ones.
     overdue: i64,
     /// Cards due on each study day, starting today.
     days: Vec<i64>,
@@ -128,6 +131,7 @@ struct Cards {
     learning: i64,
     young: i64,
     mature: i64,
+    suspended: i64,
     /// Review cards per whole day of interval, shortest first.
     intervals: Vec<(i64, i64)>,
     /// Cards with a memory state in ten equal steps of difficulty, 0% to 100%.
@@ -188,6 +192,7 @@ pub fn statistics(
     let today_start = clock.start(today)?;
     let tomorrow_start = clock.start(today + Duration::days(1))?;
     let module_id = module_id.as_deref();
+    let bounds = Bounds { now, today, today_start, tomorrow_start };
 
     let conn = db.lock()?;
     let mut stats = Statistics {
@@ -197,7 +202,7 @@ pub fn statistics(
     reviews(&conn, module_id, &clock, today, tomorrow_start, &mut stats)?;
     stats.today.cards = cards_studied(&conn, module_id, today_start, tomorrow_start)?;
     stats.cards = card_states(&conn, module_id)?;
-    stats.future_due = future_due(&conn, module_id, &clock, today, today_start)?;
+    stats.future_due = future_due(&conn, module_id, &clock, &bounds)?;
     Ok(stats)
 }
 
@@ -340,18 +345,28 @@ fn cards_studied(
     .map_err(db_err)
 }
 
-// The cards there are now, as Anki counts them.
+struct Bounds {
+    now: i64,
+    today: NaiveDate,
+    today_start: i64,
+    tomorrow_start: i64,
+}
+
+// The cards there are now. `effective_cards` applies resets and due dates set
+// by hand, as the review queue does.
 const LIVE_CARDS: &str = "deleted_at is null and (?1 is null or module_id = ?1)";
 
 fn card_states(conn: &Connection, module_id: Option<&str>) -> CommandResult<Cards> {
+    let effective = review_availability();
     let mut cards = conn
         .query_row(
             &format!(
-                "select coalesce(sum(state = 0), 0),
-                        coalesce(sum(state in (1, 3)), 0),
-                        coalesce(sum(state = 2 and scheduled_days < 21), 0),
-                        coalesce(sum(state = 2 and scheduled_days >= 21), 0)
-                 from cards where {LIVE_CARDS}"
+                "{effective} select coalesce(sum(not suspended and state = 0), 0),
+                        coalesce(sum(not suspended and state in (1, 3)), 0),
+                        coalesce(sum(not suspended and state = 2 and scheduled_days < 21), 0),
+                        coalesce(sum(not suspended and state = 2 and scheduled_days >= 21), 0),
+                        coalesce(sum(suspended), 0)
+                 from effective_cards where {LIVE_CARDS}"
             ),
             [module_id],
             |row| {
@@ -360,6 +375,7 @@ fn card_states(conn: &Connection, module_id: Option<&str>) -> CommandResult<Card
                     learning: row.get(1)?,
                     young: row.get(2)?,
                     mature: row.get(3)?,
+                    suspended: row.get(4)?,
                     ..Default::default()
                 })
             },
@@ -368,8 +384,8 @@ fn card_states(conn: &Connection, module_id: Option<&str>) -> CommandResult<Card
 
     cards.intervals = conn
         .prepare(&format!(
-            "select cast(max(scheduled_days, 0) as integer), count(*)
-             from cards where {LIVE_CARDS} and state = 2 group by 1 order by 1"
+            "{effective} select cast(max(scheduled_days, 0) as integer), count(*)
+             from effective_cards where {LIVE_CARDS} and state = 2 group by 1 order by 1"
         ))
         .and_then(|mut stmt| {
             stmt.query_map([module_id], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -380,8 +396,8 @@ fn card_states(conn: &Connection, module_id: Option<&str>) -> CommandResult<Card
     let memory = format!("{LIVE_CARDS} and state <> 0 and stability > 0");
     let mut stmt = conn
         .prepare(&format!(
-            "select max(0, min(9, cast((difficulty - 1) * 10 / 9 as integer))), count(*)
-             from cards where {memory} group by 1"
+            "{effective} select max(0, min(9, cast((difficulty - 1) * 10 / 9 as integer))), count(*)
+             from effective_cards where {memory} group by 1"
         ))
         .map_err(db_err)?;
     let mut rows = stmt.query([module_id]).map_err(db_err)?;
@@ -395,7 +411,7 @@ fn card_states(conn: &Connection, module_id: Option<&str>) -> CommandResult<Card
         let median: f64 = conn
             .query_row(
                 &format!(
-                    "select avg(difficulty) from (select difficulty from cards where {memory}
+                    "{effective} select avg(difficulty) from (select difficulty from effective_cards where {memory}
                      order by difficulty limit ?2 offset ?3)"
                 ),
                 params![module_id, 2 - count % 2, (count - 1) / 2],
@@ -407,21 +423,28 @@ fn card_states(conn: &Connection, module_id: Option<&str>) -> CommandResult<Card
     Ok(cards)
 }
 
-// New cards have no due day, so only cards already studied are counted.
+// New cards have no due day unless one was set by hand. As in Anki, a buried
+// card due today or earlier is left out until it returns, but still counts
+// towards the daily load.
 fn future_due(
     conn: &Connection,
     module_id: Option<&str>,
     clock: &Clock,
-    today: NaiveDate,
-    today_start: i64,
+    bounds: &Bounds,
 ) -> CommandResult<FutureDue> {
+    let effective = review_availability();
+    let scheduled = format!(
+        "{LIVE_CARDS} and not suspended and (state <> 0 or override_revision is not null)"
+    );
     let (overdue, daily_load) = conn
         .query_row(
             &format!(
-                "select coalesce(sum(due_at < ?2), 0), total(1.0 / max(scheduled_days, 1))
-                 from cards where {LIVE_CARDS} and state <> 0"
+                "{effective} select
+                     coalesce(sum(due_at < ?2 and coalesce(buried_until, 0) <= ?3), 0),
+                     total(case when state <> 0 then 1.0 / max(scheduled_days, 1) end)
+                 from effective_cards where {scheduled}"
             ),
-            params![module_id, today_start],
+            params![module_id, bounds.today_start, bounds.now],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(db_err)?;
@@ -431,20 +454,28 @@ fn future_due(
         days: vec![0; FUTURE_DAYS],
     };
 
-    let end = clock.start(today + Duration::days(FUTURE_DAYS as i64))?;
+    let end = clock.start(bounds.today + Duration::days(FUTURE_DAYS as i64))?;
     let mut stmt = conn
         .prepare(&format!(
-            "select due_at / {SLOT_MS}, count(*) from cards
-             where {LIVE_CARDS} and state <> 0 and due_at >= ?2 and due_at < ?3 group by 1"
+            "{effective} select due_at / {SLOT_MS}, count(*) from effective_cards
+             where {scheduled} and due_at >= ?2 and due_at < ?3
+               and not (coalesce(buried_until, 0) > ?4 and due_at < ?5)
+             group by 1"
         ))
         .map_err(db_err)?;
     let mut rows = stmt
-        .query(params![module_id, today_start, end])
+        .query(params![
+            module_id,
+            bounds.today_start,
+            end,
+            bounds.now,
+            bounds.tomorrow_start
+        ])
         .map_err(db_err)?;
     while let Some(row) = rows.next().map_err(db_err)? {
         let slot: i64 = row.get(0).map_err(db_err)?;
         let day = clock.day(slot * SLOT_MS)?;
-        if let Some(count) = due.days.get_mut((day - today).num_days() as usize) {
+        if let Some(count) = due.days.get_mut((day - bounds.today).num_days() as usize) {
             *count += row.get::<_, i64>(1).map_err(db_err)?;
         }
     }

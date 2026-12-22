@@ -270,6 +270,53 @@ fn card_states_intervals_and_difficulty_describe_live_cards() {
 }
 
 #[test]
+fn card_states_and_forecast_follow_the_effective_schedule() {
+    let f = seeded();
+    let edit = |card: &str, field: &str, value: Value| {
+        let args = json!({"cardIds": [card], "edits": [{"field": field, "value": value}]});
+        dispatch(&f.core, "set_card_state", &args.to_string()).unwrap();
+    };
+    let tomorrow = at(2026, 3, 19, 0, 0);
+    let by_hand = |day| json!({"due": at(2026, 3, day, 9, 0), "setAt": today(12, 0)});
+    // Overdue young card, and the longest mature one.
+    edit("o1", "suspended", json!(true));
+    edit("m2", "resetAt", json!(today(12, 0)));
+    // A review card due today and a new card, each given a date.
+    edit("y1", "dueOverride", by_hand(21));
+    edit("n1", "dueOverride", by_hand(20));
+    // Buried until tomorrow: one due today, one due tomorrow.
+    edit("l1", "buriedUntil", json!(tomorrow));
+    edit("y2", "buriedUntil", json!(tomorrow));
+
+    let stats = f.statistics(None);
+    let cards = &stats["cards"];
+    assert_eq!(
+        ["new", "learning", "young", "mature", "suspended"].map(|state| cards[state].as_i64().unwrap()),
+        [4, 2, 2, 2, 1]
+    );
+    // As in Anki, the suspended card keeps its interval and difficulty.
+    assert_eq!(cards["intervals"], json!([[5, 1], [10, 1], [20, 1], [21, 1], [40, 1]]));
+    assert_eq!(cards["difficulty"], json!([1, 0, 0, 1, 0, 2, 1, 0, 0, 2]));
+
+    let due = &stats["futureDue"];
+    // Only r1: o1 is suspended.
+    assert_eq!(due["overdue"], 1);
+    let found: Vec<(usize, i64)> = due["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|day| day.as_i64().unwrap())
+        .enumerate()
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    // y2 and b1, then n1, y1 and m1. Today is empty: l1 is buried and y1 moved.
+    assert_eq!(found, vec![(1, 2), (2, 1), (3, 1), (29, 1)]);
+    // l1 and r1 count 1 each, then 1/5, 1/20.9, 1/21 and 1/40.
+    let load = due["dailyLoad"].as_f64().unwrap();
+    assert!((load - 2.320_466).abs() < 1e-5, "{load}");
+}
+
+#[test]
 fn one_module_counts_only_its_own_cards() {
     let fixture = seeded();
     let a = fixture.statistics(Some("A"));
@@ -506,6 +553,13 @@ fn statistics_speed() {
                 .unwrap();
             }
         }
+        // One card in ten has an overlay, half of them suspended.
+        tx.execute(
+            "insert into card_metadata (card_id, suspended, flag)
+             select id, rowid % 20 = 0, 1 from cards where rowid % 10 = 0",
+            [],
+        )
+        .unwrap();
         tx.commit().unwrap();
         conn.execute_batch("pragma wal_checkpoint(truncate)").unwrap();
     }
