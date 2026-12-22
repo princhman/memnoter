@@ -382,8 +382,9 @@ struct RootView: View {
             else if visibility == .detailOnly { sidebarVisible = false }
         }
         .onChange(of: showingFind) { _, shown in findFocused = shown }
-        .onChange(of: store.modules.map(\.id)) { _, ids in
-            filesModuleFilter = FilesView.validFilter(filesModuleFilter, moduleIDs: ids)
+        .onChange(of: store.modules.map(\.id), initial: true) { previous, ids in
+            if previous != ids { filesModuleFilter = FilesView.validFilter(filesModuleFilter, moduleIDs: ids) }
+            todos.updateComposerModules(Set(ids))
         }
         .onChange(of: selected) { _, _ in
             showingFind = false

@@ -35,24 +35,41 @@ final class TodoComposerState {
     let scope: String?
     private(set) var draft = TodoDraft()
     private(set) var submitting = false
+    private let becameAvailable: () -> Void
 
-    init(scope: String?) { self.scope = scope }
+    init(scope: String?, becameAvailable: @escaping () -> Void) {
+        self.scope = scope
+        self.becameAvailable = becameAvailable
+    }
 
     func setDraft(_ value: TodoDraft) {
-        if !submitting { draft = value }
+        guard !submitting else { return }
+        let cleared = draft.hasText && !value.hasText
+        draft = value
+        if cleared { becameAvailable() }
+    }
+
+    func clearMissingModule(in modules: Set<String>) {
+        if let picked = draft.moduleId, !modules.contains(picked) { draft.moduleId = nil }
     }
 
     @discardableResult
     func add(_ text: String, store: TodoStore, client: CoreClient) -> Task<Void, Never>? {
         guard !submitting else { return nil }
-        draft.text = text
-        guard draft.hasText else { return nil }
+        let owner = store.availableComposerModule(scope ?? draft.moduleId)
+        if let scope, owner != scope { return nil }
+        var submitted = draft
+        submitted.text = text
+        guard submitted.hasText else { setDraft(submitted); return nil }
+        draft = submitted
         let title = draft.title(store.today)
         let due = draft.dueOn(store.today)
-        let owner = scope ?? draft.moduleId
         submitting = true
         return Task {
-            defer { submitting = false }
+            defer {
+                submitting = false
+                becameAvailable()
+            }
             if await store.add(title, module: owner, date: due, source: nil, client: client) {
                 draft = TodoDraft()
             }
@@ -65,26 +82,28 @@ final class TodoTitleEdit {
     let placement: TodoPlacement
     var title: String
     var saving = false
-    private var baseline: TodoItem
+    private var retryBaseline: TodoItem?
+    var needsExplicitRetry: Bool { retryBaseline != nil }
 
     init(_ item: TodoItem, group: TodoGroup) {
         placement = TodoPlacement(item: item, group: group)
-        baseline = item
         title = item.title
     }
 
     func changes(now: Date) -> [TodoField] {
-        guard title != baseline.title else { return [] }
+        let original = placement.item
+        guard title != original.title else { return [] }
         let parsed = TodoDate().parse(title, now: now)
         let text = parsed?.title ?? title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
         var changes: [TodoField] = []
-        if text != baseline.title { changes.append(.title(text)) }
-        if let parsed, parsed.dueOn != baseline.dueOn { changes.append(.dueOn(parsed.dueOn)) }
+        if text != original.title { changes.append(.title(text)) }
+        if let parsed, parsed.dueOn != original.dueOn { changes.append(.dueOn(parsed.dueOn)) }
         return changes
     }
 
     func expected(for changes: [TodoField]) -> [TodoField] {
+        let baseline = retryBaseline ?? placement.item
         var fields: [TodoField] = [.deleted(false), .title(baseline.title)]
         let changesDate = changes.contains {
             if case .dueOn = $0 { return true }
@@ -94,7 +113,7 @@ final class TodoTitleEdit {
         return fields
     }
 
-    func rebase(on item: TodoItem) { baseline = item }
+    func rebase(on item: TodoItem) { retryBaseline = item }
 }
 
 struct TodoView: View {
@@ -305,7 +324,10 @@ struct TodoView: View {
                         focused: Binding(get: { focus == item.id }, set: { focused in
                             if focused { focus = item.id }
                             else if focus == item.id { focus = nil }
-                        }), finish: { focus = nil })
+                        }), finish: {
+                            finishEditing(explicitly: true)
+                            focus = nil
+                        })
                 }
             }
             .padding(.top, top)
@@ -352,9 +374,9 @@ struct TodoView: View {
         focus = item.id
     }
 
-    private func finishEditing() {
+    private func finishEditing(explicitly: Bool = false) {
         guard let editing else { return }
-        Task { await store.saveTitleEdit(editing, client: client) }
+        Task { await store.saveTitleEdit(editing, client: client, explicitly: explicitly) }
     }
 }
 
@@ -464,7 +486,11 @@ private struct TodoListComposer: View {
     @State private var calendar: TodoCalendarRequest?
 
     private var draft: Binding<TodoDraft> {
-        Binding(get: { state.draft }, set: state.setDraft)
+        Binding(get: { state.draft }, set: {
+            var draft = $0
+            draft.moduleId = store.availableComposerModule(draft.moduleId)
+            state.setDraft(draft)
+        })
     }
 
     var body: some View {

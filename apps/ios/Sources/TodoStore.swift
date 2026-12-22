@@ -165,6 +165,7 @@ final class TodoStore {
     private var completionBatch = TodoCompletionBatch()
     var settling: Set<String> { completionBatch.ids }
     @ObservationIgnored private var composers: [String?: TodoComposerState] = [:]
+    @ObservationIgnored private var composerModuleIds: Set<String>?
     var titleEdit: TodoTitleEdit?
     private(set) var deletedId: String?
     private var checkOverrides: [String: Check] = [:]
@@ -190,9 +191,34 @@ final class TodoStore {
 
     func composer(in scope: String?) -> TodoComposerState {
         if let composer = composers[scope] { return composer }
-        let composer = TodoComposerState(scope: scope)
+        let composer = TodoComposerState(scope: scope) { [weak self] in self?.restoreOrphanedDraft() }
         composers[scope] = composer
         return composer
+    }
+
+    func availableComposerModule(_ id: String?) -> String? {
+        guard let id, composerModuleIds?.contains(id) != false else { return nil }
+        return id
+    }
+
+    func updateComposerModules(_ ids: Set<String>) {
+        composerModuleIds = ids
+        composers[nil]?.clearMissingModule(in: ids)
+        restoreOrphanedDraft()
+    }
+
+    private func restoreOrphanedDraft() {
+        guard let ids = composerModuleIds else { return }
+        if let all = composers[nil], all.draft.hasText || all.submitting { return }
+        for id in composers.keys.compactMap({ $0 }).sorted() where !ids.contains(id) {
+            guard let orphan = composers[id], !orphan.submitting else { continue }
+            composers[id] = nil
+            guard orphan.draft.hasText else { continue }
+            var draft = orphan.draft
+            draft.moduleId = nil
+            composer(in: nil).setDraft(draft)
+            break
+        }
     }
 
     func refresh(_ client: CoreClient) async {
@@ -243,8 +269,8 @@ final class TodoStore {
                                      expected: .init(values: expected))), with: client, onConflict: onConflict)
     }
 
-    func saveTitleEdit(_ editing: TodoTitleEdit, client: CoreClient) async {
-        guard titleEdit === editing, !editing.saving else { return }
+    func saveTitleEdit(_ editing: TodoTitleEdit, client: CoreClient, explicitly: Bool = false) async {
+        guard titleEdit === editing, !editing.saving, explicitly || !editing.needsExplicitRetry else { return }
         let changes = editing.changes(now: today)
         guard !changes.isEmpty else { titleEdit = nil; return }
         let id = editing.placement.item.id
