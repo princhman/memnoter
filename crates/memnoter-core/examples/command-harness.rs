@@ -1,13 +1,14 @@
 //! JSON-lines command bridge for browser integration tests. Always ephemeral.
 use std::io::{BufRead, Write};
 fn main() {
-    let dir = std::env::args_os()
+    let requested_dir = std::env::args_os()
         .skip_while(|arg| arg != "--data-dir")
         .nth(1)
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("memnoter-harness-{}", std::process::id()))
-        });
+        .map(std::path::PathBuf::from);
+    let ephemeral = requested_dir.is_none();
+    let dir = requested_dir.unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("memnoter-harness-{}", std::process::id()))
+    });
     let core = memnoter_core::Core::open(&dir).expect("temporary core");
     let development = std::env::args().any(|arg| arg == "--question-bank-dev");
     if development {
@@ -90,7 +91,7 @@ fn main() {
         std::io::stdout().flush().unwrap();
     }
     drop(core);
-    if !std::env::args().any(|arg| arg == "--keep") {
+    if ephemeral && !std::env::args().any(|arg| arg == "--keep") {
         std::fs::remove_dir_all(dir).expect("remove temporary database and images");
     }
 }
