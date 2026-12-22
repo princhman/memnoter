@@ -273,6 +273,8 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   }
 
   useNativeHistory({ enabled: () => !isTyping(), undo: () => reverse(), redo: () => reverse(true) }, true);
+  // Leaving Cards takes its toast along, so it never covers another screen's controls.
+  useEffect(() => () => { toast.dismiss(changeToast); }, []);
 
   useEffect(() => {
     const focusSearch = () => { search.current?.focus(); search.current?.select(); };
