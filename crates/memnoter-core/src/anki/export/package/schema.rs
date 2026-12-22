@@ -1,4 +1,4 @@
-use super::Model;
+use super::{AnkiModelIdentity, Model};
 use serde_json::{json, Value};
 
 pub(super) const TABLES: &str = "
@@ -164,4 +164,14 @@ pub(super) fn model(id: i64, model: Model) -> Value {
         "mod":0, "usn":0, "sortf":0, "did":null, "tmpls":templates, "flds":fields,
         "css":css, "latexPre":"", "latexPost":"", "latexsvg":false, "req":req, "originalStockKind":model as i64
     })
+}
+
+pub(super) fn restore_ids(definition: &mut Value, source: AnkiModelIdentity) {
+    for (key, ids) in [("flds", source.fields), ("tmpls", source.templates)] {
+        if let Some(entries) = definition[key].as_array_mut() {
+            for (entry, id) in entries.iter_mut().zip(ids) {
+                entry["id"] = json!(id.and_then(|id| id.parse::<i64>().ok()));
+            }
+        }
+    }
 }

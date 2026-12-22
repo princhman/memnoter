@@ -139,11 +139,33 @@ pub enum ExportModel {
     Occlusion = 6,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AnkiModelIdentity {
     pub id: i64,
     pub kind: ExportModel,
+    // Anki uses signed 64-bit IDs. Keep them as strings over the JS bridge.
+    pub fields: Vec<Option<String>>,
+    pub templates: Vec<Option<String>>,
+}
+
+impl AnkiModelIdentity {
+    pub(crate) fn valid(&self) -> bool {
+        let (fields, templates) = match self.kind {
+            ExportModel::Basic | ExportModel::Cloze => (2, 1),
+            ExportModel::Reversed => (2, 2),
+            ExportModel::Occlusion => (5, 1),
+        };
+        (1..(1_i64 << 53)).contains(&self.id)
+            && self.fields.len() == fields
+            && self.templates.len() == templates
+            && self
+                .fields
+                .iter()
+                .chain(&self.templates)
+                .flatten()
+                .all(|id| id.len() <= 20 && id.parse::<i64>().is_ok())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

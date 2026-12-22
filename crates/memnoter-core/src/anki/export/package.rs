@@ -2,7 +2,12 @@
 mod schema;
 
 use super::{face, Card, Job, Module, Report};
-use crate::{anki::ExportModel as Model, db_err, files::assets, CommandResult};
+use crate::{
+    anki::{AnkiModelIdentity, ExportModel as Model},
+    db_err,
+    files::assets,
+    CommandResult,
+};
 use chrono::{Local, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
@@ -31,7 +36,7 @@ pub(super) struct Package {
     media: Media,
     guids: HashSet<String>,
     source_owners: HashMap<String, String>,
-    models: BTreeMap<i64, Model>,
+    models: BTreeMap<i64, (Model, Option<AnkiModelIdentity>)>,
     next_id: i64,
     next_position: i64,
     now: i64,
@@ -306,16 +311,19 @@ impl Package {
         let nid = self.next_id;
         self.next_id += 1;
         let original_model = source
-            .and_then(|source| source.model)
+            .and_then(|source| source.model.as_ref())
             .filter(|model| model.kind == note.model)
             .filter(|model| {
-                self.models
-                    .get(&model.id)
-                    .is_none_or(|existing| *existing == note.model)
+                self.models.get(&model.id).is_none_or(|(kind, identity)| {
+                    *kind == note.model && identity.as_ref() == Some(model)
+                })
             });
+        report.changed_note_types += usize::from(source.is_some() && original_model.is_none());
         let model_id =
             original_model.map_or_else(|| schema::model_id(note.model), |original| original.id);
-        self.models.insert(model_id, note.model);
+        self.models
+            .entry(model_id)
+            .or_insert_with(|| (note.model, original_model.cloned()));
         let first_field = &note.fields[0];
         let sort = super::super::html::decode_entities(&strip_tags(first_field));
         let checksum = Sha1::digest(sort.as_bytes());
@@ -490,7 +498,13 @@ impl Package {
         let models: BTreeMap<_, _> = self
             .models
             .into_iter()
-            .map(|(id, model)| (id, schema::model(id, model)))
+            .map(|(id, (model, original))| {
+                let mut definition = schema::model(id, model);
+                if let Some(original) = original {
+                    schema::restore_ids(&mut definition, original);
+                }
+                (id, definition)
+            })
             .collect();
         let conf = json!({
             "activeDecks":[1], "curDeck":1, "curModel":models.keys().next(),
@@ -610,7 +624,7 @@ fn basic<'a>(
     let original_pair = first
         .source
         .as_ref()
-        .and_then(|source| source.model)
+        .and_then(|source| source.model.as_ref())
         .is_some_and(|model| model.kind == Model::Reversed);
     let lone_reverse = !reversed && first.source.as_ref().is_some_and(|source| source.ord == 1);
     let (front, back) = if lone_reverse {

@@ -111,6 +111,8 @@ fn fixture() -> (tempfile::TempDir, Core, String) {
                 model: Some(crate::anki::AnkiModelIdentity {
                     id: 123,
                     kind: crate::anki::ExportModel::Basic,
+                    fields: vec![Some(i64::MAX.to_string()), None],
+                    templates: vec![Some(i64::MIN.to_string())],
                 }),
             }),
         ],
@@ -188,7 +190,10 @@ fn package_reimports_formatted_cards_grouped_blanks_occlusion_and_history() {
     assert!(back.contains("<code>能源</code><img"));
     let card = &basic.cards[0];
     assert_eq!(card.kind, CardKind::Review);
-    assert_eq!(card.original_model.unwrap().id, 123);
+    let model = card.original_model.as_ref().unwrap();
+    assert_eq!(model.id, 123);
+    assert_eq!(model.fields, [Some(i64::MAX.to_string()), None]);
+    assert_eq!(model.templates, [Some(i64::MIN.to_string())]);
     assert_eq!(card.tags, ["biology::cell_cycle"]);
     assert!(card.suspended);
     assert_eq!(card.flag, 4);

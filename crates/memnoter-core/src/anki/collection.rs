@@ -13,7 +13,8 @@ struct NoteType {
     name: String,
     cloze: bool,
     fields: Vec<String>,
-    templates: HashMap<i64, (String, String)>,
+    field_ids: Vec<Option<i64>>,
+    templates: HashMap<i64, (String, String, Option<i64>)>,
 }
 
 fn db_err(error: rusqlite::Error) -> String {
@@ -84,10 +85,16 @@ fn legacy_meta(conn: &Connection) -> CommandResult<Meta> {
         .into_iter()
         .flatten()
         .filter_map(|(key, model)| {
-            let mut fields: Vec<(i64, String)> = model["flds"]
+            let mut fields: Vec<(i64, String, Option<i64>)> = model["flds"]
                 .as_array()?
                 .iter()
-                .filter_map(|f| Some((f["ord"].as_i64()?, f["name"].as_str()?.to_owned())))
+                .filter_map(|f| {
+                    Some((
+                        f["ord"].as_i64()?,
+                        f["name"].as_str()?.to_owned(),
+                        f["id"].as_i64(),
+                    ))
+                })
                 .collect();
             fields.sort();
             Some((
@@ -95,7 +102,8 @@ fn legacy_meta(conn: &Connection) -> CommandResult<Meta> {
                 NoteType {
                     name: model["name"].as_str()?.to_owned(),
                     cloze: model["type"].as_i64() == Some(1),
-                    fields: fields.into_iter().map(|(_, name)| name).collect(),
+                    field_ids: fields.iter().map(|(_, _, id)| *id).collect(),
+                    fields: fields.into_iter().map(|(_, name, _)| name).collect(),
                     templates: model["tmpls"]
                         .as_array()
                         .into_iter()
@@ -107,6 +115,7 @@ fn legacy_meta(conn: &Connection) -> CommandResult<Meta> {
                                 (
                                     template["name"].as_str().unwrap_or_default().to_owned(),
                                     template["qfmt"].as_str().unwrap_or_default().to_owned(),
+                                    template["id"].as_i64(),
                                 ),
                             )
                         })
@@ -161,22 +170,30 @@ fn latest_meta(conn: &Connection) -> CommandResult<Meta> {
                 name,
                 cloze,
                 fields: Vec::new(),
+                field_ids: Vec::new(),
                 templates: HashMap::new(),
             },
         );
     }
     let fields = conn
-        .prepare("select ntid, name from fields order by ntid, ord")
+        .prepare("select ntid, name, config from fields order by ntid, ord")
         .map_err(db_err)?
         .query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<Vec<u8>>>(2)?,
+            ))
         })
         .map_err(db_err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
-    for (ntid, name) in fields {
+    for (ntid, name, config) in fields {
         if let Some(notetype) = notetypes.get_mut(&ntid) {
             notetype.fields.push(name);
+            notetype
+                .field_ids
+                .push(config.as_deref().and_then(|data| config_id(data, 9)));
         }
     }
     let templates = conn
@@ -202,10 +219,21 @@ fn latest_meta(conn: &Connection) -> CommandResult<Meta> {
                     _ => None,
                 })
                 .unwrap_or_default();
-            notetype.templates.insert(ord, (name, question));
+            notetype
+                .templates
+                .insert(ord, (name, question, config_id(&config, 8)));
         }
     }
     Ok((decks, notetypes))
+}
+
+fn config_id(config: &[u8], key: u32) -> Option<i64> {
+    proto_fields(config)
+        .into_iter()
+        .find_map(|(field, value)| match value {
+            Proto::Varint(value) if field == key => Some(value as i64),
+            _ => None,
+        })
 }
 
 fn latest_deck_options(conn: &Connection) -> CommandResult<HashMap<i64, AnkiDeckOptions>> {
@@ -303,7 +331,7 @@ fn exportable_model(id: i64, model: &NoteType) -> Option<AnkiModelIdentity> {
         model
             .templates
             .get(&ord)
-            .map_or("", |(_, prompt)| prompt.trim())
+            .map_or("", |(_, prompt, _)| prompt.trim())
     };
     let kind = match (model.cloze, fields.as_slice(), model.templates.len()) {
         (false, ["Front", "Back"], 1) if prompt(0) == "{{Front}}" => ExportModel::Basic,
@@ -319,7 +347,26 @@ fn exportable_model(id: i64, model: &NoteType) -> Option<AnkiModelIdentity> {
         }
         _ => return None,
     };
-    (id > 0 && id < (1_i64 << 53)).then_some(AnkiModelIdentity { id, kind })
+    let fields = model
+        .field_ids
+        .iter()
+        .map(|id| id.map(|id| id.to_string()))
+        .collect();
+    let templates = (0..model.templates.len() as i64)
+        .map(|ord| {
+            model
+                .templates
+                .get(&ord)
+                .and_then(|(_, _, id)| id.map(|id| id.to_string()))
+        })
+        .collect();
+    let identity = AnkiModelIdentity {
+        id,
+        kind,
+        fields,
+        templates,
+    };
+    identity.valid().then_some(identity)
 }
 
 /// An Image Occlusion Enhanced note's id is `<set>-<mode>-<number>`; every
@@ -412,7 +459,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
         let tags: Vec<_> = tags.split_whitespace().map(str::to_owned).collect();
         let original_model = exportable_model(mid, notetype);
         for card in &mut note_cards {
-            card.original_model = original_model;
+            card.original_model.clone_from(&original_model);
             card.guid.clone_from(&guid);
             card.tags.clone_from(&tags);
         }
@@ -580,7 +627,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                 notetype
                     .templates
                     .get(&ord)
-                    .map_or(ord == 1, |(name, question)| {
+                    .map_or(ord == 1, |(name, question, _)| {
                         let name = name.to_lowercase();
                         if name.contains("reverse") || name.contains("backward") {
                             return true;
@@ -606,7 +653,7 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
                 type_in: notetype
                     .templates
                     .values()
-                    .any(|(_, question)| question.contains("{{type:")),
+                    .any(|(_, question, _)| question.contains("{{type:")),
             });
             for card in &mut built.cards {
                 card.ord = i64::from(direction(card.ord));
