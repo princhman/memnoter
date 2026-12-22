@@ -122,22 +122,40 @@ struct HandwritingArchive: Sendable {
     }
 
     private func thumbnail() -> Data? {
-        let bounds = drawing.bounds
-        guard !bounds.isNull, !bounds.isEmpty, bounds.isFinite else { return nil }
-        // A distant mark should never make the thumbnail microscopic or turn
-        // preview generation into a raster job spanning the entire board.
-        let rect: CGRect
-        if max(bounds.width, bounds.height) <= 1280 {
-            rect = bounds.insetBy(dx: -24, dy: -24)
-        } else if let stroke = drawing.strokes.last {
-            let ink = stroke.renderBounds
-            rect = CGRect(x: ink.midX - 420, y: ink.midY - 280, width: 840, height: 560)
-        } else {
-            return nil
-        }
+        guard let rect = Self.previewRect(bounds: drawing.bounds, marks: drawing.strokes.map(\.renderBounds)) else { return nil }
         guard let preview = DrawingSnapshot(drawing: drawing, size: rect.size, paperStyle: paper.rawValue)
             .preview(in: rect, maxPixels: 176), preview.count <= Self.maxPreviewBytes else { return nil }
         return preview
+    }
+
+    private static func previewRect(bounds: CGRect, marks: @autoclosure () -> [CGRect]) -> CGRect? {
+        guard !bounds.isNull, !bounds.isEmpty, bounds.isFinite else { return nil }
+        let regionSide: CGFloat = 480
+        var content = bounds
+        if max(bounds.width, bounds.height) > regionSide {
+            // Cluster marks by their centres. Tight bounds around the region
+            // with the most marks keep a distant stroke from hiding a sketch.
+            struct Cell: Hashable { let column, row: CGFloat }
+            var regions: [Cell: (count: Int, bounds: CGRect)] = [:]
+            var best = (count: 0, bounds: CGRect.null)
+            for mark in marks() where !mark.isEmpty && mark.isFinite {
+                let cell = Cell(column: floor(mark.midX / regionSide), row: floor(mark.midY / regionSide))
+                let previous = regions[cell] ?? (count: 0, bounds: .null)
+                let region = (count: previous.count + 1, bounds: previous.bounds.union(mark))
+                regions[cell] = region
+                if region.count > best.count || (region.count == best.count
+                    && max(region.bounds.width, region.bounds.height) > max(best.bounds.width, best.bounds.height)) {
+                    best = region
+                }
+            }
+            if best.count > 0 { content = best.bounds }
+        }
+        // Bound the paper raster even for an exceptionally long stroke.
+        let width = min(content.width, 12_000)
+        let height = min(content.height, 12_000)
+        let rect = CGRect(x: content.midX - width / 2, y: content.midY - height / 2, width: width, height: height)
+        let margin = max(2, max(width, height) * 0.10)
+        return rect.insetBy(dx: -margin, dy: -margin)
     }
 
     enum Failure: LocalizedError, Equatable {
