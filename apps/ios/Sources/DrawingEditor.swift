@@ -238,11 +238,17 @@ final class DrawingCanvas: PKCanvasView {
     private var updatingViewport = false
     private var pendingTop: CGFloat?
     private(set) var documentSize = DrawingModel.page
-    var paperStyle = "blank" { didSet { updatePaper() } }
+    var paperStyle = "blank" {
+        didSet {
+            updatePaper()
+            imageLayer?.updateDarkInk()
+        }
+    }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         paperTileStyle = nil
         updatePaper()
+        imageLayer?.updateDarkInk()
 
     }
     func updatePaper() {

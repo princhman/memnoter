@@ -150,6 +150,7 @@ import SwiftUI
         let handsOnly = navigating || selectingImages
         canvas.drawingGestureRecognizer.isEnabled = !handsOnly
         canvas.panGestureRecognizer.minimumNumberOfTouches = handsOnly || !fingerDrawing ? 1 : 2
+        canvas.imageLayer?.updateDarkInk()
     }
 
     func load() async {
@@ -261,7 +262,7 @@ import SwiftUI
         defer { placing = false }
         if let replacement {
             origin = replacement.origin
-            setDrawing(replacement.drawing)
+            setDrawing(replacement.drawing, sameWorldInk: true)
         }
         let zoom = min(canvas.maximumZoomScale, max(canvas.minimumZoomScale, viewport.zoom))
         if abs(canvas.zoomScale - zoom) > 0.0001 { canvas.setZoomScale(zoom, animated: false) }
@@ -336,13 +337,17 @@ import SwiftUI
     }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settleViewport() }
     func scrollViewDidZoom(_ scrollView: UIScrollView) { canvas.imageLayer?.keepControlsInFront() }
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { settleViewport() }
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        canvas.imageLayer?.updateDarkInk()
+        settleViewport()
+    }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         idleSave?.cancel()
         idleSave = nil
         useStart = InkState(drawing: lastDrawing, origin: origin)
         updatedDuringTool = false
+        canvas.imageLayer?.darkInk?.beginTool()
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
@@ -355,6 +360,7 @@ import SwiftUI
         } else if revision != savedRevision {
             scheduleSave()
         }
+        canvas.imageLayer?.darkInk?.endTool(with: updatedDuringTool ? lastDrawing : nil, origin: origin)
         updatedDuringTool = false
         if layout == .whiteboard && nearWhiteboardEdge { settleViewport() }
     }
@@ -369,12 +375,14 @@ import SwiftUI
         guard current != lastDrawing else { return }
         recordUndo(InkState(drawing: lastDrawing, origin: origin))
         lastDrawing = current
+        canvas.imageLayer?.darkInk?.replaceDrawing(current, origin: origin)
         changed()
     }
 
-    private func setDrawing(_ drawing: PKDrawing) {
+    private func setDrawing(_ drawing: PKDrawing, sameWorldInk: Bool = false) {
         lastDrawing = drawing
         canvas.drawing = drawing
+        if !sameWorldInk { canvas.imageLayer?.darkInk?.replaceDrawing(drawing, origin: origin) }
     }
 
     private func recordUndo(_ state: InkState) {

@@ -4,6 +4,116 @@ import XCTest
 @testable import Memnoter
 
 final class DrawingImageTests: XCTestCase {
+    func testPhotoOverlayUsesTrueInkEvenWithDarkEditorTraits() throws {
+        let drawing = photoEdgeDrawing()
+        let rect = CGRect(x: 0, y: 0, width: 160, height: 140)
+        var light: CGImage?
+        var dark: CGImage?
+        UITraitCollection(userInterfaceStyle: .dark).performAsCurrent {
+            dark = drawing.image(from: rect, scale: 1).cgImage
+            light = HandwritingImageInkTile.trueInk(drawing, in: rect, scale: 1)
+        }
+        let actual = try inkPixel(try XCTUnwrap(light))
+        let adaptive = try inkPixel(try XCTUnwrap(dark))
+        XCTAssertGreaterThan(actual[3], 190)
+        XCTAssertGreaterThan(adaptive[3], 190)
+        XCTAssertLessThan(actual[0], 32)
+        XCTAssertGreaterThan(adaptive[0], 160)
+    }
+
+    func testPhotoRegionsKeepAnExactEdgeAcrossOverlappingImages() {
+        let tile = CGRect(x: 0, y: 0, width: 160, height: 140)
+        let photos = [CGRect(x: 20, y: 40, width: 70, height: 60), CGRect(x: 60, y: 50, width: 60, height: 70)]
+        let live = CGRect(x: 68, y: 62, width: 18, height: 18)
+        let cover = HandwritingImageInkTile.cover(in: tile, photos: photos, excluding: live)
+        XCTAssertFalse(cover.contains { $0.contains(CGPoint(x: 19.9, y: 64)) })
+        XCTAssertTrue(cover.contains { $0.contains(CGPoint(x: 20.1, y: 64)) })
+        XCTAssertFalse(cover.contains { $0.contains(CGPoint(x: 70, y: 64)) })
+        XCTAssertTrue(cover.contains { $0.contains(CGPoint(x: 99, y: 64)) })
+    }
+
+    @MainActor func testDarkInkClipFollowsImageMoveDeleteAndUndo() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 820, height: 600)
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        let previous = scene?.keyWindow
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        window.overrideUserInterfaceStyle = .dark
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        let canvas = DrawingCanvas(frame: frame)
+        host.view.addSubview(canvas)
+        canvas.drawing = photoEdgeDrawing()
+        let history = UndoManager()
+        history.groupsByEvent = false
+        let layer = canvas.installImages(history: history, validatePaste: { _, _ in false }, changed: {}, reportError: { _ in })
+        canvas.layoutIfNeeded()
+        XCTAssertEqual(canvas.traitCollection.userInterfaceStyle, .dark)
+        var image = try DrawingImage.prepare(samplePNG())
+        image.frame = CGRect(x: 20, y: 35, width: 70, height: 70)
+        layer.restore([image])
+        let original = CGPoint(x: 24, y: 64)
+        let east = CGPoint(x: 93, y: 64)
+        let initial = await waitForInk(in: layer, at: original)
+        XCTAssertTrue(initial)
+        XCTAssertFalse(layer.darkInk?.covers(east) ?? false)
+
+        layer.isSelecting = true
+        XCTAssertTrue(layer.selectNextImage())
+        let move = try XCTUnwrap(layer.selectionActions().first { $0.name == "Move right" })
+        XCTAssertEqual(move.actionHandler?(move), true)
+        XCTAssertFalse(layer.darkInk?.covers(original) ?? false)
+        XCTAssertTrue(layer.darkInk?.covers(east) ?? false)
+        layer.removeSelected()
+        XCTAssertNil(layer.darkInk)
+        history.undo()
+        let restored = await waitForInk(in: layer, at: east)
+        XCTAssertTrue(restored)
+        XCTAssertFalse(layer.darkInk?.covers(original) ?? false)
+        history.undo()
+        XCTAssertTrue(layer.darkInk?.covers(original) ?? false)
+        XCTAssertFalse(layer.darkInk?.covers(east) ?? false)
+
+        let enlarge = try XCTUnwrap(layer.selectionActions().first { $0.name == "Enlarge image" })
+        XCTAssertEqual(enlarge.actionHandler?(enlarge), true)
+        XCTAssertTrue(layer.darkInk?.covers(east) ?? false)
+        history.undo()
+        XCTAssertFalse(layer.darkInk?.covers(east) ?? false)
+        history.redo()
+        XCTAssertTrue(layer.darkInk?.covers(east) ?? false)
+    }
+
+    private func photoEdgeDrawing() -> PKDrawing {
+        let points = [CGFloat(8), 150].enumerated().map { index, x in
+            PKStrokePoint(location: CGPoint(x: x, y: 64), timeOffset: Double(index) * 0.1,
+                          size: CGSize(width: 18, height: 18), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let path = PKStrokePath(controlPoints: points, creationDate: .distantPast)
+        return PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black), path: path)])
+    }
+
+    private func inkPixel(_ image: CGImage) throws -> [UInt8] {
+        let sample = try XCTUnwrap(image.cropping(to: CGRect(x: 70, y: 64, width: 1, height: 1)))
+        var result = [UInt8](repeating: 0, count: 4)
+        try result.withUnsafeMutableBytes { storage in
+            let context = try XCTUnwrap(CGContext(data: storage.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                  bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return result
+    }
+
+    @MainActor private func waitForInk(in layer: DrawingImageLayer, at point: CGPoint) async -> Bool {
+        for _ in 0..<100 {
+            if layer.darkInk?.covers(point) == true { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
     func testImageSectionRoundTripsWithoutChangingInkBytes() throws {
         let native = PKDrawing().dataRepresentation()
         var bytes = Data("outer container".utf8)
