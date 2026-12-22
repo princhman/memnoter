@@ -8,6 +8,7 @@ import { Button } from "../components/ui/button";
 import { formatInterval, GRADES } from "../lib/fsrs";
 import { postNativeEvent } from "../lib/backend";
 import { syncedFileArrived } from "../lib/sync/file-requests";
+import { dueCountsKey, useDueCounts } from "../lib/card-sync";
 import { useReviewSession } from "../lib/use-review-session";
 import { reviewCountsLabel } from "../lib/review-palette";
 import { queryClient } from "../lib/query-client";
@@ -43,7 +44,12 @@ function ReviewHost() {
   }, [session]);
   useEffect(() => {
     const api: ReviewApi = {
-      load: async scope => { scopeRef.current = scope; setScope(scope ?? undefined); await session.load(scope ?? undefined, cutoffRef.current); },
+      load: async scope => {
+        scopeRef.current = scope;
+        setScope(scope ?? undefined);
+        void queryClient.invalidateQueries({ queryKey: dueCountsKey });
+        await session.load(scope ?? undefined, cutoffRef.current);
+      },
       fileArrived: syncedFileArrived,
       reveal: session.reveal, showNow: session.showNow,
       rate: session.rate, undo: session.undo, redo: session.redo,
@@ -68,6 +74,7 @@ function ReviewHost() {
       moduleId: card?.moduleId ?? null, cardId: card?.id ?? null, error: state.error,
     });
   }, [state, card, counts, now, preview, revealed]);
+  const due = useDueCounts(state.queue !== null && !card && !state.loading && state.nextDueAt === null);
   const source = card ? [...(scope ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
   return <main key={card ? `${card.id}:${card.reps}` : 'waiting'} className="review-scroll-container p-4 sm:p-8 [overflow-wrap:anywhere]">
     {state.error && <div className="mb-5 grid justify-items-center gap-2 text-center">
@@ -85,8 +92,8 @@ function ReviewHost() {
       {!state.cardReady && <Button variant="secondary" className="mt-5 min-h-11 w-full" disabled={state.loading || state.busy} onClick={session.skipImage}>Skip this card</Button>}
     </>
       : (state.loading || state.queue === null) && !state.error ? <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
-      : state.queue === null || state.loading || (state.nextDueAt === null && (state.skipped > 0 || state.error)) ? null
-      : <ReviewStatus held={!state.canShowNow} nextDueAt={state.nextDueAt} now={now} reviewed={state.reviewed} incomplete={state.unindexed.length > 0} />}
+      : state.queue === null || state.loading || (state.nextDueAt === null && (state.skipped > 0 || state.error || due.isPending)) ? null
+      : <ReviewStatus held={!state.canShowNow} nextDueAt={state.nextDueAt} now={now} reviewed={state.reviewed} incomplete={state.unindexed.length > 0} dailyLimit={due.limitFor(scope)} />}
     {!card && state.skipped > 0 && <Button className="mt-5 min-h-11 w-full" variant="secondary" onClick={session.retrySkipped}>Retry skipped cards ({state.skipped})</Button>}
   </main>;
 }

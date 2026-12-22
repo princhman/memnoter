@@ -98,7 +98,7 @@ export class ReviewSession {
     const card = this.retained ?? (queue ? this.next(queue, this.now, this.learnAhead)
       ?? (this.earlyUntil === null ? undefined : nextInQueue(queue, this.earlyUntil, false, this.now)) : undefined);
     const scheduler = card ? this.schedulers.get(this.schedulerKey(card)) : undefined;
-    const nextDueAt = queue?.reduce<number | null>((soonest, card) => {
+    const nextDueAt = this.source.selection ? null : queue?.reduce<number | null>((soonest, card) => {
       const dueAt = reviewDueAt(card);
       return dueAt > this.now && (soonest === null || dueAt < soonest) ? dueAt : soonest;
     }, null) ?? null;
@@ -107,7 +107,8 @@ export class ReviewSession {
       skipped: this.queue?.filter(card => this.skipped.has(card.id)).length ?? 0,
       queue: this.queue, card, now: this.now, revealed: this.revealed, revealedSteps: this.revealedSteps, reviewed: this.reviewed,
       error: this.error, unindexed: this.unindexed, loading: this.loading, busy: this.pending,
-      counts: queue ? countByState(queue, this.now, this.dayEnd) : null,
+      counts: queue && !this.source.selection ? countByState(queue, this.now, this.dayEnd) : null,
+      selectionRemaining: this.source.selection ? queue?.length ?? null : null,
       currentKind: card ? cardCountKind(card.state) : null,
       canUndo: this.queue !== null && this.undoSteps.length > 0, canRedo: this.queue !== null && this.redoSteps.length > 0,
       preview: this.reschedules && scheduler && card && this.revealed ? previewDue(scheduler, card, this.now) : null,

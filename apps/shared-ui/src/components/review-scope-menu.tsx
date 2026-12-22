@@ -1,13 +1,17 @@
 import { homeModule } from "@/lib/home-activity";
 import { useModules } from "@/lib/modules";
 import { useSearch } from "@tanstack/react-router";
-import { ChevronDown } from "lucide-react";
+import { isTauri } from "@/lib/backend";
+import { requestStudySettings, studySettingsLabel } from "./settings/module-study-settings";
+import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
+import { ChevronDown, Play, SlidersHorizontal } from "lucide-react";
 import { useModuleSectionNavigation, type ModuleSection } from "./module-section-menu";
 import { Button } from "./ui/button";
 import { MiddleTruncate } from "./middle-truncate";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
@@ -55,6 +59,12 @@ export function ModuleScopeMenu({ page, selected: scope, onSelect }: {
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {page === "review" && isTauri() && <DropdownMenuItem onClick={() => requestStudyMore(selected)}>
+          <Play />{studyMoreLabel}
+        </DropdownMenuItem>}
+        {page === "review" && selected && isTauri() && <DropdownMenuItem onClick={() => requestStudySettings(selected)}>
+          <SlidersHorizontal />{studySettingsLabel}
+        </DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   );
