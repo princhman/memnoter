@@ -177,8 +177,14 @@ test("the date and module controls wait for a todo, and nothing moves when they 
     return box.x + box.width;
   }));
   const places = await ends();
-  await controls.getByRole("button", { name: "Module", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "Logic" }).click();
+  // WebKit hands focus back a moment after the menu closes; a date menu opened
+  // before then would lose it and close again.
+  const pickModule = async () => {
+    await controls.getByRole("button", { name: "Module", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Logic" }).click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Add a todo");
+  };
+  await pickModule();
   await controls.getByRole("button", { name: "Date", exact: true }).click();
   await page.getByRole("button", { name: /^Tomorrow/ }).click();
   await controls.getByRole("button", { name: "Module: Logic" }).waitFor();
@@ -192,8 +198,7 @@ test("the date and module controls wait for a todo, and nothing moves when they 
 
   // Clearing the text drops what was picked for it.
   await composer().pressSequentially("Skim today");
-  await controls.getByRole("button", { name: "Module", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "Logic" }).click();
+  await pickModule();
   await controls.getByRole("button", { name: /^Date: / }).click();
   await page.getByRole("button", { name: "No date" }).click();
   await composer().fill("");
