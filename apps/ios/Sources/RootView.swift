@@ -797,7 +797,8 @@ struct RootView: View {
                                     FormattingBar(session: session, maximumWidth: max(0, geometry.size.width - 32), image: $image, busy: busy)
                                         .padding(16)
                                         .padding(.bottom, keyboardInset)
-                                        .disabled(!session.state.editable)
+                                        .disabled(!session.state.editable || todoCapture != nil)
+                                        .opacity(todoCapture == nil ? 1 : 0)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                                 }
                                 }
@@ -820,7 +821,9 @@ struct RootView: View {
             }
         }
           if let client = store.client, selected == "todo" || returningToTodo {
-              TodoView(client: client, store: todos, modules: store.modules, moduleId: todoScope, open: openTodoSource)
+              TodoView(client: client, store: todos, modules: store.modules, moduleId: todoScope,
+                       active: selected == "todo" && (!isPhone || phoneSplitLayout || phoneColumn == .detail),
+                       open: openTodoSource)
                   .opacity(selected == "todo" ? 1 : 0)
                   .allowsHitTesting(selected == "todo")
                   .accessibilityHidden(selected != "todo")

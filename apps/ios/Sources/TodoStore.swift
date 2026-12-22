@@ -59,25 +59,48 @@ struct TodoItem: Codable, Identifiable, Sendable {
 enum TodoGroup: String, CaseIterable {
     case overdue = "Overdue", today = "Today", upcoming = "Upcoming", none = "No date", done = "Done"
 
-    static func sections(_ items: [TodoItem], moduleId: String?, today: String, settling: Set<String> = []) -> [(TodoGroup, [TodoItem])] {
-        let groups = Dictionary(grouping: items.filter { !$0.deleted && (moduleId == nil || $0.moduleId == moduleId) }) { item -> TodoGroup in
-            if item.completedAt != nil && !settling.contains(item.id) { return .done }
-            guard let due = item.dueOn else { return .none }
-            if due < today { return .overdue }
-            return due == today ? .today : .upcoming
+    static func sections(_ items: [TodoItem], moduleId: String?, today: String,
+                         settling: Set<String> = [], editing: TodoPlacement? = nil) -> [(TodoGroup, [TodoItem])] {
+        var groups: [Self: [(item: TodoItem, placement: TodoItem)]] = [:]
+        for item in items {
+            let pin = editing.flatMap { $0.item.id == item.id ? $0 : nil }
+            let placement = pin?.item ?? item
+            guard !placement.deleted, moduleId == nil || placement.moduleId == moduleId else { continue }
+            let group = pin?.group ?? group(for: placement, today: today, settling: settling)
+            groups[group, default: []].append((item, placement))
         }
         return allCases.compactMap { group in
             guard let rows = groups[group] else { return nil }
-            let sorted = rows.sorted { a, b in
+            let sorted = rows.sorted { left, right in
+                let a = left.placement
+                let b = right.placement
                 switch group {
-                case .done: (a.completedAt ?? 0, a.id) > (b.completedAt ?? 0, b.id)
-                case .none: (a.createdAt, a.id) > (b.createdAt, b.id)
-                default: (a.dueOn ?? "", a.createdAt, a.id) < (b.dueOn ?? "", b.createdAt, b.id)
+                case .done: return (a.completedAt ?? 0, a.id) > (b.completedAt ?? 0, b.id)
+                case .none: return (a.createdAt, a.id) > (b.createdAt, b.id)
+                default: return (a.dueOn ?? "", a.createdAt, a.id) < (b.dueOn ?? "", b.createdAt, b.id)
                 }
             }
-            return (group, group == .done ? Array(sorted.prefix(100)) : sorted)
+            guard group == .done, sorted.count > 100 else { return (group, sorted.map(\.item)) }
+            var recent = Array(sorted.prefix(100).map(\.item))
+            if let editing, editing.group == .done, !recent.contains(where: { $0.id == editing.item.id }),
+               let pinned = sorted.first(where: { $0.item.id == editing.item.id })?.item {
+                recent[recent.count - 1] = pinned
+            }
+            return (group, recent)
         }
     }
+
+    static func group(for item: TodoItem, today: String, settling: Set<String>) -> TodoGroup {
+        if item.completedAt != nil && !settling.contains(item.id) { return .done }
+        guard let due = item.dueOn else { return .none }
+        if due < today { return .overdue }
+        return due == today ? .today : .upcoming
+    }
+}
+
+struct TodoPlacement {
+    let item: TodoItem
+    let group: TodoGroup
 }
 
 enum TodoField: Encodable, Sendable {

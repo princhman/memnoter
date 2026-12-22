@@ -66,6 +66,45 @@ final class TodoTests: XCTestCase {
         XCTAssertTrue(all.first { $0.0 == .none }!.1.contains { $0.id == "no module" })
     }
 
+    @MainActor func testUntouchedEditAndClearedDraftDoNotWriteStaleValues() {
+        let now = TodoDate().date("2026-12-22")!
+        let item = TodoItem(id: "original", title: "Read proofs today", moduleId: "logic", source: nil,
+                            dueOn: nil, createdAt: 1)
+        let editing = TodoTitleEdit(item, group: .none)
+        XCTAssertTrue(editing.changes(now: now).isEmpty, "An untouched title must leave a synced rename alone")
+        editing.title = "Read the examples tomorrow"
+        XCTAssertEqual(editing.changes(now: now).count, 2)
+
+        var draft = TodoDraft(text: "Read", moduleId: "logic", chosenDate: "2026-12-25", overridesDate: true)
+        draft.text = ""
+        XCTAssertNil(draft.moduleId)
+        XCTAssertNil(draft.chosenDate)
+        XCTAssertFalse(draft.overridesDate)
+        draft.text = "Revise tomorrow"
+        XCTAssertEqual(draft.dueOn(now), "2026-12-23")
+    }
+
+    func testEditedTodoKeepsPlacementWhileChangesArriveInA2000ItemList() {
+        let today = "2026-12-22"
+        let items = (0..<2000).map { index in
+            TodoItem(id: String(index), title: "Study task \(index)", moduleId: "logic", source: nil,
+                     dueOn: today, createdAt: Int64(index))
+        }
+        let pinned = items[17]
+        var changed = items
+        changed[17].completedAt = 12
+        changed[17].moduleId = "geometry"
+        changed[17].title = "Synced title"
+        let editing = TodoPlacement(item: pinned, group: .today)
+        let during = TodoGroup.sections(changed, moduleId: "logic", today: today, editing: editing)
+        XCTAssertEqual(during.first?.1.count, 2000)
+        XCTAssertEqual(during.first?.1[17].title, "Synced title")
+        let after = TodoGroup.sections(changed, moduleId: nil, today: today)
+        XCTAssertEqual(after.first?.1.count, 1999)
+        XCTAssertEqual(after.last?.0, .done)
+        XCTAssertEqual(after.last?.1.first?.id, pinned.id)
+    }
+
     func testFieldPatchUsesExplicitNullWithoutResendingOtherFields() throws {
         let patch = TodoWrite(patch: .init(id: "a", change: .init(values: [.title("Read"), .dueOn(nil)]), expected: nil))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(patch)) as? [String: Any])
