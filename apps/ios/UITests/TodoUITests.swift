@@ -11,6 +11,7 @@ final class TodoUITests: XCTestCase {
         showTodo(in: app)
         let add = app.textFields["todo.add"]
         XCTAssertTrue(add.existsOrWait(timeout: 10))
+        app.revealEditorIfCovered()
         add.tap()
         add.typeText("Read proofs today\n")
         let check = app.buttons["todo.check.Read proofs"]
@@ -51,6 +52,7 @@ final class TodoUITests: XCTestCase {
         app.navigationBars["Add to Todo"].buttons["Add"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Base cases"].existsOrWait(timeout: 5))
         showTodo(in: app)
+        app.revealEditorIfCovered()
         let source = app.buttons["todo.source.Try the strong induction proof"]
         XCTAssertTrue(source.existsOrWait(timeout: 5))
         source.tap()
@@ -70,7 +72,8 @@ final class TodoUITests: XCTestCase {
     }
 
     @MainActor private func showSidebar(in app: XCUIApplication) {
-        if app.buttons["Hide keyboard"].firstMatch.isHittable { app.buttons["Hide keyboard"].firstMatch.tap() }
+        let hide = app.buttons["Hide keyboard"].firstMatch
+        if hide.exists && hide.isHittable { hide.tap() }
         let button = app.navigationBars.buttons[UIDevice.current.userInterfaceIdiom == .phone ? "Show Sidebar" : "Toggle Sidebar"]
         if button.exists && button.isHittable { button.tap() }
     }

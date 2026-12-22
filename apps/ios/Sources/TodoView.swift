@@ -97,7 +97,7 @@ struct TodoView: View {
         }
         .onChange(of: moduleId) { _, _ in draft.moduleId = nil }
         .toolbar {
-            if focus != nil {
+            if case .title = focus {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") { focus = nil }
@@ -219,8 +219,7 @@ struct TodoView: View {
                 Label(source.label, systemImage: source.icon)
                     .lineLimit(inline ? 1 : 2)
                     .multilineTextAlignment(.leading)
-                    .frame(minHeight: 44, alignment: .topLeading)
-                    .padding(.top, inline ? 12 : 0)
+                    .frame(minHeight: 44, alignment: inline ? .leading : .topLeading)
                     .contentShape(Rectangle())
             }
             .font(.footnote)
@@ -334,7 +333,7 @@ struct TodoCaptureSheet: View {
         .presentationDetents([.height(220), .large])
         .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.visible)
-        .defaultFocus($focus, .add)
+        .onAppear { focus = .add }
     }
 
     private func save() {
@@ -369,39 +368,108 @@ private struct TodoComposer: View {
             }
             .accessibilityLabel("Add todo")
             .disabled(!draft.hasText)
-            TextField("Add a todo", text: $draft.text)
-                .focused(focus, equals: .add)
-                .submitLabel(.return)
-                .onSubmit(add)
-                .accessibilityIdentifier("todo.add")
+            TodoComposerField(text: $draft.text, focused: Binding(
+                get: { focus.wrappedValue == .add },
+                set: { focused in
+                    if focused { focus.wrappedValue = .add }
+                    else if focus.wrappedValue == .add { focus.wrappedValue = nil }
+                }
+            ), submit: add)
                 .frame(minHeight: 44)
                 .frame(maxWidth: .infinity)
-            TodoDateMenu(value: draft.dueOn(now), now: now, overdue: false, showNoDateLabel: true,
-                         choose: { draft.chosenDate = $0; draft.overridesDate = true },
-                         calendar: { showCalendar(draft.dueOn(now)) })
-                .frame(width: 66)
                 .layoutPriority(1)
-                .opacity(draft.hasText ? 1 : 0)
-                .allowsHitTesting(draft.hasText)
-                .accessibilityHidden(!draft.hasText)
+            Group {
+                if draft.hasText {
+                    TodoDateMenu(value: draft.dueOn(now), now: now, overdue: false, showNoDateLabel: true,
+                                 choose: { draft.chosenDate = $0; draft.overridesDate = true },
+                                 calendar: { showCalendar(draft.dueOn(now)) })
+                } else { Color.clear.accessibilityHidden(true) }
+            }
+            .frame(width: 66, height: 44)
             if let modules {
-                Menu {
-                    TodoModuleChoices(modules: modules, selection: draft.moduleId) { draft.moduleId = $0 }
-                } label: {
-                    Image(systemName: draft.moduleId == nil ? "book.closed" : "book.closed.fill")
-                        .frame(width: 44, height: 44)
+                Group {
+                    if draft.hasText {
+                        Menu {
+                            TodoModuleChoices(modules: modules, selection: draft.moduleId) { draft.moduleId = $0 }
+                        } label: {
+                            Image(systemName: draft.moduleId == nil ? "book.closed" : "book.closed.fill")
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Todo module")
+                        .accessibilityValue(modules.first { $0.id == draft.moduleId }?.name ?? "No module")
+                        .foregroundStyle(.secondary)
+                    } else { Color.clear.accessibilityHidden(true) }
                 }
-                .accessibilityLabel("Todo module")
-                .accessibilityValue(modules.first { $0.id == draft.moduleId }?.name ?? "No module")
-                .foregroundStyle(.secondary)
-                .opacity(draft.hasText ? 1 : 0)
-                .allowsHitTesting(draft.hasText)
-                .accessibilityHidden(!draft.hasText)
+                .frame(width: 44, height: 44)
             }
         }
         .buttonStyle(.plain)
         .padding(.trailing, 4)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// A SwiftUI TextField resigns on Return. A native delegate can submit while
+/// keeping the same text input and keyboard active for the next todo.
+private struct TodoComposerField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    let submit: () -> Void
+
+    func makeUIView(context: Context) -> Field {
+        let field = Field()
+        field.placeholder = "Add a todo"
+        field.accessibilityIdentifier = "todo.add"
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        let tools = UIToolbar()
+        let hide = UIBarButtonItem(image: UIImage(systemName: "keyboard.chevron.compact.down"),
+                                   style: .plain, target: context.coordinator, action: #selector(Coordinator.hideKeyboard))
+        hide.accessibilityLabel = "Hide keyboard"
+        tools.items = [UIBarButtonItem(systemItem: .flexibleSpace), hide]
+        tools.tintColor = UIColor(named: "BrandAccent")
+        tools.sizeToFit()
+        field.inputAccessoryView = tools
+        context.coordinator.field = field
+        return field
+    }
+
+    func updateUIView(_ field: Field, context: Context) {
+        context.coordinator.parent = self
+        if field.text != text { field.text = text }
+        if focused != field.isFirstResponder {
+            Task { @MainActor [weak field, weak coordinator = context.coordinator] in
+                guard let field, let coordinator, field.window != nil else { return }
+                if coordinator.parent.focused { field.becomeFirstResponder() }
+                else { field.resignFirstResponder() }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class Field: UITextField {
+        override var intrinsicContentSize: CGSize {
+            CGSize(width: UIView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: TodoComposerField
+        weak var field: Field?
+        init(parent: TodoComposerField) { self.parent = parent }
+        @objc func changed(_ sender: UITextField) { parent.text = sender.text ?? "" }
+        @objc func hideKeyboard() { field?.resignFirstResponder() }
+        func textFieldDidBeginEditing(_ textField: UITextField) { parent.focused = true }
+        func textFieldDidEndEditing(_ textField: UITextField) { parent.focused = false }
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            if textField.markedTextRange == nil { parent.submit() }
+            return false
+        }
     }
 }
 
