@@ -77,7 +77,7 @@ pub(crate) fn read(conn: &Connection) -> CommandResult<Vec<Todo>> {
     Ok(todos)
 }
 
-pub(crate) fn decode(id: &str, json: &str) -> Option<Todo> {
+fn decode(id: &str, json: &str) -> Option<Todo> {
     match serde_json::from_str::<Todo>(json) {
         Ok(todo) if todo.id == id && valid_due_on(todo.due_on.as_deref()) => Some(todo),
         Ok(todo) if todo.id == id => {
@@ -136,14 +136,15 @@ pub fn save_todo(db: &Db, todo: Option<Todo>, patch: Option<TodoPatch>) -> Comma
         })
         .optional()
         .map_err(db_err)?;
+    let before = previous.as_deref().and_then(|json| decode(id, json));
     let todo = if let Some(patch) = patch {
-        let Some(previous) = previous else {
+        let Some(previous) = &previous else {
             if patch.expected.is_some() {
                 return Ok(false);
             }
             return Err("Todo no longer exists".into());
         };
-        let mut record: Map<String, Value> = serde_json::from_str(&previous).map_err(db_err)?;
+        let mut record: Map<String, Value> = serde_json::from_str(previous).map_err(db_err)?;
         if patch.expected.is_some_and(|expected| {
             expected
                 .iter()
@@ -162,10 +163,12 @@ pub fn save_todo(db: &Db, todo: Option<Todo>, patch: Option<TodoPatch>) -> Comma
         serde_json::from_value(Value::Object(record)).map_err(db_err)?
     } else {
         let mut todo = todo.expect("validated todo save arguments");
-        if let Some(previous) = previous.and_then(|json| decode(&todo.id, &json)) {
+        if let Some(previous) = &before {
             // A client can round-trip its known fields without copying future ones.
-            for (key, value) in previous.extra {
-                todo.extra.entry(key).or_insert(value);
+            for (key, value) in &previous.extra {
+                todo.extra
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
         }
         todo
@@ -177,8 +180,25 @@ pub fn save_todo(db: &Db, todo: Option<Todo>, patch: Option<TodoPatch>) -> Comma
         return Err("Todo due date must use YYYY-MM-DD".into());
     }
     if store(&tx, &todo)? {
-        sync::record_todo(&tx, &todo)?;
+        sync::record_todo(&tx, &todo, before.as_ref())?;
     }
     tx.commit().map_err(db_err)?;
     Ok(true)
+}
+
+impl Todo {
+    pub(crate) fn fields(&self) -> CommandResult<Map<String, Value>> {
+        let mut fields: Map<String, Value> =
+            serde_json::from_value(serde_json::to_value(self).map_err(db_err)?).map_err(db_err)?;
+        fields.remove("id");
+        for field in ["module_id", "source", "due_on", "completed_at"] {
+            fields.entry(field).or_insert(Value::Null);
+        }
+        Ok(fields)
+    }
+
+    pub(crate) fn from_fields(id: String, mut fields: Map<String, Value>) -> Option<Self> {
+        fields.insert("id".into(), Value::String(id.clone()));
+        decode(&id, &Value::Object(fields).to_string())
+    }
 }
