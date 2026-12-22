@@ -130,7 +130,7 @@ function tagKey(name: string) {
   return name.normalize("NFKC").trim().toLowerCase();
 }
 
-export function TagAutocomplete({ tags, onSelect, allowNew = false, includeParents = false, label = "Tag name", selected = [], inputRef }: {
+export function TagAutocomplete({ tags, onSelect, allowNew = false, includeParents = false, label = "Tag name", selected = [], inputRef, defaultOpen = false }: {
   tags: readonly TagCount[];
   onSelect: (tag: string) => void;
   allowNew?: boolean;
@@ -138,9 +138,11 @@ export function TagAutocomplete({ tags, onSelect, allowNew = false, includeParen
   label?: string;
   selected?: readonly string[];
   inputRef?: RefObject<HTMLInputElement | null>;
+  // Lists the tags at once, where picking one is all the popup is for.
+  defaultOpen?: boolean;
 }) {
   const [value, setValue] = useState("");
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const entries = useMemo(() => {
     const known = new Map<string, number>();
     for (const { tag, count } of tags) {

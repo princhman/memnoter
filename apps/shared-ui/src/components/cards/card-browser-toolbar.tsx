@@ -3,7 +3,7 @@ import { Popover } from "@base-ui/react/popover";
 import {
   Check, ChevronDown, Columns3, Flag, Layers, PanelRightOpen, Search, SlidersHorizontal, Tag, X,
 } from "lucide-react";
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import type { CardFlag, TagCount } from "@/lib/card-state";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -53,6 +53,7 @@ export function CardBrowserToolbar({
   canPreview: boolean;
 }) {
   const [tagOpen, setTagOpen] = useState(false);
+  const tagInput = useRef<HTMLInputElement>(null);
   const tag = filters.tag;
   const activeFlag = CARD_FLAGS.find(({ flag }) => flag === filters.flag);
   const stateLabel = filters.states.length === 1
@@ -99,12 +100,12 @@ export function CardBrowserToolbar({
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Positioner className="z-50" align="start" sideOffset={4}>
-              <Popover.Popup className={cn(surfaceClass, "grid w-60 gap-1 p-2")}>
-                <TagAutocomplete label="Filter by tag" includeParents tags={tags} onSelect={value => {
+              <Popover.Popup initialFocus={tagInput} className={cn(surfaceClass, "grid w-60 gap-1 p-2")}>
+                {tag && <Popover.Close render={<Button size="sm" variant="ghost" onClick={() => onFilters({ ...filters, tag: undefined })} />}>Any tag</Popover.Close>}
+                <TagAutocomplete label="Filter by tag" includeParents defaultOpen inputRef={tagInput} tags={tags} onSelect={value => {
                   onFilters({ ...filters, tag: value });
                   setTagOpen(false);
                 }} />
-                {tag && <Popover.Close render={<Button size="sm" variant="ghost" onClick={() => onFilters({ ...filters, tag: undefined })} />}>Any tag</Popover.Close>}
               </Popover.Popup>
             </Popover.Positioner>
           </Popover.Portal>
