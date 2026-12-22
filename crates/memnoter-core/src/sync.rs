@@ -1387,6 +1387,27 @@ pub(crate) fn record_file_folder_item(
     push_outbox(conn, VAULT_DOC, &update)
 }
 
+const TODOS_MAP: &str = "todos";
+
+pub(crate) fn record_todo(conn: &Connection, todo: &crate::todos::Todo) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(TODOS_MAP);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(
+            &mut txn,
+            todo.id.as_str(),
+            serde_json::to_string(todo).map_err(db_err)?,
+        );
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
 // The full order is one value so concurrent moves converge without mixed ranks.
 // Keep it separate from document records that older builds replace on rename.
 const DOCUMENT_ORDER_MAP: &str = "document-order";
@@ -1521,6 +1542,19 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             }
         }
     }
+    {
+        let map = doc.get_or_insert_map(TODOS_MAP);
+        let txn = doc.transact();
+        for (id, value) in map.iter(&txn) {
+            let Out::Any(Any::String(json)) = value else {
+                eprintln!("Skipping unreadable todo {id}: expected a JSON string");
+                continue;
+            };
+            if let Some(todo) = crate::todos::decode(id, &json) {
+                changed |= crate::todos::store(tx, &todo)?;
+            }
+        }
+    }
     let order = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
     if let Some(Out::Any(Any::String(data))) = order.get(&doc.transact(), DOCUMENT_ORDER_KEY) {
         match serde_json::from_str::<Vec<String>>(&data) {
@@ -1581,6 +1615,17 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
                 &mut txn,
                 item.id(),
                 serde_json::to_string(&item).map_err(db_err)?,
+            );
+        }
+    }
+    {
+        let todos = doc.get_or_insert_map(TODOS_MAP);
+        let mut txn = doc.transact_mut();
+        for todo in crate::todos::read(conn)? {
+            todos.insert(
+                &mut txn,
+                todo.id.as_str(),
+                serde_json::to_string(&todo).map_err(db_err)?,
             );
         }
     }
@@ -3146,6 +3191,173 @@ mod tests {
             *seq,
         )
         .unwrap()
+    }
+
+    fn todo_device() -> (std::path::PathBuf, crate::Core) {
+        let dir = std::env::temp_dir().join(format!("todos-{}", uuid::Uuid::new_v4()));
+        let core = crate::Core::open(&dir).unwrap();
+        (dir, core)
+    }
+
+    fn save_todo(core: &crate::Core, todo: &serde_json::Value) {
+        crate::dispatch(
+            core,
+            "save_todo",
+            &serde_json::json!({ "todo": todo }).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn todos(core: &crate::Core) -> Vec<serde_json::Value> {
+        serde_json::from_str(&crate::dispatch(core, "todos", "{}").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn todos_sync_add_edit_delete_and_undo_despite_unreadable_entry() {
+        use serde_json::json;
+
+        let (_a_dir, a) = todo_device();
+        let (_b_dir, b) = todo_device();
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let mut seq = 0;
+        let mut todo = json!({
+            "id": "proofs", "title": "Read proofs", "created_at": 1, "deleted": false,
+            "module_id": "missing-module", "due_on": "2026-12-26",
+            "source": { "type": "heading", "module_id": "missing-module", "heading_id": "h", "label": "Logic / Proofs", "future_location": 7 },
+            "future_field": { "text": "survives" }
+        });
+        save_todo(&a, &todo);
+        {
+            let conn = a.db.lock().unwrap();
+            let doc = load_vault(&conn).unwrap();
+            let map = doc.get_or_insert_map(TODOS_MAP);
+            let update = {
+                let mut txn = doc.transact_mut();
+                map.insert(&mut txn, "unreadable", "{ invalid todo");
+                map.insert(&mut txn, "wrong-id", todo.to_string());
+                txn.encode_update_v1()
+            };
+            save_vault(&conn, &doc).unwrap();
+            push_outbox(&conn, VAULT_DOC, &update).unwrap();
+        }
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        assert_eq!(todos(&b), vec![todo.clone()]);
+
+        todo["title"] = json!("Review proofs");
+        todo["completed_at"] = json!(2);
+        let mut editing = todo.clone();
+        editing.as_object_mut().unwrap().remove("future_field");
+        save_todo(&b, &editing);
+        transfer(&b.db.lock().unwrap(), &mut a.db.lock().unwrap(), &mut seq);
+        assert_eq!(todos(&a), vec![todo.clone()]);
+
+        todo["deleted"] = json!(true);
+        save_todo(&a, &todo);
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        assert_eq!(todos(&b), vec![todo.clone()]);
+
+        todo["deleted"] = json!(false);
+        save_todo(&a, &todo);
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        assert_eq!(todos(&b), vec![todo]);
+    }
+
+    #[test]
+    fn todo_patches_preserve_other_fields_and_skip_stale_history() {
+        use serde_json::json;
+
+        let (_a_dir, a) = todo_device();
+        let (_b_dir, b) = todo_device();
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let mut seq = 0;
+        let mut todo = json!({
+            "id": "todo", "title": "Original", "created_at": 1, "deleted": false,
+            "module_id": "assigned-module",
+            "source": { "type": "pdf", "document_id": "pdf", "module_id": "owner-module", "page": 2, "label": "PDF, page 2", "future_source_field": 7 },
+            "future_field": { "text": "survives" },
+        });
+        let patch = |core, change, expected| {
+            crate::dispatch(
+                core,
+                "save_todo",
+                &json!({
+                    "patch": { "id": "todo", "change": change, "expected": expected }
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        save_todo(&a, &todo);
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+
+        assert_eq!(
+            patch(
+                &a,
+                json!({"title": "Renamed in another window"}),
+                json!(null)
+            ),
+            "true"
+        );
+        assert_eq!(patch(&a, json!({"completed_at": 2}), json!(null)), "true");
+        todo["title"] = json!("Renamed in another window");
+        todo["completed_at"] = json!(2);
+        assert_eq!(todos(&a), vec![todo.clone()]);
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        assert_eq!(todos(&b), vec![todo.clone()]);
+
+        assert_eq!(
+            patch(&b, json!({"title": "Synced title"}), json!(null)),
+            "true"
+        );
+        transfer(&b.db.lock().unwrap(), &mut a.db.lock().unwrap(), &mut seq);
+        assert_eq!(
+            patch(
+                &a,
+                json!({"title": "Original"}),
+                json!({"title": "Renamed in another window"})
+            ),
+            "false"
+        );
+        assert_eq!(
+            patch(
+                &a,
+                json!({"title": "Renamed in another window"}),
+                json!({"title": "Original"})
+            ),
+            "false"
+        );
+        assert_eq!(
+            patch(
+                &a,
+                json!({"completed_at": null}),
+                json!({"completed_at": 2})
+            ),
+            "true"
+        );
+        todo["title"] = json!("Synced title");
+        todo.as_object_mut().unwrap().remove("completed_at");
+        assert_eq!(todos(&a), vec![todo]);
+    }
+
+    #[test]
+    fn existing_todo_is_seeded_when_vault_sync_is_enabled() {
+        let (_a_dir, a) = todo_device();
+        let (_b_dir, b) = todo_device();
+        let todo = serde_json::json!({
+            "id": "before-sync", "title": "Read chapter 3", "created_at": 1, "deleted": false
+        });
+        save_todo(&a, &todo);
+        assert!(outbox(&a.db.lock().unwrap(), i64::MAX).unwrap().is_empty());
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let mut seq = 0;
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        assert_eq!(todos(&b), vec![todo]);
     }
 
     #[test]

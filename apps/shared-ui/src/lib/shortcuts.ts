@@ -16,9 +16,12 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "navigation.files", title: "Go to Files", keys: "Alt-f" },
   { id: "navigation.questions", title: "Go to Questions", keys: "Alt-q" },
   { id: "navigation.review", title: "Go to Review", keys: "Alt-r" },
+  { id: "navigation.todo", title: "Go to Todo", keys: "Alt-t" },
   { id: "navigation.all.files", title: "Go to Files in all modules", keys: "Alt-Shift-f" },
   { id: "navigation.all.questions", title: "Go to Questions in all modules", keys: "Alt-Shift-q" },
   { id: "navigation.all.review", title: "Go to Review in all modules", keys: "Alt-Shift-r" },
+  { id: "navigation.all.todo", title: "Go to Todo in all modules", keys: "Alt-Shift-t" },
+  { id: "todo.add", title: "Add todo", keys: "Mod-Shift-a" },
   { id: "settings.open", title: "Settings", keys: "Mod-,", menuId: "settings" },
   { id: "module.new", title: "New module", keys: "Mod-n", menuId: "new-module" },
   { id: "module.importAnki", title: "Import Anki deck…", keys: "", menuId: "import-anki" },
@@ -175,7 +178,8 @@ export function acceptsAppShortcut(event: KeyboardEvent, allowNoteEditor = false
   const blocked = (target: Element) => {
     if (target.closest(OVERLAYS)) return true;
     const field = target.closest(FIELDS);
-    return !!field && !(allowNoteEditor && field.matches('.ProseMirror') && field.closest('[data-pdf-note]'));
+    return !!field && !(allowNoteEditor && (field.matches('.ProseMirror') && field.closest('[data-pdf-note]')
+      || field.closest('[data-section-shortcuts]')));
   };
   if (event.composedPath().some(target => target instanceof Element && blocked(target))) return false;
   if (document.activeElement && blocked(document.activeElement)) return false;

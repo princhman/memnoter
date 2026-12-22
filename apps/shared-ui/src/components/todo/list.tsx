@@ -1,0 +1,191 @@
+import { useRouter } from "@tanstack/react-router";
+import { ChevronRight } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { capabilities } from "@/lib/backend";
+import { useNativeHistory } from "@/lib/native-history";
+import { acceptsAppShortcut, action, matchesShortcut } from "@/lib/shortcuts";
+import { dateKey } from "@/lib/todo-date";
+import { groupTodos, type Todo } from "@/lib/todos";
+import { cn } from "@/lib/utils";
+import { todoActions } from "./actions";
+import { Collapse } from "./collapse";
+import { liveRow, TodoRow, type RowActions } from "./row";
+import { usePresence } from "./use-presence";
+
+// Checked rows stay put until this long after the last click, so that the next
+// checkbox never moves from under the pointer.
+const SETTLE_MS = 1500;
+
+type Group = ReturnType<typeof groupTodos>[number]["id"];
+type Entry = { key: string } & ({ kind: "header"; group: Group } | { kind: "row"; group: Group; todo: Todo } | { kind: "empty" });
+
+const labels: Record<Group, string> = { overdue: "Overdue", today: "Today", upcoming: "Upcoming", none: "No date", done: "Done" };
+
+// Where each visit to the page was left, for Back.
+const visits = new Map<string, { top: number; done: boolean }>();
+
+function visitKey({ state, href }: ReturnType<typeof useRouter>["history"]["location"]) {
+  return (state as { __TSR_key?: string }).__TSR_key ?? href;
+}
+
+function isTyping() {
+  return !!document.activeElement?.closest("input, textarea, [contenteditable='true'], [role='dialog']");
+}
+
+function liveRows(root: HTMLElement | null) {
+  return Array.from(root?.querySelectorAll<HTMLElement>("[data-todo-row]") ?? []).filter(row => !row.closest("[data-leaving]"));
+}
+
+export function TodoList({ todos, moduleId, day, composer }: {
+  todos: Todo[];
+  moduleId?: string;
+  day: number;
+  composer: RefObject<HTMLInputElement | null>;
+}) {
+  const router = useRouter();
+  const [visit] = useState(() => visitKey(router.history.location));
+  const root = useRef<HTMLDivElement>(null);
+  const [doneOpen, setDoneOpen] = useState(() => visits.get(visit)?.done ?? false);
+  const [editing, setEditing] = useState<{ id: string; caret?: number } | null>(null);
+  const [selected, setSelected] = useState<string>();
+  // Toggled rows, with the completion time they are still grouped by.
+  const [held, setHeld] = useState<ReadonlyMap<string, number | undefined>>(new Map());
+  const settle = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(settle.current), []);
+
+  // Midnight must not move the row being edited.
+  const frozenDay = useRef(day);
+  if (!editing) frozenDay.current = day;
+  const today = useMemo(() => new Date(frozenDay.current), [frozenDay.current]);
+
+  const entries = useMemo(() => {
+    const byId = new Map(todos.map(todo => [todo.id, todo]));
+    const grouped = todos.map(todo => held.has(todo.id) ? { ...todo, completedAt: held.get(todo.id) } : todo);
+    const groups = groupTodos(grouped, { moduleId, today: dateKey(today) });
+    const entries: Entry[] = [];
+    const add = ({ id, todos }: (typeof groups)[number]) => {
+      entries.push({ key: id, kind: "header", group: id });
+      if (id === "done" && !doneOpen) return;
+      for (const todo of todos) entries.push({ key: `${id}:${todo.id}`, kind: "row", group: id, todo: byId.get(todo.id)! });
+    };
+    groups.filter(group => group.id !== "done").forEach(add);
+    if (!entries.length) entries.push({ key: "empty", kind: "empty" });
+    groups.filter(group => group.id === "done").forEach(add);
+    return entries;
+  }, [todos, held, moduleId, today, doneOpen]);
+  const [shown, removeShown] = usePresence(entries);
+
+  const rowIds = entries.flatMap(entry => entry.kind === "row" ? [entry.todo.id] : []);
+  const current = selected && rowIds.includes(selected) ? selected : rowIds[0];
+
+  // Focus follows a row into another group, or moves on when it is gone.
+  useLayoutEffect(() => {
+    const leaving = document.activeElement?.closest<HTMLElement>("[data-leaving] [data-todo-row]");
+    if (!leaving) return;
+    const all = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-todo-row]") ?? []);
+    const next = liveRow(leaving.dataset.todoRow!)
+      ?? all.slice(all.indexOf(leaving) + 1).find(row => !row.closest("[data-leaving]"))
+      ?? liveRows(root.current).slice(-1)[0] ?? composer.current;
+    next?.focus({ preventScroll: true });
+  }, [shown]);
+
+  const latest = useRef({ held });
+  latest.current = { held };
+  const actions = useMemo<RowActions>(() => {
+    const neighbour = (id: string) => {
+      const rows = liveRows(root.current);
+      const index = rows.findIndex(row => row.dataset.todoRow === id);
+      return rows[index + 1] ?? rows[index - 1] ?? composer.current;
+    };
+    return {
+      toggle(todo) {
+        const done = todo.completedAt == null;
+        const focused = document.activeElement === liveRow(todo.id);
+        if (!latest.current.held.has(todo.id)) setHeld(map => new Map(map).set(todo.id, todo.completedAt));
+        window.clearTimeout(settle.current);
+        settle.current = window.setTimeout(() => setHeld(new Map()), SETTLE_MS);
+        todoActions.complete(todo.id, done);
+        if (done && focused) neighbour(todo.id)?.focus();
+      },
+      remove(todo) {
+        const next = neighbour(todo.id);
+        todoActions.remove(todo.id);
+        // After a menu that asked for the deletion has let go of focus.
+        window.setTimeout(() => next?.focus());
+      },
+      edit: (id, caret) => setEditing({ id, caret }),
+      stopEditing(focus) {
+        setEditing(editing => {
+          if (focus && editing) queueMicrotask(() => liveRow(editing.id)?.focus({ preventScroll: true }));
+          return null;
+        });
+      },
+      move(from, step) {
+        const rows = liveRows(root.current);
+        const index = rows.indexOf(from);
+        if (step < 0 && index === 0) composer.current?.focus();
+        else rows[index + step]?.focus();
+      },
+      select: setSelected,
+    };
+  }, []);
+
+  useNativeHistory({ enabled: () => !isTyping(), undo: todoActions.undo, redo: todoActions.redo }, true);
+  useEffect(() => {
+    if (capabilities.nativeHistory) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const undo = matchesShortcut(event, action("history.undo").keys);
+      if (!undo && !matchesShortcut(event, action("history.redo").keys)) return;
+      if (!acceptsAppShortcut(event)) return;
+      event.preventDefault();
+      if (undo) todoActions.undo();
+      else todoActions.redo();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useLayoutEffect(() => {
+    const scroller = root.current?.closest("main");
+    if (!scroller) return;
+    scroller.scrollTop = visits.get(visit)?.top ?? 0;
+    const remember = () => {
+      // A source can resize the shared scroller before this list unmounts.
+      if (visitKey(router.history.location) !== visit) return;
+      visits.set(visit, { done: visits.get(visit)?.done ?? false, top: scroller.scrollTop });
+    };
+    scroller.addEventListener("scroll", remember, { passive: true });
+    return () => scroller.removeEventListener("scroll", remember);
+  }, [router, visit]);
+
+  const toggleDone = () => {
+    visits.set(visit, { top: visits.get(visit)?.top ?? 0, done: !doneOpen });
+    setDoneOpen(!doneOpen);
+  };
+
+  return (
+    <div ref={root}>
+      {shown.map(entry => (
+        <Collapse key={entry.key} entering={entry.entering} leaving={entry.leaving} onExited={() => removeShown(entry.key)}>
+          {entry.kind === "row" ? (
+            <TodoRow todo={entry.todo} today={today} overdue={entry.group === "overdue"}
+              hideDate={entry.group === "today"} showModule={!moduleId}
+              editing={!entry.leaving && editing?.id === entry.todo.id} caret={editing?.caret}
+              current={!entry.leaving && current === entry.todo.id} actions={actions} />
+          ) : entry.kind === "header" ? (
+            <h2 className="flex h-10 items-end px-2 pb-1 text-xs font-medium text-muted-foreground">
+              {entry.group === "done"
+                ? <button type="button" aria-expanded={doneOpen} onClick={toggleDone}
+                    className="flex items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                    {labels.done}<ChevronRight aria-hidden="true" className={cn("size-3.5 transition-transform duration-150 motion-reduce:transition-none", doneOpen && "rotate-90")} />
+                  </button>
+                : labels[entry.group]}
+            </h2>
+          ) : (
+            <p className="py-10 text-center text-sm text-muted-foreground">Nothing to do</p>
+          )}
+        </Collapse>
+      ))}
+    </div>
+  );
+}
