@@ -55,6 +55,14 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         let photos: [CGRect]
     }
 
+    private struct VisibleTiles: Equatable {
+        let tiles: Set<Tile>
+        let photos: [UUID]
+        let scale: CGFloat
+        let level: Int
+        let zooming: Bool
+    }
+
     private enum Rendered: Sendable {
         case ink(CGImage)
         case empty
@@ -75,6 +83,8 @@ struct HandwritingImageInkTile: Hashable, Sendable {
     private var requestID = 0
     private var level: Int?
     private var zoom: CGFloat = 0
+    private var lastVisibleTiles: VisibleTiles?
+    private var lastPaper: UIImage?
     private var liveInk = CGRect.null
     private var usingTool = false
     private var nativeSelection = false
@@ -93,9 +103,10 @@ struct HandwritingImageInkTile: Hashable, Sendable {
     deinit { worker?.cancel() }
 
     func update(photos: [DrawingImage], origin: CGPoint) {
+        let geometryChanged = self.photos != photos || self.origin != origin
         self.photos = photos
         self.origin = origin
-        refresh()
+        refresh(force: geometryChanged)
     }
 
     func replaceDrawing(_ drawing: PKDrawing, origin: CGPoint, dirty: CGRect? = nil) {
@@ -155,7 +166,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         }
     }
 
-    private func refresh() {
+    private func refresh(force: Bool = true) {
         guard let canvas, canvas.zoomScale > 0, !canvas.bounds.isEmpty else { return }
         let zoom = canvas.zoomScale
         if self.zoom != zoom {
@@ -170,6 +181,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         let visiblePhotos = photos.filter { $0.frame.intersects(visible) }
         guard !visiblePhotos.isEmpty, !nativeSelection else {
             content.isHidden = true
+            lastVisibleTiles = nil
             return
         }
         let desiredLevel = min(2, max(-2, Int(floor(log2(zoom * max(1, canvas.traitCollection.displayScale))))))
@@ -177,6 +189,12 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         self.level = level
         let keys = canvas.isZooming ? Set(views.keys) :
             Set(visiblePhotos.flatMap { Tile.covering($0.frame.intersection(visible), level: level) })
+        let paper = canvas.handwritingWhiteboard ? nil : canvas.paperPattern
+        let viewport = VisibleTiles(tiles: keys, photos: visiblePhotos.map(\.id), scale: zoom,
+                                    level: level, zooming: canvas.isZooming)
+        if !force, lastVisibleTiles == viewport, lastPaper === paper { return }
+        lastVisibleTiles = viewport
+        lastPaper = paper
         // Keep available tiles at the preceding zoom scale while replacements
         // arrive. They are opaque over the photo clip, so ink is only drawn once.
         let retained = views.keys.filter { tile in
@@ -188,7 +206,6 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         }
 
         let photoFrames = visiblePhotos.map(\.frame)
-        let paper = canvas.handwritingWhiteboard ? nil : canvas.paperPattern
         var requests: [RenderRequest] = []
         for tile in keys {
             let regions = photoFrames.map { $0.intersection(tile.renderRect) }.filter { !$0.isEmpty }
@@ -221,7 +238,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         let drawing = drawing
         let origin = drawingOrigin
         let id = requestID
-        let worker = Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .utility) {
             Self.render(batch, drawing: drawing, origin: origin)
         }
         self.worker = worker
