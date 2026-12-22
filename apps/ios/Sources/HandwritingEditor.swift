@@ -426,17 +426,46 @@ import SwiftUI
         }
         defer { if intent == .close { closing = false } }
         do {
-            try await flush(publish: intent != .checkpoint)
+            try Task.checkCancellation()
+            let publish = intent != .checkpoint
+            if intent == .background { try await waitForBackgroundStroke() }
+            if publish && !usingTool && !processingStroke { captureDrawingChange(canvas.drawing) }
+            try await flush(publish: publish)
+            if publish {
+                try Task.checkCancellation()
+                captureDrawingChange(canvas.drawing)
+                if revision != savedRevision || needsPublish { try await flush(publish: true) }
+            }
             if intent.rawValue >= (failedSave?.rawValue ?? 0) {
                 failedSave = nil
                 error = nil
             }
             if intent == .close { dismiss() }
+        } catch is CancellationError {
+            return
         } catch {
             if intent.rawValue >= (failedSave?.rawValue ?? 0) {
                 failedSave = intent
                 self.error = error.localizedDescription
             }
+        }
+    }
+
+    private func waitForBackgroundStroke() async throws {
+        guard usingTool || processingStroke else { return }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while usingTool || processingStroke {
+            if ContinuousClock.now >= deadline {
+                // PencilKit may never report tool end after suspension. Let
+                // the save capture the ink that is already on the canvas.
+                useStart = nil
+                completedStroke = nil
+                strokeCompletion?.cancel()
+                strokeCompletion = nil
+                inputShortcuts?.setHistoryTapsEnabled(true)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(12))
         }
     }
 
@@ -452,10 +481,12 @@ import SwiftUI
     func keepEditingAfterSaveFailure() { failedSave = nil }
 
     func flush(publish: Bool = false) async throws {
+        try Task.checkCancellation()
         while let strokeCompletion { await strokeCompletion.value }
         checkpointViewport()
         let requestedRevision = revision
         while layout != nil {
+            try Task.checkCancellation()
             while let strokeCompletion { await strokeCompletion.value }
             if let write {
                 try await write.value
@@ -660,11 +691,7 @@ struct HandwritingEditor: View {
         .task { await model.load() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .background, model.layout != nil else { return }
-            let token = UIApplication.shared.beginBackgroundTask(withName: "Save handwriting")
-            Task {
-                defer { UIApplication.shared.endBackgroundTask(token) }
-                await model.save(.background)
-            }
+            saveInBackground()
         }
         .alert("Couldn't save handwriting", isPresented: Binding(get: { model.layout != nil && model.error != nil },
                                                                  set: { if !$0 { model.error = nil } })) {
@@ -683,6 +710,25 @@ struct HandwritingEditor: View {
     static func retryAfterSaveAlert(model: HandwritingModel, dismiss: () -> Void) async {
         guard let intent = model.failedSave else { return }
         await model.save(intent, dismiss: dismiss)
+    }
+
+    private func saveInBackground() {
+        var token = UIBackgroundTaskIdentifier.invalid
+        var work: Task<Void, Never>?
+        func end() {
+            guard token != .invalid else { return }
+            let ending = token
+            token = .invalid
+            UIApplication.shared.endBackgroundTask(ending)
+        }
+        token = UIApplication.shared.beginBackgroundTask(withName: "Save handwriting") {
+            work?.cancel()
+            end()
+        }
+        work = Task {
+            defer { end() }
+            await model.save(.background)
+        }
     }
 
     private var optionsMenu: some View {

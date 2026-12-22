@@ -299,6 +299,60 @@ final class HandwritingTests: XCTestCase {
         }
     }
 
+    @MainActor func testBackgroundSaveWaitsForAnActiveStrokeAndItsFinalChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let document = try await HandwritingLayout.continuous.create(in: module, client: client)
+        let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await model.load()
+        let canvas = model.canvas
+        canvas.delegate = nil
+        model.canvasViewDidBeginUsingTool(canvas)
+
+        let backgroundSave = Task { await model.save(.background) }
+        try await Task.sleep(for: .milliseconds(80))
+        model.canvasViewDidEndUsingTool(canvas)
+        let finished = PKDrawing(strokes: [stroke(x: 220, y: 320)])
+        canvas.drawing = finished
+        model.canvasViewDrawingDidChange(canvas)
+
+        await backgroundSave.value
+        XCTAssertNil(model.error)
+        let path: String = try await client.call("document_path", FileID(id: document.id))
+        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path))).drawing, finished)
+    }
+
+    @MainActor func testBackgroundSaveTimesOutAndKeepsInkIfToolEndIsMissing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let document = try await HandwritingLayout.whiteboard.create(in: module, client: client)
+        let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await model.load()
+        let canvas = model.canvas
+        canvas.delegate = nil
+        model.canvasViewDidBeginUsingTool(canvas)
+        let visible = PKDrawing(strokes: [stroke(x: 4200, y: 4200)])
+        canvas.drawing = visible
+        model.canvasViewDrawingDidChange(canvas)
+
+        let started = ContinuousClock.now
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            XCTFail("Background save waited for a tool-end callback that never arrived")
+            model.canvasViewDidEndUsingTool(canvas)
+        }
+        defer { watchdog.cancel() }
+        await model.save(.background)
+        XCTAssertLessThan(started.duration(to: .now), .seconds(3))
+        XCTAssertNil(model.error)
+        let path: String = try await client.call("document_path", FileID(id: document.id))
+        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path))).drawing, visible)
+    }
+
     @MainActor func testRetryAlertActionPublishesAndFinishesCloseOnlyWhenRequested() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
