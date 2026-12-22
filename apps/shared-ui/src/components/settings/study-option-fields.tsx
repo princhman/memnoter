@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
@@ -18,7 +18,7 @@ const allHours = Array.from({ length: 24 }, (_, hour) => {
   return [String(hour), time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })] as const;
 });
 
-export function StudyChoice({ label, value, choices, disabled, onChange }: {
+function StudyChoice({ label, value, choices, disabled, onChange }: {
   label: string;
   value: string;
   choices: readonly (readonly [string, string])[];
@@ -46,27 +46,39 @@ const numericFields = {
   leechThreshold: { min: 1, max: 36_500, suffix: "lapses" },
 } as const;
 
-function StudyNumber({ field, value, disabled, onChange }: {
+function StudyNumber({ field, value, disabled, describedBy, onChange }: {
   field: keyof typeof numericFields;
   value: number | null;
   disabled: boolean;
+  describedBy?: string;
   onChange: (value: number | null) => void;
 }) {
   const setting = studyCopy[field];
   const bounds = numericFields[field];
   const original = value === null ? "" : String(field === "desiredRetention" ? Math.round(value * 100) : value);
+  const editing = useRef(false);
+  const [draft, setDraft] = useState<string>();
+  useEffect(() => {
+    if (!disabled && !editing.current) setDraft(undefined);
+  }, [disabled, original]);
+
   return <div className="relative">
-    <Input key={original} aria-label={setting.label}
-      aria-describedby={setting.description ? `${setting.id}-description` : undefined}
+    <Input aria-label={setting.label} aria-describedby={describedBy}
       className={`w-24 appearance-textfield px-2 text-right tabular-nums placeholder:text-xs [&::-webkit-inner-spin-button]:appearance-none ${"suffix" in bounds ? "pr-11" : ""}`}
-      type="number" min={bounds.min} max={bounds.max} step={1} defaultValue={original} disabled={disabled}
+      type="number" min={bounds.min} max={bounds.max} step={1} value={draft ?? original} disabled={disabled}
       placeholder={"empty" in bounds ? bounds.empty : undefined}
+      onFocus={() => { editing.current = true; }}
+      onChange={event => setDraft(event.target.value)}
       onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
       onBlur={event => {
+        editing.current = false;
         const input = event.currentTarget;
-        if (input.value === original && input.validity.valid) return;
+        if (input.value === original && input.validity.valid) {
+          setDraft(undefined);
+          return;
+        }
         if (!input.validity.valid || (input.value === "" && !("empty" in bounds))) {
-          input.value = original;
+          setDraft(undefined);
           toast.error(`Enter a whole number from ${bounds.min.toLocaleString()} to ${bounds.max.toLocaleString()}.`);
           return;
         }
@@ -115,7 +127,7 @@ export function StudyOptionFields({ moduleId, settingIds, localSettings, advance
   };
   const shown = (field: Field) => (!moduleId || isModuleField(field)) && (!settingIds || settingIds.has(studyCopy[field].id));
   const row = (field: Field) => {
-    const copy = studyCopy[field];
+    const copy = { ...studyCopy[field], id: moduleId ? `${studyCopy[field].id}-${moduleId}` : studyCopy[field].id };
     const overridden = overrides && field in overrides;
     const inherited = moduleId && !overridden;
     const description = [copy.description, inherited ? "Inherited." : undefined].filter(Boolean).join(" ");
@@ -135,6 +147,7 @@ export function StudyOptionFields({ moduleId, settingIds, localSettings, advance
       {reset}
     </div>;
 
+    const descriptionId = description ? `${copy.id}-description` : undefined;
     const choice = field === "dayStartHour"
       ? <StudyChoice label={copy.label} value={String(values[field])} choices={allHours} disabled={busy}
           onChange={value => void save(field, Number(value))} />
@@ -144,11 +157,11 @@ export function StudyOptionFields({ moduleId, settingIds, localSettings, advance
         : field === "leechAction"
           ? <StudyChoice label={copy.label} value={values[field]} choices={[["off", "Do nothing"], ["tag", "Tag"], ["tagAndSuspend", "Tag and suspend"]]}
               disabled={busy} onChange={value => void save(field, value as StudyOptions["leechAction"])} />
-          : <StudyNumber field={field} value={values[field]} disabled={busy} onChange={value => void save(field, value)} />;
+          : <StudyNumber field={field} value={values[field]} disabled={busy} describedBy={descriptionId} onChange={value => void save(field, value)} />;
     return <div id={copy.id} key={field} className={settingRowClass}>
       <div className="flex min-w-0 flex-col gap-1">
         <h2 className="font-medium">{copy.label}</h2>
-        {description && <p id={`${copy.id}-description`} className="text-sm text-muted-foreground">{description}</p>}
+        {description && <p id={descriptionId} className="text-sm text-muted-foreground">{description}</p>}
       </div>
       <div className="flex max-w-[55%] shrink-0 items-center gap-1">{choice}{reset}</div>
     </div>;
