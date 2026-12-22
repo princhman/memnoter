@@ -12,7 +12,9 @@ import SwiftUI
     private var draft: DrawingDraftStore
     private let maximumSaveDelay: Duration
     private var contentId = ""
-    private var origin = CGPoint.zero
+    private var origin = CGPoint.zero {
+        didSet { canvas.imageLayer?.origin = origin }
+    }
     private var placing = false
     @ObservationIgnored private var preparingRebase = false
     private var pendingViewport: HandwritingViewport?
@@ -54,6 +56,7 @@ import SwiftUI
     private(set) var closing = false
     private(set) var failedSave: SaveIntent?
     var error: String?
+    var imageError: String?
     var showInkOptions = false
     var paper: DrawingPaperStyle = .blank {
         didSet {
@@ -62,6 +65,12 @@ import SwiftUI
         }
     }
     var navigating = false { didSet { updateInput() } }
+    var selectingImages = false {
+        didSet {
+            canvas.imageLayer?.isSelecting = selectingImages
+            updateInput()
+        }
+    }
     var fingerDrawing = false {
         didSet {
             preferences.set(fingerDrawing, forKey: "handwriting.fingerDrawing")
@@ -70,13 +79,16 @@ import SwiftUI
     }
     var usingTool: Bool { useStart != nil }
     var paletteEnabled: Bool { layout != nil }
-    var paletteDrawingToolSelected: Bool { !navigating }
-    var canCloseWithRecovery: Bool { draftIsReachable && checkpointRevision == revision }
+    var paletteDrawingToolSelected: Bool { !navigating && !selectingImages }
+    var canCloseWithRecovery: Bool {
+        draftIsReachable && checkpointRevision == revision && canvas.imageLayer?.isImporting != true
+    }
     private var processingStroke: Bool { strokeCompletion != nil }
 
     func selectPaletteTool(_ tool: DrawingTool) {
         self.tool = tool
         if navigating { navigating = false }
+        if selectingImages { selectingImages = false }
     }
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults,
@@ -100,6 +112,26 @@ import SwiftUI
         canvas.isUserInteractionEnabled = false
         history.levelsOfUndo = 24
         history.groupsByEvent = false
+        let images = canvas.installImages(history: history, validatePaste: { [weak self] proposed, commit in
+            guard let self else { throw CancellationError() }
+            return try await acceptPaste(proposed, commit: commit)
+        }, changed: { [weak self] in
+            self?.changed()
+            self?.refreshHistory()
+        }, reportError: { [weak self] in self?.imageError = $0.localizedDescription })
+        images.canEdit = { [weak self] in
+            guard let self else { return false }
+            return canvas.toolsEnabled && !loading && !closing && !usingTool && !processingStroke
+        }
+        images.acceptsLongPress = { [weak self] in
+            guard let self else { return false }
+            return !fingerDrawing || navigating || selectingImages
+        }
+        images.didPaste = { [weak self] in
+            guard let self, canvas.toolsEnabled, !closing, !usingTool else { return }
+            navigating = false
+            selectingImages = true
+        }
         toolState.attach(to: canvas)
         updateInput()
         inputShortcuts = DrawingInputShortcuts(canvas: canvas, waitForNavigation: true, canUse: { [weak self] in
@@ -107,13 +139,15 @@ import SwiftUI
         }, undo: { [weak self] in self?.undo() }, redo: { [weak self] in self?.redo() }, pencilAction: { [weak self] action in
             guard let self, !self.usingTool, !self.processingStroke, self.applyPencilAction(action) else { return }
             if self.navigating { self.navigating = false }
+            if self.selectingImages { self.selectingImages = false }
         })
     }
 
     private func updateInput() {
         canvas.drawingPolicy = fingerDrawing ? .anyInput : .pencilOnly
-        canvas.drawingGestureRecognizer.isEnabled = !navigating
-        canvas.panGestureRecognizer.minimumNumberOfTouches = navigating || !fingerDrawing ? 1 : 2
+        let handsOnly = navigating || selectingImages
+        canvas.drawingGestureRecognizer.isEnabled = !handsOnly
+        canvas.panGestureRecognizer.minimumNumberOfTouches = handsOnly || !fingerDrawing ? 1 : 2
     }
 
     func load() async {
@@ -130,7 +164,7 @@ import SwiftUI
                 let recovered = try HandwritingArchive.decodeRecovery(recoveryBytes)
                 guard recovered.archive.layout == saved.layout else { throw CocoaError(.fileReadCorruptFile) }
                 let ink = recovered.archive
-                if ink.origin == saved.origin, ink.paper == saved.paper, ink.drawing == saved.drawing {
+                if ink.origin == saved.origin, ink.paper == saved.paper, ink.drawing == saved.drawing, ink.images == saved.images {
                     return (saved, nil)
                 }
                 return (ink, recovered.base)
@@ -154,6 +188,8 @@ import SwiftUI
             canvas.alwaysBounceVertical = !canvas.handwritingWhiteboard
             canvas.showsVerticalScrollIndicator = !canvas.handwritingWhiteboard
             canvas.isDirectionalLockEnabled = !canvas.handwritingWhiteboard
+            canvas.imageLayer?.pageWidth = canvas.handwritingWhiteboard ? nil : DrawingModel.page.width
+            canvas.imageLayer?.restore(archive.images)
             if canvas.handwritingWhiteboard {
                 let initial = validViewport ?? HandwritingViewport(x: 0, y: 0, zoom: 1)
                 let extent = DrawingCanvas.whiteboardExtent
@@ -175,7 +211,8 @@ import SwiftUI
                 // scroll it clear without moving the ink or the palette.
                 canvas.contentInset.top = DrawingPalettePlacement.thickness + 2 * DrawingPalettePlacement.inset
                 let inkBounds = archive.drawing.bounds
-                let bottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : inkBounds.maxY
+                let inkBottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : inkBounds.maxY
+                let bottom = archive.images.reduce(inkBottom) { max($0, $1.frame.maxY) }
                 let top = validViewport?.y ?? 0
                 canvas.restoreView(DrawingViewState(top: top, height: max(1440, max(top, bottom) + 900)),
                                    maximumHeight: .greatestFiniteMagnitude)
@@ -246,12 +283,12 @@ import SwiftUI
     }
 
     private var viewportIsIdle: Bool {
-        !placing && !loading && !usingTool && !processingStroke
+        !placing && !loading && !usingTool && !processingStroke && canvas.imageLayer?.isDragging != true
             && !canvas.isZooming && !canvas.isDragging && !canvas.isDecelerating
     }
 
     var canUseInputShortcut: Bool {
-        layout != nil && viewportIsIdle
+        layout != nil && !closing && viewportIsIdle
     }
 
     private var nearWhiteboardEdge: Bool {
@@ -300,6 +337,7 @@ import SwiftUI
         if !decelerate { settleViewport() }
     }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settleViewport() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { canvas.imageLayer?.keepControlsInFront() }
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { settleViewport() }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
@@ -387,8 +425,16 @@ import SwiftUI
         canRedo = history.canRedo
     }
 
-    func undo() { guard !usingTool, !processingStroke else { return }; history.undo(); refreshHistory() }
-    func redo() { guard !usingTool, !processingStroke else { return }; history.redo(); refreshHistory() }
+    func undo() {
+        guard !closing, !usingTool, !processingStroke, canvas.imageLayer?.isDragging != true else { return }
+        history.undo()
+        refreshHistory()
+    }
+    func redo() {
+        guard !closing, !usingTool, !processingStroke, canvas.imageLayer?.isDragging != true else { return }
+        history.redo()
+        refreshHistory()
+    }
 
     private func changed() {
         canvas.keepWritingRoom()
@@ -415,11 +461,39 @@ import SwiftUI
         }
     }
 
+    private func acceptPaste(_ proposed: [DrawingImage], commit: @MainActor () -> Void) async throws -> Bool {
+        guard let layout else { throw CancellationError() }
+        if let strokeCompletion { await strokeCompletion.value }
+        if usingTool {
+            try await Task.sleep(for: .milliseconds(50))
+            return false
+        }
+        captureDrawingChange(canvas.drawing)
+        let generation = revision
+        let archive = snapshot(layout, images: proposed)
+        let result = await Task.detached(priority: .userInitiated) { Result { try archive.checkPasteSize() } }.value
+        try Task.checkCancellation()
+        guard generation == revision, origin == archive.origin, !usingTool, !processingStroke,
+              canvas.drawing == lastDrawing else { return false }
+        do { try result.get() }
+        catch HandwritingArchive.Failure.tooLarge { throw DrawingImage.Failure.fileLimit }
+        commit()
+        // Imported bytes cannot be recreated from the PencilKit drawing. Start
+        // the crash checkpoint as soon as the image is on the canvas.
+        await save(.checkpoint)
+        return true
+    }
+
+    private func snapshot(_ layout: HandwritingLayout, images: [DrawingImage]) -> HandwritingArchive {
+        HandwritingArchive(layout: layout, paper: paper, origin: origin, drawing: lastDrawing,
+                           viewport: viewport(), images: images)
+    }
+
     enum SaveIntent: Int {
         case checkpoint, background, close
     }
 
-    func save(_ intent: SaveIntent, dismiss: () -> Void = {}) async {
+    func save(_ intent: SaveIntent, retrying: Bool = false, dismiss: () -> Void = {}) async {
         if intent == .close {
             guard !closing else { return }
             closing = true
@@ -429,7 +503,10 @@ import SwiftUI
             try Task.checkCancellation()
             let publish = intent != .checkpoint
             if intent == .background { try await waitForBackgroundStroke() }
-            if publish && !usingTool && !processingStroke { captureDrawingChange(canvas.drawing) }
+            if publish || retrying { try await canvas.imageLayer?.finishImport() }
+            if publish {
+                if !usingTool && !processingStroke { captureDrawingChange(canvas.drawing) }
+            }
             try await flush(publish: publish)
             if publish {
                 try Task.checkCancellation()
@@ -524,8 +601,7 @@ import SwiftUI
         checkpointSerial += 1
         let serial = checkpointSerial
         let base = contentId
-        let archive = HandwritingArchive(layout: layout, paper: paper, origin: origin,
-                                         drawing: lastDrawing, viewport: viewport())
+        let archive = snapshot(layout, images: canvas.imageLayer?.images ?? [])
         // The first encode serves both the crash checkpoint and the library
         // save. The checkpoint reaches disk before we try the size-limited save.
         let ink = await Task.detached(priority: .utility) { archive.drawing.dataRepresentation() }.value
@@ -608,25 +684,62 @@ import SwiftUI
     }
 }
 
-private struct HandwritingCanvasSurface: UIViewRepresentable {
-    let model: HandwritingModel
-    func makeUIView(context: Context) -> UIView {
-        let surface = UIView()
-        let canvas = model.canvas
-        canvas.frame = surface.bounds
-        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        surface.addSubview(canvas)
-        return surface
+private final class HandwritingAccessibilitySurface: UIView {
+    let canvas: DrawingCanvas
+    private lazy var drawingElement: UIAccessibilityElement = {
+        let element = UIAccessibilityElement(accessibilityContainer: self)
+        element.accessibilityLabel = canvas.accessibilityLabel
+        element.accessibilityTraits = .allowsDirectInteraction
+        return element
+    }()
+    private lazy var imageElement: UIAccessibilityElement = {
+        let element = UIAccessibilityElement(accessibilityContainer: self)
+        element.accessibilityLabel = "Selected image"
+        element.accessibilityTraits = [.image, .selected]
+        element.accessibilityCustomActions = canvas.imageLayer?.selectionActions()
+        return element
+    }()
+    private lazy var selectImage = UIAccessibilityCustomAction(name: "Select next image") { [weak self] _ in
+        guard let self, let layer = canvas.imageLayer, layer.selectNextImage(),
+              let frame = layer.selectedFrame(in: self) else { return false }
+        imageElement.accessibilityFrameInContainerSpace = frame
+        UIAccessibility.post(notification: .layoutChanged, argument: imageElement)
+        return true
     }
 
-    func updateUIView(_ view: UIView, context: Context) {
+    init(canvas: DrawingCanvas) {
+        self.canvas = canvas
+        super.init(frame: .zero)
+        backgroundColor = .systemBackground
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(canvas)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var accessibilityElements: [Any]? {
+        get {
+            guard canvas.handwritingWhiteboard else { return super.accessibilityElements }
+            drawingElement.accessibilityFrameInContainerSpace = bounds
+            drawingElement.accessibilityCustomActions = canvas.imageLayer?.canSelectVisibleImage == true ? [selectImage] : nil
+            guard let frame = canvas.imageLayer?.selectedFrame(in: self) else { return [drawingElement] }
+            imageElement.accessibilityFrameInContainerSpace = frame
+            return [drawingElement, imageElement]
+        }
+        set { super.accessibilityElements = newValue }
+    }
+}
+
+private struct HandwritingCanvasSurface: UIViewRepresentable {
+    let model: HandwritingModel
+    func makeUIView(context: Context) -> HandwritingAccessibilitySurface {
+        HandwritingAccessibilitySurface(canvas: model.canvas)
+    }
+
+    func updateUIView(_ view: HandwritingAccessibilitySurface, context: Context) {
         let whiteboard = model.layout == .whiteboard
         // PencilKit exposes a separate accessibility element for each visible
         // stroke. Keep an accessible drawing surface with direct touch while
         // avoiding a tree that has to be rebuilt as thousands of strokes pan.
-        view.isAccessibilityElement = whiteboard
-        view.accessibilityLabel = whiteboard ? model.canvas.accessibilityLabel : nil
-        view.accessibilityTraits = whiteboard ? .allowsDirectInteraction : []
         model.canvas.accessibilityElementsHidden = whiteboard
         // The first size pass can follow the read on a fast local file.
         DispatchQueue.main.async { model.placeInitialViewport() }
@@ -658,7 +771,13 @@ struct HandwritingEditor: View {
                             WorksheetToolPalette(model: model, viewport: geometry.size,
                                                  placement: .handwriting, preferences: preferences, extraTools: [
                                 .init(id: "pan", title: "Pan", symbol: "hand.raised", selected: model.navigating) {
+                                    model.selectingImages = false
                                     model.navigating.toggle()
+                                },
+                                .init(id: "select-images", title: "Select images", symbol: "photo.on.rectangle",
+                                      selected: model.selectingImages) {
+                                    model.navigating = false
+                                    model.selectingImages.toggle()
                                 }
                             ])
                             .allowsHitTesting(!model.closing)
@@ -705,11 +824,15 @@ struct HandwritingEditor: View {
             }
             Button("Keep editing", role: .cancel) { model.keepEditingAfterSaveFailure() }
         } message: { Text(model.error ?? "") }
+        .alert("Couldn't paste image", isPresented: Binding(get: { model.imageError != nil },
+                                                           set: { if !$0 { model.imageError = nil } })) {
+            Button("OK") { model.imageError = nil }
+        } message: { Text(model.imageError ?? "") }
     }
 
     static func retryAfterSaveAlert(model: HandwritingModel, dismiss: () -> Void) async {
         guard let intent = model.failedSave else { return }
-        await model.save(intent, dismiss: dismiss)
+        await model.save(intent, retrying: true, dismiss: dismiss)
     }
 
     private func saveInBackground() {
@@ -734,6 +857,8 @@ struct HandwritingEditor: View {
     private var optionsMenu: some View {
         @Bindable var model = model
         return Menu {
+            Button("Paste image", systemImage: "clipboard") { model.canvas.imageLayer?.paste() }
+                .disabled(model.canvas.imageLayer?.canPaste != true)
             DrawingFingerToggle(enabled: $model.fingerDrawing)
             if model.layout == .continuous { DrawingPaperPicker(selection: $model.paper) }
         } label: {

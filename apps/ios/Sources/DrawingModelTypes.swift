@@ -173,13 +173,14 @@ struct DrawingSnapshot: Sendable {
         return (bytes, CGSize(width: bitmap.width, height: bitmap.height))
     }
 
-    func preview(in rect: CGRect, maxPixels: CGFloat) -> Data? {
+    func preview(in rect: CGRect, maxPixels: CGFloat, images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> Data? {
         // Give a small glyph the full pixel budget. Use nextDown because the
         // renderer rounds up its pixel dimensions after scaling.
-        previewImage(in: rect, maxPixels: maxPixels.nextDown, forFiles: true)?.pngData()
+        previewImage(in: rect, maxPixels: maxPixels.nextDown, forFiles: true, images: images, imageOffset: imageOffset)?.pngData()
     }
 
-    private func previewImage(in rect: CGRect, maxPixels: CGFloat, forFiles: Bool = false) -> UIImage? {
+    private func previewImage(in rect: CGRect, maxPixels: CGFloat, forFiles: Bool = false,
+                              images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> UIImage? {
         guard rect.width.isFinite, rect.height.isFinite else { return nil }
         let fitScale = maxPixels / max(rect.width, rect.height)
         let scale = forFiles ? fitScale : min(2, fitScale)
@@ -190,6 +191,7 @@ struct DrawingSnapshot: Sendable {
             image = UIGraphicsImageRenderer(size: rect.size, format: format).image { context in
                 UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: rect.size))
                 drawPaper(in: rect)
+                for image in images { image.draw(in: rect, offset: imageOffset) }
                 let frame = CGRect(origin: .zero, size: rect.size)
                 if forFiles && scale > 2 {
                     // Very fine ink can disappear when Files downsamples a tight

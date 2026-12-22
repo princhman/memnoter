@@ -495,7 +495,7 @@ final class HandwritingTests: XCTestCase {
                    color: [.black, .systemBlue, .systemGreen, .systemPurple][(index / 120) % 4])
         }
         let archive = HandwritingArchive(layout: .whiteboard, paper: .blank,
-                                         origin: CGPoint(x: -4096, y: -4096), drawing: PKDrawing(strokes: strokes))
+                                         origin: CGPoint(x: -4096, y: -4096), drawing: PKDrawing(strokes: strokes), images: [])
         let file = root.appendingPathComponent("Dense whiteboard.memink")
         let bytes = try await Task.detached(priority: .utility) { try archive.encoded() }.value
         try bytes.write(to: file)
