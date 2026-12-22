@@ -306,9 +306,7 @@ struct RootView: View {
     private var navigationWithAlerts: AnyView {
         navigationWithPresentations
             .background { UpdateNoticeView(required: store.sync?.updateRequired == true) }
-        .sheet(item: $todoCapture) { capture in
-            if let client = store.client { TodoCaptureSheet(client: client, store: todos, capture: capture) }
-        }
+        .todoCapturePanel(client: store.client, store: todos, capture: $todoCapture)
         .alert("Todo", isPresented: Binding(get: { todos.error != nil && todoCapture == nil },
                                            set: { if !$0 { todos.error = nil } })) {
             Button("OK") { todos.error = nil }
@@ -1946,13 +1944,19 @@ struct RootView: View {
                           session?.generation == generation else { return }
                 }
                 if moduleExists { store.recordOpenedModule(destination) }
+                if fromTodo, destination != "questions", let mentionReference, let session, session.generation == generation {
+                    // Resolve the heading before revealing the native web view so
+                    // the first visible frame is already at the linked section.
+                    let applied = try await session.navigateMention(destination, to: mentionReference)
+                    if !applied { store.error = "This reference is no longer available." }
+                }
                 selected = destination
                 returningToTodo = fromTodo
                 if isPhone { phoneColumn = .detail }
                 if let sidebarTarget, let session, session.generation == generation {
                     try await applySidebarDestination(sidebarTarget, to: destination, in: session)
                 }
-                if destination != "questions", let mentionReference, let session, session.generation == generation {
+                if !fromTodo, destination != "questions", let mentionReference, let session, session.generation == generation {
                     let applied = try await session.navigateMention(destination, to: mentionReference)
                     if !applied { store.error = "This reference is no longer available." }
                 }

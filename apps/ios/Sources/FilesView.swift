@@ -469,9 +469,7 @@ struct StandalonePdfReader: View {
                 }
             }
         }
-        .sheet(item: $todoCapture) { capture in
-            if let todos { TodoCaptureSheet(client: client, store: todos, capture: capture) }
-        }
+        .todoCapturePanel(client: client, store: todos, capture: $todoCapture)
         .tint(Color("BrandAccent"))
         .task {
             do {

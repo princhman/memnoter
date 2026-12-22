@@ -51,9 +51,9 @@ final class TodoUITests: XCTestCase {
         let sheetAdd = app.textFields["todo.add"]
         XCTAssertTrue(sheetAdd.existsOrWait(timeout: 5))
         XCTAssertTrue(app.staticTexts["Discrete maths / Induction"].exists)
-        sheetAdd.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.existsOrWait(timeout: 5))
         sheetAdd.typeText("Try the strong induction proof")
-        app.navigationBars.buttons["Add"].firstMatch.tap()
+        app.buttons["todo.capture.add"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Base cases"].existsOrWait(timeout: 5))
         showTodo(in: app)
         app.revealEditorIfCovered()
