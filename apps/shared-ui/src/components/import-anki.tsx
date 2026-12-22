@@ -18,7 +18,7 @@ import { modulesCache } from "@/lib/modules";
 import { queryClient } from "@/lib/query-client";
 
 // "a", "a and b", "a, b and c".
-const listLabel = (items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+const listLabel = (items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 const countLabel = (count: number, noun: string) => `${count.toLocaleString()} ${count === 1 ? noun : noun.endsWith("entry") ? noun.slice(0, -1) + "ies" : noun + "s"}`;
 
 type Source = "choose" | "anki" | "table" | "remnote";
