@@ -25,14 +25,16 @@ struct DrawingSnapshot: Sendable {
     }
 
     func preview(in rect: CGRect, maxPixels: CGFloat, images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> Data? {
-        // The renderer rounds up fractional dimensions. Leave room for the
-        // floating-point division and multiplication at the thumbnail limit.
-        previewImage(in: rect, maxPixels: maxPixels.nextDown, images: images, imageOffset: imageOffset)?.pngData()
+        // Give a small glyph the full pixel budget. Use nextDown because the
+        // renderer rounds up its pixel dimensions after scaling.
+        previewImage(in: rect, maxPixels: maxPixels.nextDown, forFiles: true, images: images, imageOffset: imageOffset)?.pngData()
     }
 
-    private func previewImage(in rect: CGRect, maxPixels: CGFloat, images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> UIImage? {
+    private func previewImage(in rect: CGRect, maxPixels: CGFloat, forFiles: Bool = false,
+                              images: [DrawingImage] = [], imageOffset: CGPoint = .zero) -> UIImage? {
         guard rect.width.isFinite, rect.height.isFinite else { return nil }
-        let scale = min(2, maxPixels / max(rect.width, rect.height))
+        let fitScale = maxPixels / max(rect.width, rect.height)
+        let scale = forFiles ? fitScale : min(2, fitScale)
         var image: UIImage!
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             let ink = drawing.image(from: rect, scale: scale)
@@ -41,7 +43,18 @@ struct DrawingSnapshot: Sendable {
                 UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: rect.size))
                 drawPaper(in: rect)
                 for image in images { image.draw(in: rect, offset: imageOffset) }
-                ink.draw(in: CGRect(origin: .zero, size: rect.size))
+                let frame = CGRect(origin: .zero, size: rect.size)
+                if forFiles && scale > 2 {
+                    // Very fine ink can disappear when Files downsamples a tight
+                    // crop to 28 pt. Fill neighbouring pixels with the same ink.
+                    for y in -2...2 {
+                        for x in -2...2 where x * x + y * y <= 5 {
+                            ink.draw(in: frame.offsetBy(dx: CGFloat(x) / scale, dy: CGFloat(y) / scale))
+                        }
+                    }
+                } else {
+                    ink.draw(in: frame)
+                }
             }
         }
         return image

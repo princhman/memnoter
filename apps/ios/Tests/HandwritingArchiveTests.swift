@@ -3,6 +3,41 @@ import XCTest
 @testable import Memnoter
 
 final class HandwritingArchiveTests: XCTestCase {
+    func testSmallInkFillsPreviewAndDistantInkDoesNotHideTheMainSketch() throws {
+        func stroke(_ points: [CGPoint]) -> PKStroke {
+            let samples = points.enumerated().map { index, point in
+                PKStrokePoint(location: point, timeOffset: Double(index) * 0.02,
+                              size: CGSize(width: 2, height: 2), opacity: 1, force: 1,
+                              azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: samples, creationDate: Date()))
+        }
+        func thumbnail(_ layout: HandwritingLayout, _ strokes: [PKStroke]) throws -> Data {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let archive = HandwritingArchive(layout: layout, paper: .blank, origin: .zero, drawing: PKDrawing(strokes: strokes), images: [])
+            try archive.encoded().write(to: file)
+            return try XCTUnwrap(HandwritingArchive.readThumbnail(at: file.path))
+        }
+
+        let two = stroke([CGPoint(x: 45, y: 44), CGPoint(x: 50, y: 41), CGPoint(x: 57, y: 46),
+                          CGPoint(x: 48, y: 55), CGPoint(x: 45, y: 59), CGPoint(x: 58, y: 59)])
+        let small = try XCTUnwrap(UIImage(data: thumbnail(.continuous, [two]))?.cgImage)
+        XCTAssertEqual(max(small.width, small.height), 176)
+        let icon = try XCTUnwrap(CGContext(data: nil, width: 24, height: 28, bitsPerComponent: 8, bytesPerRow: 24,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        icon.interpolationQuality = .high
+        icon.draw(small, in: CGRect(x: 0, y: 0, width: 24, height: 28))
+        let pixels = try XCTUnwrap(icon.data?.assumingMemoryBound(to: UInt8.self))
+        XCTAssertGreaterThan((0..<(24 * 28)).filter { pixels[$0] < 180 }.count, 12)
+
+        let underline = stroke([CGPoint(x: 43, y: 64), CGPoint(x: 60, y: 64), CGPoint(x: 63, y: 63)])
+        let distant = stroke([CGPoint(x: -8_000, y: 9_000), CGPoint(x: -7_994, y: 9_005)])
+        let compact = try thumbnail(.whiteboard, [two, underline])
+        let dispersed = try thumbnail(.whiteboard, [two, underline, distant])
+        XCTAssertEqual(dispersed, compact)
+    }
+
     func testInkOnlyReaderRejectsUnknownAndMissingVersions() throws {
         let archive = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [])
         let bytes = try archive.encoded(includePreview: false)
