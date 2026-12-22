@@ -8,9 +8,11 @@ import { cn } from "@/lib/utils";
 const REVIEW_BUTTON =
   "group relative flex h-12 items-center justify-center gap-1.5 rounded-xl px-2 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring";
 
-export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradingDisabled = false, revealLabel = "Show answer" }: {
+export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradingDisabled = false, revealLabel = "Show answer", revealKey = "Space" }: {
   revealed: boolean;
   revealLabel?: string;
+  // Space goes into the answer box while there is one.
+  revealKey?: "Space" | "Enter";
   gradingDisabled?: boolean;
   preview?: Record<Grade, number> | null;
   now: number;
@@ -27,7 +29,7 @@ export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradi
             onClick={onReveal}
           >
             {revealLabel}
-            <Kbd className="hidden @min-[12rem]:inline-flex">Space</Kbd>
+            <Kbd className="hidden @min-[12rem]:inline-flex">{revealKey}</Kbd>
           </button>
         ) : (
           GRADES.map(({ rating, label, key }) => {

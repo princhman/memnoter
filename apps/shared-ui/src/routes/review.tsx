@@ -11,7 +11,7 @@ import { CardInfoSheet } from "@/components/card-info-sheet";
 import { ReviewControls } from "@/components/review-controls";
 import { createdAtCutoff, dueCountsKey, flushCardSyncs, useDueCounts } from "@/lib/card-sync";
 import { GRADES, type Grade } from "@/lib/fsrs";
-import { setModulePage } from "@/lib/store";
+import { appStore, setModulePage } from "@/lib/store";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
@@ -25,6 +25,9 @@ import { action, formatKeys } from "@/lib/shortcuts";
 import type { Module } from "@/lib/types";
 import { PencilLine, TriangleAlert } from "lucide-react";
 import { isLeech } from "@/lib/card-leech";
+import { TypedAnswer, UNTOUCHED_ANSWER } from "@/components/typed-answer";
+import { expectedAnswer } from "@/lib/typed-answer";
+import { useSelector } from "@tanstack/react-store";
 import {
   CardActionMenuItems, CardActionsMenu, CardFlagIcon, CARD_FLAGS, CardForgetDialog, CardSetDueDialog, CardTagEditor,
   type CardAction,
@@ -82,7 +85,8 @@ function historyKey(event: KeyboardEvent) {
 // Fields, such as the command palette's search, keep their own undo, and an
 // open dialog is answered before anything behind it changes.
 function isTypingInField() {
-  return !!document.activeElement?.closest(OWN_KEYS);
+  const field = document.activeElement?.closest(OWN_KEYS);
+  return !!field && !field.matches(UNTOUCHED_ANSWER);
 }
 
 // One toast at a time names the last card action and offers to take it back.
@@ -101,6 +105,12 @@ function Review() {
   const tags = useBrowserTags(moduleId);
   const [editing, setEditing] = useState<{ action: "tags" | "due" | "forget"; cardId: string }>();
   const [info, setInfo] = useState(false);
+  const typeAnswer = useSelector(appStore, state => state.typeAnswer);
+  const answerInput = useRef<HTMLInputElement>(null);
+  // A closed dialog or sheet hands the keyboard back to the answer box.
+  useEffect(() => {
+    if (!editing && !info) answerInput.current?.focus();
+  }, [editing, info]);
 
   // Anything that changes the history retires the toast's Undo.
   const [history] = useState(() => {
@@ -191,7 +201,7 @@ function Review() {
     if (event.defaultPrevented) return;
     const target = event.target as HTMLElement | null;
     // Typing in the command palette or another field is not reviewing.
-    if (target?.closest(OWN_KEYS)) return;
+    if (target?.closest(OWN_KEYS) && !(target.matches(UNTOUCHED_ANSWER) && historyKey(event))) return;
     const command = reviewCardKey(event);
     if (command) {
       // Also keeps Control and a number from the browser's own use.
@@ -260,6 +270,7 @@ function Review() {
     gcTime: 0,
   });
 
+  const expected = typeAnswer && card ? expectedAnswer(card.kind, card.back) : null;
   const flag = card?.metadata?.flag ?? 0;
   const flagLabel = `${CARD_FLAGS[flag].name} flag`;
 
@@ -333,7 +344,7 @@ function Review() {
                   Edit in note
                 </Button>
               </IconTooltip>
-              <CardActionsMenu {...menu} size="icon-xs" className="-mr-2 -ml-2 text-muted-foreground" tooltip="Card actions" />
+              <CardActionsMenu {...menu} finalFocus={() => answerInput.current ?? true} size="icon-xs" className="-mr-2 -ml-2 text-muted-foreground" tooltip="Card actions" />
               {/* In the space above the card, so the card does not move. */}
               {isLeech(card) && (
                 <p className="absolute inset-x-0 top-full mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">
@@ -353,14 +364,17 @@ function Review() {
               revealed={revealed} revealedSteps={session.getSnapshot().revealedSteps}
             />
           </ContextMenuTrigger>
-          <ContextMenuContent><CardActionMenuItems {...menu} /></ContextMenuContent>
+          <ContextMenuContent finalFocus={() => answerInput.current ?? true}><CardActionMenuItems {...menu} /></ContextMenuContent>
           </ContextMenu>
         )}
       </div>
 
+      {card && cardReady && expected !== null && (
+        <TypedAnswer key={`${card.id}:${card.reps}:${reviewed}`} expected={expected} revealed={revealed} onReveal={reveal} inputRef={answerInput} />
+      )}
       {card && !cardReady && <Button variant="secondary" disabled={loading || busy} onClick={session.skipImage}>Skip this card</Button>}
       {card && cardReady && (
-        <ReviewControls gradingDisabled={busy || loading} revealLabel={card.kind === "list" ? "Show next item" : undefined} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
+        <ReviewControls gradingDisabled={busy || loading} revealKey={expected === null ? undefined : "Enter"} revealLabel={card.kind === "list" ? "Show next item" : undefined} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
       )}
       {info && card && <CardInfoSheet card={card} now={now} onClose={() => setInfo(false)} />}
       {editing?.action === "tags" && card && <CardTagEditor count={1} tags={tags} current={card.metadata?.tags ?? []}

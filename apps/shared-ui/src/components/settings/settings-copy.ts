@@ -31,6 +31,8 @@ export const settingsCopy = {
   learnAhead: setting("learn-ahead", "Learn ahead",
     `When no card is due, show one up to ${LEARN_AHEAD_MS / 60_000} minutes early. This also applies to learning cards with Whole day at once.`),
   autoplayAudio: setting("autoplay-audio", "Play audio automatically"),
+  typeAnswer: setting("type-answer", "Type the answer",
+    "Basic and cloze cards get a box for your answer. Enter shows the card and compares the two."),
   skipToday: setting("skip-today", "Skip cards added to this device today",
     "Hold new cards first indexed on this device until the next study day, even if there is room under the daily limit."),
   sync: setting("sync", "Sync",
