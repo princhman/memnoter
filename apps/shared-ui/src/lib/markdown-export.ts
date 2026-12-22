@@ -6,7 +6,7 @@ export const documentBoundary = "<!-- memnoter:documents -->";
 
 export function backupDocument(doc: Pick<DocumentRecord, "id" | "kind" | "name" | "contentId">) {
   // The path stays stable as revisions change. LaTeX projects are ZIP archives.
-  const filename = `${doc.id}.${doc.kind === "latex" ? "zip" : doc.kind}`;
+  const filename = `${doc.id}.${doc.kind === "latex" ? "zip" : doc.kind === "handwriting" ? "memink" : doc.kind}`;
   return { name: doc.name, filename, asset_id: doc.contentId };
 }
 

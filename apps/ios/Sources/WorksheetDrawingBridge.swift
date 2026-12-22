@@ -187,8 +187,8 @@ struct WorksheetDrawingPane: View {
                     Text(request.answerLabel ?? "Drawing").font(.headline).lineLimit(1).truncationMode(.middle).padding(.horizontal, 12).padding(.vertical, 10).modifier(DrawingGlass())
                     Spacer()
                     Menu {
-                        Toggle("Draw with finger", isOn: Binding(get: { model.fingerDrawing }, set: { model.fingerDrawing = $0 }))
-                        DrawingPaperPicker(model: model)
+                        DrawingFingerToggle(enabled: Binding(get: { model.fingerDrawing }, set: { model.fingerDrawing = $0 }))
+                        DrawingPaperPicker(selection: Binding(get: { model.paper }, set: { model.paper = $0 }))
                         Button("Save a copy", systemImage: "doc.on.doc") { bridge.save(asCopy: true) }
                             .disabled(!model.loaded || model.saving)
                         Button("Export strokes", systemImage: "square.and.arrow.up") {
@@ -197,7 +197,7 @@ struct WorksheetDrawingPane: View {
                                 catch { model.error = error.localizedDescription }
                             }
                         }.disabled(!model.loaded || model.saving || model.usingTool)
-                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+                    } label: { DrawingOptionsIcon() }
                     .buttonStyle(.plain).modifier(DrawingGlass()).disabled(!model.loaded || model.saving)
                     DrawingDoneButton(model: model) { bridge.save(asCopy: model.requiresCopy) }
                 }.padding(.horizontal, 12).padding(.top, 12)

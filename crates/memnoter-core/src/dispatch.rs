@@ -92,7 +92,7 @@ commands! { core;
     get_content(module_id: String, base64: Option<bool>) => crate::get_content(&core.db, module_id).map(|content| content_response(content, base64.unwrap_or(false)));
     add_update(module_id: String, bytes: Vec<u8>) => crate::add_update(&core.db, module_id, bytes);
     save_compaction(module_id: String, new_state: Vec<u8>, update_id: i64) => crate::save_compaction(&core.db, module_id, new_state, update_id);
-    add_document(module_id: Option<String>, path: String) => crate::add_document(core.data_dir(), &core.db, module_id, path);
+    add_document(module_id: Option<String>, path: String, name: Option<String>) => crate::documents::add_document_with_name(core.data_dir(), &core.db, module_id, path, name);
     add_document_bytes(module_id: Option<String>, name: String, bytes: Vec<u8>) => crate::add_document_bytes(core.data_dir(), &core.db, module_id, name, bytes);
     save_document_content(id: String, bytes_base64: String, expected_content_id: String) => crate::save_document_content(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
     resolve_document_conflict(id: String, bytes_base64: String, expected_content_id: String) => crate::resolve_document_conflict(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
