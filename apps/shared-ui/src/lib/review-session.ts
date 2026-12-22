@@ -417,9 +417,14 @@ export class ReviewSession {
       if (mine !== this.generation) return;
       this.error = null; this.undoSteps.pop(); this.redoSteps.push(step); this.retained = undefined;
       if (step.kind !== 'state') { this.reviewed--; this.consumed.delete(step.before.id); }
-      // The card the undone step was made on comes back on screen.
-      if (step.kind === 'cram') this.retained = step.before;
-      else await this.reloadAfterHistoryWrite(mine, step.before);
+      if (step.kind === 'cram') {
+        // Practice uses the current selection, including any changes since the answer.
+        await this.reloadAfterHistoryWrite(mine);
+        if (mine === this.generation) {
+          this.retained = this.queue?.find(card => card.id === step.before.id);
+          if (this.queue && !this.retained) this.redoSteps.pop();
+        }
+      } else await this.reloadAfterHistoryWrite(mine, step.before);
       return step.kind === 'state' && step.stays;
     });
   };

@@ -143,6 +143,39 @@ test('cram reviews each selected card once and undo and redo stay in the session
   assert.deepEqual(writes, []);
 });
 
+test('practice undo restores the edited face and skips a suspended card', async () => {
+  const first = card('first');
+  const second = card('second');
+  let current = first;
+  let suspended = false;
+  const writes = [];
+  mockIPC((_command, { command }) => {
+    if (command === 'due_cards') return suspended ? [second] : [current, second];
+    if (command === 'card_schedules') return [current, second];
+    if (command === 'review_card' || command === 'undo_review') writes.push(command);
+    return [];
+  });
+  const session = new ReviewSession();
+  const source = { selection: { cardIds: [first.id, second.id] } };
+  await session.loadSource(source);
+  session.reveal();
+  await session.rate(3);
+  current = { ...first, front: [{ type: 'text', text: 'Edited on another device' }] };
+  await session.undo();
+  assert.deepEqual(session.getSnapshot().card.front, current.front);
+  assert.equal(session.getSnapshot().revealed, false);
+
+  await session.redo();
+  suspended = true;
+  await session.loadSource(source);
+  await session.undo();
+  assert.equal(session.getSnapshot().card.id, second.id);
+  assert.equal(session.getSnapshot().reviewed, 0);
+  assert.equal(session.getSnapshot().selectionRemaining, 1);
+  assert.equal(session.getSnapshot().canRedo, false);
+  assert.deepEqual(writes, []);
+});
+
 test('a selection reschedules only when explicitly opted in', async () => {
   const { session, writes } = review(() => [card('selected')]);
   await session.loadSource({ selection: { random: true } });
