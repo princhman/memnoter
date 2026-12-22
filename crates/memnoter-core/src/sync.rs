@@ -3160,10 +3160,9 @@ mod tests {
                 .unwrap(),
             "0"
         );
-        assert_eq!(
-            snapshot(&conn, &shard).unwrap().unwrap().len(),
-            latest.len()
-        );
+        // Random client IDs encode to different lengths, so allow a few bytes.
+        let after = snapshot(&conn, &shard).unwrap().unwrap().len();
+        assert!(after.abs_diff(latest.len()) <= 4, "{after} bytes");
     }
 
     #[test]

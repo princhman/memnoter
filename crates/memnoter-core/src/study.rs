@@ -305,29 +305,67 @@ pub fn set(
     tx.commit().map_err(db_err)
 }
 
-pub fn apply_anki_defaults(db: &Db) -> CommandResult<()> {
-    let patch = BTreeMap::from([
+fn anki_defaults() -> Fields {
+    BTreeMap::from([
         ("newPerDay".into(), json!(20)),
         ("reviewsPerDay".into(), json!(200)),
         ("dayStartHour".into(), json!(4)),
         ("wholeDayAtOnce".into(), json!(true)),
         ("burySiblings".into(), json!(true)),
         ("leechAction".into(), json!("tag")),
-    ]);
-    set(db, None, patch, Vec::new())
+    ])
+}
+
+pub fn apply_anki_defaults(db: &Db) -> CommandResult<Fields> {
+    let mut conn = db.lock()?;
+    let tx = conn.transaction().map_err(db_err)?;
+    let before = json!(Settings::read(&tx)?.global);
+    let mut patch = anki_defaults();
+    patch.retain(|key, value| before[key] != *value);
+    let previous = patch
+        .keys()
+        .map(|key| (key.clone(), before[key].clone()))
+        .collect();
+    save(&tx, "", patch)?;
+    tx.commit().map_err(db_err)?;
+    Ok(previous)
+}
+
+pub fn undo_anki_defaults(db: &Db, mut previous: Fields) -> CommandResult<()> {
+    let mut conn = db.lock()?;
+    let tx = conn.transaction().map_err(db_err)?;
+    let current = json!(Settings::read(&tx)?.global);
+    let preset = anki_defaults();
+    // A change made after applying the preset takes precedence over Undo.
+    previous.retain(|key, _| {
+        preset
+            .get(key)
+            .is_some_and(|expected| current[key] == *expected)
+    });
+    save(&tx, "", previous)?;
+    tx.commit().map_err(db_err)
 }
 
 pub fn extend_new(db: &Db, module_id: Option<String>, count: u32, now: i64) -> CommandResult<()> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
     let day = study_day(&tx, now)?;
+    save_extension(&tx, module_id.as_deref(), count, &day)?;
+    tx.commit().map_err(db_err)
+}
+
+pub(crate) fn save_extension(
+    conn: &Connection,
+    module: Option<&str>,
+    count: u32,
+    day: &StudyDay,
+) -> CommandResult<()> {
     let key = format!("extra:{}:{}", day.date, uuid::Uuid::new_v4());
     save(
-        &tx,
-        module_id.as_deref().unwrap_or_default(),
+        conn,
+        module.unwrap_or_default(),
         BTreeMap::from([(key, json!(count))]),
-    )?;
-    tx.commit().map_err(db_err)
+    )
 }
 
 #[derive(Serialize, Clone)]
@@ -431,6 +469,7 @@ pub struct Selection {
     card_ids: Option<Vec<String>>,
     forgotten_days: Option<u32>,
     due_within_days: Option<u32>,
+    due_ahead_days: Option<u32>,
     random: bool,
 }
 
@@ -489,6 +528,11 @@ impl Selection {
                 .ok_or("Invalid due range")?;
             sql.push_str(" and c.due_at<?");
             args.push(day_boundary(date, hour)?.into());
+        }
+        if let Some(days) = self.due_ahead_days {
+            sql.push_str(" and c.state=2 and c.due_at>=? and c.due_at<?");
+            args.push(day.end.into());
+            args.push(day.offset_boundary(i64::from(days) + 1)?.into());
         }
         Ok((sql, args))
     }
@@ -624,7 +668,12 @@ impl Policy {
         });
     }
 
-    pub(crate) fn allocate(&self, cards: &[Candidate], all: bool) -> CommandResult<Vec<usize>> {
+    pub(crate) fn allocate(
+        &self,
+        cards: &[Candidate],
+        all: bool,
+        extra_new: u32,
+    ) -> CommandResult<Vec<usize>> {
         if !self.settings.has_limits() {
             return Ok((0..cards.len()).collect());
         }
@@ -632,7 +681,7 @@ impl Policy {
         let mut global_new = remaining(
             global.new_per_day,
             self.used.values().map(|used| used.new).sum(),
-            self.settings.extra("", &self.day),
+            self.settings.extra("", &self.day) + i64::from(if all { extra_new } else { 0 }),
         );
         let mut global_reviews = remaining(
             global.reviews_per_day,
@@ -657,7 +706,8 @@ impl Policy {
                     }
                 };
                 let used = self.used.get(&card.module);
-                let extension = self.settings.extra(&card.module, &self.day);
+                let extension = self.settings.extra(&card.module, &self.day)
+                    + i64::from(if all { 0 } else { extra_new });
                 per_module.insert(
                     card.module.clone(),
                     [

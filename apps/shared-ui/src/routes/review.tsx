@@ -4,12 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { NoCards, ReviewStatus, UnindexedNotes } from "@/components/review-status";
+import { NoCards, ReviewStatus, StudyFinished, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
 import { CardFace } from "@/components/card-face";
 import { CardInfoSheet } from "@/components/card-info-sheet";
 import { ReviewControls } from "@/components/review-controls";
-import { createdAtCutoff, dueCountsKey, flushCardSyncs } from "@/lib/card-sync";
+import { createdAtCutoff, dueCountsKey, flushCardSyncs, useDueCounts } from "@/lib/card-sync";
 import { GRADES, type Grade } from "@/lib/fsrs";
 import { setModulePage } from "@/lib/store";
 import { requestCardReveal } from "@/lib/card-reveal";
@@ -17,7 +17,7 @@ import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { useReviewSession } from "@/lib/use-review-session";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
-import { capabilities, call } from "@/lib/backend";
+import { capabilities, call, isTauri } from "@/lib/backend";
 import { IMPORT_ANKI_EVENT, requestApp } from "@/lib/app-events";
 import { focusedByTab } from "@/lib/input-modality";
 import { clearParkedReview, parkedReview, parkReview } from "@/lib/review-resume";
@@ -36,6 +36,7 @@ import { studyDay, type CardFlag, type CardStateEdit } from "@/lib/card-state";
 import type { HistoryStep } from "@/lib/review-session";
 import { REVIEW_CARD_KEYS, reviewCardKey } from "@/lib/review-keys";
 
+import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
 import { cardStudySource } from "@/lib/card-study-selection";
 
 type ReviewSearch = { module?: string; cardStudy?: string };
@@ -52,7 +53,10 @@ export const Route = createFileRoute("/review")({
     const source = search.cardStudy ? cardStudySource(search.cardStudy) : { moduleId: search.module };
     if (session && source) await session.loadSource(source, createdAtCutoff());
   },
-  component: Review,
+  component: () => {
+    const { cardStudy } = Route.useSearch();
+    return <Review key={cardStudy ?? "ordinary"} />;
+  },
 });
 
 async function hasCards(moduleId: string | undefined) {
@@ -78,9 +82,7 @@ function historyKey(event: KeyboardEvent) {
 // Fields, such as the command palette's search, keep their own undo, and an
 // open dialog is answered before anything behind it changes.
 function isTypingInField() {
-  return !!(document.activeElement as HTMLElement | null)?.closest?.(
-    "input, textarea, [contenteditable='true'], [role='dialog'], [role='alertdialog']",
-  );
+  return !!document.activeElement?.closest(OWN_KEYS);
 }
 
 // One toast at a time names the last card action and offers to take it back.
@@ -94,7 +96,7 @@ function Review() {
   const [resumed] = useState(() => parkedReview({ module: moduleId, cardStudy }));
   useEffect(() => clearParkedReview(), []);
   const { session, queue, card, cardReady, skipped, loading, busy, now, revealed, reviewed, error, unindexed, preview,
-    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !cardStudy || !!selection, selection, resumed);
+    nextDueAt, canShowNow, counts, selectionRemaining, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !cardStudy || !!selection, selection, resumed);
   const { reveal, showNow } = session;
   const tags = useBrowserTags(moduleId);
   const [editing, setEditing] = useState<{ action: "tags" | "due" | "forget"; cardId: string }>();
@@ -148,16 +150,25 @@ function Review() {
   });
   const source = card ? [...(moduleId ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
 
+  const finished = queue !== null && !card && !loading && (nextDueAt !== null || (!error && skipped === 0));
+
   useEffect(() => {
     reviewActionsStore.setState(() => ({
       counts,
+      selectionRemaining,
+      studyFinished: !!selection && finished,
       current: currentKind,
       canUndo,
       canRedo,
       undo: () => void undo(),
       redo: () => void redo(),
+      // Statistics is a view of this review: going back picks it up.
+      statistics: () => {
+        parkReview(session, { module: moduleId, cardStudy });
+        void router.navigate({ to: "/statistics", search: moduleId ? { module: moduleId } : {}, state: { returnTo: "review" } });
+      },
     }));
-  }, [counts, currentKind, canUndo, canRedo, undo, redo]);
+  }, [counts, selectionRemaining, selection, finished, currentKind, canUndo, canRedo, undo, redo, router, session, moduleId, cardStudy]);
   useEffect(() => () => reviewActionsStore.setState(() => null), []);
 
   // The app menu's Undo and Redo, and ⌘Z and ⌘⇧Z, act on grades here.
@@ -235,9 +246,13 @@ function Review() {
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
-  const finished = queue !== null && !card && !loading && (nextDueAt !== null || (!error && skipped === 0));
   // Only an untouched, empty review asks whether there is a card anywhere.
-  const checkForCards = finished && nextDueAt === null && reviewed === 0;
+  const checkForCards = !selection && finished && nextDueAt === null && reviewed === 0;
+  const due = useDueCounts(!selection && finished && nextDueAt === null);
+  const leaveStudy = () => {
+    clearParkedReview();
+    void router.navigate({ to: "/review", search: { module: moduleId }, replace: true, state: {} });
+  };
   const anyCards = useQuery({
     queryKey: [...dueCountsKey, "any-cards", moduleId ?? null],
     queryFn: () => hasCards(moduleId),
@@ -260,12 +275,15 @@ function Review() {
     buryLabel: "Bury until tomorrow",
   };
 
-  if (cardStudy && !selection) return <p className="text-center text-sm text-muted-foreground">This study selection has expired.</p>;
+  if (cardStudy && !selection) return <div className="grid justify-items-center gap-3 text-center">
+    <p className="text-sm text-muted-foreground">This study selection has expired.</p>
+    <Button variant="secondary" onClick={leaveStudy}>Return to review</Button>
+  </div>;
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
       <div className="flex flex-col gap-5">
-        {unindexed.length > 0 && (
+        {!selection && unindexed.length > 0 && (
           <UnindexedNotes notes={unindexed} onOpen={moduleId => {
             setModulePage(moduleId, "notes");
             void router.navigate({ to: "/$moduleId", params: { moduleId } });
@@ -280,10 +298,13 @@ function Review() {
         {!card && (loading || queue === null) && !error && (
           <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
         )}
-        {finished && (!checkForCards || !anyCards.isPending) && (
+        {finished && selection && <StudyFinished reviewed={reviewed} onLeave={leaveStudy} />}
+        {finished && !selection && (!checkForCards || !anyCards.isPending) && (nextDueAt !== null || !due.isPending) && (
           checkForCards && anyCards.data === false && unindexed.length === 0
             ? <NoCards onImport={capabilities.folderImport ? () => requestApp(IMPORT_ANKI_EVENT) : undefined} />
-            : <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}>
+            : <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}
+                dailyLimit={due.limitFor(moduleId)}>
+                {nextDueAt === null && isTauri() && <Button variant="secondary" className="mt-2" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>}
                 {nextDueAt !== null && canShowNow && (
                   <Button variant="secondary" className="mt-2" onClick={() => showNow()}>
                     Show now

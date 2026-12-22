@@ -129,10 +129,20 @@ commands! { core;
     study_options() => crate::study::get(&core.db);
     set_study_options(module_id: Option<String>, patch: std::collections::BTreeMap<String, serde_json::Value>, inherit: Option<Vec<String>>) => crate::study::set(&core.db, module_id, patch, inherit.unwrap_or_default());
     apply_anki_study_defaults() => crate::study::apply_anki_defaults(&core.db);
+    undo_anki_study_defaults(previous: std::collections::BTreeMap<String, serde_json::Value>) => crate::study::undo_anki_defaults(&core.db, previous);
     study_day(now: i64) => crate::study::current_day(&core.db, now);
-    extend_new_cards(module_id: Option<String>, count: u32, now: i64) => crate::study::extend_new(&core.db, module_id, count, now);
+    study_selection_count(module_id: Option<String>, now: i64, selection: crate::study::Selection) => crate::cards::study_selection_count(&core.db, module_id, now, selection);
+    preview_extra_new_cards(module_id: Option<String>, count: u32, now: i64, created_at_cutoff: Option<i64>) =>
+        crate::cards::extra_new_cards(&core.db, module_id, now, created_at_cutoff.is_some(), count, false).map(|ids| ids.len());
+    extend_new_cards(module_id: Option<String>, count: u32, now: i64, for_session: Option<bool>, created_at_cutoff: Option<i64>) =>
+        if for_session == Some(true) {
+            crate::cards::extra_new_cards(&core.db, module_id, now, created_at_cutoff.is_some(), count, true).map(serde_json::Value::from)
+        } else {
+            crate::study::extend_new(&core.db, module_id, count, now).map(|()| serde_json::Value::Null)
+        };
     card_schedules(module_id: String) => crate::cards::card_schedules(&core.db, module_id);
     home_activity() => crate::activity::history(&core.db);
+    statistics(module_id: Option<String>, now: i64, day_start_hour: Option<u32>) => crate::statistics::statistics(&core.db, module_id, now, day_start_hour.unwrap_or(0));
     due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::study_counts(&core.db, now, day_end, created_at_cutoff);
     import_card_module(name: String, bytes: Vec<u8>, cards: crate::import::CardImport) => crate::import::import_card_module(core, name, bytes, cards);
     imported_card_sources(keys: Vec<String>) => crate::import::import_sources(&core.db, keys);

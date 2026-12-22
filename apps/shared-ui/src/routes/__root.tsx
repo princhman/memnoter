@@ -7,18 +7,24 @@ import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
 import { FilesPanelButton, PdfHeaderActions } from "@/components/pdf-header-actions";
 import { action, formatKeys } from "@/lib/shortcuts";
+import { cardStudyTitle } from "@/lib/card-study-selection";
 import { CardCounts } from "@/components/card-counts";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { openReview } from "@/components/card-navigation-guard";
 import { useExpireParkedReview } from "@/lib/review-resume";
+import { useBackToReview, useOpenStatistics, useStatisticsShortcut } from "@/hooks/use-statistics";
 import { BackupEditsDialog, notifyOfBackupEdits } from "@/components/settings/backup-edits-dialog";
 import { useLocalBackup } from "@/lib/local-backup";
 import { bootstrapNotes } from "@/lib/bootstrap";
-import { createRootRoute, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import { createRootRoute, Outlet, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
 import { startSync } from "@/lib/sync/manager";
 import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
+import { StudyMore } from "@/components/study-more";
+import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
+import { Button } from "@/components/ui/button";
+import { ModuleStudySettings } from "@/components/settings/module-study-settings";
 import { ExportCards } from "@/components/export-cards";
 import CreateModule from "@/components/create-module";
 import {
@@ -38,12 +44,12 @@ import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ToolButton } from "@/components/ui/tool-button";
-import { ArrowLeft, ArrowRight, Layers, PanelsTopLeft, Settings } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChartColumn, Layers, PanelsTopLeft, Play, Settings } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
 import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
-import { useCommand } from "@/lib/commands";
+import { registerCommand, useCommand } from "@/lib/commands";
 import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
 const backAction = action("navigation.back");
@@ -166,12 +172,30 @@ function SectionShortcuts() {
 
 function ReviewActions() {
   const cardsPage = useRouterState({ select: state => state.location.pathname === "/cards" });
+  const reviewPage = useRouterState({ select: state => state.location.pathname === "/review" });
+  const openStatistics = useOpenStatistics();
   const reviewCounts = useSelector(reviewActionsStore, (state) => state?.counts);
   // A worksheet owns the header actions; card review does not belong there.
   const worksheetOpen = useAnyWorksheetOpen() !== null;
   const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
+  const { cardStudy, module } = useSearch({ strict: false });
+  const navigate = useNavigate();
+  const left = useSelector(reviewActionsStore, state => state?.selectionRemaining);
+  const studyFinished = useSelector(reviewActionsStore, state => state?.studyFinished);
   if (cardsPage) return null;
-  return reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />;
+  const statistics = reviewPage && <ToolButton label="Statistics" hint={formatKeys(action("navigation.statistics").keys)} side="bottom" onClick={() => void openStatistics()}>
+    <ChartColumn />
+  </ToolButton>;
+  if (reviewPage && cardStudy) return cardStudyTitle(cardStudy) && !studyFinished
+    ? <>
+      {left != null && <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{left.toLocaleString()} left</span>}
+      <Button size="xs" variant="ghost" onClick={() => void navigate({ to: "/review", search: { module }, replace: true, state: {} })}>Leave study</Button>
+      {statistics}
+    </> : statistics;
+  return <>
+    {reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />}
+    {statistics}
+  </>;
 }
 
 const NormalRootLayout = () => {
@@ -183,8 +207,12 @@ const NormalRootLayout = () => {
   const layout = useRouterState({ select: state => {
     const path = state.location.pathname;
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
-    return ["/", "/review", "/settings"].includes(path) ? "page" : "pane";
+    return ["/", "/review", "/settings", "/statistics"].includes(path) ? "page" : "pane";
   } });
+  const statisticsPage = useRouterState({ select: state => state.location.pathname === "/statistics" });
+  const backToReview = useBackToReview();
+  const openStatistics = useOpenStatistics();
+  useStatisticsShortcut(openStatistics);
   const isPdfReader = layout === "pdf";
   const compactPdfHeader = IS_IPAD && isPdfReader;
   const ownScroll = layout !== "page";
@@ -194,9 +222,18 @@ const NormalRootLayout = () => {
   useCommand({ id: "review.all", icon: Layers, title: "Review all cards", keywords: ["flashcards"],
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
   });
-  const cardScope = useModuleSectionScope();
+  const sectionScope = useModuleSectionScope();
+  useEffect(() => {
+    if (!isTauri()) return;
+    return registerCommand({ id: "review.studyMore", title: studyMoreLabel, icon: Play, keywords: ["custom study", "practice", "cram"],
+      run: () => requestStudyMore(sectionScope),
+    });
+  }, [sectionScope]);
   useCommand({ ...action("navigation.cards"), icon: PanelsTopLeft, keywords: ["browse", "flashcards", "anki"],
-    run: async () => { await navigate({ to: "/cards", search: { module: cardScope } }); },
+    run: async () => { await navigate({ to: "/cards", search: { module: sectionScope } }); },
+  });
+  useCommand({ ...action("navigation.statistics"), icon: ChartColumn, keywords: ["stats", "retention", "reviews", "activity"],
+    run: openStatistics,
   });
   useCommand({
     ...action("settings.open"), icon: Settings,
@@ -273,7 +310,7 @@ const NormalRootLayout = () => {
           <SectionShortcuts />
           <AppSidebar />
           <CreateModule />
-          {isTauri() && <ExportCards />}
+          {isTauri() && <><ExportCards /><ModuleStudySettings /><StudyMore /></>}
           <AddPdf />
 
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
@@ -308,12 +345,14 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC ? <NavigationButtons /> : returnTo === "cards" &&
+              {isTauri() && IS_MAC ? <NavigationButtons /> : statisticsPage
+                ? <ToolButton label="Back to Review" side="bottom" onClick={backToReview}><ArrowLeft /></ToolButton>
+                : returnTo === "cards" &&
                 <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}
               <div id="history-actions">{!(isTauri() && IS_MAC) && <UndoRedo />}</div>
             </div>
           </div>
-          <CommandPalette cardScope={cardScope} />
+          <CommandPalette cardScope={sectionScope} />
           <BackupEditsDialog />
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>

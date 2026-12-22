@@ -233,6 +233,7 @@ pub fn announce(
         | "copy_card_tags"
         | "set_study_options"
         | "apply_anki_study_defaults"
+        | "undo_anki_study_defaults"
         | "extend_new_cards" => ("desktop-cards-changed", serde_json::Value::Null),
         "question_bank_edit"
         | "worksheet_attempt_create"

@@ -13,6 +13,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { cardStudyTitle } from "@/lib/card-study-selection";
 import { cn } from "@/lib/utils";
 import { useMatchRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { isTauri } from "@/lib/backend";
@@ -38,18 +39,20 @@ export function FileBreadcrumb() {
   const isSettings = !!matchRoute({ to: "/settings" });
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
+  const studyTitle = isReview ? cardStudyTitle(search.cardStudy) : undefined;
   const isCards = !!matchRoute({ to: "/cards" });
+  const isStatistics = !!matchRoute({ to: "/statistics" });
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
-  const moduleId = match && !isSettings && !isReview && !isCards && !isFiles && !isQuestions ? match.moduleId : null;
+  const moduleId = match && !isSettings && !isReview && !isCards && !isStatistics && !isFiles && !isQuestions ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const bankEnabled = useBankGate();
-  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : isCards ? "cards" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
-  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isCards || isQuestions) ? search.module : undefined);
+  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview || isStatistics ? "review" : isCards ? "cards" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
+  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isCards || isStatistics || isQuestions) ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
@@ -73,6 +76,7 @@ export function FileBreadcrumb() {
         }
         break;
       case "review":
+        if (isStatistics) { void navigateSection("review", scopedModuleId); break; }
         // The review page is also its section root. Keep the current session.
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
@@ -85,10 +89,13 @@ export function FileBreadcrumb() {
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
           <FileBreadcrumbList>
-            {moduleId || isFiles || isReview || isCards || isQuestions ? (
+            {moduleId || isFiles || isReview || isCards || isStatistics || isQuestions ? (
               <>
                 <BreadcrumbItem className="overflow-visible!">
-                  <ReviewScopeMenu page={page} current={scopedModuleId} />
+                  {isStatistics
+                    ? <ModuleScopeMenu page="statistics" selected={scopedModuleId}
+                        onSelect={module => void navigate({ to: "/statistics", search: previous => ({ ...previous, module }), state: true, replace: true, resetScroll: false })} />
+                    : <ReviewScopeMenu page={page} current={scopedModuleId} />}
                 </BreadcrumbItem>
                 <BreadcrumbSeparator>/</BreadcrumbSeparator>
                 {/* Keep the section controls padded without adding to either separator gap. */}
@@ -97,9 +104,22 @@ export function FileBreadcrumb() {
                     page={page}
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
+                    onReview={isStatistics ? () => void navigateSection("review", scopedModuleId) : undefined}
                     onSectionRoot={desktop && !isCards ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
+                {isStatistics && <>
+                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                  <BreadcrumbItem className="shrink-0">
+                    <BreadcrumbPage data-tauri-drag-region="deep">Statistics</BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>}
+                {studyTitle && <>
+                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbPage className="min-w-0"><MiddleTruncate text={studyTitle} /></BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>}
                 {pdf && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0">

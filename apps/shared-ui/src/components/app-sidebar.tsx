@@ -20,7 +20,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Download, FileText, House, Files, CircleHelp, Layers, PanelsTopLeft, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Download, FileText, House, Files, CircleHelp, Layers, PanelsTopLeft, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -57,6 +57,7 @@ import { IconTooltip } from "@/components/icon-tooltip";
 import { memo, useCallback, useEffect, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
 import { exportCardsLabel, requestCardExport } from "@/lib/card-export";
+import { requestStudySettings, studySettingsLabel } from "./settings/module-study-settings";
 import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
@@ -77,6 +78,7 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
       }}><Plus />Add section</Item>}
       {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
       {isTauri() && <Item onClick={() => requestCardExport({ moduleId })}><Download />{exportCardsLabel}</Item>}
+      {isTauri() && <Item onClick={() => requestStudySettings(moduleId)}><SlidersHorizontal />{studySettingsLabel}</Item>}
       <Item onClick={() => setRenameOpen(true)}>
         <Pencil />
         Rename
@@ -228,7 +230,7 @@ const AppSidebar = () => {
   const sections: { id: ModuleSection; label: string; icon: typeof FileText; active: boolean }[] = [
     { id: "files", label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
-    { id: "review", label: "Review", icon: Layers, active: !moduleId && !!matchRoute({ to: "/review" }) },
+    { id: "review", label: "Review", icon: Layers, active: !moduleId && !!(matchRoute({ to: "/review" }) || matchRoute({ to: "/statistics" })) },
     { id: "cards", label: "Cards", icon: PanelsTopLeft, active: !moduleId && !!matchRoute({ to: "/cards" }) },
   ];
 

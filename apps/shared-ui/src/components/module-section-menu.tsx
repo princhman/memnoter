@@ -22,7 +22,7 @@ export function useModuleSectionScope() {
   const { data: documents = [] } = useDocuments();
   const readerId = location.pathname.match(/^\/files\/([^/]+)\/?$/)?.[1];
   if (readerId) return documents.find(doc => doc.id === decodeURIComponent(readerId))?.moduleId ?? undefined;
-  if (/^\/(files|questions|review|cards)\/?$/.test(location.pathname)) {
+  if (/^\/(files|questions|review|cards|statistics)\/?$/.test(location.pathname)) {
     const scope = (location.search as { module?: unknown }).module;
     return typeof scope === "string" ? scope : undefined;
   }
@@ -68,10 +68,12 @@ export function SectionTooltip({ section, children, allModules = false }: { sect
   return <IconTooltip label={label} hint={formatKeys(keys)} side="right">{children}</IconTooltip>;
 }
 
-export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
+export function ModuleSectionMenu({ page, moduleId, onNotes, onReview, onSectionRoot }: {
   page: ModuleSection;
   moduleId?: string;
   onNotes?: () => void;
+  // Set on a view of Review, such as Statistics.
+  onReview?: () => void;
   onSectionRoot?: () => void;
 }) {
   const bankEnabled = useBankGate();
@@ -97,7 +99,7 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
         <SectionTooltip section="notes"><DropdownMenuRadioItem value="notes" closeOnClick onClick={() => { if (page === "notes") onNotes?.(); }}><FileText aria-hidden="true" />Notes</DropdownMenuRadioItem></SectionTooltip>
         <SectionTooltip section="files"><DropdownMenuRadioItem value="files" closeOnClick onClick={() => { if (page === "files") void navigateSection("files", moduleId); }}><Files aria-hidden="true" />Files</DropdownMenuRadioItem></SectionTooltip>
         {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}
-        <SectionTooltip section="review"><DropdownMenuRadioItem value="review" closeOnClick><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
+        <SectionTooltip section="review"><DropdownMenuRadioItem value="review" closeOnClick onClick={() => { if (page === "review") onReview?.(); }}><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
         <SectionTooltip section="cards"><DropdownMenuRadioItem value="cards" closeOnClick><PanelsTopLeft aria-hidden="true" />Cards</DropdownMenuRadioItem></SectionTooltip>
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
