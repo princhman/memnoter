@@ -1,3 +1,5 @@
+import { requestCardExport } from "@/lib/card-export";
+import { isTauri } from "@/lib/backend";
 import { useRouter } from "@tanstack/react-router";
 import { CirclePause, CirclePlay, Play, Tag, X } from "lucide-react";
 import {
@@ -340,6 +342,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
   const menuProps = {
     onAction: runAction,
     onFlag,
+    onExport: isTauri() && selected.size ? () => requestCardExport({ moduleId, selected: [...selected] }) : undefined,
     flag: single?.metadata.flag,
     canSuspend: !single || !single.metadata.suspended,
     canUnsuspend: !single || single.metadata.suspended,

@@ -15,11 +15,11 @@ import {
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMatchRoute, useNavigate } from "@tanstack/react-router";
 import { appStore, setModulePage } from "@/lib/store";
-import { capabilities, call as invoke } from "../lib/backend.ts";
+import { capabilities, isTauri, call as invoke } from "../lib/backend.ts";
 import { openDesktopWindow } from "@/lib/desktop-windows";
 import { IS_WINDOWS } from "@/lib/platform";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow, ArrowLeft, ArrowUpRight, FileText, Maximize, PanelLeft, Search, SquareChevronRight } from "lucide-react";
+import { AppWindow, ArrowLeft, ArrowUpRight, Download, FileText, Maximize, PanelLeft, Search, SquareChevronRight } from "lucide-react";
 import { MiddleTruncate } from "./middle-truncate";
 import { repeatsNoteLabel } from "./file-breadcrumb-parts";
 import { ToolButton } from "./ui/tool-button";
@@ -41,6 +41,7 @@ import {
   useCommands,
   type Command,
 } from "@/lib/commands";
+import { exportCardsLabel, requestCardExport } from "@/lib/card-export";
 import { FIND_EVENT, requestApp } from "@/lib/app-events";
 import { requestFind } from "@/lib/find-request";
 import { getRecentModuleIds } from "@/lib/recent-modules";
@@ -125,7 +126,7 @@ function Marked({ text }: { text: string }) {
   );
 }
 
-function useBuiltinCommands() {
+function useBuiltinCommands(cardScope?: string) {
   const { toggleSidebar } = useSidebar();
   const { activeEditor } = useActiveEditor();
   const hasEditor = !!activeEditor;
@@ -176,6 +177,15 @@ function useBuiltinCommands() {
       run: async () => { await openDesktopWindow(currentModule); },
     });
   }, [currentModule]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    return registerCommand({
+      id: "cards.export", title: exportCardsLabel, icon: Download,
+      keywords: ["Anki", "CSV"],
+      run: () => requestCardExport({ moduleId: cardScope }),
+    });
+  }, [cardScope]);
 
   // Only offered while a note is open; the request would otherwise wait.
   useEffect(() => {
@@ -263,7 +273,7 @@ const outlineQuery = (moduleId: string) => ({
   },
 });
 
-export function CommandPalette() {
+export function CommandPalette({ cardScope }: { cardScope?: string }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -297,7 +307,7 @@ export function CommandPalette() {
   const commands = useCommands();
   const listId = useId();
 
-  useBuiltinCommands();
+  useBuiltinCommands(cardScope);
 
   // Captured on window, so the editor's own key handling never sees it.
   useEffect(() => {
