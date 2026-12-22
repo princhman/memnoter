@@ -45,7 +45,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     }
     private var drag: ImageDrag?
     private var importing: Task<Void, Never>?
-    private(set) var darkInk: HandwritingImageInk?
     private(set) var images: [DrawingImage] = []
     var origin = CGPoint.zero {
         didSet { if origin != oldValue { layoutImages() } }
@@ -112,11 +111,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
             canvas.addSubview(outline)
             canvas.addSubview(removeButton)
         }
-        updateDarkInk()
-        if let ink = darkInk?.content, let index = canvas.subviews.firstIndex(of: ink),
-           canvas.subviews.suffix(from: index + 1).contains(where: { $0 !== outline && $0 !== removeButton }) {
-            canvas.bringSubviewToFront(ink)
-        }
         if selection != nil, !canvas.subviews.suffix(2).elementsEqual([outline, removeButton]) {
             canvas.bringSubviewToFront(outline)
             canvas.bringSubviewToFront(removeButton)
@@ -132,31 +126,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         content.transform = CGAffineTransform(scaleX: scale, y: scale)
         layoutSelection()
     }
-
-    func updateDarkInk() {
-        guard let canvas, canvas.traitCollection.userInterfaceStyle == .dark, !images.isEmpty else {
-            if let darkInk {
-                canvas?.drawingGestureRecognizer.removeTarget(self, action: #selector(trackInk(_:)))
-                darkInk.content.removeFromSuperview()
-                self.darkInk = nil
-            }
-            return
-        }
-        let ink: HandwritingImageInk
-        if let darkInk { ink = darkInk }
-        else {
-            ink = HandwritingImageInk(canvas: canvas, origin: origin)
-            darkInk = ink
-            if outline.superview == canvas { canvas.insertSubview(ink.content, belowSubview: outline) }
-            canvas.drawingGestureRecognizer.addTarget(self, action: #selector(trackInk(_:)))
-        }
-        ink.useNativeSelection(canvas.tool is PKLassoTool && canvas.drawingGestureRecognizer.isEnabled)
-        var displayed = images
-        if let drag { displayed[drag.index].frame = drag.displayed }
-        ink.update(photos: displayed, origin: origin)
-    }
-
-    @objc private func trackInk(_ gesture: UIGestureRecognizer) { darkInk?.trackTool() }
 
     func restore(_ images: [DrawingImage]) {
         setImages(images, selection: nil)
@@ -180,7 +149,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     private func layoutImages() {
         for image in images { views[image.id]?.frame = localFrame(image) }
         layoutSelection()
-        updateDarkInk()
     }
 
     private func localFrame(_ image: DrawingImage) -> CGRect {
@@ -467,7 +435,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
             let local = next.offsetBy(dx: -origin.x, dy: -origin.y)
             views[images[drag.index].id]?.frame = local
             layoutSelection(frame: local)
-            updateDarkInk()
         case .ended:
             guard let drag else { return }
             self.drag = nil

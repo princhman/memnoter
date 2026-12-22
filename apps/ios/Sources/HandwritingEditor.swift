@@ -84,7 +84,6 @@ import SwiftUI
         self.tool = tool
         if navigating { navigating = false }
         if selectingImages { selectingImages = false }
-        canvas.imageLayer?.updateDarkInk()
     }
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults,
@@ -137,7 +136,6 @@ import SwiftUI
             guard let self, self.applyPencilAction(action) else { return }
             if self.navigating { self.navigating = false }
             if self.selectingImages { self.selectingImages = false }
-            self.canvas.imageLayer?.updateDarkInk()
         })
     }
 
@@ -146,7 +144,6 @@ import SwiftUI
         let handsOnly = navigating || selectingImages
         canvas.drawingGestureRecognizer.isEnabled = !handsOnly
         canvas.panGestureRecognizer.minimumNumberOfTouches = handsOnly || !fingerDrawing ? 1 : 2
-        canvas.imageLayer?.updateDarkInk()
     }
 
     func load() async {
@@ -212,7 +209,7 @@ import SwiftUI
                 let inkBounds = archive.drawing.bounds
                 let inkBottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : inkBounds.maxY
                 let bottom = archive.images.reduce(inkBottom) { max($0, $1.frame.maxY) }
-                let top = max(0, validViewport?.y ?? 0)
+                let top = validViewport?.y ?? 0
                 canvas.restoreView(DrawingViewState(top: top, height: max(1440, max(top, bottom) + 900)),
                                    maximumHeight: .greatestFiniteMagnitude)
             }
@@ -258,7 +255,7 @@ import SwiftUI
         defer { placing = false }
         if let replacement {
             origin = replacement.origin
-            setDrawing(replacement.drawing, sameWorldInk: true)
+            setDrawing(replacement.drawing)
         }
         let zoom = min(canvas.maximumZoomScale, max(canvas.minimumZoomScale, viewport.zoom))
         if abs(canvas.zoomScale - zoom) > 0.0001 { canvas.setZoomScale(zoom, animated: false) }
@@ -337,10 +334,7 @@ import SwiftUI
     }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settleViewport() }
     func scrollViewDidZoom(_ scrollView: UIScrollView) { canvas.imageLayer?.keepControlsInFront() }
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        canvas.imageLayer?.updateDarkInk()
-        settleViewport()
-    }
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { settleViewport() }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         idleSave?.cancel()
@@ -349,8 +343,6 @@ import SwiftUI
         useStart = InkState(drawing: lastDrawing, origin: origin)
         inputShortcuts?.setHistoryTapsEnabled(false)
         updatedDuringTool = false
-        canvas.imageLayer?.updateDarkInk()
-        canvas.imageLayer?.darkInk?.beginTool()
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
@@ -359,10 +351,9 @@ import SwiftUI
         inputShortcuts?.setHistoryTapsEnabled(true)
         if let before { completedStroke = (before, tool.usesInk) }
         if updatedDuringTool, let before {
-            finishStroke(canvasView.drawing, before: before, usesInk: tool.usesInk, endingTool: true)
-        } else {
-            canvas.imageLayer?.darkInk?.endTool(with: nil, origin: origin)
-            if revision != savedRevision { scheduleSave() }
+            finishStroke(canvasView.drawing, before: before, usesInk: tool.usesInk)
+        } else if revision != savedRevision {
+            scheduleSave()
         }
         updatedDuringTool = false
         if layout == .whiteboard && nearWhiteboardEdge { settleViewport() }
@@ -381,30 +372,23 @@ import SwiftUI
                      usesInk: edit?.usesInk ?? false)
     }
 
-    private func finishStroke(_ drawing: PKDrawing, before: InkState, usesInk: Bool, endingTool: Bool = false) {
+    private func finishStroke(_ drawing: PKDrawing, before: InkState, usesInk: Bool) {
         completedStroke = nil
-        let erased = usesInk ? ScribbleDeletion.removingInk(in: drawing, before: before.drawing) : nil
-        if let erased {
+        if usesInk, let erased = ScribbleDeletion.removingInk(in: drawing, before: before.drawing) {
             placing = true
             setDrawing(erased)
             placing = false
         } else {
             lastDrawing = drawing
         }
-        if endingTool {
-            canvas.imageLayer?.darkInk?.endTool(with: erased == nil ? drawing : nil, origin: origin)
-        } else if erased == nil {
-            canvas.imageLayer?.darkInk?.replaceDrawing(drawing, origin: origin)
-        }
         recordUndo(before)
         changed()
     }
 
-    private func setDrawing(_ drawing: PKDrawing, sameWorldInk: Bool = false) {
+    private func setDrawing(_ drawing: PKDrawing) {
         completedStroke = nil
         lastDrawing = drawing
         canvas.drawing = drawing
-        if !sameWorldInk { canvas.imageLayer?.darkInk?.replaceDrawing(drawing, origin: origin) }
     }
 
     private func recordUndo(_ state: InkState) {

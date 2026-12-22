@@ -235,21 +235,14 @@ final class DrawingCanvas: PKCanvasView {
     private var paperTileStyle: String?
     private var paperTileSpacing: CGFloat?
     private var paperSpacing: CGFloat = 28
-    private(set) var paperPattern: UIImage?
     private var updatingViewport = false
     private var pendingTop: CGFloat?
     private(set) var documentSize = DrawingModel.page
-    var paperStyle = "blank" {
-        didSet {
-            updatePaper()
-            imageLayer?.updateDarkInk()
-        }
-    }
+    var paperStyle = "blank" { didSet { updatePaper() } }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         paperTileStyle = nil
         updatePaper()
-        imageLayer?.updateDarkInk()
 
     }
     func updatePaper() {
@@ -260,7 +253,6 @@ final class DrawingCanvas: PKCanvasView {
         paperTileStyle = paperStyle
         paperTileSpacing = paperSpacing
         guard paperStyle != "blank" else {
-            paperPattern = nil
             paper.backgroundColor = .systemBackground
             return
         }
@@ -279,7 +271,6 @@ final class DrawingCanvas: PKCanvasView {
             }
             path.stroke()
         }
-        paperPattern = tile
         paper.backgroundColor = UIColor(patternImage: tile)
     }
 
