@@ -23,7 +23,12 @@ export async function ankiHistory({ cardId, anki }: CardMapping): Promise<Import
       const result = scheduleReview(scheduler, current, review.rating as Grade, review.time, review.durationMs);
       current = { ...current, ...result.card };
       replay = result.card;
-      logs.push(result.log);
+      logs.push(review.kind === undefined ? result.log : {
+        ...result.log,
+        state: states[review.kind],
+        scheduleStatus: review.kind,
+        scheduledDays: review.previousIntervalDays ?? result.log.scheduledDays,
+      });
     }
   }
   // The log estimates FSRS memory. The source card determines when and how it is next studied.

@@ -38,3 +38,17 @@ test("historic answers replay through FSRS and the resulting card can be reviewe
   assert.equal(next.card.reps, anki.reps + 1);
   assert.ok(Number.isFinite(next.card.dueAt));
 });
+
+test("source review categories and previous intervals survive FSRS replay", async () => {
+  const reviews = [
+    { time: 1700000000000, rating: 3, kind: "new", previousIntervalDays: 0 },
+    { time: 1700086400000, rating: 4, kind: "review", previousIntervalDays: 90 },
+    { time: 1701000000000, rating: 1, kind: "relearning", previousIntervalDays: 60 / 86400 },
+  ];
+  const history = await ankiHistory({ cardId: "a", anki: { ...anki, reviews } });
+  const replay = await ankiHistory({ cardId: "a", anki: { ...anki, reviews: reviews.map(({time, rating}) => ({time, rating})) } });
+  assert.deepEqual(history.logs.map(l => [l.state, l.scheduleStatus, l.scheduledDays]), [
+    [0, "new", 0], [2, "review", 90], [3, "relearning", 60 / 86400],
+  ]);
+  assert.deepEqual(history.card, replay.card);
+});

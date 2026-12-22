@@ -13,7 +13,7 @@ export type AnkiModelIdentity = {
   id: number; kind: "basic" | "reversed" | "cloze" | "occlusion";
   fields: (string | null)[]; templates: (string | null)[];
 };
-export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; buried?: boolean; flag?: number; guid?: string; sourceKey?: string; tags?: string[]; originalOrd?: number; originalModel?: AnkiModelIdentity; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number; durationMs?: number }[] };
+export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; buried?: boolean; flag?: number; guid?: string; sourceKey?: string; tags?: string[]; originalOrd?: number; originalModel?: AnkiModelIdentity; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number; durationMs?: number; kind?: AnkiCard["kind"]; previousIntervalDays?: number }[] };
 export type CardMapping = { cardId: string; anki: AnkiCard };
 export type AnkiDeck = { id: number; name: string; cardCount: number; options?: Partial<StudyOptions> };
 export type AnkiContent =

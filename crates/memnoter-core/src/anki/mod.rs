@@ -97,6 +97,8 @@ pub struct AnkiReview {
     pub time: i64,
     pub rating: i64,
     pub duration_ms: i64,
+    pub kind: CardKind,
+    pub previous_interval_days: f64,
 }
 
 /// An Anki card's schedule. Times are epoch milliseconds.

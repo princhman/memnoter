@@ -479,7 +479,7 @@ fn schedules_and_mask_owners_survive_package_reading() {
       update cards set type=2, queue=-1, due=6, flags=19 where id=1003;
       update cards set type=2, queue=2, due=999, odid=11, odue=7 where id=1004;
       insert into revlog values (100,1001,0,3,1,1,2500,1000,1), (200,1001,0,1,1,1,2500,1000,2),
-      (300,1001,0,3,1,1,2500,1000,3), (400,1001,0,4,1,1,2500,1000,4), (500,1001,0,0,1,1,2500,1000,1),
+      (300,1001,0,3,1,60,2500,1000,3), (350,1001,0,1,-60,-60,0,1000,3), (400,1001,0,4,1,1,2500,1000,4), (500,1001,0,0,1,1,2500,1000,1),
       (600,1001,0,4,1,1,2500,1000,5);").unwrap();
     drop(conn);
     let path = dir.0.join("schedule.apkg");
@@ -516,7 +516,7 @@ fn schedules_and_mask_owners_survive_package_reading() {
     assert_eq!(suspended.flag, 3);
     assert_eq!(suspended.tags, ["topic::child", "leech"]);
     assert_eq!(suspended.guid, "guid-2");
-    assert_eq!(package.omitted_reviews, 3);
+    assert_eq!(package.omitted_reviews, 4);
     assert_eq!(
         package.items[2].cards[0].due,
         Some((1000 + 7 * 86400) * 1000)

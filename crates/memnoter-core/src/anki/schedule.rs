@@ -64,7 +64,7 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
         .map_err(db_err)?;
     let mut reviews: HashMap<i64, Vec<AnkiReview>> = HashMap::new();
     let rows = conn
-        .prepare("select cid, id, ease, time, type from revlog order by cid, id")
+        .prepare("select cid, id, ease, time, type, factor, lastIvl from revlog order by cid, id")
         .and_then(|mut statement| {
             statement
                 .query_map([], |row| {
@@ -74,6 +74,8 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
                         row.get::<_, i64>(2)?,
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()
@@ -81,9 +83,9 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
         // A package exported without history has no log.
         .unwrap_or_default();
     let mut omitted = 0;
-    for (cid, time, rating, duration_ms, kind) in rows {
-        // Type 3 includes rated reviews in rescheduling filtered decks.
-        if !(1..=4).contains(&rating) || !(0..=3).contains(&kind) {
+    for (cid, time, rating, duration_ms, kind, factor, previous_interval) in rows {
+        // Filtered reviews have no ease factor when rescheduling is disabled.
+        if !(1..=4).contains(&rating) || !(0..=3).contains(&kind) || (kind == 3 && factor == 0) {
             omitted += 1;
             continue;
         }
@@ -91,6 +93,13 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
             time,
             rating,
             duration_ms,
+            kind: match kind {
+                0 if previous_interval == 0 => CardKind::New,
+                0 => CardKind::Learning,
+                2 => CardKind::Relearning,
+                _ => CardKind::Review,
+            },
+            previous_interval_days: interval_days(previous_interval),
         });
     }
     Ok((cards, reviews, created, omitted))
@@ -133,16 +142,20 @@ impl RawCard {
             original_ord: self.ord,
             original_model: None,
             due,
-            // A negative interval counts seconds.
-            interval_days: if self.interval < 0 {
-                -(self.interval as f64) / 86_400.0
-            } else {
-                self.interval as f64
-            },
+            interval_days: interval_days(self.interval),
             ease: self.factor as f64 / 1000.0,
             reps: self.reps,
             lapses: self.lapses,
             reviews: reviews.remove(&self.id).unwrap_or_default(),
         }
+    }
+}
+
+// A negative interval counts seconds.
+fn interval_days(interval: i64) -> f64 {
+    if interval < 0 {
+        -(interval as f64) / 86_400.0
+    } else {
+        interval as f64
     }
 }
