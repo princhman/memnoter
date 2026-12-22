@@ -29,7 +29,7 @@ test("the desktop note creates, indents, highlights, copies and reloads code blo
         return [];
       } } });
     }).toString()})();`);
-    await page.goto(`http://localhost:${server.httpServer.address().port}/code`, { waitUntil: "commit" });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/code`);
 
     const editor = page.locator(".tiptap[contenteditable=true]");
     const language = page.getByRole("combobox", { name: "Code language" });
@@ -87,7 +87,7 @@ test("the desktop note creates, indents, highlights, copies and reloads code blo
     await page.waitForFunction(() =>
       document.querySelector(".tiptap").editor.getJSON().content[0]?.attrs.language === "rust" &&
       JSON.parse(localStorage.getItem("code-block-updates") || "[]").length > 0);
-    await page.reload({ waitUntil: "commit" });
+    await page.reload();
     assert.equal(await language.inputValue(), "rust");
     assert.equal(await code.textContent(), source);
 

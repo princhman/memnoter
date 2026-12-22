@@ -101,6 +101,13 @@ pub(crate) mod assets {
     // Only at startup, before uploads can run. Leases reference file rows, so a
     // managed UUID with no row cannot belong to any saved note or undo history.
     pub fn cleanup_orphans(conn: &Connection, files_dir: &Path) -> CommandResult<()> {
+        for entry in std::fs::read_dir(files_dir).map_err(db_err)? {
+            let entry = entry.map_err(db_err)?;
+            if entry.file_name().to_string_lossy().starts_with(crate::import::ANKI_STAGING_PREFIX)
+                && entry.file_type().map_err(db_err)?.is_dir() {
+                std::fs::remove_dir_all(entry.path()).map_err(db_err)?;
+            }
+        }
         let modules = conn
             .prepare("select module_id from contents")
             .map_err(db_err)?
@@ -185,9 +192,20 @@ pub fn save_file(
         // A note's first-load cleanup can race a worksheet image paste. Lease
         // uploads before returning their IDs, then promote only after the
         // worksheet's reference has committed. Unknown roots fail closed too.
-        let has_content: bool = tx.query_row("select exists(select 1 from contents where module_id=?1)", [&module_id], |r| r.get(0)).map_err(db_err)?;
-        if has_content && !matches!(crate::worksheets::load(&tx, &module_id)
-            .and_then(|doc| crate::worksheets::read(&doc)), Ok(None)) {
+        let has_content: bool = tx
+            .query_row(
+                "select exists(select 1 from contents where module_id=?1)",
+                [&module_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if has_content
+            && !matches!(
+                crate::worksheets::load(&tx, &module_id)
+                    .and_then(|doc| crate::worksheets::read(&doc)),
+                Ok(None)
+            )
+        {
             crate::asset_refs::retain_worksheet_asset(&tx, &module_id, &id, true)?;
         }
         sync::record_file(&tx, &id, &module_id, &mime_type)?;

@@ -55,6 +55,9 @@ Each rule records the user's words and the date in a comment.
 
 ## Interaction
 
+- **Toasts share the bottom-right corner, with the same styling and margin.**
+  Keep them clear of bottom controls and steady while those controls change.
+  <!-- 2026-12-22: "toasts appeared in 3 different places that is unacceptable, they all should be bottom right" -->
 - **The most-used actions stay visible; an ellipsis holds only secondary
   ones.** Never move a control into an overflow menu because the bar got
   narrower. Anything desktop reveals on hover needs a visible touch path on

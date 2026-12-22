@@ -13,6 +13,7 @@ test('independent harness servers can listen together without choosing ports', a
   try {
     for (let i = 0; i < 2; i++) {
       const server = await harness.createServer({ logLevel: 'silent' });
+      assert.equal(server.config.server.watch, null);
       servers.push(server);
       await server.listen();
     }

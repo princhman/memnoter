@@ -391,13 +391,35 @@ fn owner_cleanup_cannot_delete_referenced_drawing_source_or_preview() {
     let mut txn = doc.transact_mut();
     let image = root.insert(&mut txn, 0, XmlElementPrelim::empty("image"));
     image.insert_attribute(&mut txn, "fileId", preview.clone());
-    image.insert_attribute(&mut txn, "drawing", yrs::Any::from_json(&serde_json::json!({
-        "version": 1, "sourceId": source, "previewId": preview
-    }).to_string()).unwrap());
+    image.insert_attribute(
+        &mut txn,
+        "drawing",
+        yrs::Any::from_json(
+            &serde_json::json!({
+                "version": 1, "sourceId": source, "previewId": preview
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
     let state = txn.encode_state_as_update_v1(&yrs::StateVector::default());
     drop(txn);
-    f.db.lock().unwrap().execute("update contents set state=?1 where module_id='note'", [&state]).unwrap();
-    let removed = cleanup_files(&f.dir, &f.db, "note".into(), vec![preview.clone(), source.clone(), unused.clone()], state, 7).unwrap();
+    f.db.lock()
+        .unwrap()
+        .execute(
+            "update contents set state=?1 where module_id='note'",
+            [&state],
+        )
+        .unwrap();
+    let removed = cleanup_files(
+        &f.dir,
+        &f.db,
+        "note".into(),
+        vec![preview.clone(), source.clone(), unused.clone()],
+        state,
+        7,
+    )
+    .unwrap();
     assert_eq!(removed, vec![unused]);
     for id in [source, preview] {
         assert!(f.row_exists(&id));
@@ -509,9 +531,17 @@ fn same_payload_insert_and_delete_keeps_foreign_drawing_assets_for_undo() {
     let mut txn = doc.transact_mut();
     let image = root.insert(&mut txn, 0, XmlElementPrelim::empty("image"));
     image.insert_attribute(&mut txn, "fileId", preview.clone());
-    image.insert_attribute(&mut txn, "drawing", yrs::Any::from_json(&serde_json::json!({
-        "version":1,"sourceId":source,"previewId":preview
-    }).to_string()).unwrap());
+    image.insert_attribute(
+        &mut txn,
+        "drawing",
+        yrs::Any::from_json(
+            &serde_json::json!({
+                "version":1,"sourceId":source,"previewId":preview
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
     drop(txn);
     let mut txn = doc.transact_mut();
     root.remove_range(&mut txn, 0, 1);
@@ -519,12 +549,21 @@ fn same_payload_insert_and_delete_keeps_foreign_drawing_assets_for_undo() {
     // a valid complete payload whose final visible tree has no image.
     let complete = txn.encode_state_as_update_v1(&yrs::StateVector::default());
     drop(txn);
-    f.db.lock().unwrap().execute("insert into contents_updates values (8, 'other', ?1, 0)", [&complete]).unwrap();
+    f.db.lock()
+        .unwrap()
+        .execute(
+            "insert into contents_updates values (8, 'other', ?1, 0)",
+            [&complete],
+        )
+        .unwrap();
     let assets = vec![source.clone(), preview.clone()];
     assert!(f.cleanup(&assets, &[0, 0], 7).is_empty());
     save_compaction(&f.db, "other".into(), complete, 8).unwrap();
     delete_module_data(&mut f.db.lock().unwrap(), &f.dir.join("files"), "note").unwrap();
-    for id in assets { assert!(f.row_exists(&id)); assert!(f.dir.join("files").join(id).is_file()); }
+    for id in assets {
+        assert!(f.row_exists(&id));
+        assert!(f.dir.join("files").join(id).is_file());
+    }
 }
 
 #[test]
@@ -545,9 +584,13 @@ fn self_contained_image_history_updates_do_not_block_owner_deletion() {
     // A reconnect/snapshot update contains both its structs and their deletes.
     let update = txn.encode_state_as_update_v1(&yrs::StateVector::default());
     drop(txn);
-    f.db.lock().unwrap().execute(
-        "insert into contents_updates values (8, 'other', ?1, 0)", [&update],
-    ).unwrap();
+    f.db.lock()
+        .unwrap()
+        .execute(
+            "insert into contents_updates values (8, 'other', ?1, 0)",
+            [&update],
+        )
+        .unwrap();
     assert!(f.cleanup(std::slice::from_ref(&id), &[0, 0], 7).is_empty());
     delete_module_data(&mut f.db.lock().unwrap(), &f.dir.join("files"), "note").unwrap();
     assert!(f.row_exists(&id));
@@ -809,7 +852,7 @@ fn search_index_follows_module_lifecycle() {
 }
 
 fn compacted_test_state() -> Vec<u8> {
-    use yrs::{ReadTxn, XmlFragment, Transact};
+    use yrs::{ReadTxn, Transact, XmlFragment};
     let doc = yrs::Doc::new();
     let root = doc.get_or_insert_xml_fragment("default");
     let mut txn = doc.transact_mut();

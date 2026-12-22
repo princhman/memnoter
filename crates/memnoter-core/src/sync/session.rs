@@ -236,7 +236,7 @@ impl Session {
             }
             // yrs accepts Yjs v1 updates; fall back to separate updates if a
             // future host enqueues an unsupported encoding.
-            let updates = if updates.len() > 1 {
+            let updates = if updates.len() > 1 && !super::is_register_doc(&doc) {
                 match yrs::merge_updates_v1(updates.iter().map(Vec::as_slice)) {
                     Ok(merged) => vec![merged],
                     Err(_) => updates,

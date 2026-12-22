@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import { AUDIO_FALLBACK, audioLabel, mediaAlt } from "./card-audio.ts";
 import type { DocumentRecord } from "./documents";
 
 export const documentBoundary = "<!-- memnoter:documents -->";
@@ -40,7 +41,7 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
   function render(node: JSONContent): string {
     switch (node.type) {
       case "text": {
-        const raw = node.text ?? "";
+        const raw = (node.text ?? "").split(AUDIO_FALLBACK).join("");
         let value = escapeText(raw);
         for (const mark of node.marks ?? []) {
           if (mark.type === "code") {
@@ -87,7 +88,9 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
         const src: unknown = node.attrs?.src;
         const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : "";
         const path = typeof id === "string" && id ? imagePath(id) : typeof src === "string" ? src : "";
-        return path ? `![${markdownLabel(alt)}](${destination(path)})` : markdownLabel(alt);
+        const audio = audioLabel(alt);
+        const label = markdownLabel(audio?.name ?? mediaAlt(alt));
+        return path ? `${audio ? "" : "!"}[${label}](${destination(path)})` : label;
       }
       case "orderedList":
       case "bulletList":

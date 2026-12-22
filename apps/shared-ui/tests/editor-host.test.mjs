@@ -110,6 +110,7 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
             state: args.moduleId === 'one' ? saved : args.moduleId === 'newer' ? newer : [], updates: [], files: [],
           };
           if (command === 'add_update') value = { id: window.messages.length, bytes: args.bytes };
+          if (command === 'set_card_state') value = [{}];
           if (['sync_cards', 'card_schedules', 'unindexed_card_modules', 'unindexed_modules', 'list_documents'].includes(command)) value = [];
           window.__memnoterBridge.resolve(id, value);
         });
@@ -162,6 +163,13 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
 
     assert.equal(await page.evaluate(() => window.memnoterEditor.navigateSidebar('one', { kind: 'add' })), 'applied');
     await page.evaluate(() => window.memnoterEditor.setBottomInset(380));
+    await page.evaluate(async () => {
+      const { editFromCardDot } = await import('/src/lib/card-dot-actions.ts');
+      await editFromCardDot(['test-card'], [{ field: 'flag', value: 1 }]);
+    });
+    const toaster = page.locator('[data-sonner-toaster][data-x-position="right"][data-y-position="bottom"]');
+    await toaster.getByText('Flagged red', { exact: true }).waitFor();
+    assert.equal(await toaster.evaluate(node => getComputedStyle(node).bottom), '396px');
     const newSection = await latest();
     assert.equal(newSection.sections.find(section => section.key === newSection.focusedKey)?.title, 'Untitled section');
     assert.equal(newSection.sections.length, 5);
@@ -1288,6 +1296,80 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
   }
 });
 
+test('the native card flag palette fits above the bottom inset without moving the note', async () => {
+  const root = new URL('../', import.meta.url).pathname;
+  const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await webkit.launch();
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1024, height: 768 }]) {
+      const page = await browser.newPage({ hasTouch: true, viewport });
+      try {
+        await page.addInitScript(() => {
+          window.cardEdits = [];
+          window.installTestBridge({ native(message) {
+            if (message.kind !== 'call') return;
+            const { id, command, args } = message;
+            let result = [];
+            if (command === 'modules') result = [{ id: 'flags', name: 'Card flags' }];
+            if (command === 'get_content') result = { state: [], updates: [], files: [] };
+            if (command === 'add_update') result = { id: 1, bytes: args.bytes };
+            if (command === 'card_schedules') result = [{ id: 'palette-card', state: 0, dueAt: 0, createdAt: 0, lastReviewAt: null }];
+            if (command === 'set_card_state') window.cardEdits.push(args);
+            queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+          } });
+        });
+        await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+        await page.waitForFunction(() => window.memnoterEditor);
+        await page.evaluate(async () => {
+          await window.memnoterEditor.open('flags');
+          const { flushCardSyncs } = await import('/src/lib/card-sync.ts');
+          const { editFromCardDot } = await import('/src/lib/card-dot-actions.ts');
+          const editor = document.querySelector('.tiptap').editor;
+          editor.commands.setContent('<p>Filler</p>'.repeat(12) + '<p data-card-id="palette-card">Capital of France :: Paris</p>');
+          await flushCardSyncs();
+          editor.commands.setCardSchedules([{ id: 'palette-card', state: 0, dueAt: 0, createdAt: 0, lastReviewAt: null }], Date.now(), editFromCardDot);
+        });
+        const dot = page.locator('.card-info');
+        const popup = page.locator('.card-info-popup');
+        await dot.tap();
+        const closedHeight = await popup.evaluate(node => node.getBoundingClientRect().height);
+        await dot.tap();
+        await dot.evaluate((node, height) => {
+          const bottom = Math.ceil(node.getBoundingClientRect().bottom + height + 18);
+          window.memnoterEditor.setBottomInset(window.innerHeight - bottom);
+        }, closedHeight);
+        const geometry = () => page.evaluate(() => ({
+          dot: document.querySelector('.card-info').getBoundingClientRect().toJSON(),
+          text: document.querySelector('.card-block').getBoundingClientRect().toJSON(),
+          scroll: document.querySelector('.app-scroll-container').scrollTop,
+        }));
+        const original = await geometry();
+        await dot.tap();
+        assert.ok(await popup.evaluate(node => node.getBoundingClientRect().top > node.parentElement.getBoundingClientRect().bottom));
+        const flag = page.getByRole('button', { name: 'Flag', exact: true });
+        await flag.tap();
+        const fits = () => page.waitForFunction(() => {
+          const container = document.querySelector('.app-scroll-container');
+          const bottom = container.getBoundingClientRect().bottom - Number(container.dataset.bottomInset);
+          const popup = document.querySelector('.card-info-popup')?.getBoundingClientRect();
+          return popup?.height > 0 && popup.bottom <= bottom - 8;
+        }, undefined, { timeout: 2000 });
+        await fits();
+        assert.deepEqual(await geometry(), original);
+        await flag.tap();
+        await fits();
+        await flag.tap();
+        await fits();
+        await page.getByRole('button', { name: 'Purple flag', exact: true }).tap();
+        assert.deepEqual(await page.evaluate(() => window.cardEdits.map(args => args.edits)), [[{ field: 'flag', value: 7 }]]);
+      } finally { await page.close(); }
+    }
+  } finally {
+    await browser?.close(); await server.close();
+  }
+});
+
 test('native group card commands publish menu eligibility, preserve content and restore the text responder', { timeout: 60000 }, async () => {
   const root = new URL('../', import.meta.url).pathname;
   const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });
@@ -1359,6 +1441,27 @@ test('native group card commands publish menu eligibility, preserve content and 
           assert.deepEqual(current.cards, []);
           assert.equal(await exec('undo'), true);
           assert.equal((await snapshot()).cards[0].id, identity);
+        }
+        // Writing a card: Enter after the question goes to its answer, and the marker stays.
+        for (const [kind, keys] of [['Block', ['Answer']], ['List', ['First', 'Enter', 'Second', 'Enter', 'Enter', 'After']]]) {
+          await page.evaluate(() => {
+            const e = document.querySelector('.tiptap').editor;
+            e.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+            e.commands.setTextSelection(1);
+          });
+          assert.equal(await exec(`insert${kind}Card`), true);
+          await page.waitForFunction(() => document.activeElement === document.querySelector('.tiptap'));
+          await page.keyboard.type('Question');
+          await page.keyboard.press('Enter');
+          for (const key of keys) {
+            if (key === 'Enter') await page.keyboard.press(key);
+            else await page.keyboard.type(key);
+          }
+          const written = await snapshot();
+          assert.equal(written.cards.length, 1, `${kind} card survives writing its answer: ${written.text}`);
+          assert.equal(written.cards[0].kind, kind === 'List' ? 'list' : 'basic');
+          assert.equal(written.text, kind === 'List' ? 'Question ::listFirstSecond::endAfter' : 'Question ::blockAnswer::end');
+          assert.equal(written.focused, true);
         }
         await page.evaluate(() => {
           const e = document.querySelector('.tiptap').editor;

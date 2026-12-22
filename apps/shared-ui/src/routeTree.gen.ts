@@ -10,9 +10,11 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as TodoRouteImport } from './routes/todo'
+import { Route as StatisticsRouteImport } from './routes/statistics'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ReviewRouteImport } from './routes/review'
 import { Route as QuestionsRouteImport } from './routes/questions'
+import { Route as CardsRouteImport } from './routes/cards'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as FilesIndexRouteImport } from './routes/files/index'
 import { Route as ModuleIdIndexRouteImport } from './routes/$moduleId/index'
@@ -21,6 +23,11 @@ import { Route as FilesDocumentIdRouteImport } from './routes/files/$documentId'
 const TodoRoute = TodoRouteImport.update({
   id: '/todo',
   path: '/todo',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StatisticsRoute = StatisticsRouteImport.update({
+  id: '/statistics',
+  path: '/statistics',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -36,6 +43,11 @@ const ReviewRoute = ReviewRouteImport.update({
 const QuestionsRoute = QuestionsRouteImport.update({
   id: '/questions',
   path: '/questions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CardsRoute = CardsRouteImport.update({
+  id: '/cards',
+  path: '/cards',
   getParentRoute: () => rootRouteImport,
 } as any)
 const IndexRoute = IndexRouteImport.update({
@@ -61,9 +73,11 @@ const FilesDocumentIdRoute = FilesDocumentIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/cards': typeof CardsRoute
   '/questions': typeof QuestionsRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
+  '/statistics': typeof StatisticsRoute
   '/todo': typeof TodoRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId/': typeof ModuleIdIndexRoute
@@ -71,9 +85,11 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/cards': typeof CardsRoute
   '/questions': typeof QuestionsRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
+  '/statistics': typeof StatisticsRoute
   '/todo': typeof TodoRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId': typeof ModuleIdIndexRoute
@@ -82,9 +98,11 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/cards': typeof CardsRoute
   '/questions': typeof QuestionsRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
+  '/statistics': typeof StatisticsRoute
   '/todo': typeof TodoRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId/': typeof ModuleIdIndexRoute
@@ -94,9 +112,11 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/cards'
     | '/questions'
     | '/review'
     | '/settings'
+    | '/statistics'
     | '/todo'
     | '/files/$documentId'
     | '/$moduleId/'
@@ -104,9 +124,11 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/cards'
     | '/questions'
     | '/review'
     | '/settings'
+    | '/statistics'
     | '/todo'
     | '/files/$documentId'
     | '/$moduleId'
@@ -114,9 +136,11 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/cards'
     | '/questions'
     | '/review'
     | '/settings'
+    | '/statistics'
     | '/todo'
     | '/files/$documentId'
     | '/$moduleId/'
@@ -125,9 +149,11 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  CardsRoute: typeof CardsRoute
   QuestionsRoute: typeof QuestionsRoute
   ReviewRoute: typeof ReviewRoute
   SettingsRoute: typeof SettingsRoute
+  StatisticsRoute: typeof StatisticsRoute
   TodoRoute: typeof TodoRoute
   FilesDocumentIdRoute: typeof FilesDocumentIdRoute
   ModuleIdIndexRoute: typeof ModuleIdIndexRoute
@@ -141,6 +167,13 @@ declare module '@tanstack/react-router' {
       path: '/todo'
       fullPath: '/todo'
       preLoaderRoute: typeof TodoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/statistics': {
+      id: '/statistics'
+      path: '/statistics'
+      fullPath: '/statistics'
+      preLoaderRoute: typeof StatisticsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -162,6 +195,13 @@ declare module '@tanstack/react-router' {
       path: '/questions'
       fullPath: '/questions'
       preLoaderRoute: typeof QuestionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/cards': {
+      id: '/cards'
+      path: '/cards'
+      fullPath: '/cards'
+      preLoaderRoute: typeof CardsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/': {
@@ -197,9 +237,11 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  CardsRoute: CardsRoute,
   QuestionsRoute: QuestionsRoute,
   ReviewRoute: ReviewRoute,
   SettingsRoute: SettingsRoute,
+  StatisticsRoute: StatisticsRoute,
   TodoRoute: TodoRoute,
   FilesDocumentIdRoute: FilesDocumentIdRoute,
   ModuleIdIndexRoute: ModuleIdIndexRoute,

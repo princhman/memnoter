@@ -84,7 +84,7 @@ export function applyRemoteChanges(result: ApplyResult, reindex: boolean) {
     // Card schedules are under the due counts' key too.
     void queryClient.invalidateQueries({ queryKey: dueCountsKey });
   }
-  // PDF names and deletions arrive in the vault; the list is a cheap local query.
+  // Todo changes and PDF metadata both arrive in the vault.
   void refreshTodos();
   void queryClient.invalidateQueries({ queryKey: documentsKey });
 }

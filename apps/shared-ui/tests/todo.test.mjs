@@ -391,6 +391,10 @@ test("a deleted todo collapses, hands on the keyboard and comes back with Undo",
   await row("Newer").waitFor({ state: "detached" });
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Older");
   await until(async () => (await saved("Newer"))?.deleted);
+  assert.equal(await page.getByRole("button", { name: "Undo" }).evaluate(button => {
+    const toaster = button.closest("[data-sonner-toaster]");
+    return [toaster?.dataset.yPosition, toaster?.dataset.xPosition].join("-");
+  }), "bottom-right");
   await page.getByRole("button", { name: "Undo" }).click();
   await row("Newer").waitFor();
   await until(async () => (await saved("Newer"))?.deleted === false);

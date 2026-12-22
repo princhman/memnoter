@@ -10,6 +10,7 @@ import { SavedImage as ImageWithView, InlineImage as InlineImageWithView } from 
 import { InlineMathView } from "./inline-math-view";
 import { registerCommand } from "@/lib/commands";
 import { noteInsertCommands } from "./note-shortcuts";
+import type { InsertCommandOptions } from "./insert-menu";
 import { SlashCommand } from "./slash-menu";
 import { LatexSuggest } from "./latex-menu";
 
@@ -40,6 +41,8 @@ import { noteExtensions } from "@/lib/editor-schema";
 import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
+import { editFromCardDot } from "@/lib/card-dot-actions";
+import { requestSectionReview } from "@/lib/review-resume";
 import { useCardReveal } from "@/lib/card-reveal";
 import {
   TableOfContents,
@@ -69,11 +72,13 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     catch (error) { setDrawingError(error instanceof Error ? error.message : String(error)); }
   }, [moduleId]);
 
-  const insertOptions = useMemo(() => ({
+  const insertOptions = useMemo<InsertCommandOptions>(() => ({
     insertImages,
+    insertAudio: (editor, files, position) => { void insertImages(editor, files, position, undefined, true); },
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
     notesShortcuts: true,
-  }), [insertImages, launchDrawing]);
+    reviewSection: host.isNative ? undefined : (section, heading) => requestSectionReview(moduleId, section, heading),
+  }), [insertImages, launchDrawing, host.isNative, moduleId]);
 
   const editor = useEditor(
     {
@@ -215,7 +220,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   useSearchIndexing(editor, moduleId, isSuccess && !newerVersion);
 
   useCardSync(editor, moduleId, isSuccess && !newerVersion);
-  useCardSchedules(editor, moduleId, isSuccess);
+  useCardSchedules(editor, moduleId, isSuccess, editFromCardDot);
   useCardReveal(editor, moduleId, isSuccess);
 
   // pass editor into the context
@@ -260,7 +265,8 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
       </> : <>
       <MentionedIn target={{ kind: "module", id: moduleId, nodeId: null, locator: null }} />
       <HeadingActionOverlay editor={editor} moduleId={moduleId}>
-        <EditorContent editor={editor} className="relative" />
+        {/* An empty note says how to start; see `.note-start-hint`. */}
+        <EditorContent editor={editor} className="note-start-hint relative" />
       </HeadingActionOverlay>
       <TextBubbleMenu editor={editor} notesShortcuts />
       <LinkMenu editor={editor} />

@@ -34,7 +34,10 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await page.goto(url);
     await page.getByRole('region',{name:'Question bank',exact:true}).waitFor();
     const crop=async({waitForDialog=true}={})=>{
-      const tool = page.getByRole('button',{name:'Crop question',exact:true});
+      // Saving re-arms the tool. Read its pressed state only after the pending
+      // dialog releases it, so a queued click cannot switch it back off.
+      const tool = page.getByRole('button',{name:'Crop question',exact:true}).and(page.locator(':enabled'));
+      await tool.waitFor();
       if (await tool.getAttribute('aria-pressed') !== 'true') await tool.click();
       const area=page.getByLabel('Drag a region on this PDF page').first();await area.waitFor();
       const box=await area.boundingBox();await page.mouse.move(box.x+box.width*.25,box.y+box.height*.25);await page.mouse.down();await page.mouse.move(box.x+box.width*.75,box.y+box.height*.75);await page.mouse.up();

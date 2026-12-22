@@ -1,3 +1,4 @@
+import { audioExtension } from "./card-audio";
 import type { JSONContent } from "@tiptap/core";
 import { useEffect } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
@@ -37,7 +38,7 @@ export function noteFilename(module: Module) {
 }
 
 export function backupImageExtension(mime: string) {
-  return /^image\/([a-z0-9]+)(?:\+xml)?$/.exec(mime)?.[1] ?? "bin";
+  return audioExtension(mime) ?? /^image\/([a-z0-9]+)(?:\+xml)?$/.exec(mime)?.[1] ?? "bin";
 }
 
 export function backupPdfAppendix(pdfs: Awaited<ReturnType<typeof listDocuments>>, moduleId: string, prefix = "") {

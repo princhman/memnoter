@@ -1,3 +1,4 @@
+import { AUDIO_FALLBACK, audioLabel, isBackMedia } from "./card-audio.ts";
 import { outline } from "./outline.ts";
 import { basicCardId, clozeCardId, occlusionCardId, parseCardId } from "./card-id.ts";
 export { blockIdOf } from "./card-id.ts";
@@ -32,6 +33,7 @@ export type CardKind = "basic" | "cloze" | "occlusion" | "list";
 export type Segment =
   | { type: "text"; text: string; marks?: string[]; highlightColor?: string }
   | { type: "math"; tex: string; highlightColor?: string; display?: boolean }
+  | { type: "image"; fileId: string; alt: string }
   | { type: "break" }
   // The answer of a cloze card, highlighted on the back.
   | { type: "cloze"; children: Segment[] }
@@ -71,11 +73,19 @@ export type BlockSyntax = {
 type Unit =
   | { type: "char"; char: string; marks: string[]; highlightColor?: string; syntax: boolean; at: number }
   | { type: "math"; tex: string; highlightColor?: string; at: number; size: number }
+  | (Extract<Segment, { type: "image" }> & { at: number })
   | { type: "break"; at: number };
 
 const KEPT_MARKS = new Set(["bold", "italic", "underline", "strike", "code", "highlight"]);
 
-function unitsOf(block: Node): Unit[] {
+function imageSegment(node: Node): Extract<Segment, { type: "image" }> | undefined {
+  const { fileId, alt } = node.attrs;
+  if (isImageNode(node) && typeof fileId === "string" && fileId) {
+    return { type: "image", fileId, alt: typeof alt === "string" ? alt : "" };
+  }
+}
+
+function unitsOf(block: Node, includeImages: boolean | "audio" = false): Unit[] {
   const units: Unit[] = [];
   block.forEach((child, offset) => {
     const highlight = child.marks.find(mark => mark.type.name === "highlight");
@@ -100,8 +110,10 @@ function unitsOf(block: Node): Unit[] {
       });
     } else if (child.type.name === "hardBreak") {
       units.push({ type: "break", at: offset });
+    } else if (includeImages) {
+      const image = imageSegment(child);
+      if (image && (includeImages === true || audioLabel(image.alt))) units.push({ ...image, at: offset });
     }
-    // Inline images and other atoms are not card content.
   });
   return units;
 }
@@ -110,10 +122,10 @@ const isSyntax = (unit: Unit | undefined, char: string) =>
   unit?.type === "char" && unit.syntax && unit.char === char;
 
 const isWordChar = (unit: Unit | undefined) =>
-  unit?.type === "char" && !/\s/.test(unit.char);
+  unit?.type === "char" && unit.char !== AUDIO_FALLBACK && !/\s/.test(unit.char);
 
 const hasContent = (units: Unit[]) =>
-  units.some((unit) => unit.type === "math" || (unit.type === "char" && /\S/.test(unit.char)));
+  units.some((unit) => unit.type === "math" || (unit.type === "image" && !!audioLabel(unit.alt)) || (unit.type === "char" && unit.char !== AUDIO_FALLBACK && /\S/.test(unit.char)));
 
 function unitEnd(unit: Unit) {
   if (unit.type === "char") return unit.at + unit.char.length;
@@ -127,7 +139,7 @@ function span(units: Unit[], from: number, to: number): Range {
 
 function trim(units: Unit[]) {
   const blank = (unit: Unit) =>
-    unit.type === "break" || (unit.type === "char" && /\s/.test(unit.char));
+    unit.type === "break" || (unit.type === "char" && (unit.char === AUDIO_FALLBACK || /\s/.test(unit.char)));
   let start = 0;
   let end = units.length;
   while (start < end && blank(units[start])) start++;
@@ -140,7 +152,8 @@ function segmentsOf(units: Unit[]): Segment[] {
   for (const unit of units) {
     if (unit.type === "math") segments.push({ type: "math", tex: unit.tex, ...(unit.highlightColor ? { highlightColor: unit.highlightColor } : {}) });
     else if (unit.type === "break") segments.push({ type: "break" });
-    else {
+    else if (unit.type === "image") segments.push({ type: "image", fileId: unit.fileId, alt: unit.alt });
+    else if (unit.char !== AUDIO_FALLBACK) {
       const last = segments[segments.length - 1];
       const marks = unit.marks.length ? unit.marks : undefined;
       if (last?.type === "text" && String(last.marks) === String(marks) && last.highlightColor === unit.highlightColor) {
@@ -184,7 +197,9 @@ function parseBlockSyntax(block: Node): BlockSyntax {
   // has neither `{{` nor `::` has none; skip building per-character units.
   const plain = block.textContent;
   if (!plain.includes("{{") && !plain.includes("::")) return syntax;
-  const units = unitsOf(block);
+  const faces = unitsOf(block, true);
+  // Keep parsing delimiters with the same units as existing cards.
+  const units = faces.some(unit => unit.type === "image") ? faces.filter(unit => unit.type !== "image") : faces;
 
   // Clozes do not nest: the last `{{` before a `}}` opens it.
   const clozes: { open: number; close: number }[] = [];
@@ -194,7 +209,12 @@ function parseBlockSyntax(block: Node): BlockSyntax {
       open = i;
       i++;
     } else if (open !== null && isSyntax(units[i], "}") && isSyntax(units[i + 1], "}")) {
-      if (hasContent(units.slice(open + 2, i))) clozes.push({ open, close: i });
+      const from = unitEnd(units[open + 1]);
+      const to = units[i].at;
+      if (hasContent(units.slice(open + 2, i)) ||
+          faces.some(unit => unit.type === "image" && unit.at >= from && unit.at < to)) {
+        clozes.push({ open, close: i });
+      }
       open = null;
       i++;
     }
@@ -204,7 +224,8 @@ function parseBlockSyntax(block: Node): BlockSyntax {
     for (const { open, close } of clozes) {
       syntax.clozes.push({
         open: span(units, open, open + 2),
-        inner: span(units, open + 2, close),
+        // Existing cloze IDs are anchored to the text and math positions.
+        inner: open + 2 < close ? span(units, open + 2, close) : { from: unitEnd(units[open + 1]), to: units[close].at },
         close: span(units, close, close + 2),
       });
     }
@@ -222,9 +243,10 @@ function parseBlockSyntax(block: Node): BlockSyntax {
       !isWordChar(units[i - 1]) &&
       !isWordChar(units[i + width])
     ) {
-      syntax.separator = span(units, i, i + width);
-      const front = trim(units.slice(0, i));
-      const back = trim(units.slice(i + width));
+      const separator = span(units, i, i + width);
+      syntax.separator = separator;
+      const front = trim(faces === units ? units.slice(0, i) : faces.filter(unit => unit.at < separator.from));
+      const back = trim(faces === units ? units.slice(i + width) : faces.filter(unit => unit.at >= separator.to));
       if (hasContent(front) && hasContent(back)) {
         syntax.cards.push({ kind: "basic", front: segmentsOf(front), back: segmentsOf(back) });
         if (width === 3) syntax.cards.push({ kind: "basic", front: segmentsOf(back), back: segmentsOf(front) });
@@ -277,13 +299,13 @@ export function validatedClozeGroups(value: unknown): string[][] {
 }
 
 function clozeSide(block: Node, syntax: BlockSyntax, targets: number[], reveal: boolean): Segment[] {
-  const units = unitsOf(block);
+  const units = unitsOf(block, true).filter(unit => reveal || unit.type !== "image" || !isBackMedia(unit.alt));
   const selected = new Set(targets);
   const segments: Segment[] = [];
   let start = 0;
-  syntax.clozes.forEach(({ open, inner, close }, index) => {
+  syntax.clozes.forEach(({ open, close }, index) => {
     segments.push(...segmentsOf(units.filter((unit) => unit.at >= start && unit.at < open.from)));
-    const answer = segmentsOf(units.filter((unit) => unit.at >= inner.from && unit.at < inner.to));
+    const answer = segmentsOf(units.filter((unit) => unit.at >= open.to && unit.at < close.from));
     if (selected.has(index)) segments.push(reveal ? { type: "cloze", children: answer } : { type: "blank" });
     else if (reveal) segments.push(...answer);
     else segments.push({ type: "hidden", children: answer });
@@ -453,7 +475,7 @@ function noteSide(doc: Node, note: ClozeNote, cardPos: number, targets: number[]
       const syntax = isCardBlock(node) ? parseBlock(node) : null;
       children = syntax?.clozes.length
         ? clozeSide(node, syntax, pos === cardPos ? targets : [], reveal)
-        : segmentsOf(unitsOf(node));
+        : segmentsOf(unitsOf(node, true).filter(unit => reveal || unit.type !== "image" || !isBackMedia(unit.alt)));
     }
     if (children.length) blocks.push({ type: "block", children, ...listPlace(doc, pos) });
     return false;
@@ -496,22 +518,26 @@ export function cardGroupsOf(doc: Node): CardGroup[] {
     while (end < blocks.length && !(blocks[end].node.type.name === "paragraph" && blocks[end].node.textContent === "::end" && unitsOf(blocks[end].node).every(u => u.type === "char" && u.syntax))) end++;
     const closer = end < blocks.length ? blocks[end].pos : null;
     const answers = blocks.slice(i + 1, end);
-    const supported = (n: Node): boolean => ["paragraph", "heading", "mathBlock"].includes(n.type.name) || ["bulletList", "orderedList", "listItem"].includes(n.type.name) && Array.from({ length: n.childCount }, (_, j) => n.child(j)).every(supported);
+    const isBlock = opener.kind === "block";
+    const supported = (n: Node): boolean => ["paragraph", "heading", "mathBlock"].includes(n.type.name) || (isBlock && !!imageSegment(n)) || ["bulletList", "orderedList", "listItem"].includes(n.type.name) && Array.from({ length: n.childCount }, (_, j) => n.child(j)).every(supported);
     const faces = (n: Node, at: number): Segment[] => {
       const face: Segment[] = [];
       const add = (child: Node, position: number) => {
-        if (!child.isTextblock) return true;
-        face.push({ type: "block", children: child.type.name === "mathBlock" ? displayMath(child) : segmentsOf(unitsOf(child)), ...listPlace(doc, position) });
+        const image = isBlock ? imageSegment(child) : undefined;
+        if (!child.isTextblock && !image) return true;
+        const children = image ? [image] : child.type.name === "mathBlock" ? displayMath(child) : segmentsOf(unitsOf(child, isBlock || "audio"));
+        face.push({ type: "block", children, ...listPlace(doc, position) });
         return false;
       };
-      if (n.isTextblock) add(n, at); else n.descendants((child, offset) => add(child, at + 1 + offset));
+      if (add(n, at)) n.descendants((child, offset) => add(child, at + 1 + offset));
       return face;
     };
     const list = answers.length === 1 && ["bulletList", "orderedList"].includes(answers[0].node.type.name) ? answers[0] : null;
     const steps: Segment[][] = [];
     if (opener.kind === "list" && list) list.node.forEach((item, offset) => steps.push(faces(item, list.pos + 1 + offset)));
     else if (opener.kind === "block") steps.push(answers.flatMap(({ node, pos }) => faces(node, pos)));
-    const content = opener.kind === "list" ? list !== null && steps.length > 0 && Array.from({length: list.node.childCount}, (_, j) => list.node.child(j).textContent.trim()).every(Boolean) : answers.some(b => b.node.textContent.trim());
+    const content = opener.kind === "list" ? list !== null && steps.length > 0 && Array.from({length: list.node.childCount}, (_, j) => list.node.child(j).textContent.trim()).every(Boolean)
+      : answers.some(b => b.node.textContent.trim()) || steps[0].some(block => block.type === "block" && block.children.some(child => child.type === "image"));
     const valid = closer !== null && !!node.textContent.slice(0, opener.from).trim() && !!content && answers.every(b => supported(b.node) && !groupOpener(b.node)) && !node.attrs.clozeNote;
     groups.push({ node, kind: opener.kind, from: pos, to: closer === null ? (answers[answers.length - 1]?.pos ?? pos) + (answers[answers.length - 1]?.node.nodeSize ?? node.nodeSize) : closer + blocks[end].node.nodeSize, marker: { from: pos + 1 + opener.from, to: pos + 1 + opener.to }, closer, answers, steps, valid, hint: closer === null ? "Finish with ::end" : !node.textContent.slice(0, opener.from).trim() ? "Add a question" : opener.kind === "list" ? "Add a list item" : "Add an answer" });
     // Suppress nested syntax only inside complete groups.
@@ -539,7 +565,7 @@ export function extractCards(doc: Node): ExtractedCard[] {
     if (group) {
       if (pos === group.from && group.valid && typeof node.attrs.cardId === "string" && !seen.has(node.attrs.cardId)) {
         seen.add(node.attrs.cardId);
-        cards.push({ id: node.attrs.cardId, blockId: node.attrs.cardId, kind: group.kind === "list" ? "list" : "basic", front: segmentsOf(trim(unitsOf(node).filter(u => u.at < group.marker.from - pos - 1))), back: group.kind === "list" ? group.steps.map(children => ({ type: "block" as const, children, revealStep: true as const })) : group.steps[0], section });
+        cards.push({ id: node.attrs.cardId, blockId: node.attrs.cardId, kind: group.kind === "list" ? "list" : "basic", front: segmentsOf(trim(unitsOf(node, group.kind === "block" || "audio").filter(u => u.at < group.marker.from - pos - 1))), back: group.kind === "list" ? group.steps.map(children => ({ type: "block" as const, children, revealStep: true as const })) : group.steps[0], section });
       }
       return false;
     }

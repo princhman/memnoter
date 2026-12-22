@@ -1,31 +1,31 @@
-import { Home } from "@/components/home";
+import { Welcome } from "@/components/welcome";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { isSecondaryWindow, call as invoke } from "../lib/backend.ts";
 import { appStore, setOpenedModule } from "@/lib/store";
 import type { Module } from "@/lib/types";
 
-// Reopen the last module only on launch; later visits to "/" are deliberate.
-let hasRestoredModule = false;
+// Where "/" leads when there are modules but no note to reopen: after the open
+// module is deleted, and on a launch with nothing to restore.
+const START_PAGE = { to: "/review" } as const;
+
+// Reopen the last module only when the app starts here; later visits are not a launch.
+let launching = window.location.pathname === "/";
 
 export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): { module?: string } =>
-    typeof search.module === "string" ? { module: search.module } : {},
   beforeLoad: async () => {
-    if (hasRestoredModule) return;
-    hasRestoredModule = true;
-
-    const moduleId = isSecondaryWindow()
+    const reopen = !launching ? null : isSecondaryWindow()
       ? appStore.state.openedModuleId ?? window.__memnoterInitialModule
       : appStore.state.openedModuleId;
-    if (!moduleId) return;
+    launching = false;
 
     const modules = await invoke<Module[]>("modules").catch(() => []);
-    if (!modules.some((module) => module.id === moduleId)) {
+    if (reopen) {
+      if (modules.some((module) => module.id === reopen)) {
+        throw redirect({ to: "/$moduleId", params: { moduleId: reopen }, replace: true });
+      }
       setOpenedModule(null);
-      return;
     }
-
-    throw redirect({ to: "/$moduleId", params: { moduleId }, replace: true });
+    if (modules.length) throw redirect({ ...START_PAGE, replace: true });
   },
-  component: Home,
+  component: Welcome,
 });

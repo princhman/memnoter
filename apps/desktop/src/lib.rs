@@ -4,6 +4,7 @@ use tauri::{Emitter, Manager};
 mod latex;
 mod import_folder;
 mod import_anki;
+mod export_cards;
 mod pdf_picker;
 mod local_backup;
 #[cfg(target_os = "macos")]
@@ -221,9 +222,15 @@ pub fn run() {
             import_folder::pick_import_folder,
             import_folder::pick_import_image_folder,
             import_anki::pick_anki_package,
+            import_anki::open_anki_bytes,
             import_anki::read_anki_media,
+            import_anki::begin_anki_media,
+            import_anki::stage_anki_media,
             import_anki::import_anki_module,
+            import_anki::discard_anki_media,
             import_anki::close_anki_package,
+            export_cards::export_cards,
+            export_cards::cancel_card_export,
             pdf_picker::pick_pdfs,
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,

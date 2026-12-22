@@ -195,7 +195,7 @@ export function OcclusionEditor({ src, masks: initial, onCancel, onSave }: { src
       setSelected([]);
     } else onCancel();
   }}>
-    <DialogContent ref={dialog} className="occlusion-dialog block overscroll-contain any-pointer-coarse:px-6 sm:max-w-none" showCloseButton={false} onKeyDown={onKeyDown}>
+    <DialogContent ref={dialog} initialFocus={dialog} className="occlusion-dialog block overscroll-contain any-pointer-coarse:px-6 sm:max-w-none" showCloseButton={false} onKeyDown={onKeyDown}>
     <DialogHeader className="mb-3">
       <DialogTitle>Image occlusion</DialogTitle>
       <DialogDescription>Drag to hide part of the image. Shift-click masks or tap them with Select, then choose Join to make one card. Drag a mask to move it or its handles to resize it.</DialogDescription>
