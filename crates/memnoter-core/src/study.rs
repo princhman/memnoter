@@ -582,12 +582,10 @@ pub(crate) fn add_section_filter(
     args: &mut Vec<rusqlite::types::Value>,
     section: Option<&[String]>,
 ) {
-    if let Some(section) = section.filter(|path| !path.is_empty()) {
-        sql.push_str(
-            " and not exists (select 1 from json_each(?) prefix
-             where json_extract(c.section, '$[' || prefix.key || ']') is not prefix.value)",
-        );
-        args.push(json!(section).to_string().into());
+    for (depth, title) in section.unwrap_or_default().iter().enumerate() {
+        sql.push_str(" and json_extract(c.section, ?) is ?");
+        args.push(format!("$[{depth}]").into());
+        args.push(title.clone().into());
     }
 }
 
@@ -675,7 +673,7 @@ impl Policy {
 
     pub(crate) fn simple_queue(&self) -> bool {
         !self.whole_day()
-            && !self.settings.has_limits()
+            && !self.has_limits()
             && matches!(
                 self.settings.global.study.new_card_order,
                 NewCardOrder::Created
@@ -689,6 +687,10 @@ impl Policy {
 
     pub(crate) fn whole_day(&self) -> bool {
         self.settings.global.whole_day_at_once
+    }
+
+    pub(crate) fn has_limits(&self) -> bool {
+        self.settings.has_limits()
     }
 
     pub(crate) fn options(&self, module: &str) -> CommandResult<StudyOptions> {
@@ -728,7 +730,7 @@ impl Policy {
         all: bool,
         extra_new: u32,
     ) -> CommandResult<Vec<usize>> {
-        if !self.settings.has_limits() {
+        if !self.has_limits() {
             return Ok((0..cards.len()).collect());
         }
         let global = &self.settings.global.study;

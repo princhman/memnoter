@@ -4,6 +4,7 @@ use memnoter_core::{
 };
 use std::sync::{Mutex, OnceLock};
 use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::Manager;
 
 static SESSIONS: OnceLock<Mutex<Sessions>> = OnceLock::new();
 
@@ -85,15 +86,24 @@ pub(crate) fn stage_anki_media(request: Request<'_>) -> CommandResult<()> {
 
 #[tauri::command(async)]
 pub(crate) fn import_anki_module(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, std::sync::Arc<Core>>,
     request: Request<'_>,
 ) -> CommandResult<String> {
     let (id, bytes) = staging_payload(&request)?;
-    SESSIONS
+    let module_id = SESSIONS
         .get_or_init(Default::default)
         .lock()
         .map_err(|e| e.to_string())?
-        .commit_media(id, state.inner(), bytes)
+        .commit_media(id, state.inner(), bytes)?;
+    crate::windows::announce(
+        window.app_handle(),
+        window.label(),
+        "import_anki_module",
+        &serde_json::Value::Null,
+        &serde_json::Value::Null,
+    );
+    Ok(module_id)
 }
 
 #[tauri::command(async)]

@@ -383,7 +383,21 @@ const REVIEWED_SIBLING: &str = "c.kind='basic' and s.kind='basic'
 const SIDEBAR_OVERLAY: &str =
     "suspended or buried_until is not null or reset_revision is not null or override_revision is not null";
 
+fn has_schedule_overlay(conn: &Connection) -> CommandResult<bool> {
+    conn.prepare_cached(&format!(
+        "select exists(select 1 from card_metadata where {SIDEBAR_OVERLAY})
+             or exists(select 1 from study_options where field='burySiblings' and value='true')",
+    ))
+    .map_err(db_err)?
+    .query_row([], |row| row.get(0))
+    .map_err(db_err)
+}
+
 pub(crate) fn review_availability() -> String {
+    review_availability_with_filter("")
+}
+
+fn review_availability_with_filter(filter: &str) -> String {
     format!(
         "with schedule_overlay as (
             select c.*, coalesce(meta.suspended,0) as suspended, meta.buried_until,
@@ -391,7 +405,7 @@ pub(crate) fn review_availability() -> String {
                 meta.reset_revision, meta.override_revision,
                 (meta.reset_revision is not null) as reset,
                 (meta.override_revision is not null) as override_active
-            from cards c left join card_metadata meta on meta.card_id=c.id
+            from cards c left join card_metadata meta on meta.card_id=c.id {filter}
         ), effective_cards as (
             select id,module_id,kind,front,back,section,created_at,deleted_at,
                 suspended,buried_until,flag,reset_at,override_due,override_set_at,reps as stored_reps,
@@ -536,7 +550,7 @@ fn due_cards(
     legacy_due_cards(db, module_id, now, created_at_cutoff)
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct QueueScope<'a> {
     module: Option<&'a str>,
     section: Option<&'a [String]>,
@@ -558,10 +572,25 @@ fn queue_candidates(
     } else {
         "null"
     };
+    let availability = if selection.is_none()
+        && (scope.section.is_some() || scope.with_paths)
+        && !has_schedule_overlay(conn)?
+    {
+        format!(
+            "with review_cards as (
+                select c.id,c.module_id,c.state,c.due_at,c.created_at,c.section,c.deleted_at,c.last_review_at,
+                    0 as suspended, 0 as buried_until,
+                    coalesce(s.last_review_at+{SIBLING_DELAY_MS},0) as available_at,
+                    max(c.due_at,coalesce(s.last_review_at+{SIBLING_DELAY_MS},0)) as review_due_at
+                from cards c left join cards s on {REVIEWED_SIBLING}
+             )"
+        )
+    } else {
+        review_availability()
+    };
     let mut sql = format!(
-        "{} select c.id,c.module_id,c.state,c.due_at,c.available_at,c.created_at,{section_column}
+        "{availability} select c.id,c.module_id,c.state,c.due_at,c.available_at,c.created_at,{section_column}
            from review_cards c where c.deleted_at is null and not c.suspended and coalesce(c.buried_until,0)<=?",
-        review_availability(),
     );
     let mut args = vec![Value::Integer(now)];
     study::add_filter(
@@ -613,15 +642,18 @@ fn queue_candidates(
         })
         .map_err(db_err)?;
     let mut cards = rows.collect::<Result<Vec<_>>>().map_err(db_err)?;
+    let created_order = selection.is_none() && policy.simple_queue();
     let mut options = BTreeMap::new();
     for card in &mut cards {
-        if !options.contains_key(&card.module) {
-            options.insert(card.module.clone(), policy.options(&card.module)?);
+        if !created_order {
+            if !options.contains_key(&card.module) {
+                options.insert(card.module.clone(), policy.options(&card.module)?);
+            }
+            card.random_order = matches!(
+                options[&card.module].new_card_order,
+                study::NewCardOrder::Random
+            );
         }
-        card.random_order = matches!(
-            options[&card.module].new_card_order,
-            study::NewCardOrder::Random
-        );
         card.queue_due = if selection.is_some() {
             0
         } else if policy.whole_day() && card.kind == 2 {
@@ -633,7 +665,9 @@ fn queue_candidates(
             card.queue_due = now;
         }
     }
-    policy.order(&mut cards, now, selection);
+    if !scope.with_paths || policy.has_limits() {
+        policy.order(&mut cards, now, selection);
+    }
     Ok(cards)
 }
 
@@ -666,7 +700,7 @@ pub fn review_queue(
     retained: Option<&str>,
     section: Option<&[String]>,
 ) -> CommandResult<Vec<Card>> {
-    let conn = db.lock()?;
+    let conn = db.read_snapshot()?;
     let policy = study::Policy::read(&conn, now)?;
     let cutoff = skip_created_today.then_some(policy.day.start);
     if selection.is_none() && section.is_none() && policy.simple_queue() {
@@ -681,33 +715,22 @@ pub fn review_queue(
         add_study_options(&policy, &mut cards)?;
         return Ok(cards);
     }
-    let mut candidates = queue_candidates(
+    let candidates = admitted_queue(
         &conn,
         &policy,
         QueueScope {
             module: module.as_deref(),
             section,
-            ..QueueScope::default()
+            with_paths: false,
         },
-        now,
         cutoff,
+        now,
         selection.as_ref(),
         retained,
     )?;
-    let admitted = if selection.is_some() {
-        (0..candidates.len()).collect()
-    } else {
-        // Allocate a slot to the card being answered first, if still eligible.
-        if let Some(index) =
-            retained.and_then(|id| candidates.iter().position(|card| card.id == id))
-        {
-            candidates[..=index].rotate_right(1);
-        }
-        policy.allocate(&candidates, module.is_none(), 0)?
-    };
-    let keys = admitted
+    let keys = candidates
         .iter()
-        .map(|&i| &candidates[i].id)
+        .map(|candidate| &candidate.id)
         .collect::<Vec<_>>();
     let mut stmt = conn
         .prepare_cached(&format!(
@@ -721,9 +744,99 @@ pub fn review_queue(
         .query_map([serde_json::to_string(&keys).map_err(db_err)?], read_card)
         .map_err(db_err)?;
     let mut cards = rows.collect::<Result<Vec<_>>>().map_err(db_err)?;
-    for (card, index) in cards.iter_mut().zip(admitted) {
-        card.queue_due_at = Some(candidates[index].queue_due);
+    for (card, candidate) in cards.iter_mut().zip(candidates) {
+        card.queue_due_at = Some(candidate.queue_due);
     }
+    add_study_options(&policy, &mut cards)?;
+    Ok(cards)
+}
+
+fn admitted_queue(
+    conn: &Connection,
+    policy: &study::Policy,
+    scope: QueueScope<'_>,
+    cutoff: Option<i64>,
+    now: i64,
+    selection: Option<&study::Selection>,
+    retained: Option<&str>,
+) -> CommandResult<Vec<study::Candidate>> {
+    let mut candidates = queue_candidates(conn, policy, scope, now, cutoff, selection, retained)?;
+    if selection.is_some() || !policy.has_limits() && retained.is_none() {
+        return Ok(candidates);
+    }
+    if let Some(index) = retained.and_then(|id| candidates.iter().position(|card| card.id == id)) {
+        candidates[..=index].rotate_right(1);
+    }
+    let mut admitted = policy
+        .allocate(&candidates, scope.module.is_none(), 0)?
+        .into_iter()
+        .peekable();
+    Ok(candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, card)| {
+            if admitted.peek() == Some(&index) {
+                admitted.next();
+                Some(card)
+            } else {
+                None
+            }
+        })
+        .collect())
+}
+
+// ID, scheduled due time, effective queue time, sibling availability, state.
+// Keep the queue entry small even when the entire section is due.
+#[derive(serde::Serialize)]
+pub struct ReviewQueueEntry(String, i64, i64, i64, i64);
+
+pub fn review_section_queue(
+    db: &Db,
+    module: &str,
+    section: &[String],
+    now: i64,
+    skip_created_today: bool,
+    selection: Option<study::Selection>,
+    retained: Option<&str>,
+) -> CommandResult<Vec<ReviewQueueEntry>> {
+    let conn = db.read_snapshot()?;
+    let policy = study::Policy::read(&conn, now)?;
+    let cutoff = skip_created_today.then_some(policy.day.start);
+    let scope = QueueScope {
+        module: Some(module),
+        section: Some(section),
+        with_paths: false,
+    };
+    Ok(admitted_queue(
+        &conn,
+        &policy,
+        scope,
+        cutoff,
+        now,
+        selection.as_ref(),
+        retained,
+    )?
+    .into_iter()
+    .map(|card| ReviewQueueEntry(card.id, card.due, card.queue_due, card.available, card.kind))
+    .collect())
+}
+
+pub fn review_card_faces(db: &Db, ids: &[String], now: i64) -> CommandResult<Vec<Card>> {
+    if ids.len() > 32 {
+        return Err("Too many card faces requested".into());
+    }
+    let conn = db.read_snapshot()?;
+    let policy = study::Policy::read(&conn, now)?;
+    let availability = review_availability_with_filter(
+        "where c.id in (select value from json_each(?1)) and c.deleted_at is null",
+    );
+    let mut stmt = conn.prepare_cached(&format!(
+        "{availability} select {CARD_COLUMNS} from review_cards c join modules m on m.id=c.module_id"
+    )).map_err(db_err)?;
+    let rows = stmt
+        .query_map([serde_json::to_string(ids).map_err(db_err)?], read_card)
+        .map_err(db_err)?;
+    let mut cards = rows.collect::<Result<Vec<_>>>().map_err(db_err)?;
     add_study_options(&policy, &mut cards)?;
     Ok(cards)
 }
@@ -944,7 +1057,7 @@ pub fn review_sections(
     now: i64,
     skip_created_today: bool,
 ) -> CommandResult<Vec<ReviewSection>> {
-    let conn = db.lock()?;
+    let conn = db.read_snapshot()?;
     let policy = study::Policy::read(&conn, now)?;
     let cutoff = skip_created_today.then_some(policy.day.start);
     let mut rows: BTreeMap<Vec<String>, ReviewSection> = BTreeMap::new();
@@ -981,12 +1094,15 @@ pub fn review_sections(
         None,
     )?;
     let mut by_path: BTreeMap<Vec<String>, Vec<study::Candidate>> = BTreeMap::new();
+    let limited = policy.has_limits();
     for card in candidates {
         for depth in 1..=card.section.len() {
-            by_path
-                .entry(card.section[..depth].to_vec())
-                .or_default()
-                .push(card.clone());
+            let path = &card.section[..depth];
+            if limited {
+                by_path.entry(path.to_vec()).or_default().push(card.clone());
+            } else if let Some(row) = rows.get_mut(path) {
+                row.counts.add(&card, now);
+            }
         }
     }
     for (path, cards) in by_path {
@@ -1028,15 +1144,7 @@ fn read_due_counts(
     day_end: i64,
     created_at_cutoff: Option<i64>,
 ) -> CommandResult<Vec<DueCount>> {
-    let use_overlay: bool = conn
-        .prepare_cached(&format!(
-            "select exists(select 1 from card_metadata where {SIDEBAR_OVERLAY})
-                 or exists(select 1 from study_options where field='burySiblings' and value='true')",
-        ))
-        .map_err(db_err)?
-        .query_row([], |row| row.get(0))
-        .map_err(db_err)?;
-    let (availability, visibility) = if use_overlay {
+    let (availability, visibility) = if has_schedule_overlay(conn)? {
         (
             review_availability(),
             "and not suspended and coalesce(buried_until,0)<=?1",
@@ -2554,6 +2662,20 @@ mod tests {
         assert_eq!(parent.counts.count, cards.len() as i64);
         assert_eq!(parent.counts.daily_limit.new, 0);
         assert_eq!(parent.practice, 2);
+
+        let entries =
+            review_section_queue(&f.db, "a", &in_section, now, false, None, None).unwrap();
+        assert_eq!(entries.len() as i64, parent.counts.count);
+        let ids: Vec<_> = entries.iter().map(|entry| entry.0.clone()).collect();
+        assert_eq!(
+            ids,
+            cards.iter().map(|card| card.id.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            review_card_faces(&f.db, &ids[..1], now).unwrap()[0].id,
+            ids[0]
+        );
+        assert!(review_card_faces(&f.db, &vec![ids[0].clone(); 33], now).is_err());
     }
 
     #[test]

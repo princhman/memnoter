@@ -11,7 +11,7 @@ import { reserveToastBottomBar } from "@/components/ui/sonner";
 import { CardFace } from "@/components/card-face";
 import { CardInfoSheet } from "@/components/card-info-sheet";
 import { ReviewControls } from "@/components/review-controls";
-import { createdAtCutoff, flushCardSyncs } from "@/lib/card-sync";
+import { createdAtCutoff } from "@/lib/card-sync";
 import { GRADES, type Grade } from "@/lib/fsrs";
 import { appStore, setModulePage } from "@/lib/store";
 import { requestCardReveal } from "@/lib/card-reveal";
@@ -72,7 +72,6 @@ export const Route = createFileRoute("/review")({
       return {};
     }
     if (!await flushSaves()) throw new Error("Could not save the note. Try again.");
-    await flushCardSyncs();
     const source = reviewSource(search);
     const cutoff = createdAtCutoff();
     const day = reviewDay();
@@ -342,7 +341,7 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
         {error && (
           <div className="grid justify-items-center gap-2 text-center">
             <p role="alert" className="min-w-0 text-sm text-destructive [overflow-wrap:anywhere]">{error}</p>
-            {queue === null && <Button variant="secondary" onClick={session.refresh}>Retry</Button>}
+            {!card && <Button variant="secondary" onClick={session.retryLoad}>Retry</Button>}
           </div>
         )}
         {finished && selection && <StudyFinished reviewed={reviewed} onLeave={backToReview} />}

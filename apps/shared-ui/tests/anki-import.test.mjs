@@ -195,6 +195,30 @@ test("a cloze blank holding only an image does not shift the other blanks' histo
   } finally { editor.destroy(); }
 });
 
+test("TeX clozes keep nested groups and escaped braces, and ambiguous formulas stay intact", () => {
+  const ambiguous = String.raw`{{c3::\frac{x}{y}} + z`;
+  const source = {
+    decks: [{ id: 1, name: "Math", cardCount: 3 }], media: [], warnings: [],
+    items: [{
+      noteId: 1, deckId: 1, notetype: "Cloze", kind: "cloze",
+      text: String.raw`\(x + {{c1::\frac{1}{\sqrt{x}} + y}}\); \(\text{before {{c2::\{x\}::hint}}} + y\); \(${ambiguous}\).`,
+      extra: "",
+      cards: [0, 1, 2].map(ord => ({ kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [], ord })),
+    }],
+  };
+  const plan = prepareAnkiImport(source, defaultSelection(source.decks));
+  assert.equal(plan.cards, 0);
+  assert.equal(plan.skippedCards, 3);
+  assert.match(plan.warnings.join("\n"), /ambiguous cloze in a formula was left out/);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const formulas = [];
+    editor.state.doc.descendants(node => { if (node.type.name === "inlineMath") formulas.push(node.textContent); });
+    assert.deepEqual(formulas, [String.raw`x + \frac{1}{\sqrt{x}} + y`, String.raw`\text{before \{x\}} + y`, ambiguous]);
+    assert.match(editor.state.doc.textContent, /Blank 2 hint: hint/);
+  } finally { editor.destroy(); }
+});
+
 test("whole inline formulas become clozes and partial formulas retain their text", () => {
   const schedule = { kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [] };
   const source = {

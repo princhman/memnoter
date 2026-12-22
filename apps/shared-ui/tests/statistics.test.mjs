@@ -346,6 +346,7 @@ test("expanding modules restores their place and a section grades only its own c
     await page.getByRole("navigation", { name: "breadcrumb" }).getByText("Practice Rhythms / ECG", { exact: true }).waitFor();
     await page.getByText("Which tracing?", { exact: true }).waitFor();
 
+    await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "MacIntel" }));
     await page.goto(url + "/" + moduleId);
     const empty = page.locator('.tiptap [data-toc-id="empty"]');
     const filter = page.getByRole("combobox", { name: "Filter insert commands" });
@@ -358,6 +359,20 @@ test("expanding modules restores their place and a section grades only its own c
     const breadcrumb = page.getByRole("navigation", { name: "breadcrumb" });
     await breadcrumb.getByText("Earlier alphabetically", { exact: true }).waitFor();
     await page.getByText("Which tissue?", { exact: true }).waitFor();
+    const reopen = async () => {
+      await page.waitForURL(url + "/" + moduleId);
+      await page.locator('.tiptap [data-toc-id="other"]').click({ button: "right" });
+      await page.getByRole("option", { name: "Review section", exact: true }).click();
+      await page.getByText("Which tissue?", { exact: true }).waitFor();
+    };
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await reopen();
+    await page.evaluate(() => window.dispatchEvent(new Event("memnoter:navigate-back")));
+    await reopen();
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("memnoter:navigation-swipe", {
+      detail: { x: 700, y: 100, back: true, phase: "commit", progress: 1 },
+    })));
+    await reopen();
     await page.getByRole("button", { name: "Show answer" }).click();
     await page.getByRole("button", { name: "Edit in note", exact: true }).click();
     const heading = page.locator('.tiptap [data-toc-id="other"]');
@@ -378,6 +393,78 @@ test("expanding modules restores their place and a section grades only its own c
 
   } finally {
     await page.close();
+    await call("delete_module", { moduleId });
+  }
+});
+
+test("a learning card due later today opens the scheduled queue", async () => {
+  const moduleId = await call("create_module", { name: "Waiting" });
+  db.prepare("insert or replace into card_indexed_modules (module_id) values (?)").run(moduleId);
+  db.prepare(`insert into cards(id,module_id,kind,front,back,section,due_at,state,created_at,updated_at)
+    values ('waiting',?,'basic','[]','[]','["Waiting section"]',?,1,0,0)`).run(moduleId, today(15) + 30_000);
+  const { page } = await open(`/review?module=${moduleId}`);
+  try {
+    const today = page.getByRole("button", { name: "Review today’s cards" });
+    const section = page.getByRole("button", { name: /^Waiting section/ });
+    await today.waitFor();
+    await section.waitFor();
+    assert.equal(await section.getByText("Practice", { exact: true }).count(), 0);
+    const checkWait = async button => {
+      await button.click();
+      await page.getByRole("heading", { name: /^Next card in/ }).waitFor();
+      assert(!new URL(page.url()).searchParams.has("cardStudy"));
+      await page.getByRole("button", { name: "Return to review" }).click();
+      await today.waitFor();
+    };
+    await checkWait(today);
+    await checkWait(section);
+  } finally {
+    await page.close();
+    await call("delete_module", { moduleId });
+  }
+});
+
+test("a synced note reindex drops removed cards and keeps the unchanged answer revealed", async () => {
+  const moduleId = await call("create_module", { name: "Synced note" });
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("default");
+  for (const [id, content] of [["sync-first", "Keep this? :: Yes"], ["sync-second", "Remove this? :: Yes"]]) {
+    const paragraph = new Y.XmlElement("paragraph");
+    const text = new Y.XmlText();
+    paragraph.setAttribute("cardId", id);
+    text.insert(0, content);
+    paragraph.insert(0, [text]);
+    fragment.insert(fragment.length, [paragraph]);
+  }
+  await call("save_compaction", { moduleId, newState: Array.from(Y.encodeStateAsUpdate(doc)), updateId: 0 });
+  const face = text => JSON.stringify([{ type: "text", text }]);
+  const insert = db.prepare("insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at) values (?,?,'basic',?,?,?,0,0)");
+  insert.run("sync-first", moduleId, face("Keep this?"), face("Yes"), today(12));
+  insert.run("sync-second", moduleId, face("Remove this?"), face("Yes"), today(13));
+  db.prepare("insert or replace into card_indexed_modules(module_id) values (?)").run(moduleId);
+  const { page } = await open(`/review?today=true&module=${moduleId}`);
+  const remove = async index => {
+    const state = Y.encodeStateVector(doc);
+    fragment.delete(index, 1);
+    const update = await call("add_update", { moduleId, bytes: Array.from(Y.encodeStateAsUpdate(doc, state)) });
+    await page.evaluate(async args => {
+      const { onRemote } = await import("/src/lib/sync/apply-remote.ts");
+      onRemote({ updates: [args], deleted: [], modulesChanged: false, reviewsChanged: false, filesChanged: false });
+    }, { moduleId, update });
+  };
+  try {
+    const counts = page.locator("header.app-header");
+    await counts.getByLabel(/2 new/).waitFor();
+    await page.getByRole("button", { name: "Show answer" }).click();
+    await remove(1);
+    await counts.getByLabel(/1 new/).waitFor();
+    await page.getByText("Keep this?", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Good/ }).waitFor();
+    await remove(0);
+    await page.getByRole("heading", { name: "All caught up" }).waitFor();
+  } finally {
+    await page.close();
+    doc.destroy();
     await call("delete_module", { moduleId });
   }
 });

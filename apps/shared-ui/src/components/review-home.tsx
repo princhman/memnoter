@@ -10,8 +10,9 @@ import { stageStudy } from "@/lib/card-study-selection";
 import { createdAtCutoff, dueCountsKey, dueCountsQuery, flushCardSyncs, reviewActivityQuery, useCreatedAtCutoff, useDueCounts, type CardCounts as Counts } from "@/lib/card-sync";
 import { isComposingKey, action, formatKeys } from "@/lib/shortcuts";
 import { homeActivity } from "@/lib/home-activity";
+import { getScheduler } from "@/lib/fsrs";
 import { modulesQuery, useModules } from "@/lib/modules";
-import { useParkedReview, reviewHomeState, type ReviewSearch } from "@/lib/review-resume";
+import { useParkedReview, reviewHomeState, validateParkedReview, type ReviewSearch } from "@/lib/review-resume";
 import { reviewSectionsQuery, type ReviewHeading } from "@/lib/review-sections";
 import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
 import { registerCommand } from "@/lib/commands";
@@ -37,10 +38,13 @@ const inventoryQuery = queryOptions({
 });
 
 export async function prepareReviewHome(moduleId?: string) {
+  // Let the default scheduler load while the home reads its counts.
+  void getScheduler().catch(() => {});
   const cutoff = createdAtCutoff();
   const opened = moduleId ? [moduleId] : [...(savedViews.get(moduleId)?.expanded ?? [])];
   await Promise.allSettled([
     queryClient.ensureQueryData(modulesQuery),
+    validateParkedReview({ module: moduleId, today: true }),
     queryClient.fetchQuery(reviewActivityQuery),
     queryClient.ensureQueryData(indexQuery).then(() => Promise.allSettled([
       queryClient.fetchQuery(dueCountsQuery(cutoff)),
@@ -51,7 +55,8 @@ export async function prepareReviewHome(moduleId?: string) {
 }
 
 const rowClass = "flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left text-sm hover:bg-muted disabled:hover:bg-transparent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-const dueNow = (counts: Counts) => counts.learning + counts.review + counts.new;
+const totalDue = (counts: Pick<Counts, "learning" | "review" | "new">) => counts.learning + counts.review + counts.new;
+const dueToday = (counts: Counts) => totalDue(counts) + (counts.laterToday ? totalDue(counts.laterToday) : 0);
 
 type StartPart = (moduleId: string, title: string, heading?: ReviewHeading, practice?: boolean) => void;
 
@@ -64,7 +69,7 @@ function Sections({ moduleId, numbered, start }: { moduleId: string; numbered?: 
   return <ul>
     {sections.data.map(section => {
       const title = section.path[section.path.length - 1];
-      const due = dueNow(section) > 0;
+      const due = dueToday(section) > 0;
       return <li key={JSON.stringify(section.path)} className="flex" style={{ paddingInlineStart: 12 * (section.path.length - 1) }}>
         <button type="button" className={rowClass + (due ? "" : " text-muted-foreground")} disabled={!due && !section.practice}
           onClick={() => start(moduleId, title, section, !due)}>
@@ -99,7 +104,7 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
   const resume = !!useParkedReview({ module: moduleId, today: true });
   const ready = index.isSuccess && inventory.isSuccess && !due.isError && !due.isPending && !history.isPending && !loadingModules;
   const buttonLabel = resume ? "Resume today’s review" : "Review today’s cards";
-  const canStart = ready && (resume || dueNow(counts) > 0);
+  const canStart = ready && (resume || dueToday(counts) > 0);
   const startSession = useCallback((search: ReviewSearch) => router.navigate({
     to: "/review",
     search,
@@ -202,7 +207,7 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
           const open = expanded.has(module.id);
           const title = names.get(module.id) ?? "Untitled module";
           const moduleCounts = due.forModule(module.id);
-          const hasDue = dueNow(moduleCounts) > 0;
+          const hasDue = dueToday(moduleCounts) > 0;
           const practice = (scopes.get(module.id) ?? 0) > 0;
           return <li key={module.id}>
             <div className="flex items-center gap-1">

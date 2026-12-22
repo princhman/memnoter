@@ -119,6 +119,8 @@ commands! { core;
     due_cards(module_id: Option<String>, now: i64, created_at_cutoff: Option<i64>, study_now: Option<i64>, selection: Option<crate::study::Selection>, retained_id: Option<String>, section: Option<Vec<String>>) =>
         if let Some(study_now) = study_now { crate::cards::review_queue(&core.db, module_id, study_now, created_at_cutoff.is_some(), selection, retained_id.as_deref(), section.as_deref()) }
         else { crate::cards::legacy_due_cards(&core.db, module_id, now, created_at_cutoff) };
+    review_section_queue(module_id: String, section: Vec<String>, study_now: i64, created_at_cutoff: Option<i64>, selection: Option<crate::study::Selection>, retained_id: Option<String>) => crate::cards::review_section_queue(&core.db, &module_id, &section, study_now, created_at_cutoff.is_some(), selection, retained_id.as_deref());
+    review_card_faces(card_ids: Vec<String>, now: i64) => crate::cards::review_card_faces(&core.db, &card_ids, now);
     browse_cards(query: crate::card_browser::BrowseQuery, now: Option<i64>) => crate::card_browser::browse(&core.db, query, now);
     card_history(card_id: String) => crate::cards::history(&core.db, card_id);
     list_tags(module_id: Option<String>) => crate::card_browser::list_tags(&core.db, module_id);

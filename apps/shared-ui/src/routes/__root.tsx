@@ -191,6 +191,7 @@ const NormalRootLayout = () => {
   const { pathname: visiblePath, search } = useRouterState({ select: state => state.matches[state.matches.length - 1] ?? state.location });
   const sessionPage = visiblePath === "/review" && inReviewSession(search as ReviewSearch);
   const reviewSubview = sessionPage || visiblePath === "/cards" || visiblePath === "/statistics";
+  const reviewFromNote = useRouterState({ select: state => state.location.state.reviewFromNote }) && sessionPage;
   const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
   const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
   const backToReview = useBackToReview();
@@ -214,7 +215,7 @@ const NormalRootLayout = () => {
   useEffect(() => {
     const reviewSection = (event: Event) => {
       const search = (event as CustomEvent<ReviewSearch>).detail;
-      void navigate({ to: "/review", search, state: {} });
+      void navigate({ to: "/review", search, state: { reviewFromNote: true } });
     };
     window.addEventListener(REVIEW_SECTION_EVENT, reviewSection);
     return () => window.removeEventListener(REVIEW_SECTION_EVENT, reviewSection);
@@ -335,8 +336,9 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC ? <NavigationButtons backToReview={reviewSubview ? backToReview : undefined} /> : reviewSubview
-                ? <ToolButton label="Back to Review" side="bottom" onClick={backToReview}><ArrowLeft /></ToolButton>
+              {isTauri() && IS_MAC ? <NavigationButtons backToReview={reviewSubview && !reviewFromNote ? backToReview : undefined} /> : reviewSubview
+                ? <ToolButton label={reviewFromNote ? backAction.title : "Back to Review"} side="bottom"
+                    onClick={reviewFromNote ? () => router.history.back() : backToReview}><ArrowLeft /></ToolButton>
                 : returnTo === "cards" &&
                 <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}
               <div id="history-actions">{(!(isTauri() && IS_MAC) || sessionPage) && <UndoRedo />}</div>

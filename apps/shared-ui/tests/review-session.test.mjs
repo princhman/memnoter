@@ -332,3 +332,70 @@ test('undo retires a superseded flag and reaches the earlier grade', async () =>
   assert.equal(session.getSnapshot().reviewed, 0);
   assert.equal(session.getSnapshot().canUndo, false);
 });
+
+test('section counts include all cards and the session refills card faces in batches', async () => {
+  const dueAt = Date.now() - 60_000;
+  const faces = new Map(Array.from({ length: 70 }, (_, i) => {
+    const id = `card-${i}`;
+    return [id, { ...card(id), dueAt, section: ['Scope'] }];
+  }));
+  const reads = [];
+  mockIPC((_command, { command, args }) => {
+    if (command === 'review_section_queue') return [...faces.keys()].map(id => [id, dueAt, dueAt, 0, 0]);
+    if (command === 'review_card_faces') {
+      reads.push(args.cardIds);
+      return args.cardIds.map(id => faces.get(id));
+    }
+    return [];
+  });
+  const session = new ReviewSession();
+  await session.loadSource({ moduleId: 'a', section: ['Scope'] });
+  assert.equal(session.getSnapshot().counts.new, 70);
+  assert.equal(reads[0].length, 32);
+  for (let i = 0; i < 33; i++) {
+    const id = `card-${i}`;
+    if (session.getSnapshot().card?.id !== id) {
+      await new Promise((resolve, reject) => {
+        const deadline = setTimeout(() => { stop(); reject(new Error(`Missing ${id}`)); }, 2000);
+        let stop = () => {};
+        stop = session.subscribe(() => {
+          if (session.getSnapshot().card?.id !== id) return;
+          clearTimeout(deadline);
+          queueMicrotask(() => stop());
+          resolve();
+        });
+      });
+    }
+    session.reveal();
+    await session.rate(4);
+  }
+  assert.equal(session.getSnapshot().counts.new, 37);
+  assert.deepEqual(reads.map(batch => batch.length), [32, 32]);
+  assert.equal(session.getSnapshot().card.id, 'card-33');
+});
+
+test('a parked review expires at the study day boundary and after its last card is removed', async t => {
+  const { parkReview, parkedReview, validateParkedReview } = await import('../src/lib/review-resume.ts');
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  let cards = [card('only')];
+  mockIPC((_command, { command }) => {
+    if (command === 'due_cards') return structuredClone(cards);
+    if (command === 'study_day') return { start: now - 3600_000, end: now + 5000 };
+    return [];
+  });
+  const scope = { module: 'a', today: true };
+  const session = new ReviewSession();
+  await session.load('a');
+  session.reveal();
+  parkReview(session, scope);
+  await validateParkedReview(scope);
+  assert.equal(parkedReview(scope).getSnapshot().revealed, true);
+  t.mock.timers.setTime(now + 5001);
+  assert.equal(parkedReview(scope), undefined);
+  t.mock.timers.setTime(now);
+  parkReview(session, scope);
+  cards = [];
+  await validateParkedReview(scope);
+  assert.equal(parkedReview(scope), undefined);
+});

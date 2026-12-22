@@ -184,30 +184,106 @@ export function defuse(inline: JSONContent[], { clozes = true, separators = true
   });
 }
 
-/** Visit clozes in source order, including formatted hints. */
-export function replaceAnkiClozes(html: string, convert: (answer: string, number: number, hint?: string, raw?: string) => string, insideMath = false) {
-  // Closing braces for TeX groups can be adjacent to the cloze's closing pair.
-  const pattern = insideMath
-    ? /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}(?!\})/g
-    : /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g;
-  return html.replace(pattern,
-    (raw, number: string, answer: string, hint?: string) => convert(answer, Number(number), hint, raw));
+type ConvertCloze = (answer: string, number: number, hint: string | undefined, raw: string) => string;
+
+/** Visit text clozes without interpreting markup inside a formula. */
+export function replaceAnkiClozes(html: string, convert: ConvertCloze) {
+  // Keep offsets while hiding TeX from the text pattern. A text cloze can
+  // still span an entire formula, including formulas promoted by the import.
+  const masked = html.replace(ANKI_MATH, formula => " ".repeat(formula.length));
+  const pattern = /(\{\{c(\d+)::)([\s\S]*?)(?:::([\s\S]*?))?\}\}/g;
+  let end = 0;
+  let text = "";
+  for (const match of masked.matchAll(pattern)) {
+    const [raw, prefix, number, answer, hint] = match;
+    const start = match.index!;
+    const answerStart = start + prefix.length;
+    const hintStart = answerStart + answer.length + 2;
+    const value = hint === undefined ? undefined : html.slice(hintStart, hintStart + hint.length);
+    text += html.slice(end, start) + convert(html.slice(answerStart, answerStart + answer.length), Number(number),
+      value, html.slice(start, start + raw.length));
+    end = start + raw.length;
+  }
+  return text + html.slice(end);
+}
+
+function mathClozes(tex: string) {
+  const open = /\{\{c(\d+)::/y;
+  const blanks: { start: number; end: number; number: number; answer: string; hint?: string }[] = [];
+  let groups = 0;
+  for (let i = 0; i < tex.length; i++) {
+    if (tex[i] === "\\") { i++; continue; }
+    open.lastIndex = i;
+    const prefix = open.exec(tex);
+    if (!prefix) {
+      if (tex[i] === "{") groups++;
+      else if (tex[i] === "}" && --groups < 0) return undefined;
+      continue;
+    }
+    const start = i;
+    const answerStart = open.lastIndex;
+    let split: number | undefined;
+    let depth = 0;
+    for (i = answerStart; i < tex.length; i++) {
+      if (tex[i] === "\\") { i++; continue; }
+      if (tex[i] === "{") {
+        open.lastIndex = i;
+        if (open.test(tex)) return undefined;
+        depth++;
+      } else if (tex[i] === "}") {
+        if (depth) depth--;
+        else if (tex[i + 1] === "}") break;
+        else return undefined;
+      } else if (!depth && split === undefined && tex.startsWith("::", i)) {
+        split = i++;
+      }
+    }
+    if (i >= tex.length) return undefined;
+    blanks.push({ start, end: i + 2, number: Number(prefix[1]), answer: tex.slice(answerStart, split ?? i),
+      hint: split === undefined ? undefined : tex.slice(split + 2, i) });
+    i++;
+  }
+  return groups === 0 ? blanks : undefined;
+}
+
+function convertMathBlanks(tex: string, blanks: NonNullable<ReturnType<typeof mathClozes>>, convert: ConvertCloze) {
+  let end = 0;
+  let result = "";
+  for (const blank of blanks) {
+    result += tex.slice(end, blank.start) + convert(blank.answer, blank.number, blank.hint, tex.slice(blank.start, blank.end));
+    end = blank.end;
+  }
+  return result + tex.slice(end);
+}
+
+export function filterAnkiClozes(html: string, keep: (number: number) => boolean) {
+  const filter: ConvertCloze = (answer, number, _hint, raw) => keep(number) ? raw : answer;
+  const formulas = html.replace(ANKI_MATH, (formula, inline: string | undefined, display: string | undefined) => {
+    const tex = inline ?? display ?? "";
+    const blanks = mathClozes(tex);
+    return blanks?.length ? formula.slice(0, 2) + convertMathBlanks(tex, blanks, filter) + formula.slice(-2) : formula;
+  });
+  return replaceAnkiClozes(formulas, filter);
 }
 
 /** The editor can hide a whole inline formula, with the braces outside its node. */
-export function moveMathClozes(html: string, onPartial: (number: number, hint?: string) => void) {
+export function moveMathClozes(html: string, onPartial: (number: number, hint?: string) => void, onAmbiguous: () => void) {
   return html.replace(ANKI_MATH, (formula, inline: string | undefined, display: string | undefined) => {
-    const tex = (inline ?? display ?? "").trim();
-    let whole: string | undefined;
-    const unwrapped = replaceAnkiClozes(tex, (answer, number, hint, raw) => {
-      if (raw === tex && answer.trim()) {
-        const math = formula.slice(0, 2) + answer + formula.slice(-2);
-        whole = "{{c" + number + "::" + math + (hint === undefined ? "" : "::" + hint) + "}}";
-      } else {
-        onPartial(number, hint);
-      }
+    const tex = inline ?? display ?? "";
+    if (!/\{\{c\d+::/.test(tex)) return formula;
+    const blanks = mathClozes(tex);
+    if (!blanks?.length) {
+      onAmbiguous();
+      return formula;
+    }
+    const [first] = blanks;
+    const wrap = (answer: string) => formula.slice(0, 2) + answer + formula.slice(-2);
+    if (blanks.length === 1 && !tex.slice(0, first.start).trim() && !tex.slice(first.end).trim() && first.answer.trim()) {
+      return "{{c" + first.number + "::" + wrap(first.answer) + (first.hint === undefined ? "" : "::" + first.hint) + "}}";
+    }
+    return wrap(convertMathBlanks(tex, blanks, (answer, number, hint) => {
+      onPartial(number, hint);
       return answer;
-    }, true);
-    return whole ?? (tex === unwrapped ? formula : formula.slice(0, 2) + unwrapped + formula.slice(-2));
+    }));
   });
 }

@@ -3,7 +3,7 @@ import { occlusionCardId } from "./card-id.ts";
 import type { StudyOptions } from "./card-state.ts";
 import type { AnkiLabel } from "./anki-labels.ts";
 import type { JSONContent } from "@tiptap/core";
-import { replaceAnkiClozes, moveMathClozes, defuse, hasContent, htmlToLines, joinLines, type AnkiImageRef } from "./anki-html.ts";
+import { replaceAnkiClozes, filterAnkiClozes, moveMathClozes, defuse, hasContent, htmlToLines, joinLines, type AnkiImageRef } from "./anki-html.ts";
 import { imageMime } from "./folder-import.ts";
 import { maskCards, validMasks, type Mask } from "./occlusion.ts";
 
@@ -247,10 +247,12 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
   const keepHint = (number: number, hint?: string) => {
     if (hint?.trim()) hints.add(`<div>Blank ${number} hint: ${hint}</div>`);
   };
+  let ambiguousMath = false;
   const source = moveMathClozes(item.text, (number, hint) => {
     partialMath.add(number);
     keepHint(number, hint);
-  });
+  }, () => { ambiguousMath = true; });
+  if (ambiguousMath) warn(context, "An ambiguous cloze in a formula was left out. The original formula stayed in the note.");
   const body = htmlToLines(replaceAnkiClozes(source, (answer, number, hint) => {
     keepHint(number, hint);
     return `{{${inspectAnswer(answer, number)}}}`;
@@ -271,7 +273,7 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
     return [];
   });
   if (!hasContent(body.lines) && !hasImage(body.lines)) { warn(context, "A card with no text was skipped."); return { blocks: [], cards: 0 }; }
-  if (!numbers.length && !partialMath.size) warn(context, "Some cloze notes have no blanks that could be read; they were imported as plain text.");
+  if (!numbers.length && !partialMath.size && !ambiguousMath) warn(context, "Some cloze notes have no blanks that could be read; they were imported as plain text.");
   const groups = new Map<number, string[]>();
   numbers.forEach((n, index) => groups.set(n, [...groups.get(n) ?? [], `c${index + 1}`]));
   const joined = joinLines(body.lines);
@@ -282,7 +284,7 @@ function clozeBlocks(context: Context, item: Extract<AnkiItem, { kind: "cloze" }
   return {
     owners,
     hints: hints.size,
-    keepAsNote: partialMath.size > 0,
+    keepAsNote: partialMath.size > 0 || ambiguousMath,
     blocks: [
       block,
       ...(hasContent(extra.lines) ? [paragraph(defuse(joinLines(extra.lines)))] : []),
@@ -345,8 +347,7 @@ function itemsByCardDeck(item: AnkiItem): AnkiItem[] {
         front: reverseOnly ? item.back : item.front, back: reverseOnly ? item.front : item.back };
     }
     if (item.kind === "cloze") {
-      const text = replaceAnkiClozes(item.text,
-        (answer, number, _hint, raw) => ordinals.has(number - 1) ? raw ?? answer : answer);
+      const text = filterAnkiClozes(item.text, number => ordinals.has(number - 1));
       return { ...item, deckId, cards, text };
     }
     const owners = new Set(cards.map(card => card.mask));
