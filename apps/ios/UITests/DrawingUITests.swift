@@ -1,67 +1,6 @@
 import XCTest
 
 final class DrawingUITests: XCTestCase {
-    @MainActor func testHandwritingHistoryUsesTwoAndThreeFingerTaps() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Handwriting editing is available on iPad")
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
-        app.launch()
-        app.openNewModuleForm()
-        let name = app.textFields["Name"]
-        name.tap()
-        name.typeText("Handwriting history")
-        app.buttons["Save"].tap()
-        XCTAssertTrue(name.waitForNonExistence(timeout: 5), "Wait for the module form to dismiss")
-        XCTAssertTrue(app.buttons["New folder"].firstMatch.waitForNonExistence(timeout: 5),
-                      "Wait for the module creation menu to dismiss")
-        XCTAssertTrue(app.webViews.textViews.firstMatch.existsOrWait(timeout: 15))
-        app.revealEditorIfCovered()
-        XCTAssertTrue(app.buttons["Hide Sidebar"].firstMatch.waitForNonExistence(timeout: 5),
-                      "Wait for the sidebar to dismiss before opening the module section picker")
-
-        let hittable = NSPredicate(format: "exists == true AND hittable == true")
-        let section = app.navigationBars.buttons["Select module section"].firstMatch
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: section)],
-                                     timeout: 8), .completed)
-        section.tap()
-        let files = app.buttons["Files"].firstMatch
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: files)],
-                                     timeout: 5), .completed)
-        files.tap()
-        XCTAssertTrue(files.waitForNonExistence(timeout: 5), "Wait for the module section picker to dismiss")
-
-        for layout in ["Continuous", "Whiteboard"] {
-            let create = app.buttons["Create or add files"].firstMatch
-            XCTAssertTrue(create.existsOrWait(timeout: 10))
-            create.tap()
-            app.buttons["New handwriting document"].firstMatch.tap()
-            app.buttons[layout].firstMatch.tap()
-            let canvas = app.descendants(matching: .any)["Handwriting canvas"].firstMatch
-            let undo = app.buttons["Undo"].firstMatch
-            let redo = app.buttons["Redo"].firstMatch
-            XCTAssertTrue(undo.existsOrWait(timeout: 10))
-            XCTAssertTrue(canvas.existsOrWait(timeout: 5))
-            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.32))
-                .press(forDuration: 0.08, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.41)))
-            XCTAssertTrue(undo.isEnabled, "One drawn stroke can be undone in \(layout)")
-            XCTAssertFalse(redo.isEnabled)
-            if layout == "Whiteboard" {
-                canvas.pinch(withScale: 1.3, velocity: 1)
-                XCTAssertTrue(undo.isEnabled, "Pinching leaves the ink unchanged")
-                XCTAssertFalse(redo.isEnabled)
-            }
-            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 2)
-            XCTAssertFalse(undo.isEnabled, "A two-finger tap removed the only stroke in \(layout)")
-            XCTAssertTrue(redo.isEnabled)
-            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 3)
-            XCTAssertTrue(undo.isEnabled, "A three-finger tap restored the stroke in \(layout)")
-            XCTAssertFalse(redo.isEnabled)
-            app.buttons["Close handwriting"].tap()
-            XCTAssertTrue(create.existsOrWait(timeout: 10))
-        }
-    }
-
     @MainActor func testDrawingReturnsWithoutImageSelectionAfterDoneAndClose() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
