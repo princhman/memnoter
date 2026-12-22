@@ -148,6 +148,8 @@ export function cardHistory(cardId: string) {
   return call<CardHistory>('card_history', { cardId });
 }
 
+export const studyOptionsKey = [...dueCountsKey, "study-options"];
+
 export function getStudyOptions() {
   return call<StudyOptionsSnapshot>('study_options');
 }

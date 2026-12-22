@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
-import { settingsCopy, type SettingCopy } from "@/components/settings/settings-copy";
+import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
@@ -46,7 +46,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
-    review: [copy.autoplayAudio, copy.learnAhead, copy.skipToday],
+    review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.learnAhead, copy.skipToday],
     about: [copy.about],
   };
 }
