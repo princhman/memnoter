@@ -215,8 +215,9 @@ fn reviews(
     tomorrow_start: i64,
     stats: &mut Statistics,
 ) -> CommandResult<()> {
-    // A module keeps reviews of its deleted cards. The `+` reads the log in one
-    // pass: seeking card by card is several times slower for a large module.
+    // A module keeps reviews of its deleted cards. `not indexed` and the `+`
+    // read the log in one pass: seeking row by row through an index, or card by
+    // card, is several times slower.
     let of_module = if module_id.is_some() {
         "and +l.card_id in (select id from cards where module_id = ?2)"
     } else {
@@ -230,7 +231,7 @@ fn reviews(
                     count(*),
                     count(l.duration_ms),
                     coalesce(sum(min(max(l.duration_ms, 0), {MAX_ANSWER_MS})), 0)
-             from review_log l
+             from review_log l not indexed
              where l.review_time < ?1 and l.rating between 1 and 4 {of_module}
              group by 1, 2, 3"
         ))
