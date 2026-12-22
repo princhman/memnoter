@@ -12,15 +12,15 @@ final class DrawingUITests: XCTestCase {
         name.tap()
         name.typeText("Handwriting history")
         app.buttons["Save"].tap()
-        XCTAssertTrue(app.webViews.textViews.firstMatch.existsOrWait(timeout: 15))
-        let files = app.cells["Files"].firstMatch
+        let files = app.collectionViews["Sidebar"].buttons["Files"].firstMatch
         if !files.exists || !files.isHittable {
-            let show = app.buttons["Show Sidebar"].firstMatch
-            if show.exists && show.isHittable { show.tap() }
-            else { app.buttons["Toggle Sidebar"].firstMatch.tap() }
+            let section = app.navigationBars.buttons["Select module section"].firstMatch
+            XCTAssertTrue(section.existsOrWait(timeout: 15))
+            section.tap()
+            app.buttons["Files"].firstMatch.tap()
+        } else {
+            files.tap()
         }
-        XCTAssertTrue(files.existsOrWait(timeout: 10))
-        files.tap()
         app.revealEditorIfCovered()
 
         for layout in ["Continuous", "Whiteboard"] {

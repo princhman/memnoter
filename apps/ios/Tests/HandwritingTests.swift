@@ -139,7 +139,9 @@ final class HandwritingTests: XCTestCase {
             model.canvasViewDrawingDidChange(canvas)
             model.canvasViewDidEndUsingTool(canvas)
             let erased = canvas.drawing
-            XCTAssertEqual(erased, PKDrawing(strokes: Array(before.strokes.dropFirst())))
+            // PencilKit assigns a different identity to each newly built drawing.
+            XCTAssertEqual(erased.strokes.count, 1)
+            XCTAssertEqual(erased.strokes.first?.renderBounds, before.strokes.last?.renderBounds)
             model.undo()
             XCTAssertEqual(canvas.drawing, before, "One undo restores the erased ink and removes the scratch")
             model.redo()
