@@ -3,9 +3,14 @@ import { CardBrowser } from "@/components/cards/card-browser";
 import { importedCards } from "@/components/cards/card-browser-state";
 import { Button } from "@/components/ui/button";
 import { flushCardSyncs } from "@/lib/card-sync";
+import { prepareCardBrowser } from "@/components/cards/use-browse-cards";
 
 export const Route = createFileRoute("/cards")({
-  beforeLoad: () => flushCardSyncs(),
+  beforeLoad: async ({ search: { module, imported } }) => {
+    await flushCardSyncs();
+    const cardIds = imported ? importedCards(imported) : undefined;
+    if (!imported || cardIds) await prepareCardBrowser(module, imported ? `import:${imported}` : module, cardIds);
+  },
   validateSearch: (search: Record<string, unknown>): { module?: string; imported?: string } =>
     typeof search.imported === "string" ? { imported: search.imported } :
       typeof search.module === "string" ? { module: search.module } : {},

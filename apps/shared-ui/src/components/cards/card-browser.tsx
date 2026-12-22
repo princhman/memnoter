@@ -35,7 +35,7 @@ import { CardBrowserToolbar, NoCards } from "./card-browser-toolbar";
 import { CardGrid } from "./card-grid";
 import { CardPreview } from "./card-preview";
 import { reserveToastBottomBar } from "@/components/ui/sonner";
-import { useBrowseCards, useBrowserTags, useCardSearchText } from "./use-browse-cards";
+import { cardBrowseQuery, INITIAL_GRID_HEIGHT, useBrowseCards, useBrowserTags, useCardSearchText } from "./use-browse-cards";
 import "./card-browser.css";
 
 type EditingAction = "tags" | "due" | "forget";
@@ -71,7 +71,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
   const [focused, setFocused] = useState(initial.focused);
   const [details, setDetails] = useState(initial.details);
   const [top, setTop] = useState(initial.top);
-  const [height, setHeight] = useState(700);
+  const [height, setHeight] = useState(INITIAL_GRID_HEIGHT);
   const [columns, setColumns] = useState(readCardColumns);
   const [editing, setEditing] = useState<{ action: EditingAction; ids: string[] }>();
   const [busy, setBusy] = useState(false);
@@ -84,9 +84,8 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
   const restored = useRef(false);
   const appliedText = useCardSearchText(text);
   const parsed = useMemo(() => parseCardSearch(appliedText), [appliedText]);
-  const query = useMemo(() => ({
-    ...filters, moduleId, cardIds, sort, descending, terms: parsed.terms,
-  }), [filters, moduleId, cardIds, sort, descending, parsed]);
+  const query = useMemo(() => cardBrowseQuery({ filters, sort, descending }, parsed.terms, moduleId, cardIds),
+    [filters, moduleId, cardIds, sort, descending, parsed]);
   const { snapshot, cards, ids, positions, first, end, failedWindow } = useBrowseCards(query, top, height, details ? focused : undefined);
   const tags = useBrowserTags(moduleId);
   const visibleColumns = useMemo(() => CARD_COLUMNS.filter(column => !columns.hidden.includes(column.id)), [columns.hidden]);

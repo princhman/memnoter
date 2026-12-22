@@ -170,12 +170,12 @@ function SectionShortcuts() {
 }
 
 function ReviewActions() {
-  const { pathname, search } = useRouterState({ select: state => state.location });
+  const { pathname, search } = useRouterState({ select: state => state.matches[state.matches.length - 1] ?? state.location });
   const review = useSelector(reviewActionsStore, state => state);
   const worksheetOpen = useAnyWorksheetOpen() !== null;
   if (pathname === "/cards" || pathname === "/statistics") return null;
   if (pathname !== "/review") return !worksheetOpen && <ModuleReviewButton />;
-  if (!inReviewSession(search)) return null;
+  if (!inReviewSession(search as ReviewSearch)) return null;
   if (review?.selectionRemaining) return <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
     {review.selectionRemaining.toLocaleString()} left
   </span>;
@@ -188,10 +188,9 @@ const NormalRootLayout = () => {
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
   const returnTo = useRouterState({ select: state => state.location.state.returnTo });
   // Keep the visible page's geometry until the next route resolves.
-  const visiblePath = useRouterState({ select: state => state.matches[state.matches.length - 1]?.pathname ?? state.location.pathname });
-  const { pathname, search } = useRouterState({ select: state => state.location });
-  const sessionPage = pathname === "/review" && inReviewSession(search);
-  const reviewSubview = sessionPage || pathname === "/cards" || pathname === "/statistics";
+  const { pathname: visiblePath, search } = useRouterState({ select: state => state.matches[state.matches.length - 1] ?? state.location });
+  const sessionPage = visiblePath === "/review" && inReviewSession(search as ReviewSearch);
+  const reviewSubview = sessionPage || visiblePath === "/cards" || visiblePath === "/statistics";
   const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
   const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
   const backToReview = useBackToReview();

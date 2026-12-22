@@ -1,12 +1,12 @@
 import * as Y from "yjs";
 import { call } from "./backend";
-import { dueCountsKey, useCreatedAtCutoff, type CardCounts } from "./card-sync";
+import { dueCountsKey, type CardCounts } from "./card-sync";
 import { applySavedContent, readNoteContent } from "./content";
 import { isNoteFromNewerVersion, noteSchema } from "./editor-schema";
 import { headingNumbers } from "./heading-numbering";
 import { outline } from "./outline";
 import { orderedNoteJSON } from "./section-order";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 
 export type ReviewHeading = { id: string | null; path: string[]; number?: string };
 
@@ -38,11 +38,10 @@ export async function currentSection(moduleId: string, headingId: string, path: 
 
 type SectionRow = { path: string[]; practice: number; laterNew: number; laterLearning: number; laterReview: number } & CardCounts;
 
-export function useReviewSections(moduleId: string, enabled: boolean) {
-  const cutoff = useCreatedAtCutoff();
-  return useQuery({
+export function reviewSectionsQuery(moduleId: string, cutoff: number | null) {
+  return queryOptions({
     queryKey: [...dueCountsKey, "review-sections", moduleId, cutoff],
-    enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const [rows, headings] = await Promise.all([
         call<SectionRow[]>("review_sections", { moduleId, now: Date.now(), createdAtCutoff: cutoff }),
@@ -64,6 +63,7 @@ export function useReviewSections(moduleId: string, enabled: boolean) {
           laterToday: { new: laterNew, learning: laterLearning, review: laterReview },
         }));
     },
+    staleTime: 60_000,
     refetchInterval: 60_000,
   });
 }

@@ -1,15 +1,16 @@
 import { useId, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ChevronDown, Plus } from "lucide-react";
 import { NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { call } from "@/lib/backend";
 import { getStudyOptions } from "@/lib/card-state";
-import { dueCountsKey } from "@/lib/card-sync";
+import { dueCountsKey, reviewActivityQuery } from "@/lib/card-sync";
 import { startOfDay, subscribeDay } from "@/lib/day-clock";
-import { homeActivity, homeModule, offsetDay, type Activity } from "@/lib/home-activity";
-import { useModules } from "@/lib/modules";
+import { homeActivity, homeModule, offsetDay } from "@/lib/home-activity";
+import { modulesQuery, useModules } from "@/lib/modules";
+import { queryClient } from "@/lib/query-client";
 import {
   addShares, formatInterval, formatRate, formatTime, intervalSummary, parseDay, percent, PERIODS,
   plural, reviewBins, type BinUnit, type ReviewBin, type Share, type Statistics as Data,
@@ -128,11 +129,7 @@ function Calendar({ data, moduleId, names, onSelect }: {
   names: Map<string, string>;
   onSelect: (id?: string) => void;
 }) {
-  const history = useQuery({
-    queryKey: [...dueCountsKey, "home", data.day],
-    queryFn: () => call<Activity[]>("home_activity"),
-    gcTime: 0,
-  });
+  const history = useQuery(reviewActivityQuery);
   const today = useMemo(() => parseDay(data.day), [data.day]);
   const activity = useMemo(() => homeActivity((history.data ?? []).filter(row => names.has(row.moduleId)), today, moduleId),
     [history.data, names, today, moduleId]);
@@ -406,6 +403,32 @@ function Empty({ line, action }: { line: string; action: ReactNode }) {
   </div>;
 }
 
+const optionsQuery = queryOptions({ queryKey: [...dueCountsKey, "study-options"], queryFn: getStudyOptions });
+
+function statisticsDay(hour = 0) {
+  return startOfDay(Date.now() - hour * 3_600_000);
+}
+
+function statisticsQuery(moduleId: string | null, day: number, hour?: number) {
+  return queryOptions({
+    queryKey: [...dueCountsKey, "statistics", moduleId, day, hour],
+    queryFn: () => call<Data>("statistics", { moduleId, now: Date.now(), dayStartHour: hour }),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+}
+
+export async function prepareStatistics(scope?: string) {
+  await Promise.allSettled([
+    queryClient.fetchQuery(reviewActivityQuery),
+    Promise.all([queryClient.ensureQueryData(modulesQuery), queryClient.ensureQueryData(optionsQuery)])
+      .then(([modules, options]) => {
+        const hour = options.global.dayStartHour;
+        return queryClient.fetchQuery(statisticsQuery(homeModule(modules, scope) ?? null, statisticsDay(hour), hour));
+      }),
+  ]);
+}
+
 export function Statistics() {
   const search = useSearch({ from: "/statistics" });
   const navigate = useNavigate();
@@ -418,22 +441,16 @@ export function Statistics() {
   }, []);
   const { data: modules = [], isSuccess: modulesReady } = useModules();
   const moduleId = homeModule(modules, search.module) ?? null;
-  const options = useQuery({ queryKey: [...dueCountsKey, "study-options"], queryFn: getStudyOptions });
+  const options = useQuery(optionsQuery);
   const hour = options.data?.global.dayStartHour;
-  const day = useSyncExternalStore(subscribeDay, () => startOfDay(Date.now() - (hour ?? 0) * 3_600_000));
+  const day = useSyncExternalStore(subscribeDay, () => statisticsDay(hour));
   const ownTarget = moduleId ? options.data?.overrides[moduleId]?.desiredRetention : undefined;
   const target = ownTarget ?? options.data?.global.desiredRetention ?? 0.9;
   const sharedTarget = !moduleId && modules.some(module => {
     const own = options.data?.overrides[module.id]?.desiredRetention;
     return own !== undefined && own !== target;
   });
-  const stats = useQuery({
-    queryKey: [...dueCountsKey, "statistics", moduleId, day, hour],
-    queryFn: () => call<Data>("statistics", { moduleId, now: Date.now(), dayStartHour: hour }),
-    enabled: modulesReady && hour !== undefined,
-    placeholderData: keepPreviousData,
-    gcTime: 0,
-  });
+  const stats = useQuery({ ...statisticsQuery(moduleId, day, hour), enabled: modulesReady && hour !== undefined });
   const period = Math.max(0, PERIODS.findIndex(item => item.id === search.period));
   const range = search.due === 90 ? 90 : 30;
   const data = stats.data;

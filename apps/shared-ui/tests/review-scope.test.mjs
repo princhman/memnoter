@@ -555,7 +555,7 @@ test("a missing image can be skipped, retried after sync and inspected by keyboa
 });
 
 // Two new cards of one note, with a backend that applies grades and undos.
-async function openReviewOfNote(page) {
+async function openReviewOfNote(page, home = false) {
   const note = new Y.Doc();
   note.getXmlFragment("default").insert(0, ["First", "Second"].map(name => {
     const block = new Y.XmlElement("paragraph");
@@ -582,7 +582,14 @@ async function openReviewOfNote(page) {
       if (command === "due_counts") return [{
         moduleId: "a", count: 2, new: 2, learning: 0, review: 0, laterNew: 0, laterLearning: 0, laterReview: 0,
       }];
-      if (command === "due_cards") return structuredClone(cards.filter(card => card.dueAt <= args.now));
+      if (command === "due_cards") {
+        if (window.__holdQueue) {
+          window.__holdQueue = false;
+          await new Promise(resolve => { window.__releaseQueue = resolve; });
+          delete window.__releaseQueue;
+        }
+        return structuredClone(cards.filter(card => card.dueAt <= args.now));
+      }
       if (command === "card_schedules") return structuredClone(cards);
       if (command === "browse_cards") return { cards: [], ids: [], total: 0, scopeTotal: 0 };
       if (command === "set_card_state") {
@@ -602,9 +609,43 @@ async function openReviewOfNote(page) {
       return null;
     } } });
   }, Array.from(Y.encodeStateAsUpdate(note)));
-  await page.goto(`${url}/review?module=a&today=true`);
-  await page.getByText("First", { exact: true }).waitFor();
+  await page.goto(`${url}/review?module=a${home ? "" : "&today=true"}`);
+  if (home) await page.getByRole("button", { name: "Review today’s cards" }).waitFor();
+  else await page.getByText("First", { exact: true }).waitFor();
 }
+
+test("Review home stays visible through a quick queue load and shows status for a slow one", async () => {
+  const page = await browser.newPage();
+  try {
+    await openReviewOfNote(page, true);
+    const home = page.getByRole("region", { name: "Review one part" });
+    const loading = page.getByRole("status").filter({ hasText: "Loading cards…" });
+    const card = page.getByRole("region", { name: "Review card" });
+    const holdQueue = () => page.evaluate(() => { window.__holdQueue = true; });
+    const releaseQueue = () => page.evaluate(() => window.__releaseQueue());
+
+    await holdQueue();
+    await page.keyboard.press("Space");
+    await page.waitForFunction(() => !!window.__releaseQueue);
+    assert.ok(await home.isVisible());
+    assert.equal(await loading.count(), 0);
+    await releaseQueue();
+    await card.waitFor();
+    assert.equal(await loading.count(), 0);
+
+    await page.getByRole("button", { name: /^(Back to Review|Back)$/ }).click();
+    await page.getByRole("button", { name: "Resume today’s review" }).waitFor();
+    await holdQueue();
+    await page.keyboard.press("Enter");
+    await loading.waitFor();
+    assert.equal(await home.count(), 0);
+    await releaseQueue();
+    await card.waitFor();
+    assert.equal(await loading.count(), 0);
+  } finally {
+    await page.close();
+  }
+});
 
 test("Space and Enter grade Good once, and controls left by a click give the keys back", async () => {
   // This browser fixture exercises DOM shortcuts without a native macOS app menu.

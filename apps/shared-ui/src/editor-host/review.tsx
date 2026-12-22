@@ -21,7 +21,7 @@ import "katex/dist/katex.min.css";
 
 function ReviewHost() {
   const [scope, setScope] = useState<string | undefined>();
-  const state = useReviewSession(scope, false);
+  const state = useReviewSession();
   const { session, cutoff, card, revealed, preview, now, counts } = state;
   const scopeRef = useRef<string | null | undefined>(undefined);
   const cutoffRef = useRef(cutoff);

@@ -11,13 +11,14 @@ import { startOfDay, endOfDay, subscribeDay } from "@/lib/day-clock";
 import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { Editor } from "@tiptap/react";
 import { call as invoke } from "./backend.ts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { blockIdOf } from "@/lib/cards";
 import { readCardSnapshot } from "./card-snapshot";
 import type { CardSchedule, EditCards } from "@/lib/flashcards";
 
 import { dueCountsKey } from "./card-events";
 import { studyDay } from "./card-state";
+import type { Activity } from "./home-activity";
 import { isStaleNote } from "./stale-note";
 import { appStore } from "./store.ts";
 import { useSelector } from "@tanstack/react-store";
@@ -226,25 +227,35 @@ const splitCount = (row: DueCountRow): Required<CardCounts> => ({
   laterToday: { new: row.laterNew, learning: row.laterLearning, review: row.laterReview },
 });
 
-export function useDueCounts(enabled = true) {
-  const cutoff = useCreatedAtCutoff();
-  const { data, isPending } = useQuery({
+export const reviewActivityQuery = queryOptions({
+  queryKey: [...dueCountsKey, "review-activity"],
+  queryFn: () => invoke<Activity[]>("home_activity"),
+  staleTime: DUE_REFRESH_MS,
+  refetchInterval: DUE_REFRESH_MS,
+});
+
+export function dueCountsQuery(cutoff: number | null) {
+  return queryOptions({
     queryKey: [...dueCountsKey, cutoff],
-    enabled,
-    placeholderData: (previous) => previous,
+    placeholderData: previous => previous,
     queryFn: async () => {
       const now = Date.now();
       const [rows, day] = await Promise.all([
         invoke<(DueCountRow & { all?: DueCountRow })[]>("due_counts", { now, dayEnd: endOfDay(now), createdAtCutoff: cutoff }),
         studyDay(now).catch(() => undefined),
       ]);
-      return { rows, end: day?.end ?? endOfDay(now) };
+      return { rows, end: day?.end ?? endOfDay(now), studyDate: day?.label };
     },
     refetchInterval: query => {
       const end = query.state.data?.end;
       return end ? Math.min(DUE_REFRESH_MS, Math.max(50, end - Date.now() + 50)) : DUE_REFRESH_MS;
     },
   });
+}
+
+export function useDueCounts(enabled = true) {
+  const cutoff = useCreatedAtCutoff();
+  const { data, isPending, isError, refetch } = useQuery({ ...dueCountsQuery(cutoff), enabled });
   const rows = data?.rows ?? [];
   const byModule = new Map(rows.map(row => [row.moduleId, row]));
   const total = none();
@@ -262,6 +273,9 @@ export function useDueCounts(enabled = true) {
   return {
     total,
     isPending,
+    isError,
+    refetch,
+    studyDate: data?.studyDate,
     forModule: (moduleId: string) => {
       const row = byModule.get(moduleId);
       return row ? splitCount(row) : none();

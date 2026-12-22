@@ -3,7 +3,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute, useLocation, useRouter } from "@tanstack/react-router";
 import { ReviewStatus, StudyFinished, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
@@ -18,7 +18,7 @@ import { requestCardReveal } from "@/lib/card-reveal";
 import { capabilities } from "@/lib/backend";
 import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
-import { useReviewSession } from "@/lib/use-review-session";
+import { reviewDay, useReviewSession, type PreparedReview } from "@/lib/use-review-session";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { focusedByTab } from "@/lib/input-modality";
 import { clearParkedReview, inReviewSession, parkedReview, parkReview, reviewSessionKey, type ReviewSearch } from "@/lib/review-resume";
@@ -36,13 +36,13 @@ import { useBrowserTags } from "@/components/cards/use-browse-cards";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { cardDueTimes, type CardDueDate } from "@/lib/card-due-date";
 import { studyDay, type CardFlag, type CardStateEdit } from "@/lib/card-state";
-import type { HistoryStep } from "@/lib/review-session";
+import { ReviewSession, type HistoryStep } from "@/lib/review-session";
 import { REVIEW_CARD_KEYS, reviewCardKey } from "@/lib/review-keys";
 
 import { cardStudySource } from "@/lib/card-study-selection";
 
 import { flushSaves } from "@/lib/saves";
-import { ReviewHome } from "@/components/review-home";
+import { prepareReviewHome, ReviewHome } from "@/components/review-home";
 import { useBackToReview } from "@/hooks/use-statistics";
 import type { ReviewSource } from "@/lib/card-state";
 
@@ -61,21 +61,41 @@ export const Route = createFileRoute("/review")({
     heading: typeof search.heading === "string" ? search.heading : undefined,
     cardStudy: typeof search.cardStudy === "string" ? search.cardStudy : undefined,
   }),
-  beforeLoad: async ({ search }) => {
-    if (!inReviewSession(search)) return;
+  loaderDeps: ({ search }) => search,
+  gcTime: 0,
+  pendingMs: 500,
+  pendingMinMs: 0,
+  pendingComponent: ReviewPending,
+  beforeLoad: async ({ search }): Promise<{ prepared?: PreparedReview }> => {
+    if (!inReviewSession(search)) {
+      await prepareReviewHome(search.module);
+      return {};
+    }
     if (!await flushSaves()) throw new Error("Could not save the note. Try again.");
     await flushCardSyncs();
-    // After Edit in note, read the current card before showing its answer.
-    const session = parkedReview(search);
     const source = reviewSource(search);
-    if (session && source) await session.loadSource(source, createdAtCutoff());
+    const cutoff = createdAtCutoff();
+    const day = reviewDay();
+    // Prepare both new and parked sessions before replacing the current page.
+    const session = parkedReview(search) ?? new ReviewSession();
+    session.setLearnAhead(appStore.state.learnAhead);
+    if (source) await session.loadSource(source, cutoff);
+    return { prepared: { session, source, cutoff, day } };
   },
   component: ReviewPage,
 });
 
+function ReviewPending() {
+  const search = useLocation({ select: location => location.search });
+  return <p role="status" className="pt-10 text-center text-muted-foreground">
+    {inReviewSession(search) ? "Loading cards…" : "Loading review…"}
+  </p>;
+}
+
 function ReviewPage() {
   const search = Route.useSearch();
-  return inReviewSession(search) ? <Review key={reviewSessionKey(search)} search={search} />
+  const { prepared } = Route.useRouteContext();
+  return prepared ? <Review key={reviewSessionKey(search)} search={search} prepared={prepared} />
     : <ReviewHome key={search.module} moduleId={search.module} />;
 }
 
@@ -101,15 +121,14 @@ function isTypingInField() {
 // One toast at a time names the last card action and offers to take it back.
 const REVIEW_TOAST = "review-card-action";
 
-function Review({ search }: { search: ReviewSearch }) {
+function Review({ search, prepared }: { search: ReviewSearch; prepared: PreparedReview }) {
   const { module: moduleId, cardStudy, section } = search;
-  const [source] = useState(() => reviewSource(search));
+  const { source } = prepared;
   const selection = source?.selection;
   const router = useRouter();
   const [scope] = useState(search);
-  const [resumed] = useState(() => parkedReview(scope));
   const { session, queue, card, cardReady, skipped, loading, busy, now, revealed, reviewed, error, unindexed, preview,
-    nextDueAt, canShowNow, counts, selectionRemaining, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !!source, source, resumed);
+    nextDueAt, canShowNow, counts, selectionRemaining, currentKind, canUndo, canRedo } = useReviewSession(prepared);
   const backToReview = useBackToReview();
   useLayoutEffect(() => {
     clearParkedReview(scope);
@@ -325,9 +344,6 @@ function Review({ search }: { search: ReviewSearch }) {
             <p role="alert" className="min-w-0 text-sm text-destructive [overflow-wrap:anywhere]">{error}</p>
             {queue === null && <Button variant="secondary" onClick={session.refresh}>Retry</Button>}
           </div>
-        )}
-        {!card && (loading || queue === null) && !error && (
-          <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
         )}
         {finished && selection && <StudyFinished reviewed={reviewed} onLeave={backToReview} />}
         {finished && !selection && (

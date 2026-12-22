@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { ChartColumn, ChevronDown, ChevronRight, PanelsTopLeft } from "lucide-react";
 import { IMPORT_ANKI_EVENT, requestApp } from "@/lib/app-events";
 import { call, capabilities } from "@/lib/backend";
 import { backfillCards } from "@/lib/card-backfill";
-import { studyDay, type StudySelection } from "@/lib/card-state";
+import type { StudySelection } from "@/lib/card-state";
 import { stageStudy } from "@/lib/card-study-selection";
-import { dueCountsKey, flushCardSyncs, useDueCounts, type CardCounts as Counts } from "@/lib/card-sync";
+import { createdAtCutoff, dueCountsKey, dueCountsQuery, flushCardSyncs, reviewActivityQuery, useCreatedAtCutoff, useDueCounts, type CardCounts as Counts } from "@/lib/card-sync";
 import { isComposingKey, action, formatKeys } from "@/lib/shortcuts";
-import { dateKey, homeActivity, type Activity } from "@/lib/home-activity";
-import { useModules } from "@/lib/modules";
+import { homeActivity } from "@/lib/home-activity";
+import { modulesQuery, useModules } from "@/lib/modules";
 import { useParkedReview, reviewHomeState, type ReviewSearch } from "@/lib/review-resume";
-import { useReviewSections, type ReviewHeading } from "@/lib/review-sections";
+import { reviewSectionsQuery, type ReviewHeading } from "@/lib/review-sections";
 import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
 import { registerCommand } from "@/lib/commands";
+import { queryClient } from "@/lib/query-client";
 import { CardCounts } from "./card-counts";
 import { ActivityCalendar } from "./home-charts";
 import { Button } from "./ui/button";
@@ -24,15 +25,41 @@ import { useModuleSectionNavigation } from "./module-section-menu";
 import { useOpenStatistics } from "@/hooks/use-statistics";
 
 const savedViews = new Map<string | undefined, { expanded: Set<string>; scroll: number }>();
+const indexQuery = queryOptions({
+  queryKey: ["review-home-index"],
+  queryFn: async () => { await backfillCards(); await flushCardSyncs(); return true; },
+});
+const inventoryQuery = queryOptions({
+  queryKey: [...dueCountsKey, "review-modules"],
+  queryFn: () => call<[string, number][]>("review_modules", { now: Date.now() }),
+  staleTime: 60_000,
+  refetchInterval: 60_000,
+});
+
+export async function prepareReviewHome(moduleId?: string) {
+  const cutoff = createdAtCutoff();
+  const opened = moduleId ? [moduleId] : [...(savedViews.get(moduleId)?.expanded ?? [])];
+  await Promise.allSettled([
+    queryClient.ensureQueryData(modulesQuery),
+    queryClient.fetchQuery(reviewActivityQuery),
+    queryClient.ensureQueryData(indexQuery).then(() => Promise.allSettled([
+      queryClient.fetchQuery(dueCountsQuery(cutoff)),
+      queryClient.fetchQuery(inventoryQuery),
+      ...opened.map(id => queryClient.fetchQuery(reviewSectionsQuery(id, cutoff))),
+    ])),
+  ]);
+}
+
 const rowClass = "flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left text-sm hover:bg-muted disabled:hover:bg-transparent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 const dueNow = (counts: Counts) => counts.learning + counts.review + counts.new;
 
 type StartPart = (moduleId: string, title: string, heading?: ReviewHeading, practice?: boolean) => void;
 
 function Sections({ moduleId, numbered, start }: { moduleId: string; numbered?: boolean; start: StartPart }) {
-  const sections = useReviewSections(moduleId, true);
+  const cutoff = useCreatedAtCutoff();
+  const sections = useQuery(reviewSectionsQuery(moduleId, cutoff));
   if (sections.isError) return <Button variant="ghost" size="sm" onClick={() => void sections.refetch()}>Retry sections</Button>;
-  if (sections.isPending) return <div className="h-9" aria-busy="true" />;
+  if (!sections.data) return null;
   if (!sections.data.length) return <p className="px-2 py-1.5 text-sm text-muted-foreground">No sections with cards</p>;
   return <ul>
     {sections.data.map(section => {
@@ -58,34 +85,19 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
   const [expanded, setExpanded] = useState(() => new Set(savedViews.get(moduleId)?.expanded));
   const home = useRef<HTMLDivElement>(null);
   const restoredScroll = useRef(savedViews.get(moduleId)?.scroll ?? 0);
-  const index = useQuery({
-    queryKey: ["review-home-index"],
-    queryFn: async () => { await backfillCards(); await flushCardSyncs(); return true; },
-  });
+  const index = useQuery(indexQuery);
   const due = useDueCounts(index.isSuccess);
-  const inventory = useQuery({
-    queryKey: [...dueCountsKey, "review-modules"],
-    queryFn: () => call<[string, number][]>("review_modules", { now: Date.now() }),
-    enabled: index.isSuccess,
-    refetchInterval: 60_000,
-  });
-  const history = useQuery({
-    queryKey: [...dueCountsKey, "review-home-activity"],
-    queryFn: async () => {
-      const [rows, day] = await Promise.all([call<Activity[]>("home_activity"), studyDay().catch(() => undefined)]);
-      return { rows, today: day?.label ?? dateKey(new Date()) };
-    },
-    refetchInterval: 60_000,
-  });
+  const inventory = useQuery({ ...inventoryQuery, enabled: index.isSuccess });
+  const history = useQuery(reviewActivityQuery);
   const names = useMemo(() => new Map(modules.map(module => [module.id, module.name || "Untitled module"])), [modules]);
-  const today = useMemo(() => history.data ? new Date(history.data.today + "T00:00:00") : new Date(), [history.data]);
-  const days = useMemo(() => homeActivity((history.data?.rows ?? []).filter(row => names.has(row.moduleId)), today, moduleId), [history.data, names, today, moduleId]);
+  const today = useMemo(() => due.studyDate ? new Date(due.studyDate + "T00:00:00") : new Date(), [due.studyDate]);
+  const days = useMemo(() => homeActivity((history.data ?? []).filter(row => names.has(row.moduleId)), today, moduleId), [history.data, names, today, moduleId]);
   const scopes = new Map(inventory.data ?? []);
   const counts = moduleId ? due.forModule(moduleId) : due.total;
   const limited = due.limitFor(moduleId);
   const hasCards = moduleId ? scopes.has(moduleId) : scopes.size > 0;
   const resume = !!useParkedReview({ module: moduleId, today: true });
-  const ready = index.isSuccess && inventory.isSuccess && !due.isPending && !history.isPending && !loadingModules;
+  const ready = index.isSuccess && inventory.isSuccess && !due.isError && !due.isPending && !history.isPending && !loadingModules;
   const buttonLabel = resume ? "Resume today’s review" : "Review today’s cards";
   const canStart = ready && (resume || dueNow(counts) > 0);
   const startSession = useCallback((search: ReviewSearch) => router.navigate({
@@ -160,7 +172,7 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
   const showCards = <Button variant="secondary" onClick={() => void navigateSection("cards", moduleId)}>
     <PanelsTopLeft />Cards
   </Button>;
-  const hasError = index.isError || inventory.isError;
+  const hasError = index.isError || inventory.isError || due.isError;
 
   return <div ref={home} tabIndex={-1} className="mx-auto w-full max-w-[44rem] space-y-7 outline-hidden">
     {ready && days.size > 0 && <ActivityCalendar days={days} today={today} names={names} action={showStatistics} />}
@@ -213,7 +225,7 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
         })}</ul>}
     </section>}
     {hasError && <div role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
-      Couldn’t load review. <Button size="sm" variant="ghost" onClick={() => { void index.refetch(); void inventory.refetch(); }}>Retry</Button>
+      Couldn’t load review. <Button size="sm" variant="ghost" onClick={() => { void index.refetch(); void inventory.refetch(); void due.refetch(); }}>Retry</Button>
     </div>}
   </div>;
 }

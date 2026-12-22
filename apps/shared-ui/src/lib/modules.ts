@@ -4,8 +4,9 @@ import { queryClient } from "./query-client";
 import type { Module } from "./types";
 
 export const modulesKey = ["modules"] as const;
+export const modulesQuery = { queryKey: modulesKey, queryFn: () => call<Module[]>("modules") };
 export function useModules(options: { enabled?: boolean } = {}) {
-  return useQuery({ queryKey: modulesKey, queryFn: () => call<Module[]>("modules"), ...options });
+  return useQuery({ ...modulesQuery, ...options });
 }
 export const modulesCache = {
   patch(patch: (modules: Module[]) => Module[]) {
