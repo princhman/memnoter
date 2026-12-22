@@ -53,12 +53,20 @@ fn local_receipts(conn: &Connection) -> CommandResult<()> {
 
 fn existing_sources(conn: &Connection, keys: &[String]) -> CommandResult<Vec<String>> {
     let keys = serde_json::to_string(keys).map_err(db_err)?;
+    let receipt = if table_exists(conn, "imported_card_sources")? {
+        "or exists(select 1 from imported_card_sources where source_key = j.value)"
+    } else {
+        ""
+    };
     let mut statement = conn
-        .prepare(
-            "select value from json_each(?1) where exists(
-           select 1 from imported_card_sources where source_key = value
-         )",
-        )
+        .prepare(&format!(
+            "select j.value from json_each(?1) j where exists(
+                select 1 from card_metadata m join cards c on c.id=m.card_id
+                where c.deleted_at is null and m.anki_source is not null
+                  and json_array('anki', json_extract(m.anki_source, '$.guid'),
+                                  json_extract(m.anki_source, '$.ord')) = j.value
+             ) {receipt}"
+        ))
         .map_err(db_err)?;
     let rows = statement
         .query_map([keys], |row| row.get(0))
@@ -68,9 +76,6 @@ fn existing_sources(conn: &Connection, keys: &[String]) -> CommandResult<Vec<Str
 
 pub(crate) fn import_sources(db: &Db, keys: Vec<String>) -> CommandResult<Vec<String>> {
     let conn = db.lock()?;
-    if !table_exists(&conn, "imported_card_sources")? {
-        return Ok(Vec::new());
-    }
     existing_sources(&conn, &keys)
 }
 
@@ -443,6 +448,51 @@ mod tests {
             .bytes
             .windows(key.len())
             .any(|bytes| bytes == key.as_bytes())));
+    }
+
+    #[test]
+    fn skip_existing_matches_live_cards_synced_from_another_device() {
+        let (_source_dir, source) = fixture();
+        let (dest_dir, dest) = fixture();
+        let key = r#"["anki","remote-guid",0]"#;
+        let import = |card_id| {
+            serde_json::from_value(serde_json::json!({
+                "cards": [{"id": card_id, "kind": "basic", "front": [], "back": []}],
+                "metadata": [{"cardId": card_id, "suspended": false, "flag": 0, "tags": [],
+                    "ankiSource": {"guid": "remote-guid", "ord": 0}}],
+                "sourceKeys": [key],
+                "skipExisting": true
+            }))
+            .unwrap()
+        };
+        let module =
+            import_card_module(&source, "Source".into(), vec![0, 0], import("original")).unwrap();
+        let outbox = sync::outbox(&source.db.lock().unwrap(), i64::MAX).unwrap();
+        let entries = outbox
+            .into_iter()
+            .enumerate()
+            .map(|(i, entry)| sync::RemoteEntry {
+                seq: i as i64 + 1,
+                doc: entry.doc,
+                bytes: entry.bytes,
+            })
+            .collect::<Vec<_>>();
+        let cursor = entries.len() as i64;
+        sync::apply_remote(
+            &mut dest.db.lock().unwrap(),
+            &dest_dir.0.join("files"),
+            entries,
+            cursor,
+        )
+        .unwrap();
+        let mut conn = dest.db.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        cards::sync_module_cards_in(&tx, &module, &import("original").cards, None, 0).unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        assert_eq!(import_sources(&dest.db, vec![key.into()]).unwrap(), [key]);
+        assert!(import_card_module(&dest, "Duplicate".into(), vec![0, 0], import("copy")).is_err());
+        assert_eq!(modules(&dest.db).unwrap().len(), 1);
     }
 
     #[test]

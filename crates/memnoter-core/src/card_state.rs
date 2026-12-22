@@ -57,10 +57,13 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
             card_id text primary key references cards(id) on delete cascade,
             suspended integer not null, buried_until integer, flag integer not null,
             reset_at integer, override_due integer, override_set_at integer,
-            reset_revision text, override_revision text
+            reset_revision text, override_revision text, anki_source text
          ) without rowid;
          create index if not exists card_sidebar_overlays on card_metadata(card_id)
             where suspended or buried_until is not null or reset_revision is not null or override_revision is not null;
+         create index if not exists card_anki_source on card_metadata(
+            json_array('anki', json_extract(anki_source, '$.guid'), json_extract(anki_source, '$.ord'))
+         ) where anki_source is not null;
          create table if not exists card_tags (
             card_id text references cards(id) on delete cascade,
             tag_key text not null, name text not null, primary key(card_id, tag_key)
@@ -445,15 +448,16 @@ fn project_entries(
             .map(|entry| entry.origin.as_str())
     };
     conn.prepare_cached(
-        "insert into card_metadata values (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+        "insert into card_metadata values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          on conflict(card_id) do update set suspended=excluded.suspended, buried_until=excluded.buried_until,
            flag=excluded.flag, reset_at=excluded.reset_at, override_due=excluded.override_due,
            override_set_at=excluded.override_set_at, reset_revision=excluded.reset_revision,
-           override_revision=excluded.override_revision",
+           override_revision=excluded.override_revision, anki_source=excluded.anki_source",
     ).map_err(db_err)?.execute(
         params![id, field("suspended").as_bool().unwrap_or(false), field("buriedUntil").as_i64(),
             field("flag").as_i64().unwrap_or(0), field("resetAt").as_i64(), due["due"].as_i64(),
-            due["setAt"].as_i64(), active("resetAt"), active("dueOverride")],
+            due["setAt"].as_i64(), active("resetAt"), active("dueOverride"),
+            field("ankiSource").as_object().map(|_| field("ankiSource").to_string())],
     ).map_err(db_err)?;
     if !rewrite_tags {
         return Ok(());
