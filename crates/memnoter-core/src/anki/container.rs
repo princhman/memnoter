@@ -1,9 +1,8 @@
 use crate::CommandResult;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
 /// Packages from other tools can be hostile: no single media file or
 /// decompressed collection may exceed these.
@@ -22,19 +21,6 @@ pub struct AnkiArchive {
     version: Version,
     /// Media file name -> name of its zip entry.
     media: HashMap<String, String>,
-}
-
-/// A decompressed collection database, deleted when dropped.
-pub struct CollectionFile(PathBuf);
-impl CollectionFile {
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-impl Drop for CollectionFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 fn unzip_err(error: impl std::fmt::Display) -> String {
@@ -127,28 +113,38 @@ impl AnkiArchive {
     }
 
     /// Extracts the collection database to a scratch file.
-    pub(super) fn collection(&self) -> CommandResult<CollectionFile> {
-        let mut zip = zip::ZipArchive::new(File::open(&self.path).map_err(|e| e.to_string())?)
-            .map_err(unzip_err)?;
-        let mut bytes = None;
+    pub(super) fn collection(&self) -> CommandResult<tempfile::NamedTempFile> {
+        let mut zip = self.open_zip()?;
         for name in [
             "collection.anki21b",
             "collection.anki21",
             "collection.anki2",
         ] {
-            if let Some(found) = read_entry(&mut zip, name, MAX_COLLECTION_BYTES)? {
-                bytes = Some(if name.ends_with('b') {
-                    zstd_decode(&found, MAX_COLLECTION_BYTES)?
-                } else {
-                    found
-                });
-                break;
+            let entry = match zip.by_name(name) {
+                Ok(file) => file,
+                Err(zip::result::ZipError::FileNotFound) => continue,
+                Err(error) => return Err(unzip_err(error)),
+            };
+            if entry.size() > MAX_COLLECTION_BYTES {
+                return Err("The Anki package contains a file that is too large to import".into());
             }
+            let mut output = tempfile::NamedTempFile::new().map_err(unzip_err)?;
+            let reader: Box<dyn Read + '_> = if name.ends_with('b') {
+                Box::new(ruzstd::decoding::StreamingDecoder::new(entry).map_err(unzip_err)?)
+            } else {
+                Box::new(entry)
+            };
+            let written = io::copy(
+                &mut reader.take(MAX_COLLECTION_BYTES + 1),
+                output.as_file_mut(),
+            )
+            .map_err(unzip_err)?;
+            if written > MAX_COLLECTION_BYTES {
+                return Err("The Anki package contains a file that is too large to import".into());
+            }
+            return Ok(output);
         }
-        let bytes = bytes.ok_or("This Anki package has no collection")?;
-        let path = std::env::temp_dir().join(format!("memnoter-anki-{}.db", Uuid::new_v4()));
-        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-        Ok(CollectionFile(path))
+        Err("This Anki package has no collection".into())
     }
 
     pub fn read_media(&self, name: &str) -> CommandResult<Vec<u8>> {

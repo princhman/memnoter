@@ -49,20 +49,64 @@ pub(crate) fn read_anki_media(source_id: String, names: Vec<String>) -> CommandR
         .map(Response::new)
 }
 
-#[tauri::command]
-pub(crate) async fn import_anki_module(
+#[tauri::command(async)]
+pub(crate) fn begin_anki_media(
     state: tauri::State<'_, std::sync::Arc<Core>>,
-    request: Request<'_>,
+    source_id: String,
 ) -> CommandResult<String> {
+    SESSIONS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?
+        .begin_media(source_id, state.data_dir())
+}
+
+fn staging_payload<'a>(request: &'a Request<'_>) -> CommandResult<(&'a str, &'a [u8])> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected binary Anki import payload".into());
     };
-    let bytes = bytes.clone();
-    let core = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || memnoter_core::import_binary_module(&core, &bytes))
-        .await
-        .map_err(|error| error.to_string())?
+    let id = request
+        .headers()
+        .get("x-memnoter-anki-staging")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("Missing Anki staging ID")?;
+    Ok((id, bytes))
 }
+
+#[tauri::command(async)]
+pub(crate) fn stage_anki_media(request: Request<'_>) -> CommandResult<()> {
+    let (id, bytes) = staging_payload(&request)?;
+    SESSIONS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?
+        .stage_media(id, bytes)
+}
+
+#[tauri::command(async)]
+pub(crate) fn import_anki_module(
+    state: tauri::State<'_, std::sync::Arc<Core>>,
+    request: Request<'_>,
+) -> CommandResult<String> {
+    let (id, bytes) = staging_payload(&request)?;
+    let staging = SESSIONS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take_media(id)?;
+    staging.commit(state.inner(), bytes)
+}
+
+#[tauri::command(async)]
+pub(crate) fn discard_anki_media(staging_id: String) -> CommandResult<()> {
+    let _ = SESSIONS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take_media(&staging_id);
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub(crate) fn close_anki_package(source_id: String) -> CommandResult<()> {
     SESSIONS

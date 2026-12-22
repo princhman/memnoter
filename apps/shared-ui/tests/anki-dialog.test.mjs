@@ -26,7 +26,7 @@ after(async () => {
   await browser?.close(); await server?.close();
   if (child) { child.stdin.end(); await new Promise(resolve => child.on("exit", resolve)); }
 });
-async function open(failAt = 0, pickedSession = session) {
+async function open(failAt = 0, pickedSession = session, mediaProbe = false) {
   let imports = 0;
   const page = await browser.newPage({ viewport: { width: 500, height: 750 } });
   await page.exposeFunction("rustCall", async (command, args = {}) => {
@@ -36,9 +36,41 @@ async function open(failAt = 0, pickedSession = session) {
     return result.value;
   });
   await page.exposeFunction("pickAnki", () => pickedSession);
-  await page.addInitScript(() => {
+  await page.addInitScript(mediaProbe => {
     window.closedSessions = [];
-    window.installTestBridge({ tauri: { invoke: (command, args) => {
+    window.mediaCalls = [];
+    window.installTestBridge({ tauri: { invoke: (command, args, options) => {
+      if (mediaProbe && command === "read_anki_media") {
+        if (window.mediaCalls.includes("read:16") && !window.mediaCalls.includes("stage:16")) {
+          throw new Error("Tried to read the next attachment batch before staging the first");
+        }
+        const { names } = args;
+        window.mediaCalls.push(`read:${names.length}`);
+        const packed = new Uint8Array(names.length * 5);
+        names.forEach((_, i) => { packed[i * 5] = 1; packed[i * 5 + 4] = 255; });
+        return Promise.resolve(packed.buffer);
+      }
+      if (mediaProbe && command === "begin_anki_media") return Promise.resolve("staging-id");
+      if (mediaProbe && (command === "stage_anki_media" || command === "import_anki_module")) {
+        if (options.headers["x-memnoter-anki-staging"] !== "staging-id") throw new Error("Missing staging ID");
+        const view = new DataView(args.buffer, args.byteOffset, args.byteLength);
+        const length = view.getUint32(0, true);
+        const header = JSON.parse(new TextDecoder().decode(args.subarray(4, 4 + length)));
+        if (command === "stage_anki_media") {
+          if (args.length !== 4 + length + header.length || !args.subarray(4 + length).every(byte => byte === 255)) {
+            throw new Error("Unexpected attachment bytes");
+          }
+          window.mediaCalls.push(`stage:${header.length}`);
+          return Promise.resolve();
+        }
+        window.mediaCalls.push("commit");
+        if (window.rejectMediaCommit) throw new Error("Disk write failed");
+        return window.rustCall("create_module", { name: header.name });
+      }
+      if (mediaProbe && command === "discard_anki_media") {
+        window.mediaCalls.push("discard");
+        return Promise.resolve();
+      }
       if (command === "pick_anki_package") return window.pickAnki();
       if (command === "open_anki_bytes") {
         const view = new DataView(args);
@@ -49,7 +81,7 @@ async function open(failAt = 0, pickedSession = session) {
       if (command === "close_anki_package") { window.closedSessions.push(args.sourceId); return Promise.resolve(); }
       return window.rustCall(command, args);
     } } });
-  });
+  }, mediaProbe);
   await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/anki-dialog.html`);
   await page.getByRole("button", { name: "Import Anki", exact: true }).click();
   await page.getByRole("button", { name: /Anki package/ }).click();
@@ -251,5 +283,26 @@ test("a dropped collection opens the shared dialog and a placeholder gives a rec
     await drop("Biology.colpkg");
     await page.getByRole("heading", { name: "Choose decks" }).waitFor();
     assert.equal(await page.getByText("Biology.colpkg", { exact: true }).isVisible(), true);
+  } finally { await page.close(); }
+});
+
+test("attachments are staged between reads and discarded if the module fails", async () => {
+  const names = Array.from({ length: 17 }, (_, i) => `image-${i}.png`);
+  const item = { ...pkg.items[0], front: "Question " + names.map(name => `<img src="${name}">`).join(""),
+    cards: [{ ...schedule, guid: "media-fixture" }] };
+  const withMedia = { ...session, package: { ...pkg, items: [item], media: names } };
+  const page = await open(0, withMedia, true);
+  try {
+    const run = () => page.evaluate(async session => {
+      window.mediaCalls = [];
+      const plan = prepareAnkiImport(session.package, defaultSelection(session.package.decks));
+      return importAnki(session, plan, () => {});
+    }, withMedia);
+    await page.evaluate(() => { window.rejectMediaCommit = true; });
+    await assert.rejects(run(), /Disk write failed/);
+    assert.deepEqual(await page.evaluate(() => window.mediaCalls), ["read:16", "stage:16", "read:1", "stage:1", "commit", "discard"]);
+    await page.evaluate(() => { window.rejectMediaCommit = false; });
+    assert.equal((await run()).attachments, 17);
+    assert.deepEqual(await page.evaluate(() => window.mediaCalls), ["read:16", "stage:16", "read:1", "stage:1", "commit"]);
   } finally { await page.close(); }
 });

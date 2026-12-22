@@ -47,12 +47,27 @@ fn main() {
                 anki.close(args["sourceId"].as_str().unwrap());
                 Ok(serde_json::Value::Null)
             }
-            "import_anki_module" => memnoter_core::import_binary_module(
-                &core,
-                &serde_json::from_value::<Vec<u8>>(args.clone()).unwrap(),
-            )
-            .map(|id| serde_json::json!(id))
-            .map_err(serde_json::Value::String),
+            "begin_anki_media" => anki
+                .begin_media(args["sourceId"].as_str().unwrap().to_owned(), &dir)
+                .map(serde_json::Value::String)
+                .map_err(serde_json::Value::String),
+            "stage_anki_media" | "import_anki_module" => {
+                let id = args["stagingId"].as_str().unwrap();
+                let bytes = serde_json::from_value::<Vec<u8>>(args["bytes"].clone()).unwrap();
+                let result = if command == "stage_anki_media" {
+                    anki.stage_media(id, &bytes)
+                        .map(|()| serde_json::Value::Null)
+                } else {
+                    anki.take_media(id)
+                        .and_then(|stage| stage.commit(&core, &bytes))
+                        .map(serde_json::Value::String)
+                };
+                result.map_err(serde_json::Value::String)
+            }
+            "discard_anki_media" => {
+                let _ = anki.take_media(args["stagingId"].as_str().unwrap());
+                Ok(serde_json::Value::Null)
+            }
             "local_backup_markdown_hash" => Ok(serde_json::json!(
                 memnoter_core::markdown_backup::markdown_hash(args["markdown"].as_str().unwrap())
             )),

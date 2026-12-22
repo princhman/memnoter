@@ -13,13 +13,14 @@ import { writeOperation } from "./write-lifecycle";
 import { indexStoredNote } from "./search-index";
 import { ankiSourceKey, type AnkiImportPlan, type AnkiModelIdentity, type AnkiPackage } from "./anki-import.ts";
 import { ankiHistory, type ImportedHistory } from "./anki-schedule.ts";
-import { readAnkiMedia, saveAnkiModule } from "./anki-media";
+import { beginAnkiMedia, discardAnkiMedia, readAnkiMedia, saveAnkiModule, stageAnkiMedia } from "./anki-media";
 import { bakeAnkiLabels } from "./anki-labels.ts";
 
 
 export type AnkiSession = { sourceId: string; fileName: string; package: AnkiPackage };
 let importing = false;
 const breathe = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+const MEDIA_BATCH_BYTES = 32 * 1024 * 1024;
 
 export type ModuleCardImport = {
   cards: ReturnType<typeof cardSnapshot>;
@@ -73,6 +74,7 @@ export async function importAnki(
   const counts = { cards: 0, suspended: 0, tagged: 0, flagged: 0, scheduled: 0, reviews: 0 };
   const savedAttachments = new Set<string>();
   let settingsModules = 0;
+  let stagingId: string | undefined;
   try {
     return await writeOperation(async permit => {
       const existing = await call<{ name: string }[]>("modules");
@@ -91,35 +93,49 @@ export async function importAnki(
         visit(normalized, node => {
           if ((node.type === "image" || node.type === "inlineImage") && typeof node.attrs?.fileId === "string") refs.set(node.attrs.fileId, audioLabel(node.attrs.alt)?.mime);
         });
-        const images: (Awaited<ReturnType<typeof bakeAnkiLabels>> & { id: string })[] = [];
         const ids = new Map<string, string>();
         const mediaRefs = [...refs.keys()];
         const unavailable = new Set<string>();
         const sourceName = (ref: string) => plan.labels[ref] ? ref.slice(0, ref.lastIndexOf("#")) : ref;
+        let prepared = 0;
         for (let offset = 0; offset < mediaRefs.length; offset += 16) {
           const batch = mediaRefs.slice(offset, offset + 16);
           const names = [...new Set(batch.map(sourceName))];
-          progress(`Preparing media ${offset} / ${refs.size} for note ${noteProgress}…`);
+          progress(`Preparing media ${prepared} / ${refs.size} for note ${noteProgress}…`);
           await breathe();
           if (!session) throw new Error("The package for these attachments is closed.");
-          const bytes = await readAnkiMedia(session.sourceId, names);
-          const byName = new Map(names.map((name, index) => [name, bytes[index]]));
-          for (const [index, ref] of batch.entries()) {
-            const source = sourceName(ref);
-            const bytes = byName.get(source);
-            if (!bytes) throw new Error(`Attachment could not be read: ${source}`);
-            const audio = refs.get(ref);
-            if (audio && (bytes.length === 0 || bytes.length > MAX_AUDIO_BYTES)) {
-              warnings.push(`“${source}” is empty or larger than 10 MB and couldn't be imported.`);
-              unavailable.add(ref);
-              continue;
+          const sourceId = session.sourceId;
+          for await (const byName of readAnkiMedia(sourceId, names)) {
+            let images: (Awaited<ReturnType<typeof bakeAnkiLabels>> & { id: string })[] = [];
+            let batchBytes = 0;
+            const flush = async () => {
+              if (!images.length) return;
+              stagingId ??= await beginAnkiMedia(sourceId);
+              await stageAnkiMedia(stagingId, images);
+              images = [];
+              batchBytes = 0;
+            };
+            for (const ref of batch) {
+              const source = sourceName(ref);
+              const bytes = byName.get(source);
+              if (!bytes) continue;
+              const audio = refs.get(ref);
+              prepared++;
+              if (audio && (bytes.length === 0 || bytes.length > MAX_AUDIO_BYTES)) {
+                warnings.push(`“${source}” is empty or larger than 10 MB and couldn't be imported.`);
+                unavailable.add(ref);
+                continue;
+              }
+              const media = audio ? { bytes, mimeType: storedAudioMime(audio) }
+                : await bakeAnkiLabels(bytes, imageMime(source) ?? "image/png", plan.labels[ref] ?? [], warning => warnings.push(warning));
+              if (batchBytes + media.bytes.length > MEDIA_BATCH_BYTES) await flush();
+              const id = crypto.randomUUID();
+              images.push({ id, ...media });
+              batchBytes += media.bytes.length;
+              ids.set(ref, id);
+              progress(`Preparing media ${prepared} / ${refs.size} for note ${noteProgress}…`);
             }
-            const media = audio ? { bytes, mimeType: storedAudioMime(audio) }
-              : await bakeAnkiLabels(bytes, imageMime(source) ?? "image/png", plan.labels[ref] ?? [], warning => warnings.push(warning));
-            const id = crypto.randomUUID();
-            images.push({ id, ...media });
-            ids.set(ref, id);
-            progress(`Preparing media ${offset + index + 1} / ${refs.size} for note ${noteProgress}…`);
+            await flush();
           }
         }
         visit(normalized, node => {
@@ -176,8 +192,9 @@ export async function importAnki(
         try {
           const bytes = Y.encodeStateAsUpdate(persisted);
           progress(`Saving module ${noteProgress}…`);
-          const id = images.length ? await saveAnkiModule(name, bytes, images, cardData)
+          const id = stagingId ? await saveAnkiModule(stagingId, name, bytes, cardData)
             : await call<string>("import_card_module", { name, bytes: Array.from(bytes), cards: cardData });
+          stagingId = undefined;
           saved.push({ id, name });
           counts.cards += cards.length;
           for (const ref of ids.keys()) savedAttachments.add(sourceName(ref));
@@ -197,6 +214,7 @@ export async function importAnki(
     const completed = saved.length ? ` Saved modules: ${saved.map(m => m.name).join(", ")}.` : "";
     throw new Error(`${error instanceof Error ? error.message : String(error)}${completed}`);
   } finally {
+    if (stagingId) await discardAnkiMedia(stagingId).catch(error => console.error("Could not discard staged Anki attachments", error));
     if (saved.length) cardsChanged("import_card_module");
     importing = false;
   }

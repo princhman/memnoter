@@ -4,7 +4,7 @@ use crate::CommandResult;
 use rusqlite::Connection;
 use std::collections::HashMap;
 
-pub struct RawCard {
+struct RawCard {
     pub id: i64,
     pub nid: i64,
     pub ord: i64,
@@ -25,23 +25,21 @@ fn db_err(error: rusqlite::Error) -> String {
     format!("The Anki collection could not be read: {error}")
 }
 
-/// Every card, ordered by note and template, the review log by card id, and
-/// the collection's creation time.
-type Cards = (Vec<RawCard>, HashMap<i64, Vec<AnkiReview>>, i64, usize);
-
-pub fn read(conn: &Connection) -> CommandResult<Cards> {
+pub fn read(conn: &Connection) -> CommandResult<(HashMap<i64, Vec<AnkiCard>>, usize)> {
     // Review dates count from creation day; rollover/creationOffset may shift this by hours.
     let created: i64 = conn
         .query_row("select crt from col", [], |row| row.get(0))
         .unwrap_or(0);
-    let cards = conn
+    let (mut reviews, omitted) = read_reviews(conn)?;
+    let mut query = conn
         .prepare(
             "select id, nid, ord, case when odid != 0 then odid else did end,
                     type, queue, case when odid != 0 then odue else due end,
                     ivl, factor, reps, lapses, flags & 7, odid != 0
              from cards order by nid, ord",
         )
-        .map_err(db_err)?
+        .map_err(db_err)?;
+    let rows = query
         .query_map([], |row| {
             Ok(RawCard {
                 id: row.get(0)?,
@@ -59,31 +57,47 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
                 filtered: row.get(12)?,
             })
         })
-        .map_err(db_err)?
-        .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
+    let mut cards = HashMap::<_, Vec<_>>::new();
+    for row in rows {
+        let raw = row.map_err(db_err)?;
+        cards
+            .entry(raw.nid)
+            .or_default()
+            .push(raw.into_card(created, &mut reviews));
+    }
+    Ok((
+        cards,
+        omitted + reviews.values().map(Vec::len).sum::<usize>(),
+    ))
+}
+
+fn read_reviews(conn: &Connection) -> CommandResult<(HashMap<i64, Vec<AnkiReview>>, usize)> {
     let mut reviews: HashMap<i64, Vec<AnkiReview>> = HashMap::new();
-    let rows = conn
+    // Some packages exported without history have no log table.
+    if !super::collection::table_exists(conn, "revlog")? {
+        return Ok((reviews, 0));
+    }
+    let mut statement = conn
         .prepare("select cid, id, ease, time, type, factor, lastIvl from revlog order by cid, id")
-        .and_then(|mut statement| {
-            statement
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, i64>(6)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
         })
-        // A package exported without history has no log.
-        .unwrap_or_default();
+        .map_err(db_err)?;
     let mut omitted = 0;
-    for (cid, time, rating, duration_ms, kind, factor, previous_interval) in rows {
+    for row in rows {
+        let (cid, time, rating, duration_ms, kind, factor, previous_interval) =
+            row.map_err(db_err)?;
         // Filtered reviews have no ease factor when rescheduling is disabled.
         if !(1..=4).contains(&rating) || !(0..=3).contains(&kind) || (kind == 3 && factor == 0) {
             omitted += 1;
@@ -102,11 +116,11 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
             previous_interval_days: interval_days(previous_interval),
         });
     }
-    Ok((cards, reviews, created, omitted))
+    Ok((reviews, omitted))
 }
 
 impl RawCard {
-    pub fn into_card(self, created: i64, reviews: &mut HashMap<i64, Vec<AnkiReview>>) -> AnkiCard {
+    fn into_card(self, created: i64, reviews: &mut HashMap<i64, Vec<AnkiReview>>) -> AnkiCard {
         let kind = match self.kind {
             1 => CardKind::Learning,
             2 => CardKind::Review,

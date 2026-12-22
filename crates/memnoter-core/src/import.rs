@@ -4,6 +4,7 @@ use crate::*;
 use rusqlite::Transaction;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
+use std::io::Write;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +119,7 @@ pub(crate) fn import_card_module(
         bytes,
         Vec::new(),
         Some(cards),
+        None,
     )
 }
 
@@ -274,7 +276,7 @@ pub fn import_module(
     bytes: Vec<u8>,
     images: Vec<ImportImage>,
 ) -> CommandResult<String> {
-    import_module_with(data_dir, db, name, bytes, images, None)
+    import_module_with(data_dir, db, name, bytes, images, None, None)
 }
 
 fn import_module_with(
@@ -284,6 +286,7 @@ fn import_module_with(
     bytes: Vec<u8>,
     images: Vec<ImportImage>,
     cards: Option<CardImport>,
+    staged: Option<AnkiMediaStaging>,
 ) -> CommandResult<String> {
     let mut conn = db.lock()?;
     let id = Uuid::new_v4().to_string();
@@ -304,34 +307,49 @@ fn import_module_with(
         }
         content::module_rows::insert(&tx, &id, &name, &bytes)?;
         sync::record_module(&tx, &id, sync::VaultChange::Name(&name))?;
-        for (image, path) in images.iter().zip(&written) {
+        let inline = images.iter().map(|image| (&image.id, &image.mime_type));
+        let staged_files = staged.iter().flat_map(|stage| {
+            stage
+                .images
+                .iter()
+                .map(|image| (&image.header.id, &image.header.mime_type))
+        });
+        for (file_id, mime_type) in inline.chain(staged_files) {
+            let path = crate::files::assets::path(data_dir, file_id)?;
             tx.execute(
                 "insert into files (id, module_id, path, file_type) values (?1, ?2, ?3, ?4)",
                 params![
-                    image.id,
+                    file_id,
                     id,
                     path.to_str().ok_or("Invalid image path")?,
-                    image.mime_type
+                    mime_type
                 ],
             )
             .map_err(db_err)?;
-            sync::record_file(&tx, &image.id, &id, &image.mime_type)?;
+            sync::record_file(&tx, file_id, &id, mime_type)?;
         }
         asset_refs::retain_module(&tx, &id)?;
         sync::record_update(&tx, &id, &bytes)?;
         if let Some(cards) = cards {
             apply_card_import(&tx, &id, cards)?;
         }
+        if let Some(staged) = staged {
+            staged.publish(data_dir, &mut written)?;
+        }
         tx.commit().map_err(db_err)?;
         Ok(id)
     })();
     if let Err(error) = &result {
+        let mut cleanup_error = None;
         for path in written {
-            if let Err(cleanup_error) = std::fs::remove_file(&path) {
-                return Err(format!(
-                    "Import failed: {error}. Image cleanup failed: {cleanup_error}"
-                ));
+            if let Err(error) = std::fs::remove_file(path) {
+                cleanup_error = Some(error);
             }
+        }
+        if let Some(cleanup_error) = cleanup_error {
+            return Err(format!(
+                "Import failed: {error}. Image cleanup failed: {cleanup_error}"
+            ));
         }
     }
     result
@@ -341,8 +359,6 @@ fn import_module_with(
 #[serde(rename_all = "camelCase")]
 struct BinaryModule {
     name: String,
-    note_length: usize,
-    images: Vec<BinaryImage>,
     cards: Option<CardImport>,
 }
 
@@ -354,42 +370,97 @@ struct BinaryImage {
     length: usize,
 }
 
-pub fn import_binary_module(core: &Core, mut bytes: &[u8]) -> CommandResult<String> {
-    fn take<'a>(bytes: &mut &'a [u8], len: usize) -> CommandResult<&'a [u8]> {
-        let (value, rest) = bytes
-            .split_at_checked(len)
-            .ok_or("Incomplete Anki import payload")?;
-        *bytes = rest;
-        Ok(value)
+struct StagedImage {
+    header: BinaryImage,
+    file: tempfile::NamedTempFile,
+}
+
+pub(crate) const ANKI_STAGING_PREFIX: &str = ".anki-import-";
+const MAX_MEDIA_BATCH: usize = 128 * 1024 * 1024;
+
+pub struct AnkiMediaStaging {
+    images: Vec<StagedImage>,
+    ids: HashSet<String>,
+    dir: tempfile::TempDir,
+}
+
+fn take<'a>(bytes: &mut &'a [u8], len: usize) -> CommandResult<&'a [u8]> {
+    let (value, rest) = bytes
+        .split_at_checked(len)
+        .ok_or("Incomplete Anki import payload")?;
+    *bytes = rest;
+    Ok(value)
+}
+
+fn binary_header<T: serde::de::DeserializeOwned>(bytes: &mut &[u8]) -> CommandResult<T> {
+    let header_length = u32::from_le_bytes(take(bytes, 4)?.try_into().unwrap()) as usize;
+    serde_json::from_slice(take(bytes, header_length)?).map_err(db_err)
+}
+
+impl AnkiMediaStaging {
+    pub fn new(data_dir: &Path) -> CommandResult<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix(ANKI_STAGING_PREFIX)
+            .tempdir_in(data_dir.join("files"))
+            .map_err(db_err)?;
+        Ok(Self {
+            images: Vec::new(),
+            ids: HashSet::new(),
+            dir,
+        })
     }
 
-    let header = take(&mut bytes, 4)?;
-    let header_length = u32::from_le_bytes(header.try_into().unwrap()) as usize;
-    let module: BinaryModule = serde_json::from_slice(take(&mut bytes, header_length)?)
-        .map_err(|error| error.to_string())?;
-    let note = take(&mut bytes, module.note_length)?.to_vec();
-    let images = module
-        .images
-        .into_iter()
-        .map(|image| {
-            Ok(ImportImage {
-                id: image.id,
-                mime_type: image.mime_type,
-                bytes: take(&mut bytes, image.length)?.to_vec(),
-            })
-        })
-        .collect::<CommandResult<Vec<_>>>()?;
-    if !bytes.is_empty() {
-        return Err("Unexpected bytes in Anki import payload".into());
+    pub fn append(&mut self, mut bytes: &[u8]) -> CommandResult<()> {
+        let images = binary_header::<Vec<BinaryImage>>(&mut bytes)?;
+        if bytes.len() > MAX_MEDIA_BATCH || images.len() > 256 {
+            return Err("Anki media staging batch exceeds the size limit".into());
+        }
+        let mut ids = HashSet::new();
+        let mut staged = Vec::with_capacity(images.len());
+        for header in images {
+            Uuid::parse_str(&header.id).map_err(|_| "Invalid file ID")?;
+            if self.ids.contains(&header.id) || !ids.insert(header.id.clone()) {
+                return Err("Duplicate Anki attachment ID".into());
+            }
+            let mut file = tempfile::NamedTempFile::new_in(self.dir.path()).map_err(db_err)?;
+            file.write_all(take(&mut bytes, header.length)?)
+                .map_err(db_err)?;
+            file.as_file().sync_all().map_err(db_err)?;
+            staged.push(StagedImage { header, file });
+        }
+        if !bytes.is_empty() {
+            return Err("Unexpected bytes in Anki import payload".into());
+        }
+        self.ids.extend(ids);
+        self.images.extend(staged);
+        Ok(())
     }
-    import_module_with(
-        core.data_dir(),
-        &core.db,
-        module.name,
-        note,
-        images,
-        module.cards,
-    )
+
+    pub fn commit(self, core: &Core, mut bytes: &[u8]) -> CommandResult<String> {
+        let module = binary_header::<BinaryModule>(&mut bytes)?;
+        import_module_with(
+            core.data_dir(),
+            &core.db,
+            module.name,
+            bytes.to_vec(),
+            Vec::new(),
+            module.cards,
+            Some(self),
+        )
+    }
+
+    fn publish(self, data_dir: &Path, written: &mut Vec<PathBuf>) -> CommandResult<()> {
+        for image in self.images {
+            let path = crate::files::assets::path(data_dir, &image.header.id)?;
+            image.file.persist_noclobber(&path).map_err(db_err)?;
+            written.push(path);
+        }
+        #[cfg(unix)]
+        std::fs::File::open(data_dir.join("files"))
+            .and_then(|dir| dir.sync_all())
+            .map_err(db_err)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -618,23 +689,59 @@ mod tests {
         assert!(dir.0.join("files").join(file_id).exists());
     }
     #[test]
-    fn binary_import_preserves_image_bytes_and_rejects_incomplete_payloads() {
+    fn anki_staging_validates_before_publishing_and_cleans_up_on_failure() {
+        fn frame(header: Value, bytes: &[u8]) -> Vec<u8> {
+            let header = serde_json::to_vec(&header).unwrap();
+            [
+                (header.len() as u32).to_le_bytes().as_slice(),
+                &header,
+                bytes,
+            ]
+            .concat()
+        }
         let (_dir, core) = fixture();
-        let id = Uuid::new_v4().to_string();
-        let header = serde_json::to_vec(&serde_json::json!({
-            "name": "L'étude", "noteLength": 2,
-            "images": [{ "id": id, "mimeType": "image/png", "length": 3 }]
-        }))
-        .unwrap();
-        let mut data = (header.len() as u32).to_le_bytes().to_vec();
-        data.extend(header);
-        data.extend([0, 0, 255, 1, 0]);
-        assert!(import_binary_module(&core, &data[..data.len() - 1]).is_err());
+        let files = core.data_dir().join("files");
+        let ids = [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()];
+        let batch = |index, data: &[u8]| {
+            frame(
+                serde_json::json!([{"id": ids[index], "mimeType": "image/png", "length": 3}]),
+                data,
+            )
+        };
+        let prepare = || {
+            let mut staging = AnkiMediaStaging::new(core.data_dir()).unwrap();
+            assert!(staging.append(&batch(0, &[255, 1])).is_err());
+            staging.append(&batch(0, &[255, 1, 0])).unwrap();
+            assert!(staging.append(&batch(0, &[255, 1, 0])).is_err());
+            staging.append(&batch(1, &[1, 0, 255])).unwrap();
+            assert!(ids.iter().all(|id| !files.join(id).exists()));
+            assert!(modules(&core.db).unwrap().is_empty());
+            staging
+        };
+        let invalid = frame(
+            serde_json::json!({"name": "Invalid", "cards": {
+                "cards": [], "studyOptions": {"desiredRetention": 0.25}
+            }}),
+            &[0, 0],
+        );
+        assert!(prepare().commit(&core, &invalid).is_err());
+        assert_eq!(std::fs::read_dir(&files).unwrap().count(), 0);
+
+        let valid = frame(serde_json::json!({"name": "L'étude"}), &[0, 0]);
+        let staging = prepare();
+        std::fs::write(files.join(&ids[1]), b"existing").unwrap();
+        assert!(staging.commit(&core, &valid).is_err());
+        assert!(!files.join(&ids[0]).exists());
+        assert_eq!(std::fs::read(files.join(&ids[1])).unwrap(), b"existing");
         assert!(modules(&core.db).unwrap().is_empty());
-        let module = import_binary_module(&core, &data).unwrap();
+        std::fs::remove_file(files.join(&ids[1])).unwrap();
+
+        let module = prepare().commit(&core, &valid).unwrap();
         let content = get_content(&core.db, module).unwrap();
         assert_eq!(content.state, [0, 0]);
-        assert_eq!(std::fs::read(&content.files[0].path).unwrap(), [255, 1, 0]);
+        assert_eq!(content.files.len(), 2);
+        assert_eq!(std::fs::read(files.join(&ids[0])).unwrap(), [255, 1, 0]);
+        assert_eq!(std::fs::read(files.join(&ids[1])).unwrap(), [1, 0, 255]);
     }
 
     #[test]

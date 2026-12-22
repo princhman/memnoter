@@ -21,7 +21,7 @@ fn db_err(error: rusqlite::Error) -> String {
     format!("The Anki collection could not be read: {error}")
 }
 
-fn table_exists(conn: &Connection, name: &str) -> CommandResult<bool> {
+pub(super) fn table_exists(conn: &Connection, name: &str) -> CommandResult<bool> {
     conn.query_row(
         "select count(*) from sqlite_master where type = 'table' and name = ?1",
         [name],
@@ -412,25 +412,20 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
     } else {
         legacy_meta(&conn)?
     };
-    let (raw_cards, mut reviews, created, omitted_reviews) = schedule::read(&conn)?;
-    let mut cards: HashMap<i64, Vec<AnkiCard>> = HashMap::new();
+    let (mut cards, omitted_reviews) = schedule::read(&conn)?;
     let mut card_counts: HashMap<i64, usize> = HashMap::new();
-    for raw in raw_cards {
-        let (nid, did) = (raw.nid, raw.did);
-        *card_counts.entry(did).or_default() += 1;
-        cards
-            .entry(nid)
-            .or_default()
-            .push(raw.into_card(created, &mut reviews));
+    for card in cards.values().flatten() {
+        *card_counts.entry(card.deck_id).or_default() += 1;
     }
 
     let mut warnings = Vec::new();
     let mut unsupported: HashMap<String, usize> = HashMap::new();
     let mut items: Vec<AnkiItem> = Vec::new();
     let mut sets: HashMap<(i64, String, String), EnhancedSet> = HashMap::new();
-    let notes = conn
+    let mut note_query = conn
         .prepare("select id, mid, flds, guid, tags from notes order by id")
-        .map_err(db_err)?
+        .map_err(db_err)?;
+    let mut notes = note_query
         .query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -441,16 +436,21 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
             ))
         })
         .map_err(db_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_err)?;
-    if let [(_, _, flds, _, _)] = notes.as_slice() {
-        let notice = flds.to_lowercase();
-        if notice.contains("please update") && notice.contains("anki") && notice.contains("import")
-        {
-            return Err("This package contains only Anki's update message. Open the original collection in a current version of Anki and export it again as an Anki Collection Package (.colpkg).".into());
+        .peekable();
+    let mut first = true;
+    while let Some(row) = notes.next() {
+        let (note_id, mid, flds, guid, tags) = row.map_err(db_err)?;
+        if first {
+            let notice = flds.to_lowercase();
+            if notice.contains("please update")
+                && notice.contains("anki")
+                && notice.contains("import")
+                && notes.peek().is_none()
+            {
+                return Err("This package contains only Anki's update message. Open the original collection in a current version of Anki and export it again as an Anki Collection Package (.colpkg).".into());
+            }
+            first = false;
         }
-    }
-    for (note_id, mid, flds, guid, tags) in notes {
         let (Some(notetype), Some(mut note_cards)) = (notetypes.get(&mid), cards.remove(&note_id))
         else {
             continue;
@@ -721,6 +721,6 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
         items,
         media: Vec::new(),
         warnings,
-        omitted_reviews: omitted_reviews + reviews.values().map(Vec::len).sum::<usize>(),
+        omitted_reviews,
     })
 }

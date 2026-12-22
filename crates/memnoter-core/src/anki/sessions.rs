@@ -1,11 +1,12 @@
 use super::{read_package, AnkiArchive, AnkiPackage};
-use crate::CommandResult;
+use crate::{AnkiMediaStaging, CommandResult};
 use serde::Serialize;
 use std::{collections::HashMap, path::Path};
 
 #[derive(Default)]
 pub struct Sessions {
     archives: HashMap<String, SessionArchive>,
+    staged: HashMap<String, (String, AnkiMediaStaging)>,
 }
 struct SessionArchive {
     archive: AnkiArchive,
@@ -90,8 +91,8 @@ impl Sessions {
             .map(|name| {
                 let bytes = archive.archive.read_media_entry(&mut zip, name)?;
                 total += bytes.len();
-                if total > 128 * 1024 * 1024 {
-                    return Err("Anki image batch exceeds 128 MiB".into());
+                if names.len() > 1 && total > 32 * 1024 * 1024 {
+                    return Err("Anki image batch exceeds 32 MiB".into());
                 }
                 Ok(bytes)
             })
@@ -107,7 +108,33 @@ impl Sessions {
         Ok(packed)
     }
 
+    pub fn begin_media(&mut self, source_id: String, data_dir: &Path) -> CommandResult<String> {
+        if !self.archives.contains_key(&source_id) {
+            return Err("This Anki session is closed".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let staging = AnkiMediaStaging::new(data_dir)?;
+        self.staged.insert(id.clone(), (source_id, staging));
+        Ok(id)
+    }
+
+    pub fn stage_media(&mut self, id: &str, bytes: &[u8]) -> CommandResult<()> {
+        self.staged
+            .get_mut(id)
+            .ok_or("This Anki import is closed")?
+            .1
+            .append(bytes)
+    }
+
+    pub fn take_media(&mut self, id: &str) -> CommandResult<AnkiMediaStaging> {
+        self.staged
+            .remove(id)
+            .map(|(_, staging)| staging)
+            .ok_or_else(|| "This Anki import is closed".into())
+    }
+
     pub fn close(&mut self, source_id: &str) {
+        self.staged.retain(|_, (owner, _)| owner != source_id);
         self.archives.remove(source_id);
     }
 }

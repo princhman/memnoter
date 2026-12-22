@@ -101,6 +101,13 @@ pub(crate) mod assets {
     // Only at startup, before uploads can run. Leases reference file rows, so a
     // managed UUID with no row cannot belong to any saved note or undo history.
     pub fn cleanup_orphans(conn: &Connection, files_dir: &Path) -> CommandResult<()> {
+        for entry in std::fs::read_dir(files_dir).map_err(db_err)? {
+            let entry = entry.map_err(db_err)?;
+            if entry.file_name().to_string_lossy().starts_with(crate::import::ANKI_STAGING_PREFIX)
+                && entry.file_type().map_err(db_err)?.is_dir() {
+                std::fs::remove_dir_all(entry.path()).map_err(db_err)?;
+            }
+        }
         let modules = conn
             .prepare("select module_id from contents")
             .map_err(db_err)?
