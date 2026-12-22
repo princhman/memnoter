@@ -88,11 +88,12 @@ struct TodoView: View {
             }
         }
         .listStyle(.plain)
+        .listSectionSpacing(12)
         .scrollDismissesKeyboard(.interactively)
         .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: store.settling.isEmpty)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .onChange(of: focus) { previous, next in
-            if previous != nil, previous != next { finishEditing() }
+            if let previous, previous != next, editing?.id == previous { finishEditing() }
         }
         .onChange(of: moduleId) { _, _ in draft.moduleId = nil }
         .toolbar {

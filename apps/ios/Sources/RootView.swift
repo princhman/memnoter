@@ -1172,6 +1172,7 @@ struct RootView: View {
     /// Room the trailing bar item needs, so the breadcrumb truncates instead of evicting it.
     private var phoneBarTrailingWidth: CGFloat {
         if selected == "review" { return 230 }
+        if selected == "todo" { return 80 }
         // Notes, Files and Questions each have one trailing action.
         return 165
     }

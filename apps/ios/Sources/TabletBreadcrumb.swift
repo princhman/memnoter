@@ -22,7 +22,7 @@ struct TabletBreadcrumb: View {
     // destination so switching views or focusing a heading cannot replace it.
     private var sectionWidth: CGFloat {
         if section == "home" { return Self.textWidth("Home") }
-        return ["Notes", "Files", "Questions", "Review"].map { Self.textWidth($0) }.max() ?? 0
+        return ["Notes", "Files", "Questions", "Review", "Todo"].map { Self.textWidth($0) }.max() ?? 0
     }
 
     var combinesMenus: Bool {
@@ -43,9 +43,11 @@ struct TabletBreadcrumb: View {
     static func textWidth(_ text: String) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline)]).width) + 1
     }
+    private var combinedTitle: String { section == "todo" ? "Todo" : moduleTitle }
+
     var labelWidths: (module: CGFloat, section: CGFloat, item: CGFloat) {
         let module = Self.textWidth(moduleTitle)
-        if combinesMenus { return (min(module, max(40, maximumWidth - 44)), 0, 0) }
+        if combinesMenus { return (min(Self.textWidth(combinedTitle), max(40, maximumWidth - 44)), 0, 0) }
         let available = max(40, maximumWidth - separateMenuChrome - sectionWidth)
         let remaining = available - module - 24
         // Optional context only uses space left over after both menus fit.
@@ -59,7 +61,7 @@ struct TabletBreadcrumb: View {
         let widths = labelWidths
         HStack(spacing: 8) {
             Button { showingModules = true } label: {
-                breadcrumbLabel(moduleTitle, width: widths.module)
+                breadcrumbLabel(combinesMenus ? combinedTitle : moduleTitle, width: widths.module)
             }
             .accessibilityLabel(combinesMenus ? "\(moduleTitle), module and view" : "Module scope")
             .accessibilityValue(combinesMenus ? section.capitalized : "")
