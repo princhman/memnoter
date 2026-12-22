@@ -2262,6 +2262,23 @@ pub(crate) fn outbox(conn: &Connection, limit_bytes: i64) -> CommandResult<Vec<O
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
 }
 
+// Older builds relay these docs without projecting them. The saved cursor
+// may already cover every update, including on a staged backup restore.
+pub(crate) fn project_cached_study_state(conn: &Connection) -> CommandResult<()> {
+    let mut stmt = conn
+        .prepare("select doc from sync_docs where doc glob 'r-card-state-*'")
+        .map_err(db_err)?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(db_err)?;
+    for name in names {
+        let name = name.map_err(db_err)?;
+        crate::card_state::apply_doc(conn, &name, &load_doc(conn, &name)?)?;
+    }
+    crate::study::apply_options(conn, &load_vault(conn)?)?;
+    Ok(())
+}
+
 pub(crate) fn apply_remote(
     conn: &mut Connection,
     files_dir: &Path,

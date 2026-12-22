@@ -312,8 +312,13 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     |_| Ok(()),
     documents::migrate_word,
     documents::migrate_word_recovery,
-    crate::card_state::migrate,
+    migrate_card_state,
 ];
+
+fn migrate_card_state(conn: &Connection) -> CommandResult<()> {
+    crate::card_state::migrate(conn)?;
+    crate::sync::project_cached_study_state(conn)
+}
 
 fn migrate_sidebar_items(conn: &Connection) -> CommandResult<()> {
     conn.execute(

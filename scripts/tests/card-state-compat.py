@@ -7,19 +7,24 @@ Usage: python3 scripts/tests/card-state-compat.py CURRENT_HARNESS V0_2_1_HARNESS
 
 import contextlib
 import json
+from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
 
 class Peer:
-    def __init__(self, binary, stack):
+    def __init__(self, binary, stack, *args, enable=True, env=None):
         self.child = stack.enter_context(
-            subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            subprocess.Popen([binary, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True, env=env)
         )
         stack.callback(self.child.stdin.close)
-        self.call("sync_enable", account="{}")
+        if enable:
+            self.call("sync_enable", account="{}")
 
     def call(self, command, **args):
         self.child.stdin.write(json.dumps(dict(command=command, args=args)) + "\n")
@@ -59,6 +64,46 @@ class Peer:
 
     def schedule(self, card):
         return self.call("card_history", cardId=card)["schedule"]
+
+
+def upgrade_and_restore(current, legacy):
+    import os
+
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        env = {**os.environ, "TMPDIR": tmp}
+        writer = Peer(current, stack, env=env)
+        with contextlib.ExitStack() as released_stack:
+            released = Peer(legacy, released_stack, "--keep", env=env)
+            released_dir = Path(tmp) / f"memnoter-harness-{released.child.pid}"
+            module = writer.call("create_module", name="Deck")
+            writer.index(module, "card")
+            at = int(time.time() * 1000)
+            writer.call("set_card_state", cardIds=["card"], edits=[
+                dict(field="flag", value=5),
+                dict(field="resetAt", value=at),
+                dict(field="dueOverride", value=dict(due=at + 100, setAt=at)),
+            ])
+            writer.call("set_study_options", patch=dict(newPerDay=1))
+            released.receive(writer.drain())
+            released.index(module, "card")
+            cursor = released.call("sync_status")["cursor"]
+            backup = released.call("backup_now")["id"]
+
+        def check(peer):
+            assert peer.call("sync_status")["cursor"] == cursor
+            schedule = peer.schedule("card")
+            assert schedule["metadata"]["flag"] == 5
+            assert schedule["dueAt"] == at + 100
+            assert schedule["scheduleRevision"].keys() == {"reset", "dueOverride"}
+            assert peer.call("study_options")["global"]["newPerDay"] == 1
+
+        upgraded = Peer(current, stack, "--data-dir", str(released_dir), enable=False, env=env)
+        check(upgraded)
+        restored = Peer(current, stack, env=env)
+        restored_dir = Path(tmp) / f"memnoter-harness-{restored.child.pid}"
+        shutil.copytree(released_dir / "backups" / backup, restored_dir / "backups" / backup)
+        restored.call("restore_backup", id=backup)
+        check(restored)
 
 
 def legacy_move_and_delete(current, legacy):
@@ -204,6 +249,8 @@ def legacy_grade(current, legacy):
 
 
 if __name__ == "__main__":
+    upgrade_and_restore(*sys.argv[1:])
+    print("v0.2.1 upgrade and same-account backup restore projected cached study state")
     for _ in range(24):
         legacy_move_and_delete(*sys.argv[1:])
     print("24 v0.2.1 move, deletion, opaque compaction and late metadata passed")

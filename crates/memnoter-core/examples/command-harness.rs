@@ -1,7 +1,13 @@
 //! JSON-lines command bridge for browser integration tests. Always ephemeral.
 use std::io::{BufRead, Write};
 fn main() {
-    let dir = std::env::temp_dir().join(format!("memnoter-harness-{}", std::process::id()));
+    let dir = std::env::args_os()
+        .skip_while(|arg| arg != "--data-dir")
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("memnoter-harness-{}", std::process::id()))
+        });
     let core = memnoter_core::Core::open(&dir).expect("temporary core");
     let development = std::env::args().any(|arg| arg == "--question-bank-dev");
     if development {
