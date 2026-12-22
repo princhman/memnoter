@@ -2,6 +2,8 @@ import { useCallback, type ReactElement } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { ChevronDown, FileText, Files, CircleHelp, Layers, PanelsTopLeft } from "lucide-react";
 import { openReview } from "./card-navigation-guard";
+import { call } from "@/lib/backend";
+import type { Module } from "@/lib/types";
 import { useBankGate } from "@/lib/question-bank";
 import { appStore, setModulePage } from "@/lib/store";
 import { updatePdfPane } from "@/lib/pdf-pane";
@@ -51,7 +53,8 @@ export function useModuleSectionNavigation() {
         await navigate({ to: "/questions", search: moduleId ? { module: moduleId } : {} });
       }
     } else {
-      const notesModule = moduleId ?? appStore.state.openedModuleId ?? appStore.state.recentModuleIds[0];
+      const notesModule = moduleId ?? appStore.state.openedModuleId ?? appStore.state.recentModuleIds[0]
+        ?? (await call<Module[]>("modules"))[0]?.id;
       if (notesModule) {
         setModulePage(notesModule, "notes");
         await navigate({ to: "/$moduleId", params: { moduleId: notesModule } });

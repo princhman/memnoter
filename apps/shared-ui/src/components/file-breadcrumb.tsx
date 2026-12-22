@@ -121,19 +121,10 @@ export function FileBreadcrumb() {
                   </BreadcrumbItem>
                 </>}
               </>
-            ) : (
-              <>
-                {!isSettings && <>
-                  <BreadcrumbItem className="min-w-0 overflow-visible!">
-                    <ModuleScopeMenu page="home" selected={search.module}
-                      onSelect={module => void navigate({ to: "/", search: { module }, replace: true, resetScroll: false })} />
-                  </BreadcrumbItem>
-                  <BreadcrumbSeparator>/</BreadcrumbSeparator>
-                </>}
-                <BreadcrumbItem className="shrink-0">
-                  <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "Home"}</BreadcrumbPage>
-                </BreadcrumbItem>
-              </>
+            ) : isSettings && (
+              <BreadcrumbItem className="shrink-0">
+                <BreadcrumbPage data-tauri-drag-region="deep">Settings</BreadcrumbPage>
+              </BreadcrumbItem>
             )}
             <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} moduleName={modules?.find(item => item.id === moduleId)?.name} windowDragRegion />
             {desktop && <>
