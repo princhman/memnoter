@@ -254,7 +254,8 @@ pub(crate) fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandRes
         if prior.as_ref().is_some_and(|(text, _)| *text == value) {
             continue;
         }
-        let version = card_state::next_version(prior.as_ref().map(|(_, version)| version.as_str()));
+        let version =
+            card_state::next_version(prior.as_ref().map(|(_, version)| version.as_str()))?;
         store_option(conn, scope, &field, &value, &version)?;
         update.push((json!([scope, field, version]).to_string(), value));
     }

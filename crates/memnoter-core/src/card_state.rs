@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 
-use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,14 +25,15 @@ fn doc_name(shard: u8) -> String {
     format!("{PREFIX}{shard:02x}")
 }
 
-pub(crate) fn next_version(previous: Option<&str>) -> String {
-    let prior_clock = previous
+pub(crate) fn next_version(previous: Option<&str>) -> CommandResult<String> {
+    // The field's highest observed revision orders causal edits. Concurrent
+    // edits use the same counter and converge by ordering their unique IDs.
+    let counter = previous
         .and_then(|version| version.split_once(':')?.0.parse::<i64>().ok())
-        .unwrap_or(0);
-    let clock = Utc::now()
-        .timestamp_millis()
-        .max(prior_clock.saturating_add(1));
-    format!("{clock:019}:{}", uuid::Uuid::new_v4().simple())
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or("Card state revision exhausted")?;
+    Ok(format!("{counter:019}:{}", uuid::Uuid::new_v4().simple()))
 }
 
 pub(crate) fn valid_version(version: &str) -> bool {
@@ -538,7 +538,7 @@ impl WriteBatch {
         if *prior == value && restore_origin.is_none() {
             return Ok(());
         }
-        let version = next_version(previous.map(|entry| entry.version.as_str()));
+        let version = next_version(previous.map(|entry| entry.version.as_str()))?;
         let origin = restore_origin.unwrap_or_else(|| version.clone());
         self.token.0.push(Change {
             card_id: id.into(),
