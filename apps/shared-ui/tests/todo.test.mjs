@@ -5,11 +5,10 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
 import * as Y from "yjs";
 import { browserHarness, installTestBridge } from "./support/browser.mjs";
 
-const { createServer } = browserHarness(import.meta.url);
+const { createServer, webkit } = browserHarness(import.meta.url);
 const workspace = fileURLToPath(new URL("../../..", import.meta.url));
 let server, browser, core, moduleId, page;
 // Makes the core refuse matching saves, as a full disk would.
@@ -55,6 +54,9 @@ async function open(path) {
     route => route.fulfill({ status: 404, json: {} }));
   await page.exposeFunction("coreCall", call);
   await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${() => {
+    // The keyboard cases exercise a desktop with no native Edit menu.
+    Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
+    Object.defineProperty(navigator, "userAgent", { value: "Linux x86_64" });
     const callbacks = new Map();
     let callback = 0;
     window.installTestBridge({ tauri: { transformCallback: run => { callbacks.set(++callback, run); return callback; }, invoke: (command, args) => {
@@ -101,7 +103,7 @@ before(async () => {
   doc.destroy();
   server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   await server.listen();
-  browser = await chromium.launch();
+  browser = await webkit.launch();
 });
 
 beforeEach(async () => {
@@ -220,8 +222,10 @@ test("the end of a long new todo stays in view after a module is picked", async 
   await page.getByRole("menuitemradio", { name: "Logic" }).click();
   await page.waitForFunction(() => {
     const input = document.activeElement;
+    const mirror = input?.nextElementSibling;
     return input?.getAttribute("aria-label") === "Add a todo" && input.scrollLeft > 0
-      && input.scrollWidth - input.clientWidth - input.scrollLeft < 2;
+      && input.scrollWidth - input.clientWidth - input.scrollLeft < 2
+      && Math.abs(input.scrollLeft - mirror.scrollLeft) < 2;
   });
 });
 
@@ -610,6 +614,7 @@ test("quick capture from the palette returns to the note, and a backward selecti
   await page.getByRole("combobox").fill("Add todo");
   await page.getByRole("option", { name: /Add todo/ }).click();
   await dialog.waitFor();
+  await dialog.locator("[data-todo-place]", { hasText: "Logic / Proofs" }).waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   await page.waitForFunction(() => document.activeElement?.classList.contains("ProseMirror"));

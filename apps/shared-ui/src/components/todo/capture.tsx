@@ -5,16 +5,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useCommand } from "@/lib/commands";
 import { action, isComposingKey, matchesShortcut } from "@/lib/shortcuts";
-import { captureTodoPlace, focusOrigin, type SelectionEnds } from "@/lib/todo-source";
+import { captureTodoPlace, focusOrigin } from "@/lib/todo-source";
 import { todoActions } from "./actions";
 import { TodoComposer, type ComposedTodo } from "./composer";
-import { ADD_TODO_EVENT, openTodoCapture, type TodoPlace } from "./open-capture";
+import { ADD_TODO_EVENT, type TodoPlace } from "./open-capture";
 import { useDay } from "./page";
 import { sourceIcons } from "./row";
 
 // Returns focus with the caret, selection and scroll position it had.
-function rememberFocus() {
-  const { element, selection: ends } = focusOrigin() as { element: (HTMLElement & { editor?: Editor }) | null; selection: SelectionEnds | null };
+function rememberFocus(origin: ReturnType<typeof focusOrigin>) {
+  const element = origin.element as (HTMLElement & { editor?: Editor }) | null;
+  const ends = origin.selection;
   return () => {
     // ProseMirror puts its own selection back.
     if (element?.editor && !element.editor.isDestroyed) { element.editor.view.focus(); return; }
@@ -35,11 +36,11 @@ export function TodoCapture() {
   const day = useDay();
   const today = useMemo(() => new Date(day), [day]);
 
-  const show = useCallback((place?: TodoPlace) => {
+  const show = useCallback((place?: TodoPlace, origin = focusOrigin()) => {
     if (open.current) return;
     open.current = true;
     // Read before the dialog takes focus and the selection with it.
-    const next = { place: place ?? captureTodoPlace(), restore: rememberFocus() };
+    const next = { place: place ?? captureTodoPlace(origin.element), restore: rememberFocus(origin) };
     setShown(next.place);
     setPlaced(true);
     setCapture(next);
@@ -65,7 +66,7 @@ export function TodoCapture() {
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [show]);
-  const openFromPalette = useCallback(() => openTodoCapture(), []);
+  const openFromPalette = useCallback(() => show(undefined, focusOrigin(true)), [show]);
   useCommand({ ...action("todo.add"), icon: ListTodo, keywords: ["task", "new"], run: openFromPalette });
 
   const place = placed ? shown : undefined;

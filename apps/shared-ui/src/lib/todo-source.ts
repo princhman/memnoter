@@ -155,14 +155,16 @@ if (typeof document !== "undefined") {
 }
 
 // Where the keyboard was before any dialog, and what was selected there.
-export function focusOrigin(): { element: Element | null; selection: SelectionEnds | null } {
+export function focusOrigin(fromPalette = false): { element: Element | null; selection: SelectionEnds | null } {
   const focused = document.activeElement;
-  return focused?.closest('[role="dialog"]') && previousFocus?.isConnected
+  // WebKit briefly focuses the body between closing the palette and restoring the editor.
+  const usePrevious = focused?.closest(dialogs) || (fromPalette && focused === document.body);
+  return usePrevious && previousFocus?.isConnected
     ? { element: previousFocus, selection: previousSelection }
     : { element: focused, selection: selectionEnds() };
 }
 
-export function captureTodoPlace(): {
+export function captureTodoPlace(origin = focusOrigin().element): {
   moduleId?: string;
   source?: TodoSource;
   label?: string;
@@ -172,7 +174,6 @@ export function captureTodoPlace(): {
   const modules = queryClient.getQueryData<Module[]>(modulesKey) ?? [];
   const scopedId = new URLSearchParams(location.search).get("module");
   const scope = modules.find(module => module.id === (scopedId ?? path[0]));
-  const origin = focusOrigin().element;
   const toolbar = origin?.closest<HTMLElement>("#pdf-toolbar");
   const reader = toolbar && isVisible(toolbar)
     ? Array.from(document.querySelectorAll<HTMLElement>(pdfSelector)).find(view => isVisible(view) && pdfLocation(view).fullscreen)
