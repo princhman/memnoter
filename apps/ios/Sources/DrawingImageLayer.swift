@@ -183,12 +183,21 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     var isDragging: Bool { drag != nil }
     var canDelete: Bool { selection != nil && canEdit() && !isDragging }
     var canPaste: Bool { canEdit() && !isDragging && importing == nil && UIPasteboard.general.hasImages }
+    var canSelectVisibleImage: Bool { isSelecting && canEdit() && images.contains(where: isVisible) }
 
     func selectNextImage() -> Bool {
-        guard isSelecting, canEdit(), !images.isEmpty else { return false }
-        let next = images.firstIndex { $0.id == selection }.map { ($0 + 1) % images.count } ?? 0
-        select(images[next].id)
+        guard isSelecting, canEdit() else { return false }
+        let visible = images.filter(isVisible)
+        guard !visible.isEmpty else { return false }
+        let next = visible.firstIndex { $0.id == selection }.map { ($0 + 1) % visible.count } ?? 0
+        select(visible[next].id)
         return true
+    }
+
+    private func isVisible(_ image: DrawingImage) -> Bool {
+        guard let canvas, zoom > 0 else { return false }
+        let frame = localFrame(image).applying(CGAffineTransform(scaleX: zoom, y: zoom))
+        return frame.intersects(canvas.bounds)
     }
 
     func selectedFrame(in surface: UIView) -> CGRect? {

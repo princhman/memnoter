@@ -553,7 +553,11 @@ private final class HandwritingAccessibilitySurface: UIView {
         return element
     }()
     private lazy var selectImage = UIAccessibilityCustomAction(name: "Select next image") { [weak self] _ in
-        self?.canvas.imageLayer?.selectNextImage() ?? false
+        guard let self, let layer = canvas.imageLayer, layer.selectNextImage(),
+              let frame = layer.selectedFrame(in: self) else { return false }
+        imageElement.accessibilityFrameInContainerSpace = frame
+        UIAccessibility.post(notification: .layoutChanged, argument: imageElement)
+        return true
     }
 
     init(canvas: DrawingCanvas) {
@@ -568,8 +572,7 @@ private final class HandwritingAccessibilitySurface: UIView {
         get {
             guard canvas.handwritingWhiteboard else { return super.accessibilityElements }
             drawingElement.accessibilityFrameInContainerSpace = bounds
-            let selecting = canvas.imageLayer.map { $0.isSelecting && !$0.images.isEmpty } ?? false
-            drawingElement.accessibilityCustomActions = selecting ? [selectImage] : nil
+            drawingElement.accessibilityCustomActions = canvas.imageLayer?.canSelectVisibleImage == true ? [selectImage] : nil
             guard let frame = canvas.imageLayer?.selectedFrame(in: self) else { return [drawingElement] }
             imageElement.accessibilityFrameInContainerSpace = frame
             return [drawingElement, imageElement]
