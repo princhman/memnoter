@@ -125,7 +125,7 @@ function popupButton(className: string, label: string, icon: keyof typeof ICONS,
 }
 
 // Suspend or unsuspend one card, and flag it from a row of colours.
-function cardControls(card: CardSchedule, edit: EditCards) {
+function cardControls(card: CardSchedule, edit: EditCards, reposition: () => void) {
   const flag = card.flag ?? 0;
   const controls = document.createElement("span");
   controls.className = "card-info-controls";
@@ -139,6 +139,7 @@ function cardControls(card: CardSchedule, edit: EditCards) {
   const toggle = popupButton("card-info-control", flag ? `${CARD_FLAGS[flag].name} flag` : "Flag", "flag", () => {
     flags.hidden = !flags.hidden;
     toggle.setAttribute("aria-expanded", String(!flags.hidden));
+    reposition();
   });
   toggle.setAttribute("aria-expanded", "false");
   if (flag) {
@@ -191,6 +192,23 @@ export function cardInfo(
     info.removeEventListener("focusin", showDetails);
     const popup = document.createElement("span");
     popup.className = "card-info-popup";
+    const reposition = () => {
+      // The native host positions its own top-layer popup.
+      if (popup.offsetParent !== info) return;
+      const pane = info.closest(".app-scroll-container")?.getBoundingClientRect();
+      const top = Math.max(0, pane?.top ?? 0) + 8;
+      const bottom = Math.min(window.innerHeight, pane?.bottom ?? window.innerHeight) - 8;
+      const left = Math.max(0, pane?.left ?? 0) + 8;
+      const right = Math.min(window.innerWidth, pane?.right ?? window.innerWidth) - 8;
+      popup.style.maxHeight = `${Math.max(0, bottom - top)}px`;
+      popup.style.maxWidth = `${Math.max(0, right - left)}px`;
+      popup.style.overflowY = "auto";
+      const anchor = info.getBoundingClientRect();
+      const size = popup.getBoundingClientRect();
+      // Keep the hovered part reachable while the colours expand near an edge.
+      popup.style.top = `${Math.max(top, Math.min(anchor.bottom, bottom - size.height)) - anchor.top}px`;
+      popup.style.left = `${Math.max(left, Math.min(anchor.left, right - size.width)) - anchor.left}px`;
+    };
     const interactive = !!action || !!edit && saved.length > 0;
     popup.setAttribute("role", interactive ? "dialog" : "tooltip");
     if (interactive) popup.setAttribute("aria-label", "Card details");
@@ -227,7 +245,7 @@ export function cardInfo(
         reviewed.textContent = schedule.lastReviewAt === null ? "Never reviewed"
           : `Last reviewed ${formatInterval(now - schedule.lastReviewAt)} ago`;
         row.append(reviewed);
-        if (edit) row.append(...cardControls(schedule, edit));
+        if (edit) row.append(...cardControls(schedule, edit, reposition));
       }
       popup.append(row);
     }
@@ -244,6 +262,9 @@ export function cardInfo(
       popup.append(footer);
     }
     info.append(popup);
+    info.addEventListener("pointerenter", reposition);
+    info.addEventListener("focusin", reposition);
+    reposition();
   };
   info.addEventListener("pointerenter", showDetails);
   info.addEventListener("focusin", showDetails);
