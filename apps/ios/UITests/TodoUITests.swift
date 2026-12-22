@@ -51,7 +51,11 @@ final class TodoUITests: XCTestCase {
         let sheetAdd = app.textFields["todo.add"]
         XCTAssertTrue(sheetAdd.existsOrWait(timeout: 5))
         XCTAssertTrue(app.staticTexts["Discrete maths / Induction"].exists)
-        XCTAssertTrue(app.keyboards.firstMatch.existsOrWait(timeout: 5))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(app.keyboards.firstMatch.existsOrWait(timeout: 5))
+        }
+        // Typing without tapping the field also checks autofocus when the iPad
+        // uses the hardware keyboard and only shows its shortcut bar.
         sheetAdd.typeText("Try the strong induction proof")
         app.buttons["todo.capture.add"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Base cases"].existsOrWait(timeout: 5))
