@@ -107,9 +107,12 @@ function Review() {
   const [info, setInfo] = useState(false);
   const typeAnswer = useSelector(appStore, state => state.typeAnswer);
   const answerInput = useRef<HTMLInputElement>(null);
-  // A closed dialog or sheet hands the keyboard back to the answer box.
+  // A closed dialog or sheet hands the keyboard back to the answer box, a frame
+  // after it has returned focus to the button that opened it.
   useEffect(() => {
-    if (!editing && !info) answerInput.current?.focus();
+    if (editing || info) return;
+    const frame = requestAnimationFrame(() => answerInput.current?.focus());
+    return () => cancelAnimationFrame(frame);
   }, [editing, info]);
 
   // Anything that changes the history retires the toast's Undo.
@@ -271,6 +274,9 @@ function Review() {
   });
 
   const expected = typeAnswer && card ? expectedAnswer(card.kind, card.back) : null;
+  // A closing menu hands the keyboard back to the answer box, but never takes it
+  // from a dialog or sheet the menu has just opened.
+  const menuFocus = expected === null || editing || info ? undefined : () => answerInput.current ?? true;
   const flag = card?.metadata?.flag ?? 0;
   const flagLabel = `${CARD_FLAGS[flag].name} flag`;
 
@@ -344,7 +350,7 @@ function Review() {
                   Edit in note
                 </Button>
               </IconTooltip>
-              <CardActionsMenu {...menu} finalFocus={() => answerInput.current ?? true} size="icon-xs" className="-mr-2 -ml-2 text-muted-foreground" tooltip="Card actions" />
+              <CardActionsMenu {...menu} finalFocus={menuFocus} size="icon-xs" className="-mr-2 -ml-2 text-muted-foreground" tooltip="Card actions" />
               {/* In the space above the card, so the card does not move. */}
               {isLeech(card) && (
                 <p className="absolute inset-x-0 top-full mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">
@@ -364,7 +370,7 @@ function Review() {
               revealed={revealed} revealedSteps={session.getSnapshot().revealedSteps}
             />
           </ContextMenuTrigger>
-          <ContextMenuContent finalFocus={() => answerInput.current ?? true}><CardActionMenuItems {...menu} /></ContextMenuContent>
+          <ContextMenuContent finalFocus={menuFocus}><CardActionMenuItems {...menu} /></ContextMenuContent>
           </ContextMenu>
         )}
       </div>
