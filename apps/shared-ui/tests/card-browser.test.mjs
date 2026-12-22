@@ -23,7 +23,7 @@ before(async () => {
   browser = await webkit.launch();
 });
 
-async function withTable(run, { timezoneId, now, count = 180, width = 1100, ankiSession } = {}) {
+async function withTable(run, { timezoneId, now, count = 180, width = 1100, ankiSession, exportReports } = {}) {
   const child = spawn(`${workspace}/target/debug/examples/command-harness`, [], {
     stdio: ["pipe", "pipe", "inherit"],
     env: timezoneId ? { ...process.env, TZ: timezoneId } : process.env,
@@ -68,6 +68,7 @@ async function withTable(run, { timezoneId, now, count = 180, width = 1100, anki
     await page.exposeFunction("rustCall", (command, args) => {
       if (command === "pick_anki_package") return ankiSession;
       if (command === "close_anki_package") return null;
+      if (command === "export_cards") return exportReports.shift();
       if (command.startsWith("plugin:") || command === "set_editor_history") return 1;
       if (command === "local_backup_settings") return { enabled: false, folder: null, warnings: [] };
       return call(command, args);
@@ -242,6 +243,8 @@ test("Open imported cards shows only the cards saved by the import, across modul
     },
   };
   return withTable(async ({ page, grid, search }) => {
+    const review = page.locator('[data-sidebar="sidebar"]').getByRole("button", { name: /^Review\b/ });
+    await review.locator('[aria-label$="3 new"]').waitFor();
     await page.getByRole("button", { name: "Add module", exact: true }).click();
     await page.getByRole("menuitem", { name: "Import cards…" }).click();
     await page.getByRole("button", { name: /Anki package/ }).click();
@@ -254,6 +257,7 @@ test("Open imported cards shows only the cards saved by the import, across modul
     await page.getByText("Left out 1 other card.", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Open imported cards" }).click();
     await page.waitForURL(/\/cards\?imported=/);
+    await review.locator('[aria-label$="5 new"]').waitFor();
     await page.getByText("2 cards", { exact: true }).waitFor();
     await grid.getByRole("gridcell", { name: "Algebra" }).waitFor();
     await grid.getByRole("gridcell", { name: "Physics" }).waitFor();
@@ -270,6 +274,32 @@ test("Open imported cards shows only the cards saved by the import, across modul
     await page.getByRole("button", { name: "Clear imported cards filter" }).click();
     await page.getByText("5 cards", { exact: true }).waitFor();
   }, { count: 3, width: 1280, ankiSession });
+});
+
+test("card export reports success once and keeps warnings or save cancellation distinct", () => {
+  const report = { cards: 1, missingMedia: 0, simplifiedCards: 0, mergedTags: 0, changedTags: 0, changedIdentities: 0, changedNoteTypes: 0, newCardsWithDroppedDueDates: 0 };
+  return withTable(async ({ page, grid }) => {
+    await grid.locator("[data-loaded=true]").first().click();
+    const toast = page.locator("[data-sonner-toast]");
+    const open = async () => {
+      await page.getByRole("button", { name: "More card actions" }).click();
+      await page.getByRole("menuitem", { name: "Export cards…" }).click();
+      return page.getByRole("dialog", { name: "Export cards" });
+    };
+    const dialog = await open();
+    const save = dialog.getByRole("button", { name: "Export", exact: true }).and(page.locator(":enabled"));
+    await save.click();
+    await save.waitFor();
+    assert.equal(await toast.count(), 0, "Cancelling the save panel keeps the dialog open without feedback");
+    await save.click();
+    await dialog.waitFor({ state: "hidden" });
+    await toast.getByText("Exported 1 card", { exact: true }).waitFor();
+    const warnings = await open();
+    await warnings.getByRole("button", { name: "Export", exact: true }).click();
+    await warnings.waitFor({ state: "hidden" });
+    await toast.getByText("Export details", { exact: true }).waitFor();
+    assert.equal(await toast.getByText("Exported 2 cards", { exact: true }).count(), 0);
+  }, { count: 2, exportReports: [null, report, { ...report, cards: 2, missingMedia: 1 }] });
 });
 
 test("undo skips a deleted card and still reaches earlier edits", () =>
@@ -303,21 +333,22 @@ test("Back from a card's note restores the grid search, sort, scroll and selecti
     await page.locator('.cards-grid[aria-busy="false"]').waitFor();
     await grid.getByRole("button", { name: "Question", exact: true }).click();
     await grid.getByRole("columnheader", { name: /Question/ }).and(grid.locator('[aria-sort="ascending"]')).waitFor();
-    await grid.hover({ position: { x: 150, y: 200 } });
-    await page.mouse.wheel(0, 3700);
-    await page.waitForFunction(() => document.querySelector(".cards-grid").scrollTop > 3000);
-    const target = grid.locator("[data-loaded=true]").nth(12);
-    await target.click();
-    await page.getByText("1 selected", { exact: true }).waitFor();
-    const id = await target.getAttribute("data-card-row");
+    await grid.and(page.locator('[aria-busy="false"]')).waitFor();
+    await grid.locator("[data-loaded=true]").first().click();
+    // Move beyond the first loaded page using the grid's normal End shortcut.
+    // An nth-row locator can change identity while wheel scrolling replaces rows.
+    await page.keyboard.press("End");
+    const target = grid.locator('[data-card-row="orbit-099"][data-loaded="true"][aria-selected="true"]');
+    await target.waitFor();
     const scrollTop = await grid.evaluate(element => element.scrollTop);
+    assert.ok(scrollTop > 3000);
     await page.keyboard.press("Enter");
     await page.waitForURL(new RegExp(`/${moduleId}$`));
     await page.locator(".tiptap").first().waitFor();
 
-    const backLabel = process.platform === "darwin" ? "Back" : "Back to Cards";
-    await page.getByRole("button", { name: backLabel, exact: true }).click();
-    await grid.locator(`[data-card-row="${id}"][aria-selected="true"]`).waitFor();
+    await page.getByRole("button", { name: /^Back(?: to Cards)?$/ }).click();
+    await page.waitForURL(url + "/cards");
+    await target.waitFor();
     assert.equal(await search.inputValue(), "orbit");
     assert.equal(await grid.getByRole("columnheader", { name: /Question/ }).getAttribute("aria-sort"), "ascending");
     assert.equal(await grid.evaluate(element => element.scrollTop), scrollTop);

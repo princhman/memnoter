@@ -57,6 +57,7 @@ function CardExportDialog({ request, onClose }: { request: CardExportRequest; on
       if (report) {
         const warnings = exportWarnings(report);
         if (warnings) toast.warning("Export details", { description: warnings, duration: 8000 });
+        else toast(`Exported ${report.cards.toLocaleString()} ${report.cards === 1 ? "card" : "cards"}`);
         onClose();
       }
     } catch (error) {

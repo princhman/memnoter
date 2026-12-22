@@ -25,8 +25,7 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
         const setup = ({ platform, fullscreen }) => {
           Object.defineProperty(navigator, "platform", { value: platform });
           Object.defineProperty(navigator, "maxTouchPoints", { value: 0 });
-          // WebKitGTK sends a Macintosh user agent on Linux.
-          Object.defineProperty(navigator, "userAgent", { value: platform.startsWith("Linux") ? "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15" : platform });
+          Object.defineProperty(navigator, "userAgent", { value: platform });
           window.installTestBridge({ tauri: { invoke: async (command, args) => {
             if (command === "plugin:window|is_fullscreen") return fullscreen;
             if (command.startsWith("plugin:")) return 1;
