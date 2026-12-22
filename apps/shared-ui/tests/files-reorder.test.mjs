@@ -576,7 +576,11 @@ test("Document and presentation imports keep neutral labels and original extensi
       else if (command.startsWith("plugin:")) result = 0;
       await route.fulfill({ json: result });
     });
-    await page.addInitScript(() => window.installTestBridge({ tauri: { invoke: async (command, args) => (await fetch("/word-files-core", { method: "POST", body: JSON.stringify({ command, args }) })).json() } }));
+    await page.addInitScript(() => {
+      // This scenario also opens the Mac desktop's split document destination.
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      window.installTestBridge({ tauri: { invoke: async (command, args) => (await fetch("/word-files-core", { method: "POST", body: JSON.stringify({ command, args }) })).json() } });
+    });
     const url = `http://localhost:${server.httpServer.address().port}/files?module=notes`;
     await page.goto(url);
     const list = page.getByRole("list", { name: "Files", exact: true });

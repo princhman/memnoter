@@ -308,13 +308,17 @@ export function SavedImageView(props: NodeViewProps) {
       setDisplayedImage({ source: src, url: img.style.opacity === "0" ? "" : img.src });
     }
     img.onerror = () => setFailedSource(src);
-    img.onload = () => {
+    const loaded = () => {
       setFailedSource(null);
       const showsCurrent = currentSrc && (img.src === new URL(currentSrc, location.href).href || img.src === cachedAdaptedUrl(drawingPreviewId ?? currentSrc, dark));
       if (showsCurrent && img.style.opacity !== "0") {
         rememberPicture(currentSrc, img.naturalWidth, img.naturalHeight);
       }
     };
+    img.onload = loaded;
+    // A new drawing revision can reuse the currently displayed image URL.
+    // An already decoded image won't emit another load event for that revision.
+    if (img.complete && img.naturalWidth) loaded();
     return () => { img.onload = null; img.onerror = null; };
   }, [src, currentSrc, drawingPreviewId, dark, adaptive, macDrawing]);
 

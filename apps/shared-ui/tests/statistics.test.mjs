@@ -215,8 +215,7 @@ test("Review's header opens it, and going back resumes the same review", async (
   await region("Today").getByText("on 4 cards").waitFor();
   assert.equal((await figures("Card states")).Mature, "2 | 22%");
   await region("Future due").getByRole("button", { name: "90 days" }).click();
-  const backLabel = process.platform === "darwin" ? "Back" : "Back to Review";
-  await page.getByRole("button", { name: backLabel, exact: true }).click();
+  await page.getByRole("button", { name: /^Back(?: to Review)?$/ }).click();
   await page.waitForURL(/review\?module=B$/);
   await page.getByRole("button", { name: /^Good/ }).waitFor();
 

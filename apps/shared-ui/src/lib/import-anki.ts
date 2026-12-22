@@ -6,7 +6,8 @@ import { call } from "./backend.ts";
 import { noteSchema } from "./editor-schema";
 import { cardSnapshot, type Segment } from "./cards";
 import type { PreviewCard } from "./card-import-text";
-import { cardsChanged } from "./card-events";
+import { cardsChanged, dueCountsKey } from "./card-events";
+import { queryClient } from "./query-client";
 import type { StudyOptions } from "./card-state";
 import { imageMime } from "./folder-import.ts";
 import { writeOperation, type WritePermit } from "./write-lifecycle";
@@ -241,7 +242,10 @@ export async function importAnki(
     throw new Error(`${errorMessage(error)}${completed}`);
   } finally {
     if (stagingId) await discardAnkiMedia(stagingId).catch(error => console.error("Could not discard staged Anki attachments", error));
-    if (saved.length) cardsChanged("import_card_module");
+    if (saved.length) {
+      cardsChanged("import_card_module");
+      void queryClient.invalidateQueries({ queryKey: dueCountsKey });
+    }
     importing = false;
   }
 }
