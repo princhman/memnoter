@@ -221,6 +221,7 @@ pub fn run() {
             import_folder::pick_import_folder,
             import_folder::pick_import_image_folder,
             import_anki::pick_anki_package,
+            import_anki::open_anki_bytes,
             import_anki::read_anki_media,
             import_anki::import_anki_module,
             import_anki::close_anki_package,

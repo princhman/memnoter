@@ -1,3 +1,4 @@
+import { audioInline } from "../src/lib/card-audio.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { schema } from "./support/editor.mjs";
@@ -320,6 +321,28 @@ test('group cards extract one schedule, preserve literal answer syntax, nesting 
   for (const blocks of [[p('Q ::list', 'x'), list], [p('Q ::list', 'x'), p('Not a list'), p('::end')], [p('Q `::block`', 'x'), p('Answer'), p('::end')]]) assert.deepEqual(extractCards(doc.create(null, blocks)), []);
 });
 
+test("inline images follow the separator without changing the existing card IDs", () => {
+  const image = (fileId, alt) => schema.nodes.inlineImage.create({ fileId, alt });
+  const card = paragraph.create({ cardId: "pair" }, [
+    schema.text("Question "), image("front", "Front image"), schema.text(" ::: Answer "), image("back", "Back image"),
+  ]);
+  const original = p("Question ::: Answer", "pair");
+  const outside = schema.nodes.image.create({ fileId: "unattached" });
+  const cards = extractCards(doc.create(null, [card, outside]));
+  assert.deepEqual(cards.map(c => c.id), extractCards(doc.create(null, [original])).map(c => c.id));
+  assert.deepEqual(cards[0].front, [text("Question "), { type: "image", fileId: "front", alt: "Front image" }]);
+  assert.deepEqual(cards[0].back, [text("Answer "), { type: "image", fileId: "back", alt: "Back image" }]);
+  assert.deepEqual(cards[1].front, cards[0].back);
+  assert.deepEqual(cards[1].back, cards[0].front);
+});
+
+test("a block card can have an image-only answer", () => {
+  const image = schema.nodes.image.create({ fileId: "diagram", alt: "Diagram" });
+  const cards = extractCards(doc.create(null, [p("What does it look like? ::block", "diagram-card"), image, p("::end")]));
+  assert.deepEqual(cards.map(c => c.id), ["diagram-card"]);
+  assert.deepEqual(cards[0].back, [{ type: "block", children: [{ type: "image", fileId: "diagram", alt: "Diagram" }] }]);
+});
+
 test('group compatibility sentinel is unknown to the previous persisted schema', async () => {
   const Y = await import('yjs');
   const { Schema } = await import('@tiptap/pm/model');
@@ -337,4 +360,27 @@ test('group compatibility sentinel is unknown to the previous persisted schema',
   const source = new Y.XmlText(); source.insert(0,'Question ::list'); opener.insert(0,[source]); root.insert(0,[opener]);
   assert.equal(hasUnknownContent(root,previous),true);
   assert.equal(hasUnknownContent(root,schema),false);
+});
+
+test("cloze audio at the edges of an answer keeps the original text range and card ID", () => {
+  const clip = schema.nodeFromJSON(audioInline("clip", "answer.wav", "audio/wav")[0]);
+  const block = paragraph.create({
+    cardId: "listening",
+    clozeIds: [{ from: 3, to: 9, id: "existing", answer: "answer" }],
+  }, [schema.text("{{"), clip, schema.text("answer"), clip, schema.text("}}")]);
+  const [card] = extractCards(doc.create(null, block));
+  assert.equal(card.id, "listening:existing");
+  assert.deepEqual(card.front, [{ type: "blank" }]);
+  assert.deepEqual(card.back[0].children.map(segment => segment.type), ["image", "text", "image"]);
+});
+
+test("list cards keep audio in the question and in the step that contains it", () => {
+  const clip = id => audioInline(id, `${id}.m4a`, "audio/mp4").map(json => schema.nodeFromJSON(json));
+  const question = paragraph.create({ cardId: "listening-list" }, [...clip("front"), schema.text(" ::list")]);
+  const items = schema.nodes.bulletList.create(null, ["first", "second"].map(id =>
+    schema.nodes.listItem.create(null, paragraph.create(null, clip(id)))));
+  const [card] = extractCards(doc.create(null, [question, items, p("::end")]));
+  assert.equal(card.kind, "list");
+  assert.equal(card.front[0].fileId, "front");
+  assert.deepEqual(card.back.map(step => step.children[0].children[0].fileId), ["first", "second"]);
 });

@@ -53,7 +53,7 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     for card in &cards {
         fold(conn, card)?;
     }
-    materialize(conn, cards)?;
+    materialize_inner(conn, cards, false)?;
     // The older app may have stopped before indexing the text it received.
     conn.execute(
         "insert or ignore into card_stale_modules (module_id, update_id)
@@ -106,7 +106,9 @@ fn encode(doc: &Doc) -> Vec<u8> {
 fn read(conn: &Connection, op: &str) -> CommandResult<Doc> {
     let doc = Doc::new();
     let state: Option<Vec<u8>> = conn
-        .query_row("select doc from card_moves where op = ?1", [op], |r| r.get(0))
+        .query_row("select doc from card_moves where op = ?1", [op], |r| {
+            r.get(0)
+        })
         .optional()
         .map_err(db_err)?;
     if let Some(state) = state {
@@ -213,7 +215,10 @@ fn write(conn: &Connection, op: &str, doc: &Doc, rows: &[(&str, &str, &str)]) ->
     if rows.is_empty() {
         return Ok(());
     }
-    let maps: Vec<_> = rows.iter().map(|row| doc.get_or_insert_map(row.0)).collect();
+    let maps: Vec<_> = rows
+        .iter()
+        .map(|row| doc.get_or_insert_map(row.0))
+        .collect();
     let update = {
         let mut txn = doc.transact_mut();
         for (map, (_, key, value)) in maps.iter().zip(&rows) {
@@ -344,6 +349,26 @@ fn path_of(nodes: &BTreeMap<String, Node>, card: &str) -> Option<Path> {
         .find(|path| cards_of(nodes, path).contains(&card))
 }
 
+pub(crate) fn metadata_path(conn: &Connection, card: &str) -> CommandResult<Vec<String>> {
+    let nodes = component(conn, card)?;
+    Ok(path_of(&nodes, card).map_or_else(
+        || vec![card.to_string()],
+        |path| {
+            cards_of(&nodes, &path)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        },
+    ))
+}
+
+pub(crate) fn materialize_metadata(conn: &Connection, card: &str) -> CommandResult<()> {
+    for id in metadata_path(conn, card)? {
+        crate::card_state::project(conn, &id)?;
+    }
+    Ok(())
+}
+
 fn live_in(conn: &Connection, card: &str) -> CommandResult<Option<String>> {
     conn.query_row(
         "select module_id from cards where id = ?1 and deleted_at is null",
@@ -446,9 +471,11 @@ fn ordinary(conn: &Connection, nodes: &BTreeMap<String, Node>) -> CommandResult<
         for (id, row) in string_entries(&doc, "log") {
             if row.is_empty() {
                 found.gone.insert(id);
-            } else if card_of(&row)
-                .is_some_and(|card| nodes.values().any(|n| n.meta.from == card || n.meta.to == card))
-            {
+            } else if card_of(&row).is_some_and(|card| {
+                nodes
+                    .values()
+                    .any(|n| n.meta.from == card || n.meta.to == card)
+            }) {
                 found.logs.insert(id, row);
             }
         }
@@ -478,7 +505,11 @@ pub(crate) fn fold(conn: &Connection, card: &str) -> CommandResult<()> {
     let found = ordinary(conn, &nodes)?;
     let known: BTreeSet<String> = nodes
         .values()
-        .flat_map(|n| entries(&n.doc, "own").into_keys().chain(entries(&n.doc, "carried").into_keys()))
+        .flat_map(|n| {
+            entries(&n.doc, "own")
+                .into_keys()
+                .chain(entries(&n.doc, "carried").into_keys())
+        })
         .collect();
     let paths = paths(&nodes);
     for path in paths {
@@ -530,6 +561,14 @@ pub(crate) fn materialize(
     conn: &Connection,
     cards: impl IntoIterator<Item = String>,
 ) -> CommandResult<bool> {
+    materialize_inner(conn, cards, true)
+}
+
+fn materialize_inner(
+    conn: &Connection,
+    cards: impl IntoIterator<Item = String>,
+    metadata: bool,
+) -> CommandResult<bool> {
     let mut done = BTreeSet::new();
     let mut changed = false;
     for card in cards {
@@ -542,6 +581,13 @@ pub(crate) fn materialize(
             done.insert(node.meta.to.clone());
         }
         changed |= apply(conn, &nodes)?;
+        if metadata {
+            for path in paths(&nodes) {
+                for id in cards_of(&nodes, &path) {
+                    crate::card_state::project(conn, id)?;
+                }
+            }
+        }
     }
     Ok(changed)
 }
@@ -590,7 +636,10 @@ fn apply(conn: &Connection, nodes: &BTreeMap<String, Node>) -> CommandResult<boo
         holders.insert(current);
         if let Some(home) = live_in(conn, current)? {
             if !stale(conn, &home)? {
-                for card in cards_of(nodes, path).into_iter().filter(|card| *card != current) {
+                for card in cards_of(nodes, path)
+                    .into_iter()
+                    .filter(|card| *card != current)
+                {
                     conn.execute(
                         "delete from card_indexed_modules where module_id in (select module_id from cards where id = ?1 and deleted_at is null)",
                         [card],
@@ -615,9 +664,9 @@ fn apply(conn: &Connection, nodes: &BTreeMap<String, Node>) -> CommandResult<boo
                         .filter(|(id, _)| !own_anywhere.contains(id)),
                 );
                 rows.extend(
-                    entries(&node.doc, "own")
-                        .into_iter()
-                        .filter(|(_, row)| card_of(row).is_some_and(|card| winning.contains(&card))),
+                    entries(&node.doc, "own").into_iter().filter(|(_, row)| {
+                        card_of(row).is_some_and(|card| winning.contains(&card))
+                    }),
                 );
             }
             for op in &path.ops {
@@ -734,7 +783,11 @@ pub(crate) fn record(
 }
 
 // Merges a received move. Returns its cards, or None if it is not complete.
-pub(crate) fn receive(conn: &Connection, op: &str, updates: &[Vec<u8>]) -> CommandResult<Option<String>> {
+pub(crate) fn receive(
+    conn: &Connection,
+    op: &str,
+    updates: &[Vec<u8>],
+) -> CommandResult<Option<String>> {
     let doc = read(conn, op)?;
     for bytes in updates {
         let applied = Update::decode_v1(bytes)
@@ -750,9 +803,11 @@ pub(crate) fn receive(conn: &Connection, op: &str, updates: &[Vec<u8>]) -> Comma
 }
 
 pub(crate) fn snapshot(conn: &Connection, op: &str) -> CommandResult<Option<Vec<u8>>> {
-    conn.query_row("select doc from card_moves where op = ?1", [op], |r| r.get(0))
-        .optional()
-        .map_err(db_err)
+    conn.query_row("select doc from card_moves where op = ?1", [op], |r| {
+        r.get(0)
+    })
+    .optional()
+    .map_err(db_err)
 }
 
 pub(crate) fn seed(conn: &Connection) -> CommandResult<()> {
@@ -819,7 +874,7 @@ pub(crate) fn renews(
         match live_in(conn, newer)? {
             // That note may just have lost the card, as when a paste and its
             // cut are undone. Indexing it settles which of the two this is.
-            Some(home) if home != module && stale(conn, &home)? => {},
+            Some(home) if home != module && stale(conn, &home)? => {}
             Some(home) if home != module => return Ok(true),
             _ if snapshot.contains(newer) => return Ok(true),
             _ => {}
@@ -842,7 +897,9 @@ fn append(
     )
     .map_err(db_err)?;
     let from_module: String = conn
-        .query_row("select module_id from cards where id = ?1", [from], |r| r.get(0))
+        .query_row("select module_id from cards where id = ?1", [from], |r| {
+            r.get(0)
+        })
         .map_err(db_err)?;
     let meta = Meta {
         from: from.into(),
@@ -866,7 +923,10 @@ fn append(
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
     let mut rows = vec![("move", "meta", meta.as_str())];
-    rows.extend(logs.iter().map(|(id, row)| ("carried", id.as_str(), row.as_str())));
+    rows.extend(
+        logs.iter()
+            .map(|(id, row)| ("carried", id.as_str(), row.as_str())),
+    );
     write(conn, op, &read(conn, op)?, &rows)
 }
 
@@ -926,7 +986,11 @@ pub(crate) fn transfer(
         }
     }
     let module: bool = tx
-        .query_row("select exists(select 1 from modules where id = ?1)", [to_module], |r| r.get(0))
+        .query_row(
+            "select exists(select 1 from modules where id = ?1)",
+            [to_module],
+            |r| r.get(0),
+        )
         .map_err(db_err)?;
     if !module || from == to || row_state(tx, to)?.is_some() || involved(tx, to)? {
         return Ok(Transfer::DestinationTaken);
@@ -936,7 +1000,11 @@ pub(crate) fn transfer(
         .map_err(db_err)?;
     materialize(tx, [from.to_string()])?;
     // Later than every move known here, whatever this device's clock says.
-    let known = nodes.values().map(|node| node.meta.at + 1).max().unwrap_or(0);
+    let known = nodes
+        .values()
+        .map(|node| node.meta.at + 1)
+        .max()
+        .unwrap_or(0);
     let now = chrono::Utc::now().timestamp_millis();
     append(tx, op, from, to, to_module, now.max(known))?;
     tx.execute(

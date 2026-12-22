@@ -5,6 +5,7 @@ import { useRouter, useSearch } from "@tanstack/react-router";
 import { Layers, Plus } from "lucide-react";
 import { IMPORT_ANKI_EVENT, NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
 import { call, capabilities } from "@/lib/backend";
+import { studyDay } from "@/lib/card-state";
 import { dueCountsKey, useDueCounts } from "@/lib/card-sync";
 import { startOfDay, subscribeDay } from "@/lib/day-clock";
 import { homeModule, homeActivity, type Activity } from "@/lib/home-activity";
@@ -23,7 +24,13 @@ export function Home() {
   const setScope = (module?: string) => {
     void router.navigate({ to: "/", search: { module }, replace: true, resetScroll: false });
   };
-  const day = useSyncExternalStore(subscribeDay, () => startOfDay(Date.now()));
+  const calendarDay = useSyncExternalStore(subscribeDay, () => startOfDay(Date.now()));
+  const { data: study } = useQuery({
+    queryKey: [...dueCountsKey, "study-day", calendarDay],
+    queryFn: () => studyDay(),
+    refetchInterval: 60_000,
+  });
+  const day = study?.start ?? calendarDay;
   const names = useMemo(() => new Map(modules.map(m => [m.id, m.name || "Untitled module"])), [modules]);
   const selected = homeModule(modules, scope);
   const due = useDueCounts();

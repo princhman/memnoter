@@ -23,15 +23,21 @@ import { action, formatKeys } from "@/lib/shortcuts";
 import type { Module } from "@/lib/types";
 import { PencilLine } from "lucide-react";
 
-type ReviewSearch = { module?: string };
+import { cardStudySource } from "@/lib/card-study-selection";
+
+type ReviewSearch = { module?: string; cardStudy?: string };
 
 export const Route = createFileRoute("/review")({
-  validateSearch: (search: Record<string, unknown>): ReviewSearch =>
-    typeof search.module === "string" ? { module: search.module } : {},
+  validateSearch: (search: Record<string, unknown>): ReviewSearch => ({
+    module: typeof search.module === "string" ? search.module : undefined,
+    cardStudy: typeof search.cardStudy === "string" ? search.cardStudy : undefined,
+  }),
   beforeLoad: async ({ search }) => {
     await flushCardSyncs();
     // Reload a resumed review first, so it never shows the card as it was before the edit.
-    await parkedReview(search.module)?.session.load(search.module, createdAtCutoff());
+    const session = parkedReview(search);
+    const source = search.cardStudy ? cardStudySource(search.cardStudy) : { moduleId: search.module };
+    if (session && source) await session.loadSource(source, createdAtCutoff());
   },
   component: Review,
 });
@@ -64,12 +70,13 @@ function isTypingInField() {
 }
 
 function Review() {
-  const { module: moduleId } = Route.useSearch();
+  const { module: moduleId, cardStudy } = Route.useSearch();
+  const selection = cardStudySource(cardStudy);
   const router = useRouter();
-  const [resumed] = useState(() => parkedReview(moduleId)?.session);
+  const [resumed] = useState(() => parkedReview({ module: moduleId, cardStudy }));
   useEffect(() => clearParkedReview(), []);
   const { session, queue, card, cardReady, skipped, loading, busy, now, revealed, reviewed, error, unindexed, preview,
-    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId, true, resumed);
+    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !cardStudy || !!selection, selection, resumed);
   const { reveal, rate, undo, redo, showNow } = session;
   const source = card ? [...(moduleId ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
 
@@ -96,10 +103,10 @@ function Review() {
 
   const edit = () => {
     if (!card) return;
-    parkReview({ session, scope: moduleId, noteId: card.moduleId });
+    parkReview(session, { module: moduleId, cardStudy });
     setModulePage(card.moduleId, "notes");
     requestCardReveal({ moduleId: card.moduleId, cardId: card.id, caret: true });
-    void router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId } });
+    void router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnTo: "review" } });
   };
 
   const onKeyDown = useRef((_event: KeyboardEvent) => {});
@@ -152,12 +159,16 @@ function Review() {
   }, []);
 
   const finished = queue !== null && !card && !loading && (nextDueAt !== null || (!error && skipped === 0));
+  // Only an untouched, empty review asks whether there is a card anywhere.
+  const checkForCards = finished && nextDueAt === null && reviewed === 0;
   const anyCards = useQuery({
     queryKey: [...dueCountsKey, "any-cards", moduleId ?? null],
     queryFn: () => hasCards(moduleId),
-    enabled: finished && nextDueAt === null,
+    enabled: checkForCards,
     gcTime: 0,
   });
+
+  if (cardStudy && !selection) return <p className="text-center text-sm text-muted-foreground">This study selection has expired.</p>;
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
@@ -177,8 +188,8 @@ function Review() {
         {!card && (loading || queue === null) && !error && (
           <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
         )}
-        {finished && (nextDueAt !== null || !anyCards.isPending) && (
-          nextDueAt === null && anyCards.data === false && reviewed === 0 && unindexed.length === 0
+        {finished && (!checkForCards || !anyCards.isPending) && (
+          checkForCards && anyCards.data === false && unindexed.length === 0
             ? <NoCards onImport={capabilities.folderImport ? () => requestApp(IMPORT_ANKI_EVENT) : undefined} />
             : <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}>
                 {nextDueAt !== null && canShowNow && (
@@ -207,6 +218,7 @@ function Review() {
             <CardFace
               // A card graded and shown again starts with its clozes hidden.
               key={`${card.id}:${card.reps}`}
+              reviewAudio
               kind={card.kind}
               front={card.front}
               back={card.back}

@@ -1,33 +1,32 @@
-import { createStore, useSelector } from "@tanstack/react-store";
 import { useEffect } from "react";
 import type { ReviewSession } from "./review-session";
 
-// A review left to edit its card's note. Coming back picks it up where it was,
+// Which review a history entry goes back to. Its header offers the way back.
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    returnTo?: "cards" | "review";
+  }
+}
+
+// A review left to edit its card's note. Going back picks it up where it was,
 // with its undo history. Going anywhere else drops it.
-type ParkedReview = { session: ReviewSession; scope?: string; noteId: string };
+type ReviewScope = { module?: string; cardStudy?: string };
+let parked: (ReviewScope & { session: ReviewSession }) | null = null;
 
-const parkedReviewStore = createStore<ParkedReview | null>(null);
-
-export function parkReview(review: ParkedReview) {
-  parkedReviewStore.setState(() => review);
+export function parkReview(session: ReviewSession, { module, cardStudy }: ReviewScope) {
+  parked = { session, module, cardStudy };
 }
 
 export function clearParkedReview() {
-  parkedReviewStore.setState(() => null);
+  parked = null;
 }
 
-export function parkedReview(scope: string | undefined) {
-  const parked = parkedReviewStore.state;
-  return parked && parked.scope === scope ? parked : null;
+export function parkedReview(scope: ReviewScope) {
+  return parked && parked.module === scope.module && parked.cardStudy === scope.cardStudy ? parked.session : undefined;
 }
 
-export function useParkedReview(noteId: string | null | undefined) {
-  return useSelector(parkedReviewStore, (parked) => parked?.noteId === noteId ? parked : null);
-}
-
-export function useExpireParkedReview(pathname: string) {
-  const parked = useSelector(parkedReviewStore, (state) => state);
+export function useExpireParkedReview(pathname: string, returnTo: string | undefined) {
   useEffect(() => {
-    if (parked && pathname !== "/review" && pathname !== `/${parked.noteId}`) clearParkedReview();
-  }, [parked, pathname]);
+    if (pathname !== "/review" && returnTo !== "review") clearParkedReview();
+  }, [pathname, returnTo]);
 }

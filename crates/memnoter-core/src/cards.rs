@@ -6,6 +6,8 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
 use super::{db_err, CommandResult, Db};
+use crate::{card_state, study};
+use std::collections::BTreeMap;
 
 pub fn migrate_flashcards(conn: &Connection) -> CommandResult<()> {
     conn.execute_batch(
@@ -118,7 +120,7 @@ pub struct FsrsState {
     last_review_at: Option<i64>,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
     id: String,
@@ -126,6 +128,16 @@ pub struct Card {
     module_name: String,
     // Review availability is separate from the unchanged FSRS due date.
     available_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_due_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stored_reps: Option<i64>,
+    #[serde(skip_serializing_if = "card_state::ScheduleRevision::is_empty")]
+    schedule_revision: card_state::ScheduleRevision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    study: Option<study::StudyOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<card_state::CardMetadata>,
     section: Vec<String>,
     kind: String,
     front: serde_json::Value,
@@ -137,7 +149,7 @@ pub struct Card {
     fsrs_model: Option<String>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewedCard {
     #[serde(flatten)]
@@ -146,7 +158,7 @@ pub struct ReviewedCard {
     lapses: i64,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewLog {
     #[serde(flatten)]
@@ -157,7 +169,7 @@ pub struct ReviewLog {
     fsrs_model: String,
 }
 
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DueCount {
     module_id: String,
@@ -201,6 +213,18 @@ fn sync_module_cards(
     now: i64,
 ) -> CommandResult<Vec<String>> {
     let tx = conn.transaction().map_err(db_err)?;
+    let conflicts = sync_module_cards_in(&tx, module_id, cards, update_id, now)?;
+    tx.commit().map_err(db_err)?;
+    Ok(conflicts)
+}
+
+pub(crate) fn sync_module_cards_in(
+    tx: &rusqlite::Transaction,
+    module_id: &str,
+    cards: &[CardContent],
+    update_id: Option<i64>,
+    now: i64,
+) -> CommandResult<Vec<String>> {
     // A final editor sync may arrive after the module was deleted.
     if !tx
         .query_row(
@@ -246,7 +270,7 @@ fn sync_module_cards(
             .prepare("select exists(select 1 from cards where id = ?1 and module_id <> ?2 and deleted_at is null)")
             .map_err(db_err)?;
         for card in cards {
-            if crate::card_moves::renews(&tx, module_id, &card.id, &snapshot)? {
+            if crate::card_moves::renews(tx, module_id, &card.id, &snapshot)? {
                 conflicts.push(card.id.clone());
                 continue;
             }
@@ -277,9 +301,10 @@ fn sync_module_cards(
                     serde_json::to_string(&card.section).map_err(db_err)?
                 ])
                 .map_err(db_err)?;
-            if changed == 0 && live_elsewhere
-                .query_row(params![card.id, module_id], |row| row.get::<_, bool>(0))
-                .map_err(db_err)?
+            if changed == 0
+                && live_elsewhere
+                    .query_row(params![card.id, module_id], |row| row.get::<_, bool>(0))
+                    .map_err(db_err)?
             {
                 conflicts.push(card.id.clone());
             }
@@ -300,7 +325,7 @@ fn sync_module_cards(
         params![module_id, now, kept],
     )
     .map_err(db_err)?;
-    crate::search::invalidate_indexes(&tx, module_id)?;
+    crate::search::invalidate_indexes(tx, module_id)?;
     if conflicts.is_empty() {
         tx.execute(
             "insert or ignore into card_indexed_modules (module_id) values (?1)",
@@ -308,10 +333,9 @@ fn sync_module_cards(
         )
         .map_err(db_err)?;
     }
-    crate::card_moves::indexed(&tx, module_id, update_id)?;
+    crate::card_moves::indexed(tx, module_id, update_id)?;
     // Cards first indexed here may have been reviewed on another device.
-    crate::sync::apply_reviews(&tx, module_id)?;
-    tx.commit().map_err(db_err)?;
+    crate::sync::apply_reviews(tx, module_id)?;
     Ok(conflicts)
 }
 
@@ -327,102 +351,474 @@ fn json_column(text: String) -> serde_json::Value {
 // changing either FSRS schedule or adding local burial state. Only exact basic
 // forward/reverse pairs in the same note participate; clozes are independent.
 const SIBLING_DELAY_MS: i64 = 10 * 60 * 1000;
+const REVIEWED_SIBLING: &str = "c.kind='basic' and s.kind='basic'
+    and s.module_id=c.module_id and s.deleted_at is null and s.last_review_at is not null
+    and s.id=case
+        when instr(c.id, ':')=0 then c.id||':reverse'
+        when substr(c.id,-8)=':reverse' then substr(c.id,1,length(c.id)-8)
+    end";
+const SIDEBAR_OVERLAY: &str =
+    "suspended or buried_until is not null or reset_revision is not null or override_revision is not null";
 
-fn review_availability() -> String {
+pub(crate) fn review_availability() -> String {
     format!(
-        "with review_cards as (
-    select c.*, coalesce(s.last_review_at + {SIBLING_DELAY_MS}, 0) as available_at,
-           max(c.due_at, coalesce(s.last_review_at + {SIBLING_DELAY_MS}, 0)) as review_due_at
-    from cards c left join cards s
-      on c.kind = 'basic' and s.kind = 'basic'
-     and s.module_id = c.module_id and s.deleted_at is null
-     and s.id = case
-         when instr(c.id, ':') = 0 then c.id || ':reverse'
-         when substr(c.id, -8) = ':reverse' then substr(c.id, 1, length(c.id) - 8)
-     end
-)"
+        "with schedule_overlay as (
+            select c.*, coalesce(meta.suspended,0) as suspended, meta.buried_until,
+                coalesce(meta.flag,0) as flag, meta.reset_at, meta.override_due, meta.override_set_at,
+                meta.reset_revision, meta.override_revision,
+                (meta.reset_revision is not null) as reset,
+                (meta.override_revision is not null) as override_active
+            from cards c left join card_metadata meta on meta.card_id=c.id
+        ), effective_cards as (
+            select id,module_id,kind,front,back,section,created_at,deleted_at,
+                suspended,buried_until,flag,reset_at,override_due,override_set_at,reps as stored_reps,
+                reset_revision,override_revision,
+                case when override_active then override_due when reset then reset_at else due_at end as due_at,
+                case when reset then 0 else stability end as stability,
+                case when reset then 0 else stability_fast end as stability_fast,
+                case when reset then 0 else difficulty end as difficulty,
+                case when reset then 0 else scheduled_days end as scheduled_days,
+                case when reset then 0 else learning_step end as learning_step,
+                case when reset then 0 else state end as state,
+                case when reset then 'new' else schedule_status end as schedule_status,
+                case when not reset then last_review_at end as last_review_at,
+                case when reset then 0 else reps end as reps,
+                case when reset then 0 else lapses end as lapses,
+                case when not reset then fsrs_model end as fsrs_model
+            from schedule_overlay
+        ), review_cards as (
+            select c.*, coalesce(s.last_review_at + {SIBLING_DELAY_MS},0) as available_at,
+                max(c.due_at,coalesce(s.last_review_at + {SIBLING_DELAY_MS},0)) as review_due_at
+            from effective_cards c
+            left join study_options mo on mo.scope=c.module_id and mo.field='burySiblings'
+            left join cards s on {REVIEWED_SIBLING}
+              and coalesce(nullif(mo.value,'\"inherit\"'),
+                    (select value from study_options where scope='' and field='burySiblings'),'false')<>'true'
+        )"
     )
 }
 
-pub fn due_cards(
+pub(crate) const CARD_COLUMNS: &str =
+    "c.id,c.module_id,m.name,c.kind,c.front,c.back,c.due_at,c.stability,c.stability_fast,
+     c.difficulty,c.scheduled_days,c.learning_step,c.state,c.schedule_status,c.last_review_at,
+     c.reps,c.lapses,c.fsrs_model,c.section,c.available_at,c.stored_reps,c.suspended,c.buried_until,
+     c.flag,c.reset_at,c.override_due,c.override_set_at,
+     (select json_group_array(name order by tag_key) from card_tags where card_id=c.id),
+     c.reset_revision,c.override_revision";
+
+pub(crate) fn read_card(row: &rusqlite::Row) -> Result<Card> {
+    let fsrs = read_fsrs(row, 6)?;
+    let reps = row.get(15)?;
+    let stored_reps = row.get(20)?;
+    Ok(Card {
+        id: row.get(0)?,
+        module_id: row.get(1)?,
+        module_name: row.get(2)?,
+        kind: row.get(3)?,
+        front: json_column(row.get(4)?),
+        back: json_column(row.get(5)?),
+        fsrs,
+        reps,
+        lapses: row.get(16)?,
+        fsrs_model: row.get(17)?,
+        section: serde_json::from_str(&row.get::<_, String>(18)?).unwrap_or_default(),
+        available_at: row.get(19)?,
+        stored_reps: (stored_reps != reps).then_some(stored_reps),
+        schedule_revision: card_state::ScheduleRevision {
+            reset: row.get(28)?,
+            due_override: row.get(29)?,
+        },
+        queue_due_at: None,
+        study: None,
+        metadata: Some(card_state::CardMetadata {
+            suspended: row.get(21)?,
+            buried_until: row.get(22)?,
+            flag: row.get(23)?,
+            reset_at: row.get(24)?,
+            due_override: row
+                .get::<_, Option<i64>>(25)?
+                .zip(row.get(26)?)
+                .map(|(due, set_at)| card_state::DueOverride { due, set_at }),
+            tags: serde_json::from_str(&row.get::<_, String>(27)?).unwrap_or_default(),
+        }),
+    })
+}
+
+fn read_fsrs(row: &rusqlite::Row, i: usize) -> Result<FsrsState> {
+    Ok(FsrsState {
+        due_at: row.get(i)?,
+        stability: row.get(i + 1)?,
+        stability_fast: row.get(i + 2)?,
+        difficulty: row.get(i + 3)?,
+        scheduled_days: row.get(i + 4)?,
+        learning_step: row.get(i + 5)?,
+        state: row.get(i + 6)?,
+        schedule_status: row.get(i + 7)?,
+        last_review_at: row.get(i + 8)?,
+    })
+}
+
+pub fn legacy_due_cards(
     db: &Db,
     module_id: Option<String>,
     now: i64,
     created_at_cutoff: Option<i64>,
 ) -> CommandResult<Vec<Card>> {
-    let conn = db.lock()?;
-    let module_id = module_id.as_deref();
+    read_due_cards(
+        &*db.lock()?,
+        module_id.as_deref(),
+        now,
+        created_at_cutoff,
+        study::now(),
+        None,
+    )
+}
 
+fn read_due_cards(
+    conn: &Connection,
+    module_id: Option<&str>,
+    horizon: i64,
+    created_at_cutoff: Option<i64>,
+    now: i64,
+    retained: Option<&str>,
+) -> CommandResult<Vec<Card>> {
     let availability = review_availability();
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "{availability}
-             select c.id, c.module_id, m.name, c.kind, c.front, c.back, c.due_at,
-                    c.stability, c.stability_fast, c.difficulty, c.scheduled_days,
-                    c.learning_step, c.state, c.schedule_status, c.last_review_at,
-                    c.reps, c.lapses, c.fsrs_model, c.section, c.available_at
-             from review_cards c join modules m on m.id = c.module_id
-             where c.deleted_at is null and c.review_due_at <= ?1
-               and (?2 is null or c.module_id = ?2)
-               and (?3 is null or c.state != 0 or c.last_review_at is not null or c.created_at < ?3)
-             order by case c.state when 0 then 2 when 2 then 1 else 0 end,
-                      c.review_due_at, case when c.state = 0 then c.created_at end, c.id"
+         select {CARD_COLUMNS} from review_cards c join modules m on m.id=c.module_id
+         where c.deleted_at is null and c.review_due_at<=?1 and not c.suspended
+           and coalesce(c.buried_until,0)<=?4 and (?2 is null or c.module_id=?2)
+           and (?3 is null or c.state!=0 or c.last_review_at is not null or c.created_at<?3 or c.id=?5)
+         order by case c.state when 0 then 2 when 2 then 1 else 0 end,
+                  c.review_due_at,case when c.state=0 then c.created_at end,c.id",
         ))
         .map_err(db_err)?;
     let rows = stmt
-        .query_map(params![now, module_id, created_at_cutoff], |row| {
-            Ok(Card {
+        .query_map(
+            params![horizon, module_id, created_at_cutoff, now, retained],
+            read_card,
+        )
+        .map_err(db_err)?;
+    rows.collect::<Result<_>>().map_err(db_err)
+}
+
+#[cfg(test)]
+fn due_cards(
+    db: &Db,
+    module_id: Option<String>,
+    now: i64,
+    created_at_cutoff: Option<i64>,
+) -> CommandResult<Vec<Card>> {
+    legacy_due_cards(db, module_id, now, created_at_cutoff)
+}
+
+fn queue_candidates(
+    conn: &Connection,
+    policy: &study::Policy,
+    module: Option<&str>,
+    now: i64,
+    cutoff: Option<i64>,
+    selection: Option<&study::Selection>,
+    retained: Option<&str>,
+) -> CommandResult<Vec<study::Candidate>> {
+    use rusqlite::types::Value;
+    let mut sql = format!(
+        "{} select c.id,c.module_id,c.state,c.due_at,c.available_at,c.created_at
+           from review_cards c where c.deleted_at is null and not c.suspended and coalesce(c.buried_until,0)<=?",
+        review_availability(),
+    );
+    let mut args = vec![Value::Integer(now)];
+    study::add_filter(
+        &mut sql,
+        &mut args,
+        module.map(str::to_owned),
+        " and c.module_id=?",
+    );
+    if let Some(selection) = selection {
+        let (filter, values) = selection.filter_sql(now, &policy.day)?;
+        sql.push_str(&filter);
+        args.extend(values);
+    } else {
+        study::add_filter(
+            &mut sql,
+            &mut args,
+            Some(policy.day.end - 1),
+            " and c.review_due_at<=?",
+        );
+        if let Some(cutoff) = cutoff {
+            sql.push_str(
+                " and (c.state!=0 or c.last_review_at is not null or c.created_at<? or c.id=?)",
+            );
+            args.push(cutoff.into());
+            args.push(retained.map(str::to_owned).into());
+        }
+    }
+    let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(args), |row| {
+            Ok(study::Candidate {
                 id: row.get(0)?,
-                module_id: row.get(1)?,
-                module_name: row.get(2)?,
-                available_at: row.get(19)?,
-                section: serde_json::from_str(&row.get::<_, String>(18)?).unwrap_or_else(|error| {
-                    eprintln!("Malformed card section JSON (1 row): {error}");
-                    Vec::new()
-                }),
-                kind: row.get(3)?,
-                front: json_column(row.get(4)?),
-                back: json_column(row.get(5)?),
-                fsrs: FsrsState {
-                    due_at: row.get(6)?,
-                    stability: row.get(7)?,
-                    stability_fast: row.get(8)?,
-                    difficulty: row.get(9)?,
-                    scheduled_days: row.get(10)?,
-                    learning_step: row.get(11)?,
-                    state: row.get(12)?,
-                    schedule_status: row.get(13)?,
-                    last_review_at: row.get(14)?,
-                },
-                reps: row.get(15)?,
-                lapses: row.get(16)?,
-                fsrs_model: row.get(17)?,
+                module: row.get(1)?,
+                kind: row.get(2)?,
+                due: row.get(3)?,
+                available: row.get(4)?,
+                created: row.get(5)?,
+                queue_due: 0,
+                random_order: false,
             })
         })
         .map_err(db_err)?;
-    rows.collect::<Result<Vec<_>>>().map_err(db_err)
+    let mut cards = rows.collect::<Result<Vec<_>>>().map_err(db_err)?;
+    let mut options = BTreeMap::new();
+    for card in &mut cards {
+        if !options.contains_key(&card.module) {
+            options.insert(card.module.clone(), policy.options(&card.module)?);
+        }
+        card.random_order = matches!(
+            options[&card.module].new_card_order,
+            study::NewCardOrder::Random
+        );
+        card.queue_due = if selection.is_some() {
+            0
+        } else if policy.whole_day() && card.kind == 2 {
+            now.max(card.available)
+        } else {
+            card.due.max(card.available)
+        };
+        if selection.is_none() && card.kind == 0 && card.random_order && card.queue_due <= now {
+            card.queue_due = now;
+        }
+    }
+    policy.order(&mut cards, now, selection);
+    Ok(cards)
 }
 
-pub fn due_counts(
+pub fn study_queue(
+    db: &Db,
+    module: Option<String>,
+    now: i64,
+    skip_created_today: bool,
+    selection: Option<study::Selection>,
+    retained: Option<&str>,
+) -> CommandResult<Vec<Card>> {
+    let conn = db.lock()?;
+    let policy = study::Policy::read(&conn, now)?;
+    let cutoff = skip_created_today.then_some(policy.day.start);
+    if selection.is_none() && policy.simple_queue() {
+        let mut cards = read_due_cards(
+            &conn,
+            module.as_deref(),
+            policy.day.end - 1,
+            cutoff,
+            now,
+            retained,
+        )?;
+        add_study_options(&policy, &mut cards)?;
+        return Ok(cards);
+    }
+    let mut candidates = queue_candidates(
+        &conn,
+        &policy,
+        module.as_deref(),
+        now,
+        cutoff,
+        selection.as_ref(),
+        retained,
+    )?;
+    let admitted = if selection.is_some() {
+        (0..candidates.len()).collect()
+    } else {
+        // Allocate a slot to the card being answered first, if still eligible.
+        if let Some(index) =
+            retained.and_then(|id| candidates.iter().position(|card| card.id == id))
+        {
+            candidates[..=index].rotate_right(1);
+        }
+        policy.allocate(&candidates, module.is_none())?
+    };
+    let keys = admitted
+        .iter()
+        .map(|&i| &candidates[i].id)
+        .collect::<Vec<_>>();
+    let mut stmt = conn
+        .prepare_cached(&format!(
+            "{} select {CARD_COLUMNS} from json_each(?1) q
+         cross join review_cards c on c.id=q.value join modules m on m.id=c.module_id
+         order by cast(q.key as integer)",
+            review_availability(),
+        ))
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([serde_json::to_string(&keys).map_err(db_err)?], read_card)
+        .map_err(db_err)?;
+    let mut cards = rows.collect::<Result<Vec<_>>>().map_err(db_err)?;
+    for (card, index) in cards.iter_mut().zip(admitted) {
+        card.queue_due_at = Some(candidates[index].queue_due);
+    }
+    add_study_options(&policy, &mut cards)?;
+    Ok(cards)
+}
+
+fn add_study_options(policy: &study::Policy, cards: &mut [Card]) -> CommandResult<()> {
+    let mut options = BTreeMap::new();
+    let default_options = study::StudyOptions::default();
+    let default_metadata = card_state::CardMetadata::default();
+    for card in cards {
+        card.queue_due_at
+            .get_or_insert_with(|| card.fsrs.due_at.max(card.available_at));
+        if !options.contains_key(&card.module_id) {
+            let effective = policy.options(&card.module_id)?;
+            let customized = (effective != default_options).then_some(effective);
+            options.insert(card.module_id.clone(), customized);
+        }
+        card.study = options[&card.module_id].clone();
+        if card.metadata.as_ref() == Some(&default_metadata) {
+            card.metadata = None;
+        }
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub struct ScopedCount {
+    #[serde(flatten)]
+    module: DueCount,
+    all: DueCount,
+}
+
+impl DueCount {
+    fn add(&mut self, card: &study::Candidate, now: i64) {
+        match (card.queue_due <= now, card.kind) {
+            (true, 0) => self.new += 1,
+            (true, 2) => self.review += 1,
+            (true, _) => self.learning += 1,
+            (false, 0) => self.later_new += 1,
+            (false, 2) => self.later_review += 1,
+            (false, _) => self.later_learning += 1,
+        }
+        self.count = self.new + self.review + self.learning;
+    }
+}
+
+pub fn study_counts(
+    db: &Db,
+    now: i64,
+    day_end: i64,
+    created_at_cutoff: Option<i64>,
+) -> CommandResult<Vec<ScopedCount>> {
+    if chrono::DateTime::from_timestamp_millis(now).is_none() {
+        return Ok(due_counts(db, now, day_end, created_at_cutoff)?
+            .into_iter()
+            .map(|module| ScopedCount {
+                all: module.clone(),
+                module,
+            })
+            .collect());
+    }
+    let conn = db.lock()?;
+    let policy = study::Policy::read(&conn, now)?;
+    let cutoff = created_at_cutoff.map(|_| policy.day.start);
+    if policy.simple_queue() {
+        return Ok(read_due_counts(&conn, now, policy.day.end - 1, cutoff)?
+            .into_iter()
+            .map(|module| ScopedCount {
+                all: module.clone(),
+                module,
+            })
+            .collect());
+    }
+    let candidates = queue_candidates(&conn, &policy, None, now, cutoff, None, None)?;
+    let counts = |all| -> CommandResult<BTreeMap<String, DueCount>> {
+        let mut counts: BTreeMap<String, DueCount> = BTreeMap::new();
+        for i in policy.allocate(&candidates, all)? {
+            let card = &candidates[i];
+            counts
+                .entry(card.module.clone())
+                .or_insert_with(|| DueCount {
+                    module_id: card.module.clone(),
+                    ..DueCount::default()
+                })
+                .add(card, now);
+        }
+        Ok(counts)
+    };
+    let mut all = counts(true)?;
+    let mut modules = counts(false)?;
+    // A scoped extension can admit cards in All modules after a standalone
+    // module has run out of its inherited budget (and vice versa).
+    for id in all.keys() {
+        modules.entry(id.clone()).or_insert_with(|| DueCount {
+            module_id: id.clone(),
+            ..DueCount::default()
+        });
+    }
+    Ok(modules
+        .into_iter()
+        .map(|(id, module)| ScopedCount {
+            module,
+            all: all.remove(&id).unwrap_or_else(|| DueCount {
+                module_id: id,
+                ..DueCount::default()
+            }),
+        })
+        .collect())
+}
+
+fn due_counts(
     db: &Db,
     now: i64,
     day_end: i64,
     created_at_cutoff: Option<i64>,
 ) -> CommandResult<Vec<DueCount>> {
-    let conn = db.lock()?;
+    read_due_counts(&*db.lock()?, now, day_end, created_at_cutoff)
+}
 
-    let availability = review_availability();
+fn read_due_counts(
+    conn: &Connection,
+    now: i64,
+    day_end: i64,
+    created_at_cutoff: Option<i64>,
+) -> CommandResult<Vec<DueCount>> {
+    let use_overlay: bool = conn
+        .prepare_cached(&format!(
+            "select exists(select 1 from card_metadata where {SIDEBAR_OVERLAY})
+                 or exists(select 1 from study_options where field='burySiblings' and value='true')",
+        ))
+        .map_err(db_err)?
+        .query_row([], |row| row.get(0))
+        .map_err(db_err)?;
+    let (availability, visibility) = if use_overlay {
+        (
+            review_availability(),
+            "and not suspended and coalesce(buried_until,0)<=?1",
+        )
+    } else {
+        // Flags and tags do not affect the sidebar, even on a fully tagged deck.
+        (
+            format!(
+                "with review_cards as (
+                    select c.module_id,c.state,c.created_at,c.last_review_at,c.deleted_at,
+                        max(c.due_at,coalesce(s.last_review_at+{SIBLING_DELAY_MS},0)) as review_due_at
+                    from cards c left join cards s on {REVIEWED_SIBLING}
+                 )"
+            ),
+            "",
+        )
+    };
     let mut stmt = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             // FSRS states: 0 new, 1 learning, 2 review, 3 relearning.
-            "{availability}
-             select module_id, sum(review_due_at <= ?1), sum(review_due_at <= ?1 and state = 0),
-                 sum(review_due_at <= ?1 and state in (1, 3)), sum(review_due_at <= ?1 and state = 2),
-                 sum(review_due_at > ?1 and state = 0), sum(review_due_at > ?1 and state in (1, 3)),
-                 sum(review_due_at > ?1 and state = 2)
-             from review_cards
-             where deleted_at is null and review_due_at <= max(?1, ?2)
-               and (?3 is null or state != 0 or last_review_at is not null or created_at < ?3)
+            "{availability}, eligible as materialized (
+                 select module_id, review_due_at, state from review_cards
+                 where deleted_at is null {visibility}
+                   and (?3 is null or state!=0 or last_review_at is not null or created_at<?3)
+             )
+             select module_id, sum(review_due_at<=?1), sum(review_due_at<=?1 and state=0),
+                 sum(review_due_at<=?1 and state in (1,3)), sum(review_due_at<=?1 and state=2),
+                 sum(review_due_at>?1 and state=0), sum(review_due_at>?1 and state in (1,3)),
+                 sum(review_due_at>?1 and state=2)
+             from eligible where review_due_at<=max(?1,?2)
              group by module_id order by module_id"
         ))
         .map_err(db_err)?;
@@ -479,34 +875,34 @@ fn write_card_state(
     fsrs_model: Option<&str>,
 ) -> CommandResult<()> {
     let fsrs = &card.fsrs;
-    let updated = tx
-        .execute(
-            &format!(
-                "update cards set {} where id = ?1 and reps = ?2 and deleted_at is null",
-                CARD_STATE_FIELDS
-                    .iter()
-                    .enumerate()
-                    .map(|(index, field)| format!("{field} = ?{}", index + 3))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            params![
-                card_id,
-                expected_reps,
-                fsrs.due_at,
-                fsrs.stability,
-                fsrs.stability_fast,
-                fsrs.difficulty,
-                fsrs.scheduled_days,
-                fsrs.learning_step,
-                fsrs.state,
-                fsrs.schedule_status,
-                fsrs.last_review_at,
-                card.reps,
-                card.lapses,
-                fsrs_model
-            ],
-        )
+    let mut stmt = tx
+        .prepare_cached(&format!(
+            "update cards set {} where id = ?1 and reps = ?2 and deleted_at is null",
+            CARD_STATE_FIELDS
+                .iter()
+                .enumerate()
+                .map(|(index, field)| format!("{field} = ?{}", index + 3))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .map_err(db_err)?;
+    let updated = stmt
+        .execute(params![
+            card_id,
+            expected_reps,
+            fsrs.due_at,
+            fsrs.stability,
+            fsrs.stability_fast,
+            fsrs.difficulty,
+            fsrs.scheduled_days,
+            fsrs.learning_step,
+            fsrs.state,
+            fsrs.schedule_status,
+            fsrs.last_review_at,
+            card.reps,
+            card.lapses,
+            fsrs_model
+        ])
         .map_err(db_err)?;
     if updated == 0 {
         let exists: Option<i64> = tx
@@ -527,6 +923,110 @@ fn write_card_state(
 
 // Stores a review computed by ts-fsrs. `expected_reps` is the repetition count
 // the review was computed from.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeUndo {
+    previous: ReviewedCard,
+    previous_fsrs_model: Option<String>,
+    effects: card_state::UndoToken,
+    reload: bool,
+}
+
+fn read_schedule(
+    conn: &Connection,
+    card: &str,
+    effective: bool,
+) -> CommandResult<(ReviewedCard, Option<String>)> {
+    let (source, prefix) = if effective {
+        ("review_cards", review_availability())
+    } else {
+        ("cards", String::new())
+    };
+    conn.query_row(
+        &format!(
+            "{prefix} select due_at,stability,stability_fast,difficulty,scheduled_days,
+                  learning_step,state,schedule_status,last_review_at,reps,lapses,fsrs_model
+                  from {source} where id=?1 and deleted_at is null"
+        ),
+        [card],
+        |row| {
+            Ok((
+                ReviewedCard {
+                    fsrs: read_fsrs(row, 0)?,
+                    reps: row.get(9)?,
+                    lapses: row.get(10)?,
+                },
+                row.get(11)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(db_err)?
+    .ok_or_else(|| "The card no longer exists".into())
+}
+
+pub(crate) struct GradeGuard {
+    pub schedule: ReviewedCard,
+    pub revision: card_state::ScheduleRevision,
+    pub replay_effects: Option<card_state::UndoToken>,
+}
+
+pub(crate) fn grade(
+    db: &Db,
+    card_id: String,
+    expected_reps: i64,
+    card: ReviewedCard,
+    log: ReviewLog,
+    guard: Option<GradeGuard>,
+) -> CommandResult<GradeUndo> {
+    let mut conn = db.lock()?;
+    let tx = conn.transaction().map_err(db_err)?;
+    let (previous, previous_fsrs_model) = read_schedule(&tx, &card_id, false)?;
+    if let Some(guard) = &guard {
+        let (current, _) = read_schedule(&tx, &card_id, true)?;
+        let unavailable: bool = tx
+            .query_row(
+                "select exists(select 1 from card_metadata where card_id=?1 and
+              (suspended or buried_until>?2))",
+                params![card_id, study::now()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if unavailable
+            || current != guard.schedule
+            || card_state::schedule_revision(&tx, &card_id)? != guard.revision
+        {
+            return Err("The card changed elsewhere; reload the review".into());
+        }
+    }
+    write_card_state(&tx, &card_id, expected_reps, &card, Some(&log.fsrs_model))?;
+    insert_review_log(&tx, &card_id, &log)?;
+    let (effects, reload) = match guard {
+        Some(GradeGuard {
+            replay_effects: Some(replay),
+            ..
+        }) => (card_state::revert_in(&tx, replay, false)?, true),
+        guard => {
+            let mut effects = match guard {
+                Some(guard) => card_state::acknowledge(&tx, &card_id, guard.revision)?,
+                None => card_state::UndoToken::default(),
+            };
+            let (policy_effects, reload) = grade_effects(&tx, &card_id, &card, &log)?;
+            let reload = reload || !effects.is_empty();
+            effects.extend(policy_effects);
+            (effects, reload)
+        }
+    };
+    tx.commit().map_err(db_err)?;
+    Ok(GradeUndo {
+        previous,
+        previous_fsrs_model,
+        effects,
+        reload,
+    })
+}
+
+#[cfg(test)]
 pub fn review_card(
     db: &Db,
     card_id: String,
@@ -534,28 +1034,85 @@ pub fn review_card(
     card: ReviewedCard,
     log: ReviewLog,
 ) -> CommandResult<()> {
-    let mut conn = db.lock()?;
-    let card_id = card_id.as_str();
-    let card = &card;
-    let log = &log;
-
-    let tx = conn.transaction().map_err(db_err)?;
-    write_card_state(&tx, card_id, expected_reps, card, Some(&log.fsrs_model))?;
-    insert_review_log(&tx, card_id, log)?;
-    tx.commit().map_err(db_err)
+    grade(db, card_id, expected_reps, card, log, None).map(|_| ())
 }
 
-fn insert_review_log(tx: &rusqlite::Transaction, card_id: &str, log: &ReviewLog) -> CommandResult<()> {
+fn grade_effects(
+    tx: &Connection,
+    id: &str,
+    card: &ReviewedCard,
+    log: &ReviewLog,
+) -> CommandResult<(card_state::UndoToken, bool)> {
+    let module: String = tx
+        .query_row("select module_id from cards where id=?1", [id], |r| {
+            r.get(0)
+        })
+        .map_err(db_err)?;
+    let (options, day, uses_policy) = study::grade_options(tx, &module, log.review_time)?;
+    let mut effects = card_state::UndoToken::default();
+    let threshold = i64::from(options.leech_threshold);
+    if log.rating == 1
+        && log.before.state == 2
+        && card.lapses >= threshold
+        && (card.lapses - threshold) % (threshold / 2).max(1) == 0
+        && !matches!(options.leech_action, study::LeechAction::Off)
+    {
+        let mut edits = vec![card_state::Edit::Tags(card_state::TagEdit::add("leech"))];
+        if matches!(options.leech_action, study::LeechAction::TagAndSuspend) {
+            edits.push(card_state::Edit::Suspended(true));
+        }
+        effects.extend(card_state::edit_in(tx, &[id.to_owned()], &edits)?);
+    }
+    if options.bury_siblings {
+        let block = id.split(':').next().unwrap_or(id);
+        let mut stmt = tx
+            .prepare_cached(
+                "select c.id from cards c left join card_metadata meta on meta.card_id=c.id
+             where c.module_id=?1 and c.deleted_at is null and c.id<>?2
+               and substr(c.id,1,instr(c.id||':',':')-1)=?3
+               and coalesce(meta.buried_until,0)<?4",
+            )
+            .map_err(db_err)?;
+        let siblings = stmt
+            .query_map(params![module, id, block, day.end], |r| r.get(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<String>>>()
+            .map_err(db_err)?;
+        effects.extend(card_state::edit_in(
+            tx,
+            &siblings,
+            &[card_state::Edit::BuriedUntil(Some(day.end))],
+        )?);
+    }
+    let reload = uses_policy || !effects.is_empty();
+    Ok((effects, reload))
+}
+
+fn insert_review_log(
+    tx: &rusqlite::Transaction,
+    card_id: &str,
+    log: &ReviewLog,
+) -> CommandResult<()> {
+    let log_id = insert_review_row(tx, card_id, log)?;
+    crate::sync::record_review(tx, card_id, Some(log_id), None)?;
+    Ok(())
+}
+
+fn insert_review_row(
+    tx: &rusqlite::Transaction,
+    card_id: &str,
+    log: &ReviewLog,
+) -> CommandResult<i64> {
     if !(1..=4).contains(&log.rating) {
         return Err("Review rating must be between 1 and 4".into());
     }
     let before = &log.before;
-    tx.execute(
+    tx.prepare_cached(
         "insert into review_log (card_id, rating, review_time, duration_ms, fsrs_model,
              state, schedule_status, due_at, last_review_at, stability, stability_fast,
              difficulty, scheduled_days, learning_step, sync_id)
          values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, lower(hex(randomblob(16))))",
-        params![
+    ).map_err(db_err)?.execute(params![
             card_id,
             log.rating,
             log.review_time,
@@ -570,12 +1127,8 @@ fn insert_review_log(tx: &rusqlite::Transaction, card_id: &str, log: &ReviewLog)
             before.difficulty,
             before.scheduled_days,
             before.learning_step
-        ],
-    )
-    .map_err(db_err)?;
-    let log_id = tx.last_insert_rowid();
-    crate::sync::record_review(tx, card_id, Some(log_id), None)?;
-    Ok(())
+        ]).map_err(db_err)?;
+    Ok(tx.last_insert_rowid())
 }
 
 #[derive(serde::Deserialize)]
@@ -599,7 +1152,13 @@ pub fn import_card_history(db: &Db, histories: Vec<CardHistory>) -> CommandResul
             skipped.push(history.card_id);
             continue;
         }
-        write_card_state(&tx, &history.card_id, 0, &history.card, Some(&history.fsrs_model))?;
+        write_card_state(
+            &tx,
+            &history.card_id,
+            0,
+            &history.card,
+            Some(&history.fsrs_model),
+        )?;
         for log in &history.logs {
             insert_review_log(&tx, &history.card_id, log)?;
         }
@@ -611,10 +1170,42 @@ pub fn import_card_history(db: &Db, histories: Vec<CardHistory>) -> CommandResul
     Ok(skipped)
 }
 
+pub(crate) fn import_module_history(
+    tx: &rusqlite::Transaction,
+    module_id: &str,
+    histories: &[CardHistory],
+) -> CommandResult<()> {
+    let mut log_ids = Vec::new();
+    let mut mark_imported = tx
+        .prepare_cached("insert into imported_review_rows(id) values (?1)")
+        .map_err(db_err)?;
+    for history in histories {
+        write_card_state(
+            tx,
+            &history.card_id,
+            0,
+            &history.card,
+            Some(&history.fsrs_model),
+        )?;
+        for log in &history.logs {
+            let id = insert_review_row(tx, &history.card_id, log)?;
+            mark_imported.execute([id]).map_err(db_err)?;
+            log_ids.push(id);
+        }
+    }
+    crate::sync::record_imported_reviews(
+        tx,
+        module_id,
+        histories.iter().map(|history| history.card_id.as_str()),
+        &log_ids,
+    )
+}
+
 // Takes back a card's latest review, made at `review_time`: the card returns
 // to `previous`, its state before that review, and the review leaves the log.
 // `expected_reps` is the count that review left, so a card reviewed again
 // since is not rolled back.
+#[cfg(test)]
 pub fn undo_review(
     db: &Db,
     card_id: String,
@@ -623,6 +1214,27 @@ pub fn undo_review(
     previous_fsrs_model: Option<String>,
     review_time: i64,
 ) -> CommandResult<()> {
+    undo_grade(
+        db,
+        card_id,
+        expected_reps,
+        previous,
+        previous_fsrs_model,
+        review_time,
+        None,
+    )
+    .map(|_| ())
+}
+
+pub fn undo_grade(
+    db: &Db,
+    card_id: String,
+    expected_reps: i64,
+    previous: ReviewedCard,
+    previous_fsrs_model: Option<String>,
+    review_time: i64,
+    effects: Option<card_state::UndoToken>,
+) -> CommandResult<card_state::UndoToken> {
     let mut conn = db.lock()?;
     let card_id = card_id.as_str();
     let previous = &previous;
@@ -632,7 +1244,7 @@ pub fn undo_review(
     let removed: Option<Option<String>> = tx
         .query_row(
             "delete from review_log
-             where id = (select max(id) from review_log where card_id = ?1)
+             where id = (select id from review_log where card_id = ?1 order by review_time desc,id desc limit 1)
                and review_time = ?2
              returning sync_id",
             params![card_id, review_time],
@@ -645,7 +1257,54 @@ pub fn undo_review(
     };
     write_card_state(&tx, card_id, expected_reps, previous, previous_fsrs_model)?;
     crate::sync::record_review(&tx, card_id, None, sync_id.as_deref())?;
-    tx.commit().map_err(db_err)
+    let replay = match effects {
+        Some(effects) => card_state::revert_in(&tx, effects, false)?,
+        None => card_state::UndoToken::default(),
+    };
+    tx.commit().map_err(db_err)?;
+    Ok(replay)
+}
+
+#[derive(serde::Serialize)]
+pub struct History {
+    schedule: Card,
+    logs: Vec<ReviewLog>,
+}
+
+pub fn history(db: &Db, card_id: String) -> CommandResult<History> {
+    let conn = db.lock()?;
+    let schedule = conn
+        .query_row(
+            &format!(
+                "{} select {CARD_COLUMNS} from review_cards c join modules m on m.id=c.module_id
+                  where c.id=?1",
+                review_availability()
+            ),
+            [&card_id],
+            read_card,
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or("The card no longer exists")?;
+    let mut stmt = conn.prepare_cached(
+        "select rating,review_time,duration_ms,fsrs_model,due_at,stability,stability_fast,difficulty,
+                scheduled_days,learning_step,state,schedule_status,last_review_at
+         from review_log where card_id=?1 order by review_time,id",
+    ).map_err(db_err)?;
+    let logs = stmt
+        .query_map([card_id], |r| {
+            Ok(ReviewLog {
+                rating: r.get(0)?,
+                review_time: r.get(1)?,
+                duration_ms: r.get(2)?,
+                fsrs_model: r.get(3)?,
+                before: read_fsrs(r, 4)?,
+            })
+        })
+        .map_err(db_err)?
+        .collect::<Result<_>>()
+        .map_err(db_err)?;
+    Ok(History { schedule, logs })
 }
 
 #[cfg(test)]
@@ -669,7 +1328,13 @@ pub fn sync_cards_at_snapshot(
     if let Some(snapshot) = snapshot {
         crate::content::check_note_snapshot(db, &conn, &module_id, &snapshot)?;
     }
-    sync_module_cards(&mut conn, &module_id, &cards, update_id, Utc::now().timestamp_millis())
+    sync_module_cards(
+        &mut conn,
+        &module_id,
+        &cards,
+        update_id,
+        Utc::now().timestamp_millis(),
+    )
 }
 
 #[derive(serde::Serialize)]
@@ -767,7 +1432,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn an_older_window_cannot_restore_a_card_after_a_saved_deletion() {
         use yrs::{
@@ -784,10 +1448,19 @@ mod tests {
             paragraph.push_back(&mut txn, XmlTextPrelim::new("card"))
         };
         let before = doc.transact().snapshot();
-        let update = doc.transact().encode_state_as_update_v1(&StateVector::default());
+        let update = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
         crate::add_update(&f.db, "a".into(), update).unwrap();
         let card = || basic("card", "Question", "Answer");
-        sync_cards_at_snapshot(&f.db, "a".into(), vec![card()], None, Some(before.encode_v1())).unwrap();
+        sync_cards_at_snapshot(
+            &f.db,
+            "a".into(),
+            vec![card()],
+            None,
+            Some(before.encode_v1()),
+        )
+        .unwrap();
         assert_eq!(f.due(Some("a"), i64::MAX).len(), 1);
 
         let mut deletion = doc.transact_mut();
@@ -800,7 +1473,13 @@ mod tests {
         sync_cards_at_snapshot(&f.db, "a".into(), vec![], None, Some(after.encode_v1())).unwrap();
 
         assert_eq!(
-            sync_cards_at_snapshot(&f.db, "a".into(), vec![card()], None, Some(before.encode_v1())),
+            sync_cards_at_snapshot(
+                &f.db,
+                "a".into(),
+                vec![card()],
+                None,
+                Some(before.encode_v1())
+            ),
             Err(crate::content::STALE_NOTE.to_owned()),
         );
         assert!(f.due(Some("a"), i64::MAX).is_empty());
@@ -811,16 +1490,26 @@ mod tests {
         text.insert(&mut restore, 0, "card");
         let update = restore.encode_update_v1();
         drop(restore);
-        f.db.lock().unwrap().execute(
-            "insert into contents_updates (module_id, bytes, created_at) values ('a', ?1, 0)",
-            [update],
-        ).unwrap();
+        f.db.lock()
+            .unwrap()
+            .execute(
+                "insert into contents_updates (module_id, bytes, created_at) values ('a', ?1, 0)",
+                [update],
+            )
+            .unwrap();
         assert_eq!(
             sync_cards_at_snapshot(&f.db, "a".into(), vec![], None, Some(after.encode_v1())),
             Err(crate::content::STALE_NOTE.to_owned()),
         );
         let current = doc.transact().snapshot();
-        sync_cards_at_snapshot(&f.db, "a".into(), vec![card()], None, Some(current.encode_v1())).unwrap();
+        sync_cards_at_snapshot(
+            &f.db,
+            "a".into(),
+            vec![card()],
+            None,
+            Some(current.encode_v1()),
+        )
+        .unwrap();
         assert_eq!(f.due(Some("a"), i64::MAX).len(), 1);
     }
 
@@ -829,22 +1518,63 @@ mod tests {
         let f = Fixture::new();
         f.sync("a", &[basic("one", "Q", "A"), basic("two", "Q", "A")], 10);
         crate::sync::sync_enable(&f.db, "test".into()).unwrap();
-        f.db.lock().unwrap().execute("delete from sync_outbox", []).unwrap();
-        let history = |id: &str| CardHistory { card_id: id.into(), card: reviewed(5000, 2), logs: vec![log(3), log(4)], fsrs_model: "fsrs-7".into() };
-        assert_eq!(import_card_history(&f.db, vec![history("one"), history("missing")]).unwrap(), ["missing"]);
-        assert_eq!(f.column::<i64>("select reps from cards where id = ?1", "one"), 2);
-        assert_eq!(f.column::<i64>("select count(*) from review_log where card_id = ?1 and sync_id is not null", "one"), 2);
-        let outbox: i64 = f.db.lock().unwrap().query_row("select count(*) from sync_outbox", [], |r| r.get(0)).unwrap();
+        f.db.lock()
+            .unwrap()
+            .execute("delete from sync_outbox", [])
+            .unwrap();
+        let history = |id: &str| CardHistory {
+            card_id: id.into(),
+            card: reviewed(5000, 2),
+            logs: vec![log(3), log(4)],
+            fsrs_model: "fsrs-7".into(),
+        };
+        assert_eq!(
+            import_card_history(&f.db, vec![history("one"), history("missing")]).unwrap(),
+            ["missing"]
+        );
+        assert_eq!(
+            f.column::<i64>("select reps from cards where id = ?1", "one"),
+            2
+        );
+        assert_eq!(
+            f.column::<i64>(
+                "select count(*) from review_log where card_id = ?1 and sync_id is not null",
+                "one"
+            ),
+            2
+        );
+        let outbox: i64 =
+            f.db.lock()
+                .unwrap()
+                .query_row("select count(*) from sync_outbox", [], |r| r.get(0))
+                .unwrap();
         assert!(outbox > 0);
-        assert_eq!(import_card_history(&f.db, vec![history("one")]).unwrap(), ["one"]);
+        assert_eq!(
+            import_card_history(&f.db, vec![history("one")]).unwrap(),
+            ["one"]
+        );
         let mut bad = history("two");
         bad.logs[1].rating = 99;
         assert!(import_card_history(&f.db, vec![bad]).is_err());
-        assert_eq!(f.column::<i64>("select reps from cards where id = ?1", "two"), 0);
-        assert_eq!(f.column::<i64>("select count(*) from review_log where card_id = ?1", "two"), 0);
-        let no_logs = CardHistory { card_id: "two".into(), card: reviewed(5000, 3), logs: vec![], fsrs_model: "fsrs-7".into() };
+        assert_eq!(
+            f.column::<i64>("select reps from cards where id = ?1", "two"),
+            0
+        );
+        assert_eq!(
+            f.column::<i64>("select count(*) from review_log where card_id = ?1", "two"),
+            0
+        );
+        let no_logs = CardHistory {
+            card_id: "two".into(),
+            card: reviewed(5000, 3),
+            logs: vec![],
+            fsrs_model: "fsrs-7".into(),
+        };
         import_card_history(&f.db, vec![no_logs]).unwrap();
-        assert_eq!(f.column::<i64>("select reps from cards where id = ?1", "two"), 3);
+        assert_eq!(
+            f.column::<i64>("select reps from cards where id = ?1", "two"),
+            3
+        );
     }
 
     #[test]
@@ -1385,7 +2115,9 @@ mod tests {
         let updated: i64 = f.column("select updated_at from cards where id = ?1", "1");
         assert_eq!(updated, 20);
         // An unchanged sync is not an edit.
-        assert!(f.sync("a", &[basic("1", "Question", "Answer")], 30).is_empty());
+        assert!(f
+            .sync("a", &[basic("1", "Question", "Answer")], 30)
+            .is_empty());
         let updated: i64 = f.column("select updated_at from cards where id = ?1", "1");
         assert_eq!(updated, 20);
     }
@@ -1532,5 +2264,467 @@ mod tests {
         let logs: i64 = f.column("select count(*) from review_log where card_id = ?1", "1");
         let other: i64 = f.column("select count(*) from review_log where card_id = ?1", "2");
         assert_eq!((cards, logs, other), (0, 0, 1));
+    }
+    #[test]
+    fn sidebar_counts_compute_availability_once_per_card() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let f = Fixture::new();
+        let conn = f.db.lock().unwrap();
+        conn.execute_batch(
+            "with recursive n(i) as (values(1) union all select i+1 from n where i<30000)
+             insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+             select 'id-'||i,'a','basic','[]','[]',10,0,0 from n;",
+        )
+        .unwrap();
+        let work = Arc::new(AtomicUsize::new(0));
+        let counter = work.clone();
+        conn.progress_handler(
+            1000,
+            Some(move || {
+                counter.fetch_add(1000, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        let counts = read_due_counts(&conn, 30, 30, None).unwrap();
+        assert_eq!((counts[0].count, counts[0].new), (30_000, 30_000));
+        let instructions = work.load(Ordering::Relaxed);
+        eprintln!("sidebar count used {instructions} SQLite instructions");
+        assert!(
+            instructions < 4_000_000,
+            "sidebar count used {instructions} SQLite instructions"
+        );
+    }
+
+    #[test]
+    fn retaining_a_card_after_the_cutoff_reserves_its_new_slot() {
+        let f = Fixture::new();
+        let day = study::current_day(&f.db, study::now()).unwrap();
+        let now = day.start + 1000;
+        f.sync("a", &[basic("old", "Q", "A")], day.start - 1);
+        f.sync("b", &[basic("retained", "Q", "A")], day.start + 1);
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(1))]),
+            vec![],
+        )
+        .unwrap();
+        let ids = |retained| {
+            study_queue(&f.db, None, now, true, None, retained)
+                .unwrap()
+                .into_iter()
+                .map(|card| card.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None), ["old"]);
+        assert_eq!(ids(Some("retained")), ["retained"]);
+        card_state::edit(
+            &f.db,
+            vec!["retained".into()],
+            vec![card_state::Edit::Suspended(true)],
+        )
+        .unwrap();
+        assert_eq!(ids(Some("retained")), ["old"]);
+    }
+
+    #[test]
+    fn daily_new_limit_counts_introductions_from_the_pre_review_state() {
+        let f = Fixture::new();
+        let day = study::current_day(&f.db, study::now()).unwrap();
+        let now = day.start + 10_000;
+        f.sync(
+            "a",
+            &[
+                basic("imported", "Mature", "A"),
+                basic("unused", "New", "B"),
+            ],
+            day.start - 1,
+        );
+        study::set(
+            &f.db,
+            None,
+            BTreeMap::from([("newPerDay".into(), json!(1))]),
+            vec![],
+        )
+        .unwrap();
+        let mut mature = reviewed(now, 12);
+        mature.fsrs.last_review_at = Some(day.start - 1);
+        import_card_history(
+            &f.db,
+            vec![CardHistory {
+                card_id: "imported".into(),
+                card: mature,
+                logs: vec![],
+                fsrs_model: "fsrs-7".into(),
+            }],
+        )
+        .unwrap();
+        let ids = || {
+            study_queue(&f.db, None, now + 3, false, None, None)
+                .unwrap()
+                .into_iter()
+                .map(|card| card.id)
+                .collect::<Vec<_>>()
+        };
+        let mut first_retained_log = log(3);
+        first_retained_log.before.state = 2;
+        first_retained_log.review_time = now;
+        review_card(
+            &f.db,
+            "imported".into(),
+            12,
+            reviewed(day.end + 1, 13),
+            first_retained_log,
+        )
+        .unwrap();
+        assert_eq!(ids(), ["unused"]);
+
+        card_state::edit(
+            &f.db,
+            vec!["imported".into()],
+            vec![card_state::Edit::ResetAt(Some(now + 1))],
+        )
+        .unwrap();
+        let (before, revision) = {
+            let conn = f.db.lock().unwrap();
+            (
+                read_schedule(&conn, "imported", true).unwrap().0,
+                card_state::schedule_revision(&conn, "imported").unwrap(),
+            )
+        };
+        let mut introduction = log(3);
+        introduction.before = before.fsrs.clone();
+        introduction.review_time = now + 2;
+        grade(
+            &f.db,
+            "imported".into(),
+            13,
+            reviewed(day.end + 1, 1),
+            introduction,
+            Some(GradeGuard {
+                schedule: before,
+                revision,
+                replay_effects: None,
+            }),
+        )
+        .unwrap();
+        assert!(ids().is_empty());
+    }
+
+    #[test]
+    fn a_grade_cannot_consume_a_replaced_reset_with_the_same_schedule() {
+        let f = Fixture::new();
+        f.sync("a", &[basic("1", "Q", "A")], 10);
+        let reset = |at| {
+            card_state::edit(
+                &f.db,
+                vec!["1".into()],
+                vec![card_state::Edit::ResetAt(Some(at))],
+            )
+            .unwrap()
+        };
+        reset(20);
+        let guard = {
+            let conn = f.db.lock().unwrap();
+            GradeGuard {
+                schedule: read_schedule(&conn, "1", true).unwrap().0,
+                revision: card_state::schedule_revision(&conn, "1").unwrap(),
+                replay_effects: None,
+            }
+        };
+        reset(30);
+        reset(20);
+        assert_eq!(
+            read_schedule(&f.db.lock().unwrap(), "1", true).unwrap().0,
+            guard.schedule
+        );
+        assert!(
+            grade(&f.db, "1".into(), 0, reviewed(1000, 1), log(3), Some(guard))
+                .err()
+                .unwrap()
+                .contains("changed elsewhere")
+        );
+        assert!(history(&f.db, "1".into()).unwrap().logs.is_empty());
+    }
+
+    #[test]
+    fn guarded_review_round_trips_every_float_in_the_schedule() {
+        let f = Fixture::new();
+        f.sync("a", &[basic("1", "Q", "A")], 10);
+        let value = 0.11100008820619403_f64;
+        f.db.lock().unwrap().execute(
+            "update cards set stability=?1,stability_fast=?1,difficulty=?1,scheduled_days=?1 where id='1'",
+            [value],
+        ).unwrap();
+        let history = crate::dispatch(&f, "card_history", r#"{"cardId":"1"}"#).unwrap();
+        let raw = history
+            .strip_prefix(r#"{"schedule":"#)
+            .unwrap()
+            .split_once(r#","logs":"#)
+            .unwrap()
+            .0;
+        let args = format!(
+            r#"{{"cardId":"1","expectedReps":0,"expectedSchedule":{raw},"card":{},"log":{}}}"#,
+            serde_json::to_string(&reviewed(5_000, 1)).unwrap(),
+            serde_json::to_string(&log(3)).unwrap(),
+        );
+
+        // A real one-ULP edit still invalidates the prior schedule.
+        f.db.lock()
+            .unwrap()
+            .execute(
+                "update cards set stability=?1 where id='1'",
+                [f64::from_bits(value.to_bits() + 1)],
+            )
+            .unwrap();
+        assert!(crate::dispatch(&f, "review_card", &args)
+            .unwrap_err()
+            .to_string()
+            .contains("changed elsewhere"));
+        f.db.lock()
+            .unwrap()
+            .execute("update cards set stability=?1 where id='1'", [value])
+            .unwrap();
+        crate::dispatch(&f, "review_card", &args).unwrap();
+    }
+
+    #[test]
+    fn reset_grade_undo_and_redo_keep_history_and_restore_sibling_availability() {
+        let f = Fixture::new();
+        let now = study::now();
+        study::apply_anki_defaults(&f.db).unwrap();
+        let day = study::current_day(&f.db, now).unwrap();
+        let mut first = basic("group:a", "A", "B");
+        first.kind = "cloze".into();
+        let mut second = basic("group:b", "B", "C");
+        second.kind = "cloze".into();
+        f.sync("a", &[first, second], day.start - 2000);
+        let set = |edit| card_state::edit(&f.db, vec!["group:a".into()], vec![edit]).unwrap();
+        let ids = |at| {
+            study_queue(&f.db, Some("a".into()), at, false, None, None)
+                .unwrap()
+                .into_iter()
+                .map(|card| card.id)
+                .collect::<Vec<_>>()
+        };
+        let mut original = reviewed(now + 1000, 1);
+        original.fsrs.last_review_at = Some(day.start - 1000);
+        let mut original_log = log(3);
+        original_log.review_time = day.start - 1000;
+        review_card(&f.db, "group:a".into(), 0, original, original_log).unwrap();
+        // Make the sibling available before this day's review.
+        assert_eq!(ids(now), ["group:a", "group:b"]);
+        let reset = set(card_state::Edit::ResetAt(Some(now)));
+        let grade_one = || {
+            let schedule = history(&f.db, "group:a".into()).unwrap().schedule;
+            assert_eq!(schedule.reps, 0);
+            assert_eq!(schedule.stored_reps, Some(1));
+            let before = ReviewedCard {
+                fsrs: schedule.fsrs,
+                reps: schedule.reps,
+                lapses: schedule.lapses,
+            };
+            let mut result = reviewed(day.end + 1_000, 1);
+            result.fsrs.last_review_at = Some(now + 1);
+            let mut new_log = log(3);
+            new_log.before = before.fsrs.clone();
+            new_log.review_time = now + 1;
+            grade(
+                &f.db,
+                "group:a".into(),
+                1,
+                result,
+                new_log,
+                Some(GradeGuard {
+                    schedule: before,
+                    revision: schedule.schedule_revision,
+                    replay_effects: None,
+                }),
+            )
+            .unwrap()
+        };
+        let receipt = grade_one();
+        assert_eq!(history(&f.db, "group:a".into()).unwrap().logs.len(), 2);
+        assert!(ids(now + 2).is_empty());
+        assert!(ids(day.end).contains(&"group:b".into()));
+        undo_grade(
+            &f.db,
+            "group:a".into(),
+            1,
+            receipt.previous,
+            receipt.previous_fsrs_model,
+            now + 1,
+            Some(receipt.effects),
+        )
+        .unwrap();
+        assert_eq!(history(&f.db, "group:a".into()).unwrap().logs.len(), 1);
+        assert_eq!(ids(now + 2), ["group:b", "group:a"]);
+        grade_one();
+        assert!(ids(now + 2).is_empty());
+        let undo_reset = card_state::revert(&f.db, reset).unwrap();
+        card_state::revert(&f.db, undo_reset).unwrap();
+        assert_eq!(history(&f.db, "group:a".into()).unwrap().schedule.reps, 1);
+    }
+
+    #[test]
+    fn redo_replays_grade_effects_after_study_options_change() {
+        let f = Fixture::new();
+        let now = study::now();
+        f.sync(
+            "a",
+            &[basic("pair", "Q", "A"), basic("pair:reverse", "A", "Q")],
+            now - 10,
+        );
+        let set = |patch| study::set(&f.db, None, patch, vec![]).unwrap();
+        let options = || serde_json::to_value(study::get(&f.db).unwrap()).unwrap();
+        assert_eq!(options()["global"]["leechAction"], "off");
+        study::apply_anki_defaults(&f.db).unwrap();
+        assert_eq!(options()["global"]["leechAction"], "tag");
+        set(BTreeMap::from([
+            ("leechThreshold".into(), json!(1)),
+            ("leechAction".into(), json!("tagAndSuspend")),
+        ]));
+        let rate = |replay_effects| {
+            let (schedule, _) = read_schedule(&f.db.lock().unwrap(), "pair", true).unwrap();
+            let mut after = reviewed(now + 1000, 1);
+            after.lapses = 1;
+            after.fsrs.last_review_at = Some(now);
+            let mut entry = log(1);
+            entry.before.state = 2;
+            entry.review_time = now;
+            grade(
+                &f.db,
+                "pair".into(),
+                0,
+                after,
+                entry,
+                Some(GradeGuard {
+                    schedule,
+                    revision: card_state::ScheduleRevision::default(),
+                    replay_effects,
+                }),
+            )
+            .unwrap()
+        };
+        let state = |id: &str| {
+            history(&f.db, id.into())
+                .unwrap()
+                .schedule
+                .metadata
+                .unwrap()
+        };
+        let original = rate(None);
+        assert!(state("pair").suspended);
+        assert_eq!(state("pair").tags, ["leech"]);
+        let buried = state("pair:reverse").buried_until.unwrap();
+        let replay = undo_grade(
+            &f.db,
+            "pair".into(),
+            1,
+            original.previous,
+            original.previous_fsrs_model,
+            now,
+            Some(original.effects),
+        )
+        .unwrap();
+        assert!(!state("pair").suspended);
+        assert_eq!(state("pair:reverse").buried_until, None);
+        set(BTreeMap::from([
+            ("leechAction".into(), json!("off")),
+            ("burySiblings".into(), json!(false)),
+        ]));
+        rate(Some(replay));
+        assert!(state("pair").suspended);
+        assert_eq!(state("pair").tags, ["leech"]);
+        assert_eq!(state("pair:reverse").buried_until, Some(buried));
+    }
+
+    #[test]
+    fn leech_suspension_is_undoable_and_learning_remains_available_at_the_review_cap() {
+        let f = Fixture::new();
+        let now = study::now();
+        let day = study::current_day(&f.db, now).unwrap();
+        f.sync(
+            "a",
+            &[basic("leech", "one", "one"), basic("review", "two", "two")],
+            day.start - 3000,
+        );
+        study::set(
+            &f.db,
+            None,
+            serde_json::from_value(json!({
+                "leechThreshold":1, "leechAction":"tagAndSuspend", "reviewsPerDay":1,
+            }))
+            .unwrap(),
+            vec![],
+        )
+        .unwrap();
+        for id in ["leech", "review"] {
+            let mut result = reviewed(now, 1);
+            result.fsrs.last_review_at = Some(day.start - 1000);
+            let mut entry = log(3);
+            entry.review_time = day.start - 1000;
+            review_card(&f.db, id.into(), 0, result, entry).unwrap();
+        }
+        let mut result = reviewed(now + 2, 2);
+        result.lapses = 1;
+        result.fsrs.state = 3;
+        result.fsrs.last_review_at = Some(now + 1);
+        let mut entry = log(1);
+        entry.before.state = 2;
+        entry.review_time = now + 1;
+        let receipt = grade(&f.db, "leech".into(), 1, result, entry, None).unwrap();
+        let metadata = history(&f.db, "leech".into())
+            .unwrap()
+            .schedule
+            .metadata
+            .unwrap();
+        assert!(metadata.suspended);
+        assert_eq!(metadata.tags, ["leech"]);
+        assert!(study_queue(&f.db, None, now + 2, false, None, None)
+            .unwrap()
+            .is_empty());
+        let edit = |suspended| {
+            card_state::edit(
+                &f.db,
+                vec!["leech".into()],
+                vec![card_state::Edit::Suspended(suspended)],
+            )
+            .unwrap()
+        };
+        let unsuspend = edit(false);
+        let queue = study_queue(&f.db, None, now + 2, false, None, None).unwrap();
+        assert_eq!(
+            queue.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["leech"]
+        );
+        assert_eq!(queue[0].fsrs.state, 3);
+        card_state::revert(&f.db, unsuspend).unwrap();
+        undo_grade(
+            &f.db,
+            "leech".into(),
+            2,
+            receipt.previous,
+            receipt.previous_fsrs_model,
+            now + 1,
+            Some(receipt.effects),
+        )
+        .unwrap();
+        let restored = history(&f.db, "leech".into()).unwrap();
+        let metadata = restored.schedule.metadata.unwrap();
+        assert!(!metadata.suspended);
+        assert!(metadata.tags.is_empty());
+        assert_eq!(restored.logs.len(), 1);
+        assert_eq!(
+            study_queue(&f.db, None, now + 2, false, None, None)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

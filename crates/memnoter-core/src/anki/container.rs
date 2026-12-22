@@ -72,15 +72,15 @@ impl AnkiArchive {
             },
             None => Version::Legacy,
         };
-        let listing = read_entry(&mut zip, "media", MAX_COLLECTION_BYTES)?
-            .ok_or("This Anki package has no media list")?;
-        let media = match version {
-            Version::Legacy => {
+        let listing = read_entry(&mut zip, "media", MAX_COLLECTION_BYTES)?;
+        let mut media: HashMap<String, String> = match (version, listing) {
+            (_, None) => HashMap::new(),
+            (Version::Legacy, Some(listing)) => {
                 let map: HashMap<String, String> =
                     serde_json::from_slice(&listing).map_err(unzip_err)?;
                 map.into_iter().map(|(entry, name)| (name, entry)).collect()
             }
-            Version::Latest => {
+            (Version::Latest, Some(listing)) => {
                 // MediaEntries { repeated MediaEntry entries = 1 }, each with
                 // name = 1; the zip entry is its index unless 255 overrides it.
                 let listing = zstd_decode(&listing, MAX_COLLECTION_BYTES)?;
@@ -106,6 +106,9 @@ impl AnkiArchive {
                 media
             }
         };
+        // A manifest can list files absent from the ZIP. Expose only actual
+        // entries so a missing picture is reported while planning the import.
+        media.retain(|_, entry| zip.index_for_name(entry).is_some());
         Ok(Self {
             path: path.to_owned(),
             version,
@@ -198,6 +201,7 @@ fn read_entry(
 pub(super) enum Proto {
     Varint(u64),
     Bytes(Vec<u8>),
+    Float(f32),
 }
 
 /// The top-level fields of a protobuf message; anything malformed ends the
@@ -236,7 +240,13 @@ pub(super) fn proto_fields(mut bytes: &[u8]) -> Vec<(u32, Proto)> {
                 bytes = &bytes[length..];
             }
             1 if bytes.len() >= 8 => bytes = &bytes[8..],
-            5 if bytes.len() >= 4 => bytes = &bytes[4..],
+            5 if bytes.len() >= 4 => {
+                fields.push((
+                    field,
+                    Proto::Float(f32::from_le_bytes(bytes[..4].try_into().unwrap())),
+                ));
+                bytes = &bytes[4..];
+            }
             _ => break,
         }
     }

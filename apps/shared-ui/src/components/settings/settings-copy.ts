@@ -30,6 +30,7 @@ export const settingsCopy = {
     "The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter."),
   learnAhead: setting("learn-ahead", "Learn ahead",
     `When no card is due, show one due in the next ${LEARN_AHEAD_MS / 60_000} minutes instead of waiting for it, as Anki does.`),
+  autoplayAudio: setting("autoplay-audio", "Play audio automatically"),
   skipToday: setting("skip-today", "Skip cards added to this device today",
     "Unreviewed cards first indexed on this device today become available after local midnight, including cards from older synced notes."),
   sync: setting("sync", "Sync",

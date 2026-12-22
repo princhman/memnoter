@@ -61,7 +61,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item(app, NEW_MODULE)?)
         .item(&item(app, NEW_WINDOW)?)
         .item(&MenuItemBuilder::with_id(IMPORT_FOLDER, "Import Folder…").build(app)?)
-        .item(&MenuItemBuilder::with_id(IMPORT_ANKI, "Import Anki Deck…").build(app)?)
+        .item(&MenuItemBuilder::with_id(IMPORT_ANKI, "Import Cards…").build(app)?)
         .separator()
         .close_window()
         .build()?;

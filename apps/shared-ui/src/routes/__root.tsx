@@ -1,3 +1,4 @@
+import { useModuleSectionScope } from "@/components/module-section-menu";
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
@@ -36,7 +37,7 @@ import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ToolButton } from "@/components/ui/tool-button";
-import { ArrowLeft, ArrowRight, Layers, Settings } from "lucide-react";
+import { ArrowLeft, ArrowRight, Layers, PanelsTopLeft, Settings } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
@@ -163,10 +164,12 @@ function SectionShortcuts() {
 }
 
 function ReviewActions() {
+  const cardsPage = useRouterState({ select: state => state.location.pathname === "/cards" });
   const reviewCounts = useSelector(reviewActionsStore, (state) => state?.counts);
   // A worksheet owns the header actions; card review does not belong there.
   const worksheetOpen = useAnyWorksheetOpen() !== null;
   const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
+  if (cardsPage) return null;
   return reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />;
 }
 
@@ -174,7 +177,8 @@ const NormalRootLayout = () => {
   useLocalBackup(notifyOfBackupEdits);
   const isFullscreen = useIsFullscreen();
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
-  useExpireParkedReview(useRouterState({ select: state => state.location.pathname }));
+  const returnTo = useRouterState({ select: state => state.location.state.returnTo });
+  useExpireParkedReview(useRouterState({ select: state => state.location.pathname }), returnTo);
   const layout = useRouterState({ select: state => {
     const path = state.location.pathname;
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
@@ -188,6 +192,10 @@ const NormalRootLayout = () => {
   const router = useRouter();
   useCommand({ id: "review.all", icon: Layers, title: "Review all cards", keywords: ["flashcards"],
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
+  });
+  const cardScope = useModuleSectionScope();
+  useCommand({ ...action("navigation.cards"), icon: PanelsTopLeft, keywords: ["browse", "flashcards", "anki"],
+    run: async () => { await navigate({ to: "/cards", search: { module: cardScope } }); },
   });
   useCommand({
     ...action("settings.open"), icon: Settings,
@@ -298,7 +306,8 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC && <NavigationButtons />}
+              {isTauri() && IS_MAC ? <NavigationButtons /> : returnTo === "cards" &&
+                <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}
               <div id="history-actions">{!(isTauri() && IS_MAC) && <UndoRedo />}</div>
             </div>
           </div>

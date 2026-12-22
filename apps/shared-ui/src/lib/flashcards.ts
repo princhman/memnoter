@@ -74,6 +74,7 @@ const decorationsKey = new PluginKey<DecorationsState>(
 // An answer's text, with its formulas rendered as they are in the note.
 function answerNode(segment: Segment): globalThis.Node {
   if (segment.type === "text") return document.createTextNode(segment.text);
+  if (segment.type === "image") return document.createTextNode(segment.alt || "(image)");
   if (segment.type === "math") {
     const formula = document.createElement("span");
     renderKatex(formula, segment.tex);

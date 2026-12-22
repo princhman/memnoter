@@ -16,6 +16,7 @@ import { blockIdOf } from "@/lib/cards";
 import { readCardSnapshot } from "./card-snapshot";
 import type { CardSchedule } from "@/lib/flashcards";
 
+import { dueCountsKey } from "./card-events";
 import { isStaleNote } from "./stale-note";
 import { appStore } from "./store.ts";
 import { useSelector } from "@tanstack/react-store";
@@ -30,7 +31,7 @@ const refreshStoredNote = async (moduleId: string, permit?: WritePermit) =>
   (await import("@/lib/note-index")).refreshDerived(moduleId, permit);
 registerFlusher("cards", flushCardSyncs);
 
-export const dueCountsKey = ["cards", "due-counts"];
+export { dueCountsKey };
 const currentDay = () => startOfDay(Date.now());
 const noDay = () => null;
 const subscribeNoDay = () => () => {};
@@ -212,6 +213,14 @@ const none = (): Required<CardCounts> => ({
   new: 0, learning: 0, review: 0, laterToday: { new: 0, learning: 0, review: 0 },
 });
 
+type DueCountRow = Split & { moduleId: string; count: number; laterNew: number; laterLearning: number; laterReview: number };
+const splitCount = (row: DueCountRow): Required<CardCounts> => ({
+  new: row.new,
+  learning: row.learning,
+  review: row.review,
+  laterToday: { new: row.laterNew, learning: row.laterLearning, review: row.laterReview },
+});
+
 export function useDueCounts() {
   const cutoff = useCreatedAtCutoff();
   const { data } = useQuery({
@@ -219,28 +228,17 @@ export function useDueCounts() {
     placeholderData: (previous) => previous,
     queryFn: () => {
       const now = Date.now();
-      return invoke<({ moduleId: string; count: number; laterNew: number;
-        laterLearning: number; laterReview: number } & Split)[]>(
+      return invoke<(DueCountRow & { all?: DueCountRow })[]>(
         "due_counts",
         { now, dayEnd: endOfDay(now), createdAtCutoff: cutoff },
       );
     },
-    // Cards fall due as time passes, not only after edits.
     refetchInterval: DUE_REFRESH_MS,
   });
-  const byModule = new Map<string, Required<CardCounts>>(
-    data?.map((row) => [
-      row.moduleId,
-      {
-        new: row.new,
-        learning: row.learning,
-        review: row.review,
-        laterToday: { new: row.laterNew, learning: row.laterLearning, review: row.laterReview },
-      },
-    ]),
-  );
+  const byModule = new Map(data?.map(row => [row.moduleId, splitCount(row)]));
   const total = none();
-  for (const counts of byModule.values()) {
+  for (const row of data ?? []) {
+    const counts = splitCount(row.all ?? row);
     for (const key of ["new", "learning", "review"] as const) {
       total[key] += counts[key];
       total.laterToday[key] += counts.laterToday[key];

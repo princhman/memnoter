@@ -28,6 +28,19 @@ pub struct AnkiDeck {
     pub name: String,
     /// Cards that sit directly in this deck, not in its subdecks.
     pub card_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<AnkiDeckOptions>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiDeckOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_per_day: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviews_per_day: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desired_retention: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -82,6 +95,7 @@ pub enum CardKind {
 pub struct AnkiReview {
     pub time: i64,
     pub rating: i64,
+    pub duration_ms: i64,
 }
 
 /// An Anki card's schedule. Times are epoch milliseconds.
@@ -97,6 +111,11 @@ pub struct AnkiCard {
     pub mask: Option<String>,
     pub kind: CardKind,
     pub suspended: bool,
+    pub buried: bool,
+    pub flag: u8,
+    pub guid: String,
+    pub tags: Vec<String>,
+    pub original_ord: i64,
     /// When the card is next due; absent for new cards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<i64>,
@@ -129,6 +148,8 @@ pub enum AnkiContent {
         back: String,
         extra: String,
         reversed: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        type_in: bool,
     },
     #[serde(rename_all = "camelCase")]
     Cloze { text: String, extra: String },
@@ -166,6 +187,7 @@ pub struct AnkiPackage {
     /// The names of the package's media files.
     pub media: Vec<String>,
     pub warnings: Vec<String>,
+    pub omitted_reviews: usize,
 }
 
 pub fn read_package(archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
