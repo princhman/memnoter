@@ -86,6 +86,16 @@ pub fn add_document(
     module_id: Option<String>,
     path: String,
 ) -> CommandResult<DocumentRecord> {
+    add_document_with_name(data_dir, db, module_id, path, None)
+}
+
+pub(crate) fn add_document_with_name(
+    data_dir: &Path,
+    db: &Db,
+    module_id: Option<String>,
+    path: String,
+    name: Option<String>,
+) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
     if path.is_dir() {
         let name = format!("{}.tex", path.file_name().and_then(|name|name.to_str()).ok_or("Invalid project name")?);
@@ -93,17 +103,14 @@ pub fn add_document(
     }
     let file = std::fs::File::open(path).map_err(db_err)?;
     validate_size(file.metadata().map_err(db_err)?.len())?;
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("Invalid document name")?
-        .to_owned();
+    let source_name = path.file_name().and_then(|s| s.to_str())
+        .ok_or("Invalid document name")?;
     // Bound the read too, in case the source grows after the metadata check.
     let mut bytes = Vec::new();
     file.take(max_file_bytes() + 1)
         .read_to_end(&mut bytes)
         .map_err(db_err)?;
-    add_document_bytes(data_dir, db, module_id, name, bytes)
+    add_document_bytes_named(data_dir, db, module_id, source_name, name, bytes)
 }
 
 pub fn add_document_bytes(
@@ -113,10 +120,22 @@ pub fn add_document_bytes(
     name: String,
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
+    add_document_bytes_named(data_dir, db, module_id, &name, None, bytes)
+}
+
+fn add_document_bytes_named(
+    data_dir: &Path,
+    db: &Db,
+    module_id: Option<String>,
+    source_name: &str,
+    name: Option<String>,
+    bytes: Vec<u8>,
+) -> CommandResult<DocumentRecord> {
     validate_size(bytes.len() as u64)?;
-    let bytes = crate::latex_archive::import(&name, bytes)?;
+    let bytes = crate::latex_archive::import(source_name, bytes)?;
     validate_size(bytes.len() as u64)?;
-    let kind = detect_kind(&bytes, &name)?;
+    let kind = detect_kind(&bytes, source_name)?;
+    let name = name.as_deref().unwrap_or(source_name);
     let file_type = mime(kind);
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;
@@ -686,7 +705,7 @@ pub struct EditableKind {
     pub mime: &'static str,
     pub extension: &'static str,
     pub vault_map: &'static str,
-    pub zip_entry: &'static str,
+    pub zip_entry: Option<&'static str>,
 }
 
 pub static EDITABLE_KINDS: &[EditableKind] = &[
@@ -695,17 +714,23 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         mime: DOCX_MIME,
         extension: "docx",
         vault_map: "wordDocuments",
-        zip_entry: "word/document.xml",
+        zip_entry: Some("word/document.xml"),
     },
     EditableKind {
         kind: "pptx",
         mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         extension: "pptx",
         vault_map: "presentationDocuments",
-        zip_entry: "ppt/presentation.xml",
+        zip_entry: Some("ppt/presentation.xml"),
     },
-    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: "memnoter-latex.json" },
-
+    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: Some("memnoter-latex.json") },
+    EditableKind {
+        kind: "handwriting",
+        mime: "application/vnd.memnoter.handwriting",
+        extension: "memink",
+        vault_map: "handwritingDocuments",
+        zip_entry: None,
+    },
 ];
 
 pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
@@ -771,7 +796,63 @@ pub(crate) fn migrate_word_recovery(conn: &Connection) -> CommandResult<()> {
         alter table word_document_recoveries rename to word_document_conflicts;").map_err(db_err)
 }
 
+const HANDWRITING_MAGIC: &[u8; 8] = b"MNINK001";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandwritingManifest {
+    version: u32,
+    layout: String,
+    paper: String,
+    origin_x: f64,
+    origin_y: f64,
+}
+
+// The ink bytes are a native PencilKit payload. Validate the container here,
+// and let PencilKit validate that payload before the editor enables input.
+pub(crate) fn validate_handwriting(bytes: &[u8]) -> CommandResult<()> {
+    let invalid = || "Invalid handwriting document".to_owned();
+    validate_size(bytes.len() as u64)?;
+    if !bytes.starts_with(HANDWRITING_MAGIC) {
+        return Err(invalid());
+    }
+    let size_at = |offset| {
+        bytes.get(offset..offset + 4)
+            .map(|size| u32::from_le_bytes(size.try_into().unwrap()) as usize)
+            .ok_or_else(invalid)
+    };
+    let manifest_size = size_at(8)?;
+    let preview_size = size_at(12)?;
+    if !(1..=4096).contains(&manifest_size) || preview_size > 256 * 1024 {
+        return Err(invalid());
+    }
+    let manifest_end = 16 + manifest_size;
+    let preview_end = manifest_end + preview_size;
+    if preview_end >= bytes.len() {
+        return Err(invalid());
+    }
+    let manifest: HandwritingManifest =
+        serde_json::from_slice(&bytes[16..manifest_end]).map_err(|_| invalid())?;
+    // Keep future payloads available for download. Only the native decoder
+    // can decide whether it understands a particular payload version.
+    if manifest.version == 0
+        || !matches!(manifest.layout.as_str(), "continuous" | "whiteboard")
+        || !matches!(manifest.paper.as_str(), "blank" | "lined" | "grid")
+        || !manifest.origin_x.is_finite()
+        || !manifest.origin_y.is_finite()
+        || (manifest.layout == "continuous" && (manifest.origin_x != 0.0 || manifest.origin_y != 0.0))
+        || (preview_size > 0 && !bytes[manifest_end..preview_end].starts_with(b"\x89PNG\r\n\x1a\n"))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
+    if bytes.starts_with(HANDWRITING_MAGIC) {
+        validate_handwriting(bytes)?;
+        return Ok("handwriting");
+    }
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
     }
@@ -786,16 +867,13 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
     if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
         if zip.by_name("memnoter-latex.json").is_ok() { crate::latex_archive::validate(bytes)?; return Ok("latex"); }
         for entry in EDITABLE_KINDS {
-            if zip
-                .by_name(entry.zip_entry)
-                .is_ok_and(|file| !file.is_dir())
-            {
+            if entry.zip_entry.is_some_and(|path| zip.by_name(path).is_ok_and(|file| !file.is_dir())) {
                 if entry.kind == "latex" { crate::latex_archive::validate(bytes)?; }
                 return Ok(entry.kind);
             }
         }
     }
-    Err("This file is not a supported PDF, DOCX, PPTX or LaTeX file".into())
+    Err("This file is not a supported PDF, DOCX, PPTX, LaTeX or handwriting file".into())
 }
 
 pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {
@@ -812,6 +890,7 @@ pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandRe
 pub struct DocumentContent {
     pub content_id: String,
     pub base64: String,
+    pub dirty: bool,
 }
 
 pub fn read_document_content(
@@ -833,10 +912,14 @@ pub fn read_document_content(
         .map_err(db_err)?
         .ok_or("Document is unavailable")?
     };
+    let dirty = conn
+        .query_row("select dirty from documents where id=?1", [&id], |row| row.get(0))
+        .map_err(db_err)?;
     let bytes = std::fs::read(files::assets::path(data_dir, &asset)?).map_err(db_err)?;
     Ok(DocumentContent {
         content_id: asset,
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        dirty,
     })
 }
 
@@ -1066,9 +1149,20 @@ pub fn publish_document(
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     if let Some(expected) = expected_content_id {
-        let current = document_record(data_dir, &tx, &id)?;
-        if !owns_content(&tx, &id, &expected, &current.content_id)? {
-            return Err(STALE_DOCUMENT_CONTENT.into());
+        let current: Option<String> = tx.query_row(
+            "select content_id from documents where id=?1",
+            [&id], |row| row.get(0),
+        ).optional().map_err(db_err)?;
+        if let Some(current) = current {
+            if !owns_content(&tx, &id, &expected, &current)? {
+                return Err(STALE_DOCUMENT_CONTENT.into());
+            }
+        } else {
+            let preserved: bool = tx.query_row(
+                "select exists(select 1 from word_document_conflicts where original_id=?1 and base_id=?2)",
+                params![id, expected], |row| row.get(0),
+            ).map_err(db_err)?;
+            return Err(if preserved { STALE_DOCUMENT_CONTENT } else { "Document not found" }.into());
         }
     }
     publish(&tx, &id)?;
@@ -1084,7 +1178,16 @@ pub fn publish_document(
 pub fn publish_dirty_documents(db: &Db) -> CommandResult<()> {
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
-    for id in document_ids(&tx)? {
+    // Handwriting checkpoints belong to the native editing session. A
+    // generic viewer's startup must not publish in-progress PencilKit edits.
+    let pending = tx
+        .prepare("select id from documents where dirty=1 and kind<>'handwriting' order by created_at,id")
+        .map_err(db_err)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    for id in pending {
         publish(&tx, &id)?;
     }
     tx.commit().map_err(db_err)?;
