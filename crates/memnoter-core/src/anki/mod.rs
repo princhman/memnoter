@@ -10,6 +10,7 @@
 
 mod collection;
 mod container;
+pub mod export;
 mod html;
 mod occlusion;
 mod schedule;
@@ -116,6 +117,8 @@ pub struct AnkiCard {
     pub guid: String,
     pub tags: Vec<String>,
     pub original_ord: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_model: Option<AnkiModelIdentity>,
     /// When the card is next due; absent for new cards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<i64>,
@@ -125,6 +128,22 @@ pub struct AnkiCard {
     pub reps: i64,
     pub lapses: i64,
     pub reviews: Vec<AnkiReview>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportModel {
+    Basic = 1,
+    Reversed = 2,
+    Cloze = 5,
+    Occlusion = 6,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiModelIdentity {
+    pub id: i64,
+    pub kind: ExportModel,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

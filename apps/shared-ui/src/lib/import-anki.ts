@@ -11,7 +11,7 @@ import { applyAnkiStudyDefaults, type StudyOptions } from "./card-state";
 import { imageMime } from "./folder-import.ts";
 import { writeOperation } from "./write-lifecycle";
 import { indexStoredNote } from "./search-index";
-import { ankiSourceKey, type AnkiImportPlan, type AnkiPackage } from "./anki-import.ts";
+import { ankiSourceKey, type AnkiImportPlan, type AnkiModelIdentity, type AnkiPackage } from "./anki-import.ts";
 import { ankiHistory, type ImportedHistory } from "./anki-schedule.ts";
 import { readAnkiMedia, saveAnkiModule } from "./anki-media";
 import { bakeAnkiLabels } from "./anki-labels.ts";
@@ -24,7 +24,7 @@ const breathe = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 export type ModuleCardImport = {
   cards: ReturnType<typeof cardSnapshot>;
   histories: ImportedHistory[];
-  metadata: { cardId: string; suspended: boolean; flag: number; tags: string[]; ankiSource?: { guid: string; ord: number } }[];
+  metadata: { cardId: string; suspended: boolean; flag: number; tags: string[]; ankiSource?: { guid: string; ord: number; model?: AnkiModelIdentity } }[];
   sourceKeys: string[];
   skipExisting: boolean;
   studyOptions?: Partial<StudyOptions>;
@@ -155,7 +155,7 @@ export async function importAnki(
           const ord = anki.originalOrd ?? anki.ord;
           const guid = anki.guid;
           const ankiSource = guid && new TextEncoder().encode(guid).length <= 128 && !/[\p{Cc}]/u.test(guid) &&
-            Number.isInteger(ord) && ord >= 0 && ord < 500 ? { guid, ord } : undefined;
+            Number.isInteger(ord) && ord >= 0 && ord < 500 ? { guid, ord, model: anki.originalModel } : undefined;
           return anki.suspended || anki.flag || tags.length || ankiSource
             ? [{ cardId, suspended: anki.suspended, flag: anki.flag ?? 0, tags, ankiSource }] : [];
         });

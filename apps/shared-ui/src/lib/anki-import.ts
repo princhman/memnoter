@@ -9,7 +9,8 @@ import { maskCards, validMasks, type Mask } from "./occlusion.ts";
 
 // The contract with `memnoter-core`'s anki module: decks and notes as Anki
 // stores them, field values being Anki's HTML.
-export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; buried?: boolean; flag?: number; guid?: string; sourceKey?: string; tags?: string[]; originalOrd?: number; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number; durationMs?: number }[] };
+export type AnkiModelIdentity = { id: number; kind: "basic" | "reversed" | "cloze" | "occlusion" };
+export type AnkiCard = { deckId?: number; ord: number; mask?: string; kind: "new" | "learning" | "review" | "relearning"; suspended: boolean; buried?: boolean; flag?: number; guid?: string; sourceKey?: string; tags?: string[]; originalOrd?: number; originalModel?: AnkiModelIdentity; due?: number; intervalDays: number; ease: number; reps: number; lapses: number; reviews: { time: number; rating: number; durationMs?: number }[] };
 export type CardMapping = { cardId: string; anki: AnkiCard };
 export type AnkiDeck = { id: number; name: string; cardCount: number; options?: Partial<StudyOptions> };
 export type AnkiContent =

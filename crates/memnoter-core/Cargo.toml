@@ -15,12 +15,14 @@ yrs = "0.24"
 aes-gcm = "0.10"
 pbkdf2 = "0.12"
 sha2 = "0.10"
+sha1 = "0.10"
 unicode-casefold = "0.2"
 unicode-normalization = "0.1"
 base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ruzstd = "0.9.1"
 same-file = "1"
+tempfile = "3"
 
 [dev-dependencies]
 rusqlite = { version = "0.40.1", features = ["hooks"] }

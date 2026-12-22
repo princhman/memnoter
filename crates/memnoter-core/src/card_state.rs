@@ -136,6 +136,8 @@ pub enum Edit {
 pub struct AnkiSource {
     pub guid: String,
     pub ord: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::anki::AnkiModelIdentity>,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +226,8 @@ fn valid_field(field: &str, value: &Value) -> bool {
         "ankiSource" => serde_json::from_value::<AnkiSource>(value.clone()).is_ok_and(|source| {
             !source.guid.is_empty() && source.guid.len() <= 128
                 && !source.guid.chars().any(char::is_control) && source.ord < 500
+                && source.model.is_none_or(|model|
+                    (1..(1_i64 << 53)).contains(&model.id))
         }),
         "dueOverride" => serde_json::from_value::<DueOverride>(value.clone()).is_ok_and(|v| {
             valid_field("resetAt", &json!(v.set_at)) && valid_field("resetAt", &json!(v.due))

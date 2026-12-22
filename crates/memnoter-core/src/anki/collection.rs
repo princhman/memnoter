@@ -1,7 +1,8 @@
 use super::container::{proto_fields, AnkiArchive, Proto};
 use super::html::{decode_entities, first_image, percent_decode};
 use super::{
-    occlusion, schedule, AnkiCard, AnkiContent, AnkiDeck, AnkiDeckOptions, AnkiItem, AnkiPackage,
+    occlusion, schedule, AnkiCard, AnkiContent, AnkiDeck, AnkiDeckOptions, AnkiItem,
+    AnkiModelIdentity, AnkiPackage, ExportModel,
 };
 use crate::CommandResult;
 use rusqlite::{Connection, OpenFlags};
@@ -294,6 +295,33 @@ fn field_index(notetype: &NoteType, name: &str) -> Option<usize> {
     notetype.fields.iter().position(|field| field == name)
 }
 
+/// Only attach a model ID when the exporter can write the same field and
+/// template layout. A GUID alone cannot update a note of another Anki type.
+fn exportable_model(id: i64, model: &NoteType) -> Option<AnkiModelIdentity> {
+    let fields: Vec<_> = model.fields.iter().map(String::as_str).collect();
+    let prompt = |ord| {
+        model
+            .templates
+            .get(&ord)
+            .map_or("", |(_, prompt)| prompt.trim())
+    };
+    let kind = match (model.cloze, fields.as_slice(), model.templates.len()) {
+        (false, ["Front", "Back"], 1) if prompt(0) == "{{Front}}" => ExportModel::Basic,
+        (false, ["Front", "Back"], 2) if prompt(0) == "{{Front}}" && prompt(1) == "{{Back}}" => {
+            ExportModel::Reversed
+        }
+        (true, ["Text", "Back Extra"], 1) if prompt(0) == "{{cloze:Text}}" => ExportModel::Cloze,
+        (true, ["Occlusion", "Image", "Header", "Back Extra", "Comments"], 1)
+            if prompt(0).contains("{{cloze:Occlusion}}")
+                && prompt(0).contains("anki.imageOcclusion") =>
+        {
+            ExportModel::Occlusion
+        }
+        _ => return None,
+    };
+    (id > 0 && id < (1_i64 << 53)).then_some(AnkiModelIdentity { id, kind })
+}
+
 /// An Image Occlusion Enhanced note's id is `<set>-<mode>-<number>`; every
 /// note of one set masks one image.
 fn enhanced_set(id: &str) -> &str {
@@ -382,7 +410,9 @@ pub fn read(path: &Path, archive: &AnkiArchive) -> CommandResult<AnkiPackage> {
         };
         let deck_id = note_cards[0].deck_id;
         let tags: Vec<_> = tags.split_whitespace().map(str::to_owned).collect();
+        let original_model = exportable_model(mid, notetype);
         for card in &mut note_cards {
+            card.original_model = original_model;
             card.guid.clone_from(&guid);
             card.tags.clone_from(&tags);
         }
