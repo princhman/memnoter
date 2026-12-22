@@ -809,7 +809,8 @@ struct RootView: View {
                                         if !session.drawerGestureActive { session.bottomInset = overlap }
                                     }
                                 if showBar {
-                                    FormattingBar(session: session, maximumWidth: max(0, geometry.size.width - 32), image: $image, busy: busy)
+                                    FormattingBar(session: session, maximumWidth: max(0, geometry.size.width - 32), image: $image,
+                                                  busy: busy, insertNoteDrawing: isPhone && module != nil ? { newDrawing() } : nil)
                                         .padding(16)
                                         .padding(.bottom, keyboardInset)
                                         .disabled(!session.state.editable || todoCapture != nil)
@@ -1348,7 +1349,7 @@ struct RootView: View {
             .disabled(busy || !session.ready)
     }
 
-    /// iPhone note menu: edit history, navigation, inserts, then the PDF pane.
+    /// iPhone note menu: edit history, capture and navigation, then the PDF pane.
     @ViewBuilder private func phoneNoteMenu(_ session: WebSession) -> some View {
         Section {
             Button { session.exec(.undo) } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
@@ -1361,19 +1362,17 @@ struct RootView: View {
             Button { showingContents = true } label: { Label("Contents", systemImage: "list.bullet.indent") }
             Button { showingFind = true; findFocused = true } label: { Label("Find in note", systemImage: "magnifyingglass") }
         }
-        Section {
-            if session.state.inTable {
-                Menu { TableEditingActions(session: session) } label: { Label("Table actions", systemImage: "tablecells") }
-                    .disabled(!session.state.editable)
+        if session.state.inTable || prototypeDrawingAvailable {
+            Section {
+                if session.state.inTable {
+                    Menu { TableEditingActions(session: session) } label: { Label("Table actions", systemImage: "tablecells") }
+                        .disabled(!session.state.editable)
+                }
+                if prototypeDrawingAvailable {
+                    Button { newDrawing(importPrototype: true) } label: { Label("Import scratchpad", systemImage: "square.and.arrow.down") }
+                        .disabled(busy || !session.state.editable)
+                }
             }
-            Button { newDrawing() } label: { Label("Insert drawing", systemImage: "pencil.tip.crop.circle") }
-                .disabled(busy || !session.state.editable)
-            if prototypeDrawingAvailable {
-                Button { newDrawing(importPrototype: true) } label: { Label("Import scratchpad", systemImage: "square.and.arrow.down") }
-                    .disabled(busy || !session.state.editable)
-            }
-            PhotosPicker(selection: $image, matching: .images) { Label("Insert photo", systemImage: "photo.badge.plus") }.disabled(busy || !session.state.editable)
-            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add files", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
         }
         Section {
             Button { session.toggleFiles() } label: { Label(session.filesOpen ? "Hide files" : "Show files", systemImage: "sidebar.right") }

@@ -164,6 +164,17 @@ final class PhoneNavigationUITests: XCTestCase {
             XCTAssertEqual(selector.frame.minX, initial.minX, accuracy: 2, view)
             XCTAssertEqual(selector.frame.width, initial.width, accuracy: 2, view)
         }
+        bar.buttons["Note actions"].tap()
+        let menuItem = { (title: String) in
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        }
+        XCTAssertTrue(menuItem("Add to Todo").existsOrWait(timeout: 5))
+        for title in ["Undo", "Redo", "Contents", "Find in note", "Show files"] {
+            XCTAssertTrue(menuItem(title).exists, title)
+        }
+        for title in ["Insert drawing", "Insert photo", "Add files"] {
+            XCTAssertFalse(menuItem(title).exists, title)
+        }
     }
 
     @MainActor private func launchNote(_ name: String, landscape: Bool = false) -> XCUIApplication {
