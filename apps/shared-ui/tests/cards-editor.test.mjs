@@ -543,12 +543,12 @@ test("an attribute-only edit redraws its own card's dot and keeps the others", (
     const dots = () => plugin.getState(editor.state).set.find()
       .filter(d => d.spec.key?.startsWith("card-info:"))
       .map(d => [d.from < second ? "first" : "second", JSON.parse(d.spec.key.slice(d.spec.key.indexOf(":[") + 1))]);
-    assert.deepEqual(dots(), [["first", [true, [[null, 2, 10, null]]]], ["second", [false, [[null, null, null, null]]]]]);
+    assert.deepEqual(dots(), [["first", [true, [[null, 2, 10, null, false, 0]]]], ["second", [false, [[null, null, null, null, false, 0]]]]]);
     const firstBlock = () => plugin.getState(editor.state).set.find(0, second).filter(d => d.from < second);
     const unchanged = firstBlock();
 
     editor.view.dispatch(editor.state.tr.setNodeAttribute(second, "cardId", "renamed"));
-    assert.deepEqual(dots(), [["first", [true, [[null, 2, 10, null]]]], ["second", [false, [[null, 2, 30, null]]]]]);
+    assert.deepEqual(dots(), [["first", [true, [[null, 2, 10, null, false, 0]]]], ["second", [false, [[null, 2, 30, null, false, 0]]]]]);
     // The first card's decorations were kept, not rebuilt for the whole note.
     assert.deepEqual(firstBlock(), unchanged);
   } finally {
