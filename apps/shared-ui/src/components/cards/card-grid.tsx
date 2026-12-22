@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Archive, CirclePause } from "lucide-react";
 import { memo, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { BrowseCard, BrowseCardSort } from "@/lib/card-state";
 import { CARD_COLUMNS, HEADER_HEIGHT, ROW_HEIGHT, type ColumnPreferences } from "./card-browser-state";
-import { CompactCardFace, browseDate, browseDueDate, browseDifficulty, browseInterval, cardStateLabel } from "./card-preview";
+import { CompactCardFace, browseShortDate, browseDifficulty, browseInterval, cardStateLabel } from "./card-preview";
 import { CardFlagIcon, CARD_FLAGS } from "./card-actions";
 
 type Column = typeof CARD_COLUMNS[number];
@@ -27,14 +27,14 @@ function CellValue({ card, id, showState, showFlag, now }: {
       {state === "Buried" && <Archive aria-hidden="true" />}
       {state}
     </span>;
-    case "due": return card.state || card.metadata.dueOverride ? browseDueDate(card.dueAt, now) : "";
+    case "due": return card.state || card.metadata.dueOverride ? browseShortDate(card.dueAt, now) : "";
     case "interval": return browseInterval(card.scheduledDays);
     case "lapses": return card.lapses;
     case "reviews": return card.reps;
     case "difficulty": return browseDifficulty(card.difficulty);
     case "tags": return card.metadata.tags.join(", ");
     case "flag": return card.metadata.flag > 0 ? <span className="cards-row-state"><CardFlagIcon flag={card.metadata.flag} />{CARD_FLAGS[card.metadata.flag].name}</span> : null;
-    case "created": return browseDate(card.createdAt);
+    case "created": return browseShortDate(card.createdAt, now);
   }
 }
 

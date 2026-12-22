@@ -18,7 +18,8 @@ const days = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const dayMs = 86_400_000;
 
 export const browseDate = (value: number) => value ? date.format(value) : "";
-export function browseDueDate(value: number, now: number) {
+// The year only when it is not this one.
+export function browseShortDate(value: number, now: number) {
   if (!value) return "";
   return (new Date(value).getFullYear() === new Date(now).getFullYear() ? dateShort : date).format(value);
 }

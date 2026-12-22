@@ -6,6 +6,7 @@ import {
 import { useMemo, useRef, useState, type RefObject } from "react";
 import { exportCardsLabel } from "@/lib/card-export";
 import { CARD_FLAGS } from "@/lib/card-flags";
+import { REVIEW_CARD_KEYS } from "@/lib/review-keys";
 import type { CardFlag, TagCount } from "@/lib/card-state";
 import { formatKeys } from "@/lib/shortcuts";
 import { parseCardDueDate, type CardDueDate } from "@/lib/card-due-date";
@@ -58,7 +59,7 @@ export function CardFlagPicker({ value, onSelect, disabled }: {
     <DropdownMenuTrigger render={<Button variant="ghost" size="sm" disabled={disabled} />}>
       <CardFlagIcon flag={value ?? 0} />Flag
     </DropdownMenuTrigger>
-    <DropdownMenuContent><CardFlagOptions value={value} onSelect={onSelect} /></DropdownMenuContent>
+    <DropdownMenuContent><CardFlagOptions value={value} onSelect={onSelect} keys={REVIEW_CARD_KEYS.flag} /></DropdownMenuContent>
   </DropdownMenu>;
 }
 
@@ -80,21 +81,20 @@ export type CardActionsMenuProps = {
   include?: "all" | "secondary";
   onInfo?: () => void;
   keys?: CardActionKeys;
-  buryLabel?: string;
 };
 
 // Context menus and dropdowns use the same Base UI menu primitives.
 export function CardActionMenuItems({
   onAction, onFlag, onExport, flag, canSuspend = true, canUnsuspend = true, canBury = true,
-  canUnbury = true, canStudy = true, canEdit = false, include = "all", onInfo, keys, buryLabel = "Bury",
+  canUnbury = true, canStudy = true, canEdit = false, include = "all", onInfo, keys,
 }: CardActionsMenuProps) {
   return <>
     {include === "all" && canStudy && <DropdownMenuItem onClick={() => onAction("study")}><Play />Study selection</DropdownMenuItem>}
     {canEdit && <DropdownMenuItem onClick={() => onAction("edit")}><Pencil />Edit in note</DropdownMenuItem>}
     {canSuspend && <DropdownMenuItem onClick={() => onAction("suspend")}><CirclePause />Suspend<ActionKey keys={keys?.suspend} /></DropdownMenuItem>}
-    {canUnsuspend && <DropdownMenuItem onClick={() => onAction("unsuspend")}><CirclePlay />Unsuspend</DropdownMenuItem>}
-    {canBury && <DropdownMenuItem onClick={() => onAction("bury")}><Archive />{buryLabel}<ActionKey keys={keys?.bury} /></DropdownMenuItem>}
-    {canUnbury && <DropdownMenuItem onClick={() => onAction("unbury")}><ArchiveRestore />Unbury</DropdownMenuItem>}
+    {canUnsuspend && <DropdownMenuItem onClick={() => onAction("unsuspend")}><CirclePlay />Unsuspend<ActionKey keys={canSuspend ? undefined : keys?.suspend} /></DropdownMenuItem>}
+    {canBury && <DropdownMenuItem onClick={() => onAction("bury")}><Archive />Bury until tomorrow<ActionKey keys={keys?.bury} /></DropdownMenuItem>}
+    {canUnbury && <DropdownMenuItem onClick={() => onAction("unbury")}><ArchiveRestore />Unbury<ActionKey keys={canBury ? undefined : keys?.bury} /></DropdownMenuItem>}
     {include === "all" && <>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger><Flag />Flag</DropdownMenuSubTrigger>
