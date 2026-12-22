@@ -124,3 +124,32 @@ test("Back from a card's note restores the grid search, sort, scroll and selecti
     assert.equal(await grid.evaluate(element => element.scrollTop), scrollTop);
     await page.getByText("1 selected", { exact: true }).waitFor();
   }));
+
+test("sync removes cards from the selection and confirmation checks the latest matches", () =>
+  withTable(async ({ call, grid, page, search }) => {
+    const ids = ["orbit-000", "orbit-001", "orbit-002"];
+    const flag = (cardIds, value) => call("set_card_state", { cardIds, edits: [{ field: "flag", value }] });
+    await flag(ids, 1);
+    await search.fill("flag:1");
+    await page.getByText("3 cards", { exact: true }).waitFor();
+    await grid.locator("[data-loaded=true]").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.getByText("3 selected", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "More card actions" }).click();
+    await page.getByRole("menuitem", { name: "Forget…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("heading", { name: "Forget 3 cards?" }).waitFor();
+    await flag([ids[0]], 2);
+    await page.evaluate(async () => {
+      const { cardsChanged } = await import("/src/lib/card-events.ts");
+      cardsChanged();
+    });
+    await page.getByText("2 selected", { exact: true }).waitFor();
+    await dialog.getByRole("heading", { name: "Forget 2 cards?" }).waitFor();
+    // A second change lands immediately before the dialog is confirmed.
+    await flag([ids[1]], 2);
+    await dialog.getByRole("button", { name: "Forget cards" }).click();
+    await page.locator("[data-sonner-toast]").filter({ hasText: "Reset 1 card" }).waitFor();
+    const { cards } = await call("browse_cards", { query: { cardIds: ids } });
+    assert.deepEqual(cards.map(card => card.metadata.resetAt !== null), [false, false, true]);
+  }));
