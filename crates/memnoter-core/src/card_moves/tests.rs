@@ -1688,7 +1688,7 @@ fn card_state_limits_and_reset_survive_a_released_writer_and_sync_undo() {
         assert_eq!(queue(d, Some("m2"))[0]["id"], "other");
     }
 
-    let redo = card_state::revert(&a.db, token, false).unwrap();
+    let redo = card_state::revert(&a.db, token, false).unwrap().unwrap();
     a.push(&mut server);
     b.pull(&server);
     assert_eq!(history(&b)["schedule"]["reps"], 1);

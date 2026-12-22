@@ -262,3 +262,40 @@ test('undo takes back a bury, suspend, flag and grade in order, each card coming
   assert.deepEqual(shown(), ['first', 0, false]);
   assert.equal(session.getSnapshot().canUndo, false);
 });
+
+test('undo retires a superseded flag and reaches the earlier grade', async () => {
+  const first = card('first');
+  const second = card('second');
+  let graded = false;
+  let flag = 0;
+  mockIPC((_command, { command }) => {
+    if (command === 'due_cards') return [
+      ...(graded ? [] : [first]),
+      { ...second, metadata: { flag } },
+    ];
+    if (command === 'card_schedules') return [first, second];
+    if (command === 'review_card') graded = true;
+    if (command === 'undo_review') graded = false;
+    if (command === 'set_card_state') { flag = 1; return [{}]; }
+    if (command === 'undo_card_state') return null;
+    return [];
+  });
+  const session = new ReviewSession();
+  await session.load('a');
+  session.reveal();
+  await session.rate(3);
+  await session.editCurrentCard([{ field: 'flag', value: 1 }]);
+  flag = 7;
+  await session.load('a');
+
+  await session.undo();
+  assert.match(session.getSnapshot().error, /kept the newer change/i);
+  assert.equal(session.getSnapshot().card.metadata.flag, 7);
+  assert.equal(session.getSnapshot().canRedo, false);
+  assert.equal(session.getSnapshot().canUndo, true);
+
+  await session.undo();
+  assert.equal(session.getSnapshot().card.id, 'first');
+  assert.equal(session.getSnapshot().reviewed, 0);
+  assert.equal(session.getSnapshot().canUndo, false);
+});

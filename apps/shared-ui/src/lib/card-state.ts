@@ -119,8 +119,10 @@ export function setCardState(cardIds: string[], edits: CardStateEdit[]) {
 }
 
 export function undoCardState(token: CardStateUndoToken, allowPartial?: boolean) {
-  return writeStudyData<CardStateUndoToken>('undo_card_state', { token, allowPartial });
+  return writeStudyData<CardStateUndoToken | null>('undo_card_state', { token, allowPartial });
 }
+
+export const CARD_UNDO_SUPERSEDED = "Kept the newer change.";
 
 export type CardBrowserReceipt = { id: string; changes: number };
 

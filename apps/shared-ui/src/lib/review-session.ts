@@ -1,7 +1,7 @@
 import { endOfDay } from './day-clock';
 import { siblingOf } from './card-id';
 import { cardCountKind } from './card-count-kind';
-import { cardHistory, setCardState, studyDay, undoCardState, type CardStateEdit, type CardStateUndoToken, type ReviewSource } from './card-state';
+import { CARD_UNDO_SUPERSEDED, cardHistory, setCardState, studyDay, undoCardState, type CardStateEdit, type CardStateUndoToken, type ReviewSource } from './card-state';
 import { isLeech } from './card-leech';
 import { call } from './backend';
 import { writeCards } from './card-writes';
@@ -387,6 +387,18 @@ export class ReviewSession {
     ]);
     return { cards: cards.map(normalizeCard), dayEnd: day?.end ?? endOfDay(studyNow) };
   }
+  private async revertStateStep(step: Extract<HistoryStep, { kind: 'state' }>, steps: HistoryStep[], mine: number) {
+    const inverse = await undoCardState(step.token);
+    if (mine !== this.generation) return false;
+    if (inverse === null) {
+      steps.pop();
+      this.error = CARD_UNDO_SUPERSEDED;
+      await this.reloadAfterHistoryWrite(mine, this.snapshot.card);
+      return false;
+    }
+    step.token = inverse;
+    return true;
+  }
   // With `expected`, only if that is still the latest step.
   undo = async (expected?: HistoryStep) => {
     const step = this.undoSteps[this.undoSteps.length - 1];
@@ -399,8 +411,8 @@ export class ReviewSession {
           previousFsrsModel: step.receipt ? step.receipt.previousFsrsModel : step.before.fsrsModel,
           reviewTime: step.result.log.reviewTime, effects: step.receipt?.effects,
         });
-      } else if (step.kind === 'state') {
-        step.token = await undoCardState(step.token);
+      } else if (step.kind === 'state' && !await this.revertStateStep(step, this.undoSteps, mine)) {
+        return;
       }
       if (mine !== this.generation) return;
       this.error = null; this.undoSteps.pop(); this.redoSteps.push(step); this.retained = undefined;
@@ -416,7 +428,7 @@ export class ReviewSession {
     if (!step) return;
     await this.action(async mine => {
       if (step.kind === 'grade') step.receipt = await this.writeGrade(step, true);
-      else if (step.kind === 'state') step.token = await undoCardState(step.token);
+      else if (step.kind === 'state' && !await this.revertStateStep(step, this.redoSteps, mine)) return;
       if (mine !== this.generation) return;
       this.error = null; this.redoSteps.pop(); this.undoSteps.push(step); this.retained = undefined;
       if (step.kind !== 'state') {

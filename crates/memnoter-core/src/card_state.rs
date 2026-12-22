@@ -739,16 +739,36 @@ pub fn edit(db: &Db, ids: Vec<String>, edits: Vec<Edit>) -> CommandResult<UndoTo
     Ok(token)
 }
 
+pub(crate) enum RevertError {
+    Superseded,
+    Storage(String),
+}
+
+impl From<String> for RevertError {
+    fn from(message: String) -> Self {
+        Self::Storage(message)
+    }
+}
+
+impl From<RevertError> for String {
+    fn from(error: RevertError) -> Self {
+        match error {
+            RevertError::Superseded => "Card state changed elsewhere; reload before undoing".into(),
+            RevertError::Storage(message) => message,
+        }
+    }
+}
+
 pub(crate) fn revert_in(
     conn: &Connection,
     token: &UndoToken,
     strict: bool,
-) -> CommandResult<UndoToken> {
+) -> Result<UndoToken, RevertError> {
     let mut batch = WriteBatch::default();
     for change in &token.0 {
         let Some(moved) = live_lineage(conn, &change.card_id)? else {
             if strict {
-                return Err("The card no longer exists".into());
+                return Err(RevertError::Storage("The card no longer exists".into()));
             }
             continue;
         };
@@ -760,7 +780,7 @@ pub(crate) fn revert_in(
         let prior = found.get(&change.field);
         if prior.is_none_or(|entry| entry.origin != change.expected_origin) {
             if strict {
-                return Err("Card state changed elsewhere; reload before undoing".into());
+                return Err(RevertError::Superseded);
             }
             continue;
         }
@@ -781,15 +801,19 @@ pub(crate) fn revert_in(
             batch.plain.insert(change.card_id.clone(), (found, false));
         }
     }
-    batch.commit(conn)
+    Ok(batch.commit(conn)?)
 }
 
-pub fn revert(db: &Db, token: UndoToken, allow_partial: bool) -> CommandResult<UndoToken> {
+pub fn revert(db: &Db, token: UndoToken, allow_partial: bool) -> CommandResult<Option<UndoToken>> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let inverse = revert_in(&tx, &token, !allow_partial)?;
+    let inverse = match revert_in(&tx, &token, !allow_partial) {
+        Ok(inverse) => inverse,
+        Err(RevertError::Superseded) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
     tx.commit().map_err(db_err)?;
-    Ok(inverse)
+    Ok(Some(inverse))
 }
 
 #[derive(Serialize)]

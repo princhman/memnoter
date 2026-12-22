@@ -2819,6 +2819,36 @@ mod tests {
     }
 
     #[test]
+    fn undo_of_superseded_card_state_keeps_the_entire_newer_schedule() {
+        let f = Fixture::new();
+        let now = study::now();
+        f.sync("a", &[basic("1", "Q", "A")], now);
+        let edit = |edits: serde_json::Value| {
+            crate::dispatch(
+                &f,
+                "set_card_state",
+                &serde_json::json!({"cardIds": ["1"], "edits": edits}).to_string(),
+            )
+            .unwrap()
+        };
+        let due = serde_json::json!({"due": now + 86_400_000, "setAt": now});
+        let token = edit(serde_json::json!([
+            {"field": "dueOverride", "value": due},
+            {"field": "resetAt", "value": now},
+        ]));
+        edit(serde_json::json!([{"field": "resetAt", "value": now + 1}]));
+        let result =
+            crate::dispatch(&f, "undo_card_state", &format!(r#"{{"token":{token}}}"#)).unwrap();
+        assert_eq!(result, "null");
+        let state: serde_json::Value = serde_json::from_str(
+            &crate::dispatch(&f, "card_history", r#"{"cardId":"1"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state["schedule"]["metadata"]["dueOverride"], due);
+        assert_eq!(state["schedule"]["metadata"]["resetAt"], now + 1);
+    }
+
+    #[test]
     fn reset_grade_undo_and_redo_keep_history_and_restore_sibling_availability() {
         let f = Fixture::new();
         let now = study::now();
@@ -2891,7 +2921,7 @@ mod tests {
         assert_eq!(ids(now + 2), ["group:b", "group:a"]);
         grade_one();
         assert!(ids(now + 2).is_empty());
-        let undo_reset = card_state::revert(&f.db, reset, false).unwrap();
+        let undo_reset = card_state::revert(&f.db, reset, false).unwrap().unwrap();
         card_state::revert(&f.db, undo_reset, false).unwrap();
         assert_eq!(history(&f.db, "group:a".into()).unwrap().schedule.reps, 1);
     }
