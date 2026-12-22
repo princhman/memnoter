@@ -107,6 +107,7 @@ fn fixture() -> (tempfile::TempDir, Core, String) {
             Edit::Tags(TagEdit::add("biology::cell cycle")),
             Edit::AnkiSource(AnkiSource {
                 guid: "legacy-id".into(),
+                duplicate: false,
                 ord: 0,
                 model: Some(crate::anki::AnkiModelIdentity {
                     id: 123,
@@ -260,6 +261,66 @@ fn chosen_siblings_keep_the_same_identity_and_ord_with_scheduling_off() {
         assert_eq!(card.reps, 0);
         assert!(card.reviews.is_empty());
     }
+}
+
+#[test]
+fn intentional_second_import_cannot_claim_the_original_export_guid() {
+    let (dir, core, _) = fixture();
+    let copied = crate::import::import_card_module(
+        &core,
+        "Practice copy".into(),
+        vec![0, 0],
+        serde_json::from_value(json!({
+            "cards": [{"id":"aaa-copy","kind":"basic","front":[{"type":"text","text":"Copy"}],"back":[]}],
+            "metadata": [{"cardId":"aaa-copy","suspended":false,"flag":0,"tags":[],
+                "ankiSource":{"guid":"legacy-id","ord":0}}],
+            "sourceKeys": [r#"["anki","legacy-id",0]"#],
+            "skipExisting": false
+        })).unwrap(),
+    ).unwrap();
+    let path = dir.path().join("copies.apkg");
+    write(&core, &path, Format::Anki, Scope::All, false);
+    let package = read_package(&AnkiArchive::open(&path).unwrap()).unwrap();
+    let original = package
+        .items
+        .iter()
+        .find(|item| item.cards[0].guid == "legacy-id")
+        .unwrap();
+    assert!(
+        matches!(&original.content, AnkiContent::Basic { front, .. } if front.contains("Cells"))
+    );
+    write(
+        &core,
+        &path,
+        Format::Anki,
+        Scope::Module { id: copied },
+        false,
+    );
+    let package = read_package(&AnkiArchive::open(&path).unwrap()).unwrap();
+    assert_ne!(package.items[0].cards[0].guid, "legacy-id");
+
+    crate::card_moves::transfer_card(
+        &core.db,
+        uuid::Uuid::new_v4().to_string(),
+        "basic".into(),
+        "moved".into(),
+        "other".into(),
+    )
+    .unwrap();
+    let moved = serde_json::from_value(json!({
+        "id":"moved","kind":"basic","front":[{"type":"text","text":"Moved"}],"back":[]
+    }))
+    .unwrap();
+    crate::cards::sync_cards(&core.db, "m".into(), vec![], None).unwrap();
+    crate::cards::sync_cards(&core.db, "other".into(), vec![moved], None).unwrap();
+    write(&core, &path, Format::Anki, Scope::All, false);
+    let package = read_package(&AnkiArchive::open(&path).unwrap()).unwrap();
+    let original = package
+        .items
+        .iter()
+        .find(|item| item.cards[0].guid == "legacy-id")
+        .unwrap();
+    assert!(matches!(&original.content, AnkiContent::Basic { front, .. } if front == "Moved"));
 }
 
 #[test]

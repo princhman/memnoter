@@ -155,6 +155,34 @@ fn apply_card_import(tx: &Transaction, module: &str, import: CardImport) -> Comm
         return Err("Some cards could not be indexed. This module was not imported.".into());
     }
     cards::import_module_history(tx, module, &import.histories)?;
+    let guids = import
+        .metadata
+        .iter()
+        .filter_map(|metadata| {
+            metadata
+                .anki_source
+                .as_ref()
+                .map(|source| source.guid.as_str())
+        })
+        .collect::<HashSet<_>>();
+    let mut known_guids = HashSet::new();
+    if !guids.is_empty() {
+        let mut statement = tx
+            .prepare(
+                "select distinct json_extract(m.anki_source, '$.guid')
+             from card_metadata m join cards c on c.id=m.card_id
+             where c.deleted_at is null and c.module_id <> ?1 and m.anki_source is not null
+               and json_extract(m.anki_source, '$.guid') in (select value from json_each(?2))",
+            )
+            .map_err(db_err)?;
+        let rows = statement
+            .query_map(
+                params![module, serde_json::to_string(&guids).map_err(db_err)?],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(db_err)?;
+        known_guids = rows.collect::<Result<_, _>>().map_err(db_err)?;
+    }
     let edits: Vec<_> = import
         .metadata
         .into_iter()
@@ -169,7 +197,8 @@ fn apply_card_import(tx: &Transaction, module: &str, import: CardImport) -> Comm
             if !metadata.tags.is_empty() {
                 edits.push(Edit::Tags(TagEdit::add_many(metadata.tags)));
             }
-            if let Some(source) = metadata.anki_source {
+            if let Some(mut source) = metadata.anki_source {
+                source.duplicate |= known_guids.contains(&source.guid);
                 edits.push(Edit::AnkiSource(source));
             }
             (metadata.card_id, edits)

@@ -139,6 +139,8 @@ pub enum Edit {
 pub struct AnkiSource {
     pub guid: String,
     pub ord: u16,
+    #[serde(default)]
+    pub duplicate: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::anki::AnkiModelIdentity>,
 }
@@ -398,12 +400,6 @@ fn entries(conn: &Connection, ids: &[String]) -> CommandResult<Entries> {
 fn lineage_entries(conn: &Connection, id: &str) -> CommandResult<Entries> {
     let path = crate::card_moves::metadata_path(conn, id)?;
     entries(conn, &path)
-}
-
-pub(crate) fn moved_anki_source(conn: &Connection, id: &str) -> CommandResult<Option<AnkiSource>> {
-    Ok(lineage_entries(conn, id)?
-        .remove("ankiSource")
-        .and_then(|entry| serde_json::from_value(entry.value).ok()))
 }
 
 pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {

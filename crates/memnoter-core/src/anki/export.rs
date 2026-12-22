@@ -116,8 +116,8 @@ struct Card {
 impl Card {
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         let section: String = row.get(5)?;
-        let tags: String = row.get(18)?;
-        let source: Option<String> = row.get(19)?;
+        let tags: String = row.get(17)?;
+        let source: Option<String> = row.get(18)?;
         Ok(Self {
             id: row.get(0)?,
             module: row.get(1)?,
@@ -279,9 +279,8 @@ fn write_export(
             "{} select c.id,c.module_id,c.kind,c.front,c.back,c.section,c.override_revision is not null,
           c.state,c.due_at,c.scheduled_days,c.learning_step,c.reps,c.lapses,c.suspended,
           coalesce(c.buried_until > {now},0),c.flag,({picked}),
-          exists(select 1 from card_move_ends e where e.card_id=c.id),
           (select json_group_array(name order by tag_key) from card_tags where card_id=c.id),
-          (select value from card_state_entries where card_id=c.id and field='ankiSource')
+          (select anki_source from card_metadata where card_id=c.id)
           from effective_cards c
           where c.deleted_at is null and ({filter})
           order by c.module_id,{BLOCK},c.id",
@@ -332,10 +331,7 @@ fn write_export(
         let mut notified = 0;
         while let Some(row) = rows.next().map_err(db_err)? {
             job.check().map_err(|_| "Card export cancelled")?;
-            let mut card = Card::read(row).map_err(db_err)?;
-            if anki && row.get::<_, bool>(17).map_err(db_err)? {
-                card.source = crate::card_state::moved_anki_source(&conn, &card.id)?;
-            }
+            let card = Card::read(row).map_err(db_err)?;
             if group
                 .first()
                 .is_some_and(|first| first.block() != card.block() || first.module != card.module)

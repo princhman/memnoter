@@ -129,10 +129,11 @@ impl Package {
         // owner keeps its GUID, even when exporting only the other notes.
         let mut owners = source
             .prepare(
-                "select json_extract(s.value,'$.guid'), min(c.id)
-             from card_state_entries s join cards c on c.id=s.card_id
-             where s.field='ankiSource' and s.value <> 'null' and c.deleted_at is null
-             group by json_extract(s.value,'$.guid')",
+                "select json_extract(m.anki_source,'$.guid'), min(c.id)
+             from card_metadata m join cards c on c.id=m.card_id
+             where c.deleted_at is null and m.anki_source is not null
+               and coalesce(json_extract(m.anki_source,'$.duplicate'), false) = false
+             group by json_extract(m.anki_source,'$.guid')",
             )
             .map_err(db_err)?;
         let source_owners = owners
@@ -262,10 +263,11 @@ impl Package {
         for (card, _) in &note.cards {
             if let Some(identity) = &card.source {
                 has_source = true;
-                if self
-                    .source_owners
-                    .get(&identity.guid)
-                    .is_none_or(|id| note.cards.iter().any(|(sibling, _)| sibling.id == *id))
+                if !identity.duplicate
+                    && self
+                        .source_owners
+                        .get(&identity.guid)
+                        .is_none_or(|id| note.cards.iter().any(|(sibling, _)| sibling.id == *id))
                 {
                     source.get_or_insert(identity);
                 }
