@@ -606,7 +606,7 @@ private struct TodoComposerField: UIViewRepresentable {
 
     func updateUIView(_ field: Field, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.applyTextStyle()
+        context.coordinator.updateText()
         context.coordinator.syncFocus()
     }
 
@@ -628,9 +628,9 @@ private struct TodoComposerField: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: TodoComposerField
         weak var field: Field?
+        private var styleTask: Task<Void, Never>?
         private var styledRange: NSRange?
         private var styledText = ""
-        private var styledSize: CGFloat = 0
         init(parent: TodoComposerField) { self.parent = parent }
 
         func syncFocus() {
@@ -642,13 +642,28 @@ private struct TodoComposerField: UIViewRepresentable {
             }
         }
 
-        func applyTextStyle() {
+        func updateText() {
             guard let field, field.markedTextRange == nil else { return }
-            let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: field.traitCollection)
             let text = parent.text
             let range = parent.dateRange
-            guard text != styledText || range != styledRange || styledSize != font.pointSize || field.text != text else { return }
-            let selection = (field.text == text ? field.selectedTextRange : nil).map {
+            if field.text != text {
+                field.text = text
+                styledRange = nil
+            }
+            styleTask?.cancel()
+            guard (range != nil || styledRange != nil), text != styledText || range != styledRange else { return }
+            // Updating attributedText replaces UIKit's editing buffer. Wait for
+            // a pause and keep plain typing entirely in the native field.
+            styleTask = Task { @MainActor [weak self, weak field] in
+                do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
+                guard let self, let field, field.text == text, field.markedTextRange == nil else { return }
+                applyStyle(text, range: range, field: field)
+            }
+        }
+
+        private func applyStyle(_ text: String, range: NSRange?, field: Field) {
+            let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: field.traitCollection)
+            let selection = field.selectedTextRange.map {
                 (field.offset(from: field.beginningOfDocument, to: $0.start),
                  field.offset(from: field.beginningOfDocument, to: $0.end))
             }
@@ -669,13 +684,20 @@ private struct TodoComposerField: UIViewRepresentable {
             }
             styledText = text
             styledRange = range
-            styledSize = font.pointSize
         }
 
-        @objc func changed(_ sender: UITextField) { parent.text = sender.text ?? "" }
+        @objc func changed(_ sender: UITextField) {
+            styleTask?.cancel()
+            parent.text = sender.text ?? ""
+        }
         @objc func hideKeyboard() { field?.resignFirstResponder() }
         func textFieldDidBeginEditing(_ textField: UITextField) { parent.focused = true }
-        func textFieldDidEndEditing(_ textField: UITextField) { parent.focused = false }
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            Task { @MainActor [weak self, weak textField] in
+                guard let self, let textField, !textField.isFirstResponder else { return }
+                parent.focused = false
+            }
+        }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             if textField.markedTextRange == nil { parent.submit() }
             return false
