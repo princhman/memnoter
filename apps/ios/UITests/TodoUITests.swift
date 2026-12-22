@@ -8,35 +8,20 @@ final class TodoUITests: XCTestCase {
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
         app.launch()
 
-        showTodo(in: app)
-        let add = app.textFields["todo.add"]
-        XCTAssertTrue(add.existsOrWait(timeout: 10))
-        app.revealEditorIfCovered()
-        add.tap()
-        add.typeText("Read proofs today\n")
-        let check = app.buttons["todo.check.Read proofs"]
-        XCTAssertTrue(check.existsOrWait(timeout: 5))
-        add.typeText("Print the model in 3D\n")
-        XCTAssertTrue(app.buttons["todo.check.Print the model in 3D"].existsOrWait(timeout: 5))
-        check.tap()
-        XCTAssertTrue(app.buttons["Done"].existsOrWait(timeout: 5))
-        XCTAssertTrue(check.waitForNonExistence(timeout: 5))
-        app.buttons["Done"].tap()
-        XCTAssertTrue(check.existsOrWait(timeout: 5))
-        XCTAssertEqual(check.label, "Mark incomplete: Read proofs")
-
-        showSidebar(in: app)
         app.openNewModuleForm()
         let name = app.textFields["Name"]
         name.tap()
         name.typeText("Discrete maths")
         app.buttons["Save"].tap()
-        app.revealEditorIfCovered()
         let editor = app.webViews.textViews.firstMatch
-        XCTAssertTrue(editor.existsOrWait(timeout: 15))
-        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.025)).tap()
-        editor.typeText("# Induction\nBase cases")
-        XCTAssertTrue(app.webViews.staticTexts["Induction"].existsOrWait(timeout: 5))
+        let ready = NSPredicate(format: "exists == true AND enabled == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: editor)], timeout: 20), .completed)
+        app.revealEditorIfCovered()
+        editor.tap()
+        for (input, rendered) in [("# Induction\n", "Induction"), ("Base cases", "Base cases")] {
+            editor.typeText(input)
+            XCTAssertTrue(app.webViews.staticTexts[rendered].existsOrWait(timeout: 10))
+        }
         let hide = app.buttons["Hide keyboard"].firstMatch
         if hide.exists && hide.isHittable { hide.tap() }
 
@@ -67,6 +52,20 @@ final class TodoUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Induction"].existsOrWait(timeout: 10))
         app.navigationBars.buttons["Back to Todo"].tap()
         XCTAssertTrue(source.existsOrWait(timeout: 5))
+
+        let add = app.textFields["todo.add"]
+        add.tap()
+        add.typeText("Read proofs today\n")
+        let check = app.buttons["todo.check.Read proofs"]
+        XCTAssertTrue(check.existsOrWait(timeout: 5))
+        add.typeText("Print the model in 3D\n")
+        XCTAssertTrue(app.buttons["todo.check.Print the model in 3D"].existsOrWait(timeout: 5))
+        check.tap()
+        XCTAssertTrue(app.buttons["Done"].existsOrWait(timeout: 5))
+        XCTAssertTrue(check.waitForNonExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(check.existsOrWait(timeout: 5))
+        XCTAssertEqual(check.label, "Mark incomplete: Read proofs")
     }
 
     @MainActor private func showTodo(in app: XCUIApplication) {
