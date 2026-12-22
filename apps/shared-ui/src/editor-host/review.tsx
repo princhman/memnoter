@@ -8,7 +8,7 @@ import { Button } from "../components/ui/button";
 import { formatInterval, GRADES } from "../lib/fsrs";
 import { postNativeEvent } from "../lib/backend";
 import { syncedFileArrived } from "../lib/sync/file-requests";
-import { useDueCounts } from "../lib/card-sync";
+import { dueCountsKey, useDueCounts } from "../lib/card-sync";
 import { useReviewSession } from "../lib/use-review-session";
 import { reviewCountsLabel } from "../lib/review-palette";
 import { queryClient } from "../lib/query-client";
@@ -44,7 +44,12 @@ function ReviewHost() {
   }, [session]);
   useEffect(() => {
     const api: ReviewApi = {
-      load: async scope => { scopeRef.current = scope; setScope(scope ?? undefined); await session.load(scope ?? undefined, cutoffRef.current); },
+      load: async scope => {
+        scopeRef.current = scope;
+        setScope(scope ?? undefined);
+        void queryClient.invalidateQueries({ queryKey: dueCountsKey });
+        await session.load(scope ?? undefined, cutoffRef.current);
+      },
       fileArrived: syncedFileArrived,
       reveal: session.reveal, showNow: session.showNow,
       rate: session.rate, undo: session.undo, redo: session.redo,
