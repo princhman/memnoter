@@ -1,0 +1,457 @@
+import { useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { ChevronDown, Plus } from "lucide-react";
+import { NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
+import { call } from "@/lib/backend";
+import { dueCountsKey } from "@/lib/card-sync";
+import { startOfDay, subscribeDay } from "@/lib/day-clock";
+import { homeModule, offsetDay } from "@/lib/home-activity";
+import { useModules } from "@/lib/modules";
+import {
+  addShares, DAY_START_HOUR, DESIRED_RETENTION, formatInterval, formatRate, formatTime, intervalSummary, parseDay, percent, PERIODS,
+  plural, reviewBins, type BinUnit, type ReviewBin, type Share, type Statistics as Data,
+} from "@/lib/statistics";
+import { useModuleSectionNavigation } from "./module-section-menu";
+import { BarChart, Explain } from "./statistics-charts";
+import { Button } from "./ui/button";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
+import "./statistics.css";
+
+const ACCENT = "var(--control-accent)";
+const STATES = [
+  { key: "new", name: "New", color: "var(--stat-new)" },
+  { key: "learning", name: "Learning", color: "var(--stat-learning)" },
+  { key: "young", name: "Young", color: "var(--stat-young)" },
+  { key: "mature", name: "Mature", color: "var(--stat-mature)" },
+] as const;
+const REVIEWED = STATES.slice(1);
+const ANSWERS = [
+  { name: "Again", color: "var(--stat-again)" },
+  { name: "Hard", color: "var(--stat-hard)" },
+  { name: "Good", color: "var(--stat-good)" },
+  { name: "Easy", color: "var(--stat-easy)" },
+];
+const BEHIND = "text-amber-800 dark:text-amber-400";
+
+const shortDate = (date: Date) => date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+const longDate = (date: Date) => date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+const monthYear = (date: Date) => date.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+const hourName = (hour: number) => new Date(2000, 0, 1, hour).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+// About five labels, counted back from today.
+function dateTicks(length: number, label: (index: number) => string) {
+  const step = Math.max(1, Math.ceil(length / 5));
+  return Array.from({ length: Math.ceil(length / step) }, (_, i) => length - 1 - i * step)
+    .map(index => ({ index, label: label(index) }));
+}
+
+function Section({ title, about, detail, aside, children }: {
+  title: string;
+  about?: string;
+  detail?: string;
+  aside?: ReactNode;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return <section aria-labelledby={id} className="min-w-0 space-y-3">
+    <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-3">
+      <div className="flex items-center gap-1">
+        <h2 id={id} className="font-heading text-base font-semibold">{title}</h2>
+        {about && <Explain about={title}>{about}</Explain>}
+        {detail && <span className="ml-1 text-sm text-muted-foreground">{detail}</span>}
+      </div>
+      {aside}
+    </div>
+    {children}
+  </section>;
+}
+
+function Figure({ label, value, sub, about, tone }: { label: string; value: string; sub?: string; about?: string; tone?: string }) {
+  return <div className="min-w-0">
+    <dt className="flex min-h-5 items-center gap-0.5 text-sm text-muted-foreground">
+      {label}{about && <Explain about={label}>{about}</Explain>}
+    </dt>
+    <dd>
+      <span className={`block font-heading text-2xl font-semibold ${tone ?? ""}`}>{value}</span>
+      {sub && <span className="block text-xs text-muted-foreground">{sub}</span>}
+    </dd>
+  </div>;
+}
+
+// `columns` keeps a row from leaving one figure alone on the next line.
+const Figures = ({ children, columns = "@md:grid-cols-4" }: { children: ReactNode; columns?: string }) =>
+  <dl className={`grid grid-cols-2 gap-x-4 gap-y-3 ${columns}`}>{children}</dl>;
+
+const Nothing = ({ children }: { children: string }) => <p className="text-sm text-muted-foreground">{children}</p>;
+
+function Legend({ items }: { items: readonly { name: string; color: string }[] }) {
+  return <ul className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+    {items.map(item => <li key={item.name} className="flex items-center gap-1.5">
+      <i aria-hidden="true" className="size-2.5 rounded-[3px]" style={{ background: item.color }} />{item.name}
+    </li>)}
+  </ul>;
+}
+
+function Today({ data }: { data: Data }) {
+  const { today, streak } = data;
+  const correct = percent({ passed: today.correct, total: today.reviews });
+  const untimed = today.reviews - today.timed;
+  return <Section title="Today">
+    <Figures columns="@md:grid-cols-3 @2xl:grid-cols-5">
+      <Figure label="Reviews" value={today.reviews.toLocaleString()} sub={today.reviews ? `on ${plural(today.cards, "card")}` : "none yet"}
+        about="Every answer counts once, so a card answered twice counts twice. Undone reviews don't count." />
+      <Figure label="Time" value={today.reviews && !today.timed ? "Unknown" : formatTime(today.timeMs)}
+        sub={today.timed ? `${formatTime(today.timeMs / today.timed)} per answer` : undefined}
+        about={`From seeing a card to answering it, at most 60 s per answer.${untimed ? ` ${plural(untimed, "answer")} without a recorded time left out.` : ""}`} />
+      <Figure label="Correct" value={correct === null ? "No data" : `${correct}%`}
+        sub={today.mature ? `mature ${today.matureCorrect} of ${today.mature}` : undefined}
+        about="Share of today's answers other than Again. Mature cards are in review with an interval of 21 days or more." />
+      <Figure label="Current streak" value={plural(streak.current, "day")}
+        about="Days in a row with at least one review. Today doesn't break the streak until it's over." />
+      <Figure label="Longest streak" value={plural(streak.longest, "day")} />
+    </Figures>
+  </Section>;
+}
+
+function FutureDue({ data, range, onRange }: { data: Data; range: number; onRange: (range: number) => void }) {
+  const today = parseDay(data.day);
+  const days = data.futureDue.days.slice(0, range);
+  const total = days.reduce((sum, count) => sum + count, 0);
+  const { overdue, dailyLoad } = data.futureDue;
+  const name = (index: number) => index === 0 ? "Today" : longDate(offsetDay(today, index));
+  const step = range === 30 ? 7 : 15;
+  return <Section title="Future due" about="Studied cards by the day they next fall due. New cards have no due day yet."
+    aside={<div role="group" aria-label="Future due range" className="flex gap-0.5">
+      {[30, 90].map(value => <Button key={value} size="xs" variant={range === value ? "pressed" : "ghost"}
+        aria-pressed={range === value} onClick={() => onRange(value)}>{value} days</Button>)}
+    </div>}>
+    <Figures>
+      <Figure label="Overdue" value={overdue.toLocaleString()} tone={overdue ? BEHIND : undefined}
+        about="Cards due before today and not yet reviewed. They wait on top of today's and are not in the chart." />
+      <Figure label={`Next ${range} days`} value={total.toLocaleString()} />
+      <Figure label="Per day" value={formatRate(total / range)}
+        about={`Cards due in the next ${range} days, today included, divided by ${range}. Overdue cards are left out.`} />
+      <Figure label="Daily load" value={formatRate(dailyLoad)}
+        about="About how many reviews a day your studied cards will keep asking for: the sum of 1 / interval in days, as in Anki." />
+    </Figures>
+    <BarChart key={range} label={`Cards due on each of the next ${range} days`} colors={[ACCENT]} start="first"
+      bars={days.map((count, index) => ({ key: String(index), label: `${name(index)}: ${plural(count, "card")} due`, values: [count] }))}
+      ticks={Array.from({ length: Math.ceil(range / step) }, (_, i) => i * step)
+        .map(index => ({ index, label: index === 0 ? "Today" : shortDate(offsetDay(today, index)) }))}
+      summary={total ? `Most on one day: ${Math.max(...days).toLocaleString()}` : `Nothing due in the next ${range} days`} />
+  </Section>;
+}
+
+function RetentionCell({ share }: { share: Share }) {
+  const value = percent(share);
+  if (value === null) return <td className="py-2 pl-4 align-top text-xs leading-5 text-muted-foreground">No reviews</td>;
+  const below = share.passed / share.total < DESIRED_RETENTION;
+  return <td className="py-2 pl-4 align-top">
+    <div className="flex flex-col @2xl:flex-row @2xl:items-baseline @2xl:justify-between @2xl:gap-x-2">
+      <span className={`text-sm font-medium ${below ? BEHIND : ""}`}>{value}%</span>
+      <span className="text-xs text-muted-foreground">{share.passed.toLocaleString()} / {share.total.toLocaleString()}</span>
+    </div>
+    <div aria-hidden="true" className="relative mt-1 h-1 rounded-full bg-muted">
+      <div className="h-full rounded-full bg-control-accent" style={{ width: `${value}%` }} />
+      <i className="absolute -top-0.5 h-2 w-0.5 -translate-x-1/2 rounded-full bg-foreground" style={{ left: `${DESIRED_RETENTION * 100}%` }} />
+    </div>
+  </td>;
+}
+
+function TrueRetention({ data, period }: { data: Data; period: number }) {
+  const { days, range } = PERIODS[period];
+  const selected = data.periods[period].retention;
+  const rows = [
+    { name: "Today", retention: data.retentionToday },
+    { name: "Last 7 days", retention: data.retentionWeek },
+    { name: "Last 30 days", retention: data.periods[0].retention },
+    ...(days === 30 ? [] : [{ name: range, retention: selected }]),
+  ];
+  const overall = addShares(selected.young, selected.mature);
+  const value = percent(overall);
+  const target = Math.round(DESIRED_RETENTION * 100);
+  const gap = value === null ? 0 : Math.round((value - target) * 10) / 10;
+  const ever = addShares(data.periods[3].retention.young, data.periods[3].retention.mature).total;
+  const about = "Share of answers other than Again on cards in review. Young cards have an interval under 21 days, mature ones 21 days or more. Learning and relearning steps are left out.";
+  if (!ever) return <Section title="True retention" about={about}>
+    <Nothing>Shows once you review cards that have left learning.</Nothing>
+  </Section>;
+  return <Section title="True retention" detail={`Target ${target}%`} about={about}>
+    <p className="flex flex-wrap items-baseline gap-x-3">
+      <span className="font-heading text-4xl font-semibold">{value === null ? "No data" : `${value}%`}</span>
+      <span className="text-sm text-muted-foreground">
+        {value === null ? `No reviews of learnt cards in the ${range.toLowerCase()}.`
+          : <>{days === null ? "All time" : range}, <span className={overall.passed / overall.total < DESIRED_RETENTION ? BEHIND : ""}>
+            {gap === 0 ? "on target" : `${Math.abs(gap)} points ${gap < 0 ? "under" : "over"} target`}
+          </span></>}
+      </span>
+    </p>
+    <table className="w-full table-fixed border-collapse tabular-nums">
+      <thead className="text-xs text-muted-foreground">
+        <tr>
+          <th scope="col" className="w-24 @md:w-32"><span className="sr-only">Period</span></th>
+          {["Young", "Mature", "All"].map(name => <th key={name} scope="col" className="pl-4 text-left font-normal">{name}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ name, retention }) => <tr key={name}>
+          <th scope="row" className="py-2 text-left align-top text-sm font-normal">{name}</th>
+          <RetentionCell share={retention.young} />
+          <RetentionCell share={retention.mature} />
+          <RetentionCell share={addShares(retention.young, retention.mature)} />
+        </tr>)}
+      </tbody>
+    </table>
+  </Section>;
+}
+
+function binName(bin: ReviewBin, unit: BinUnit, last: boolean) {
+  if (unit === "day") return last ? "Today" : longDate(bin.first);
+  return unit === "week" ? `Week of ${shortDate(bin.first)}` : monthYear(bin.first);
+}
+
+function History({ data, period }: { data: Data; period: number }) {
+  const { days, range } = PERIODS[period];
+  const { unit, bins, total } = reviewBins(data.days, data.day, days);
+  const ticks = dateTicks(bins.length, index => unit === "day"
+    ? index === bins.length - 1 ? "Today" : shortDate(bins[index].first)
+    : monthYear(bins[index].first));
+  const byUnit = unit === "day" ? undefined : `by ${unit}`;
+  const untimed = total.reviews - total.timed;
+  const inRange = days === null ? "yet" : `in the ${range.toLowerCase()}`;
+  const inHours = bins.some(bin => bin.timeMs >= 2 * 3_600_000);
+  const timeUnit = inHours ? 3_600_000 : 60_000;
+  return <>
+    <Section title="Reviews" detail={byUnit} about="Every answer, by the day it was given. Learning includes new and relearning cards."
+      aside={<Legend items={REVIEWED} />}>
+      {!total.reviews ? <Nothing>{`No reviews ${inRange}.`}</Nothing> : <>
+        <Figures>
+          <Figure label="Total" value={total.reviews.toLocaleString()} />
+          <Figure label="Days studied" value={`${Math.round(total.studied / total.days * 100)}%`}
+            sub={`${total.studied.toLocaleString()} of ${plural(total.days, "day")}`} />
+          <Figure label="Per day studied" value={formatRate(total.reviews / total.studied)} />
+          <Figure label="Per day" value={formatRate(total.reviews / total.days)}
+            about="Total divided by every day in the range, studied or not." />
+        </Figures>
+        <BarChart label={`Reviews ${byUnit ?? "by day"}, ${range.toLowerCase()}`} colors={REVIEWED.map(state => state.color)}
+          bars={bins.map((bin, i) => ({ key: bin.key, values: [bin.learning, bin.young, bin.mature],
+            label: `${binName(bin, unit, i === bins.length - 1)}: ${plural(bin.learning + bin.young + bin.mature, "review")} (${bin.learning} learning, ${bin.young} young, ${bin.mature} mature)` }))}
+          ticks={ticks} summary={`Busiest ${unit}: ${plural(Math.max(...bins.map(bin => bin.learning + bin.young + bin.mature)), "review")}`} />
+      </>}
+    </Section>
+    {total.reviews > 0 && <Section title="Time" detail={byUnit}
+      about="From seeing a card to answering it, at most 60 s per answer. Imported reviews have no time and are left out of every time figure.">
+      {!total.timed ? <Nothing>These reviews have no recorded time.</Nothing> : <>
+        <Figures>
+          <Figure label="Total" value={formatTime(total.timeMs)} />
+          <Figure label="Per day studied" value={formatTime(total.timeMs / total.timedDays)}
+            about="Total divided by the days that have timed reviews." />
+          <Figure label="Per answer" value={formatTime(total.timeMs / total.timed)} />
+          {untimed > 0 && <Figure label="Without time" value={untimed.toLocaleString()} sub="answers left out" />}
+        </Figures>
+        <BarChart label={`Study time ${byUnit ?? "by day"}, ${range.toLowerCase()}`} colors={[ACCENT]} height={88}
+          format={value => `${value.toLocaleString()}${inHours ? "h" : "m"}`}
+          bars={bins.map((bin, i) => ({ key: bin.key, values: [bin.timeMs / timeUnit],
+            label: `${binName(bin, unit, i === bins.length - 1)}: ${formatTime(bin.timeMs)}` }))}
+          ticks={ticks} summary={`Longest ${unit}: ${formatTime(Math.max(...bins.map(bin => bin.timeMs)))}`} />
+      </>}
+    </Section>}
+  </>;
+}
+
+function AnswerButtons({ data, period }: { data: Data; period: number }) {
+  const { days, range } = PERIODS[period];
+  const tallest = Math.max(...data.periods[period].buttons.flatMap(counts =>
+    counts.map(count => count / (counts.reduce((sum, each) => sum + each, 0) || 1))));
+  return <Section title="Answer buttons" detail={range}
+    about="How often each button was pressed, by the card's state when answered. Learning includes new and relearning cards.">
+    <div className="grid grid-cols-1 gap-x-8 gap-y-5 @md:grid-cols-3">
+      {["Learning", "Young", "Mature"].map((group, g) => {
+        const counts = data.periods[period].buttons[g];
+        const total = counts.reduce((sum, count) => sum + count, 0);
+        return <div key={group} className="space-y-2">
+          <h3 className="flex items-baseline justify-between gap-2 text-sm">
+            {group}
+            <span className="text-xs text-muted-foreground">{total ? `${percent({ passed: total - counts[0], total })}% correct` : `none ${days === null ? "yet" : "in range"}`}</span>
+          </h3>
+          <ul className="grid grid-cols-4 gap-1 text-center text-[11px] text-muted-foreground tabular-nums">
+            {ANSWERS.map((answer, i) => {
+              const share = total ? counts[i] / total * 100 : 0;
+              return <li key={answer.name} className="min-w-0">
+                <span className="sr-only">{`${answer.name}: ${plural(counts[i], "answer")}, ${Math.round(share)}%`}</span>
+                <div aria-hidden="true">
+                  <div className="flex h-20 flex-col items-center justify-end border-b border-border">
+                    {total > 0 && <span className="mb-0.5 text-foreground">{share > 0 && share < 1 ? "<1" : Math.round(share)}%</span>}
+                    {share > 0 && <span className="min-h-0.5 w-full max-w-6 rounded-t-[3px]" style={{ height: `${share / 100 / tallest * 76}%`, background: answer.color }} />}
+                  </div>
+                  <span className="mt-1 block text-foreground">{answer.name}</span>
+                  <span className="block">{counts[i].toLocaleString()}</span>
+                </div>
+              </li>;
+            })}
+          </ul>
+        </div>;
+      })}
+    </div>
+  </Section>;
+}
+
+function Hours({ data, period }: { data: Data; period: number }) {
+  const { days, range } = PERIODS[period];
+  const hours = data.periods[period].hours;
+  const most = Math.max(...hours.map(([total]) => total));
+  const ticks = [0, 6, 12, 18, 23].map(index => ({ index, label: hourName(index) }));
+  const bars = (value: (total: number, correct: number) => number) => hours.map(([total, correct], hour) => ({
+    key: String(hour), values: [value(total, correct)],
+    label: `${hourName(hour)} to ${hourName((hour + 1) % 24)}: ${plural(total, "review")}${total ? `, ${percent({ passed: correct, total })}% correct` : ""}`,
+  }));
+  return <Section title="Hour of day" detail={range} about="Answers by the clock time they were given, and the share of them other than Again.">
+    {!most ? <Nothing>{`No reviews ${days === null ? "yet" : `in the ${range.toLowerCase()}`}.`}</Nothing> : <>
+      <h3 className="text-xs text-muted-foreground">Reviews</h3>
+      <BarChart label={`Reviews by hour of day, ${range.toLowerCase()}`} colors={[ACCENT]} height={96} start="first"
+        bars={bars(total => total)} ticks={ticks} summary={`Most reviews from ${hourName(hours.findIndex(([total]) => total === most))}`} />
+      <h3 className="text-xs text-muted-foreground">Correct</h3>
+      <BarChart label={`Share correct by hour of day, ${range.toLowerCase()}`} colors={["var(--stat-good)"]} height={48} max={100} start="first"
+        format={value => `${value}%`} bars={bars((total, correct) => total ? correct / total * 100 : 0)} ticks={ticks} summary="" />
+    </>}
+  </Section>;
+}
+
+function CardStates({ data }: { data: Data }) {
+  const total = STATES.reduce((sum, state) => sum + data.cards[state.key], 0);
+  return <Section title="Card states" detail={plural(total, "card")}
+    about="The cards you have now. Learning includes relearning. Young cards are in review with an interval under 21 days, mature ones 21 days or more.">
+    <div aria-hidden="true" className="flex h-3 gap-0.5 overflow-hidden rounded-full">
+      {STATES.map(state => data.cards[state.key] > 0 &&
+        <span key={state.key} className="min-w-1" style={{ flex: `${data.cards[state.key]} 1 0`, background: state.color }} />)}
+    </div>
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 @md:grid-cols-4">
+      {STATES.map(state => <div key={state.key}>
+        <dt className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <i aria-hidden="true" className="size-2.5 rounded-[3px]" style={{ background: state.color }} />{state.name}
+        </dt>
+        <dd className="flex items-baseline gap-1.5">
+          <span className="font-heading text-2xl font-semibold">{data.cards[state.key].toLocaleString()}</span>
+          <span className="text-xs text-muted-foreground">{Math.round(data.cards[state.key] / total * 100)}%</span>
+        </dd>
+      </div>)}
+    </dl>
+  </Section>;
+}
+
+function Intervals({ data }: { data: Data }) {
+  const summary = intervalSummary(data.cards.intervals);
+  const name = (from: number, to: number) => from === to ? formatInterval(from) : `${from} to ${to} days`;
+  return <Section title="Intervals" about="Days from one review to the next, for cards in review now.">
+    <Figures columns="">
+      <Figure label="Median" value={formatInterval(summary.median)} />
+      <Figure label="Longest" value={formatInterval(summary.longest)} sub={`average ${formatInterval(Math.round(summary.average))}`} />
+    </Figures>
+    <BarChart label="Cards by interval" colors={[ACCENT]} height={96} start="first"
+      bars={summary.bins.map(bin => ({ key: String(bin.from), values: [bin.cards],
+        label: `${name(bin.from, bin.to)}: ${plural(bin.cards, "card")}` }))}
+      ticks={[0, Math.floor((summary.bins.length - 1) / 2), summary.bins.length - 1]
+        .filter((index, i, all) => all.indexOf(index) === i)
+        .map(index => ({ index, label: `${summary.bins[index].from}d` }))}
+      summary={summary.bins[0].to ? `Each bar is ${summary.bins[0].to + 1} days` : "Each bar is 1 day"} />
+  </Section>;
+}
+
+function Difficulty({ data }: { data: Data }) {
+  const median = data.cards.medianDifficulty!;
+  return <Section title="Difficulty" about="How hard FSRS finds each studied card, from 0% (easiest) to 100%. Harder cards grow their intervals more slowly.">
+    <Figures>
+      <Figure label="Median" value={`${Math.round(median)}%`} sub={plural(data.cards.difficulty.reduce((sum, count) => sum + count, 0), "card")} />
+    </Figures>
+    <BarChart label="Cards by difficulty" colors={[ACCENT]} height={96} start="first"
+      bars={data.cards.difficulty.map((count, i) => ({ key: String(i), values: [count], label: `${i * 10} to ${i * 10 + 10}%: ${plural(count, "card")}` }))}
+      ticks={[{ index: 0, label: "Easy" }, { index: 9, label: "Hard" }]} summary="Each bar is 10%" />
+  </Section>;
+}
+
+function Empty({ line, action }: { line: string; action: ReactNode }) {
+  return <div className="flex flex-col items-center gap-3 py-24 text-center">
+    <p className="text-sm text-muted-foreground">{line}</p>
+    {action}
+  </div>;
+}
+
+export function Statistics() {
+  const search = useSearch({ from: "/statistics" });
+  const navigate = useNavigate();
+  const navigateSection = useModuleSectionNavigation();
+  const update = (next: Partial<typeof search>) =>
+    void navigate({ to: "/statistics", search: { ...search, ...next }, replace: true, resetScroll: false });
+  const [actions, setActions] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setActions(document.getElementById("home-actions-slot"));
+  }, []);
+  const { data: modules = [], isSuccess: modulesReady } = useModules();
+  const moduleId = homeModule(modules, search.module) ?? null;
+  const day = useSyncExternalStore(subscribeDay, () => startOfDay(Date.now()));
+  const stats = useQuery({
+    queryKey: [...dueCountsKey, "statistics", moduleId, day],
+    queryFn: () => call<Data>("statistics", { moduleId, now: Date.now(), dayStartHour: DAY_START_HOUR }),
+    enabled: modulesReady,
+    placeholderData: keepPreviousData,
+    gcTime: 0,
+  });
+  const period = Math.max(0, PERIODS.findIndex(item => item.id === search.period));
+  const range = search.due === 90 ? 90 : 30;
+  const data = stats.data;
+
+  let body: ReactNode = null;
+  if (stats.isError) {
+    body = <div role="alert">Couldn’t load statistics. <Button variant="link" onClick={() => void stats.refetch()}>Retry</Button></div>;
+  } else if (data) {
+    const cards = STATES.reduce((sum, state) => sum + data.cards[state.key], 0);
+    const studied = cards - data.cards.new;
+    const reviewed = data.days.length > 0;
+    if (!cards && !reviewed) {
+      body = <Empty line={moduleId ? "No cards in this module yet." : "No cards yet."} action={modules.length
+        ? <Button size="sm" onClick={() => void navigateSection("notes", moduleId ?? undefined)}>Open notes</Button>
+        : <Button size="sm" onClick={() => requestApp(NEW_MODULE_EVENT)}><Plus />New module</Button>} />;
+    } else {
+      body = <>
+        {reviewed ? <Today data={data} /> : <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">No reviews yet. Statistics fill in as you study.</p>
+          <Button size="sm" onClick={() => void navigateSection("review", moduleId ?? undefined)}>Start reviewing</Button>
+        </div>}
+        {studied > 0 && <FutureDue data={data} range={range} onRange={due => update({ due: due === 90 ? 90 : undefined })} />}
+        {reviewed && <>
+          <TrueRetention data={data} period={period} />
+          <History data={data} period={period} />
+          <AnswerButtons data={data} period={period} />
+          <Hours data={data} period={period} />
+        </>}
+        {cards > 0 && <CardStates data={data} />}
+        {(data.cards.intervals.length > 0 || data.cards.medianDifficulty !== null) &&
+          <div className="grid grid-cols-1 items-start gap-x-8 gap-y-10 @2xl:grid-cols-2">
+            {data.cards.intervals.length > 0 && <Intervals data={data} />}
+            {data.cards.medianDifficulty !== null && <Difficulty data={data} />}
+          </div>}
+      </>;
+    }
+  }
+
+  return <div className="statistics @container mx-auto max-w-3xl space-y-10 px-3 pb-16">
+    <h1 className="sr-only">Statistics</h1>
+    {actions && data && data.days.length > 0 && createPortal(
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button size="sm" variant="ghost" aria-label={`Statistics period: ${PERIODS[period].name}`} />}>
+          {PERIODS[period].name}<ChevronDown />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuRadioGroup value={PERIODS[period].id}
+            onValueChange={value => update({ period: PERIODS.find(item => item.id === value)?.id })}>
+            {PERIODS.map(item => <DropdownMenuRadioItem key={item.id} value={item.id} closeOnClick>{item.name}</DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>, actions)}
+    {body}
+  </div>;
+}

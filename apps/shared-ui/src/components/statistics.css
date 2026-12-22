@@ -1,0 +1,19 @@
+/* Card states follow the review counts (new, learning, due); answers follow
+   the grade buttons. Both sets pass the dataviz colour-vision checks. */
+.statistics {
+    --stat-new: #00a6f4;
+    --stat-learning: #fb2c36;
+    --stat-young: #00d492;
+    --stat-mature: #007a55;
+    --stat-again: #e7000b;
+    --stat-hard: #fe9a00;
+    --stat-good: #00bc7d;
+    --stat-easy: #0084d1;
+}
+
+.dark .statistics {
+    --stat-new: #0092e0;
+    --stat-young: #00b27a;
+    --stat-hard: #d08700;
+    --stat-good: #009966;
+}

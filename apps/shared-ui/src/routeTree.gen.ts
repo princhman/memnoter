@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as StatisticsRouteImport } from './routes/statistics'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ReviewRouteImport } from './routes/review'
 import { Route as QuestionsRouteImport } from './routes/questions'
@@ -17,6 +18,11 @@ import { Route as FilesIndexRouteImport } from './routes/files/index'
 import { Route as ModuleIdIndexRouteImport } from './routes/$moduleId/index'
 import { Route as FilesDocumentIdRouteImport } from './routes/files/$documentId'
 
+const StatisticsRoute = StatisticsRouteImport.update({
+  id: '/statistics',
+  path: '/statistics',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -58,6 +64,7 @@ export interface FileRoutesByFullPath {
   '/questions': typeof QuestionsRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
+  '/statistics': typeof StatisticsRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId/': typeof ModuleIdIndexRoute
   '/files/': typeof FilesIndexRoute
@@ -67,6 +74,7 @@ export interface FileRoutesByTo {
   '/questions': typeof QuestionsRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
+  '/statistics': typeof StatisticsRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId': typeof ModuleIdIndexRoute
   '/files': typeof FilesIndexRoute
@@ -77,6 +85,7 @@ export interface FileRoutesById {
   '/questions': typeof QuestionsRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
+  '/statistics': typeof StatisticsRoute
   '/files/$documentId': typeof FilesDocumentIdRoute
   '/$moduleId/': typeof ModuleIdIndexRoute
   '/files/': typeof FilesIndexRoute
@@ -88,6 +97,7 @@ export interface FileRouteTypes {
     | '/questions'
     | '/review'
     | '/settings'
+    | '/statistics'
     | '/files/$documentId'
     | '/$moduleId/'
     | '/files/'
@@ -97,6 +107,7 @@ export interface FileRouteTypes {
     | '/questions'
     | '/review'
     | '/settings'
+    | '/statistics'
     | '/files/$documentId'
     | '/$moduleId'
     | '/files'
@@ -106,6 +117,7 @@ export interface FileRouteTypes {
     | '/questions'
     | '/review'
     | '/settings'
+    | '/statistics'
     | '/files/$documentId'
     | '/$moduleId/'
     | '/files/'
@@ -116,6 +128,7 @@ export interface RootRouteChildren {
   QuestionsRoute: typeof QuestionsRoute
   ReviewRoute: typeof ReviewRoute
   SettingsRoute: typeof SettingsRoute
+  StatisticsRoute: typeof StatisticsRoute
   FilesDocumentIdRoute: typeof FilesDocumentIdRoute
   ModuleIdIndexRoute: typeof ModuleIdIndexRoute
   FilesIndexRoute: typeof FilesIndexRoute
@@ -123,6 +136,13 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/statistics': {
+      id: '/statistics'
+      path: '/statistics'
+      fullPath: '/statistics'
+      preLoaderRoute: typeof StatisticsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -180,6 +200,7 @@ const rootRouteChildren: RootRouteChildren = {
   QuestionsRoute: QuestionsRoute,
   ReviewRoute: ReviewRoute,
   SettingsRoute: SettingsRoute,
+  StatisticsRoute: StatisticsRoute,
   FilesDocumentIdRoute: FilesDocumentIdRoute,
   ModuleIdIndexRoute: ModuleIdIndexRoute,
   FilesIndexRoute: FilesIndexRoute,

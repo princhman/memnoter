@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
-import { isShowingModule } from "@/lib/open-module";
+import { isShowingModule, openModuleId } from "@/lib/open-module";
 import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
 import { FilesPanelButton, PdfHeaderActions } from "@/components/pdf-header-actions";
@@ -35,7 +35,7 @@ import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ToolButton } from "@/components/ui/tool-button";
-import { ArrowLeft, ArrowRight, Layers, Settings } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChartColumn, Layers, Settings } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
@@ -176,7 +176,7 @@ const NormalRootLayout = () => {
   const layout = useRouterState({ select: state => {
     const path = state.location.pathname;
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
-    return ["/", "/review", "/settings"].includes(path) ? "page" : "pane";
+    return ["/", "/review", "/settings", "/statistics"].includes(path) ? "page" : "pane";
   } });
   const isPdfReader = layout === "pdf";
   const compactPdfHeader = IS_IPAD && isPdfReader;
@@ -186,6 +186,14 @@ const NormalRootLayout = () => {
   const router = useRouter();
   useCommand({ id: "review.all", icon: Layers, title: "Review all cards", keywords: ["flashcards"],
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
+  });
+  // Scoped to the module in view, like Anki's statistics for the current deck.
+  const openStatistics = useCallback(() => {
+    const scope = openModuleId(router.state.matches) ?? (router.state.location.search as { module?: string }).module;
+    return navigate({ to: "/statistics", search: scope ? { module: scope } : {} });
+  }, [navigate, router]);
+  useCommand({ id: "statistics.open", icon: ChartColumn, title: "Statistics", keywords: ["stats", "retention", "reviews"],
+    run: openStatistics,
   });
   useCommand({
     ...action("settings.open"), icon: Settings,

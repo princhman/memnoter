@@ -39,11 +39,12 @@ export function FileBreadcrumb() {
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
+  const isStatistics = !!matchRoute({ to: "/statistics" });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
-  const moduleId = match && !isSettings && !isReview && !isFiles && !isQuestions ? match.moduleId : null;
+  const moduleId = match && !isSettings && !isStatistics && !isReview && !isFiles && !isQuestions ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const bankEnabled = useBankGate();
@@ -112,13 +113,13 @@ export function FileBreadcrumb() {
               <>
                 {!isSettings && <>
                   <BreadcrumbItem className="min-w-0 overflow-visible!">
-                    <ModuleScopeMenu page="home" selected={search.module}
-                      onSelect={module => void navigate({ to: "/", search: { module }, replace: true, resetScroll: false })} />
+                    <ModuleScopeMenu page={isStatistics ? "statistics" : "home"} selected={search.module}
+                      onSelect={module => void navigate({ to: isStatistics ? "/statistics" : "/", search: previous => ({ ...previous, module }), replace: true, resetScroll: false })} />
                   </BreadcrumbItem>
                   <BreadcrumbSeparator>/</BreadcrumbSeparator>
                 </>}
                 <BreadcrumbItem className="shrink-0">
-                  <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "Home"}</BreadcrumbPage>
+                  <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : isStatistics ? "Statistics" : "Home"}</BreadcrumbPage>
                 </BreadcrumbItem>
               </>
             )}

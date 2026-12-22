@@ -16,6 +16,7 @@ pub mod sidebar;
 pub mod sync;
 use cards::migrate_flashcards;
 mod activity;
+mod statistics;
 mod db;
 pub use db::Db;
 pub(crate) use db::*;
