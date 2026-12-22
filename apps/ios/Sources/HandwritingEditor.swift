@@ -534,25 +534,58 @@ import SwiftUI
     }
 }
 
-private struct HandwritingCanvasSurface: UIViewRepresentable {
-    let model: HandwritingModel
-    func makeUIView(context: Context) -> UIView {
-        let surface = UIView()
-        let canvas = model.canvas
-        canvas.frame = surface.bounds
-        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        surface.addSubview(canvas)
-        return surface
+private final class HandwritingAccessibilitySurface: UIView {
+    let canvas: DrawingCanvas
+    private lazy var drawingElement: UIAccessibilityElement = {
+        let element = UIAccessibilityElement(accessibilityContainer: self)
+        element.accessibilityLabel = canvas.accessibilityLabel
+        element.accessibilityTraits = .allowsDirectInteraction
+        return element
+    }()
+    private lazy var imageElement: UIAccessibilityElement = {
+        let element = UIAccessibilityElement(accessibilityContainer: self)
+        element.accessibilityLabel = "Selected image"
+        element.accessibilityTraits = [.image, .selected]
+        element.accessibilityCustomActions = canvas.imageLayer?.selectionActions()
+        return element
+    }()
+    private lazy var selectImage = UIAccessibilityCustomAction(name: "Select next image") { [weak self] _ in
+        self?.canvas.imageLayer?.selectNextImage() ?? false
     }
 
-    func updateUIView(_ view: UIView, context: Context) {
+    init(canvas: DrawingCanvas) {
+        self.canvas = canvas
+        super.init(frame: .zero)
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(canvas)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var accessibilityElements: [Any]? {
+        get {
+            guard canvas.handwritingWhiteboard else { return super.accessibilityElements }
+            drawingElement.accessibilityFrameInContainerSpace = bounds
+            let selecting = canvas.imageLayer.map { $0.isSelecting && !$0.images.isEmpty } ?? false
+            drawingElement.accessibilityCustomActions = selecting ? [selectImage] : nil
+            guard let frame = canvas.imageLayer?.selectedFrame(in: self) else { return [drawingElement] }
+            imageElement.accessibilityFrameInContainerSpace = frame
+            return [drawingElement, imageElement]
+        }
+        set { super.accessibilityElements = newValue }
+    }
+}
+
+private struct HandwritingCanvasSurface: UIViewRepresentable {
+    let model: HandwritingModel
+    func makeUIView(context: Context) -> HandwritingAccessibilitySurface {
+        HandwritingAccessibilitySurface(canvas: model.canvas)
+    }
+
+    func updateUIView(_ view: HandwritingAccessibilitySurface, context: Context) {
         let whiteboard = model.layout == .whiteboard
         // PencilKit exposes a separate accessibility element for each visible
         // stroke. Keep an accessible drawing surface with direct touch while
         // avoiding a tree that has to be rebuilt as thousands of strokes pan.
-        view.isAccessibilityElement = whiteboard
-        view.accessibilityLabel = whiteboard ? model.canvas.accessibilityLabel : nil
-        view.accessibilityTraits = whiteboard ? .allowsDirectInteraction : []
         model.canvas.accessibilityElementsHidden = whiteboard
         // The first size pass can follow the read on a fast local file.
         DispatchQueue.main.async { model.placeInitialViewport() }

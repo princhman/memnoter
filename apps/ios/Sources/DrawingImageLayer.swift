@@ -184,6 +184,46 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     var canDelete: Bool { selection != nil && canEdit() && !isDragging }
     var canPaste: Bool { canEdit() && !isDragging && importing == nil && UIPasteboard.general.hasImages }
 
+    func selectNextImage() -> Bool {
+        guard isSelecting, canEdit(), !images.isEmpty else { return false }
+        let next = images.firstIndex { $0.id == selection }.map { ($0 + 1) % images.count } ?? 0
+        select(images[next].id)
+        return true
+    }
+
+    func selectedFrame(in surface: UIView) -> CGRect? {
+        guard selection != nil, let canvas else { return nil }
+        let frame = outline.frame.intersection(canvas.bounds)
+        return frame.isEmpty || frame.isNull ? nil : canvas.convert(frame, to: surface)
+    }
+
+    func selectionActions() -> [UIAccessibilityCustomAction] {
+        [
+            UIAccessibilityCustomAction(name: "Move left") { [weak self] _ in self?.adjustSelection(dx: -24) ?? false },
+            UIAccessibilityCustomAction(name: "Move right") { [weak self] _ in self?.adjustSelection(dx: 24) ?? false },
+            UIAccessibilityCustomAction(name: "Move up") { [weak self] _ in self?.adjustSelection(dy: -24) ?? false },
+            UIAccessibilityCustomAction(name: "Move down") { [weak self] _ in self?.adjustSelection(dy: 24) ?? false },
+            UIAccessibilityCustomAction(name: "Enlarge image") { [weak self] _ in self?.adjustSelection(scale: 1.1) ?? false },
+            UIAccessibilityCustomAction(name: "Shrink image") { [weak self] _ in self?.adjustSelection(scale: 0.9) ?? false },
+            UIAccessibilityCustomAction(name: "Delete image") { [weak self] _ in
+                guard let self, canDelete else { return false }
+                removeSelected()
+                return true
+            },
+        ]
+    }
+
+    private func adjustSelection(dx: CGFloat = 0, dy: CGFloat = 0, scale: CGFloat = 1) -> Bool {
+        guard canDelete, zoom > 0, let index = images.firstIndex(where: { $0.id == selection }) else { return false }
+        var replacement = images
+        let frame = replacement[index].frame
+        let next = scale == 1 ? constrained(frame.offsetBy(dx: dx / zoom, dy: dy / zoom)) : resized(frame, scale: scale)
+        guard next != frame else { return false }
+        replacement[index].frame = next
+        replaceImages(replacement, selecting: selection)
+        return true
+    }
+
     func paste() {
         guard let canvas else { return }
         paste(at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
@@ -310,6 +350,14 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         CGRect(x: outline.frame.maxX - 22, y: outline.frame.maxY - 22, width: 44, height: 44).contains(point)
     }
 
+    private func resized(_ frame: CGRect, scale: CGFloat) -> CGRect {
+        let maximum = min((pageWidth.map { $0 - frame.minX } ?? .infinity) / frame.width,
+                          DrawingImage.maximumCanvasSide / max(frame.width, frame.height))
+        let minimum = min(1, 24 / (hypot(frame.width, frame.height) * zoom))
+        let factor = min(maximum, max(minimum, scale))
+        return CGRect(origin: frame.origin, size: CGSize(width: frame.width * factor, height: frame.height * factor))
+    }
+
     @objc private func dragImage(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
@@ -327,10 +375,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
             if drag.resizing {
                 let diagonal = hypot(frame.width, frame.height)
                 let motion = dx * (frame.width / diagonal) + dy * (frame.height / diagonal)
-                let maximum = min((pageWidth.map { $0 - frame.minX } ?? .infinity) / frame.width,
-                                  DrawingImage.maximumCanvasSide / max(frame.width, frame.height))
-                let scale = min(maximum, max(min(1, 24 / (diagonal * zoom)), 1 + motion / diagonal))
-                next = CGRect(origin: frame.origin, size: CGSize(width: frame.width * scale, height: frame.height * scale))
+                next = resized(frame, scale: 1 + motion / diagonal)
             } else {
                 next = constrained(frame.offsetBy(dx: dx, dy: dy))
             }
