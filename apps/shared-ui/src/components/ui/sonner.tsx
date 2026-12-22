@@ -2,6 +2,8 @@ import type { CSSProperties } from "react";
 import { Toaster as Sonner } from "sonner";
 import { CircleCheckIcon, InfoIcon, Loader2Icon, OctagonXIcon, TriangleAlertIcon } from "lucide-react";
 import { useDarkTheme } from "@/hooks/use-dark-theme";
+import { cn } from "@/lib/utils";
+import { buttonVariants } from "./button";
 
 const margin = 16;
 const offset = {
@@ -20,6 +22,10 @@ const Toaster = () => {
       offset={offset}
       mobileOffset={offset}
       className="toaster group"
+      toastOptions={{ classNames: {
+        actionButton: cn(buttonVariants({ variant: "secondary", size: "sm", className: "min-h-7" })),
+        cancelButton: cn(buttonVariants({ variant: "ghost", size: "sm", className: "min-h-7" })),
+      } }}
       icons={{
         success: <CircleCheckIcon className="size-4" />,
         info: <InfoIcon className="size-4" />,
@@ -28,6 +34,7 @@ const Toaster = () => {
         loading: <Loader2Icon className="size-4 animate-spin" />,
       }}
       style={{
+        fontFamily: "var(--font-sans)",
         "--normal-bg": "var(--popover)",
         "--normal-text": "var(--popover-foreground)",
         "--normal-border": "var(--border)",

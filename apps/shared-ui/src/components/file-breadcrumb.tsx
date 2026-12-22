@@ -91,10 +91,10 @@ export function FileBreadcrumb() {
       {!desktop && <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />}
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
-          <FileBreadcrumbList compact={!!studyTitle}>
+          <FileBreadcrumbList>
             {moduleId || isFiles || isReview || isCards || isStatistics || isQuestions ? (
               <>
-                <BreadcrumbItem className="overflow-visible!">
+                <BreadcrumbItem className={cn("overflow-visible!", studyTitle && "max-w-1/2 shrink-0")}>
                   {isStatistics
                     ? <ModuleScopeMenu page="statistics" selected={scopedModuleId}
                         onSelect={module => void navigate({ to: "/statistics", search: previous => ({ ...previous, module }), state: true, replace: true, resetScroll: false })} />

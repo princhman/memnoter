@@ -2535,9 +2535,21 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 [data-sonner-toast][data-styled="true"] [data-button] {
   max-width: 100%;
   height: auto;
-  min-height: 24px;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* Sonner's unlayered button styles otherwise override the app's Button utilities. */
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] button[data-button] {
+  background: revert-layer;
+  border: revert-layer;
+  border-radius: revert-layer;
+  box-shadow: revert-layer;
+  color: revert-layer;
+  display: revert-layer;
+  font-size: revert-layer;
+  padding-inline: revert-layer;
+  transition: revert-layer;
 }
 
 /* Reserve the opener's exact text width, like ordinary card separators. */

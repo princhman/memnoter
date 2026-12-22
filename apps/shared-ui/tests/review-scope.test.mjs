@@ -726,7 +726,15 @@ test("the Review hub keeps its card and clears the controls with a bottom-right 
 
     const toaster = page.locator('[data-sonner-toaster][data-x-position="right"][data-y-position="bottom"]');
     const toast = toaster.locator('[data-sonner-toast][data-mounted="true"]').filter({ hasText: "Flagged red" });
-    await toast.getByRole("button", { name: "Undo", exact: true }).waitFor();
+    const undoToast = toast.getByRole("button", { name: "Undo", exact: true });
+    await undoToast.waitFor();
+    const appearance = element => {
+      const { fontFamily, fontSize, borderRadius } = getComputedStyle(element);
+      return { fontFamily, fontSize, borderRadius };
+    };
+    const buttonAppearance = await cards.evaluate(appearance);
+    assert.deepEqual(await undoToast.evaluate(appearance), buttonAppearance);
+    assert.equal(await toast.evaluate(element => getComputedStyle(element).fontFamily), buttonAppearance.fontFamily);
     const below = ({ y, height }) => y + height;
     const toastPosition = await toast.boundingBox();
     assert.equal(toastPosition.x + toastPosition.width, 900 - 16);
