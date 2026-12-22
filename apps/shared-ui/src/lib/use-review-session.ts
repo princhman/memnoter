@@ -9,8 +9,8 @@ import { startOfDay, subscribeDay } from './day-clock';
 
 const currentDay = () => startOfDay(Date.now());
 
-export function useReviewSession(moduleId?: string, autoLoad = true, source?: ReviewSource) {
-  const [session] = useState(() => new ReviewSession());
+export function useReviewSession(moduleId?: string, autoLoad = true, source?: ReviewSource, resumed?: ReviewSession) {
+  const [session] = useState(() => resumed ?? new ReviewSession());
   // Refresh the local cutoff consumers at midnight. The session tracks its study day.
   const day = useSyncExternalStore(subscribeDay, currentDay);
   const cutoff = useCreatedAtCutoff();

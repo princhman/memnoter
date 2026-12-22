@@ -23,7 +23,7 @@ export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSec
 }
 
 export function ModuleScopeMenu({ page, selected: scope, onSelect }: {
-  page: ModuleSection | "home";
+  page: ModuleSection | "home" | "statistics";
   selected?: string;
   onSelect: (id?: string) => void;
 }) {

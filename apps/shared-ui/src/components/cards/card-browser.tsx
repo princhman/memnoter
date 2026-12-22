@@ -198,7 +198,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
       persistCardBrowserView(moduleId);
       setModulePage(card.moduleId, "notes");
       requestCardReveal({ moduleId: card.moduleId, cardId: card.id });
-      await router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnToCards: true } });
+      await router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnTo: "cards" } });
     } catch {
       toast.error("Could not open the card’s note");
     }
@@ -275,7 +275,7 @@ export function CardBrowser({ moduleId }: { moduleId?: string }) {
         // The queue always respects suspensions and active burials.
         persistCardBrowserView(moduleId);
         const cardStudy = stageCardStudy([...selected], moduleId);
-        void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { returnToCards: true } });
+        void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { returnTo: "cards" } });
         break;
       }
       case "tags":

@@ -10,6 +10,8 @@ import { action, formatKeys } from "@/lib/shortcuts";
 import { CardCounts } from "@/components/card-counts";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { openReview } from "@/components/card-navigation-guard";
+import { useExpireParkedReview } from "@/lib/review-resume";
+import { useBackToReview, useOpenStatistics, useStatisticsShortcut } from "@/hooks/use-statistics";
 import { BackupEditsDialog, notifyOfBackupEdits } from "@/components/settings/backup-edits-dialog";
 import { useLocalBackup } from "@/lib/local-backup";
 import { bootstrapNotes } from "@/lib/bootstrap";
@@ -164,12 +166,19 @@ function SectionShortcuts() {
 
 function ReviewActions() {
   const cardsPage = useRouterState({ select: state => state.location.pathname === "/cards" });
+  const reviewPage = useRouterState({ select: state => state.location.pathname === "/review" });
+  const openStatistics = useOpenStatistics();
   const reviewCounts = useSelector(reviewActionsStore, (state) => state?.counts);
   // A worksheet owns the header actions; card review does not belong there.
   const worksheetOpen = useAnyWorksheetOpen() !== null;
   const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
   if (cardsPage) return null;
-  return reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />;
+  return <>
+    {reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />}
+    {reviewPage && <ToolButton label="Statistics" hint={formatKeys(action("navigation.statistics").keys)} side="bottom" onClick={() => void openStatistics()}>
+      <ChartColumn />
+    </ToolButton>}
+  </>;
 }
 
 const NormalRootLayout = () => {
@@ -181,7 +190,12 @@ const NormalRootLayout = () => {
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
     return ["/", "/review", "/settings", "/statistics"].includes(path) ? "page" : "pane";
   } });
-  const returnToCards = useRouterState({ select: state => state.location.state.returnToCards });
+  const returnTo = useRouterState({ select: state => state.location.state.returnTo });
+  useExpireParkedReview(useRouterState({ select: state => state.location.pathname }), returnTo);
+  const statisticsPage = useRouterState({ select: state => state.location.pathname === "/statistics" });
+  const backToReview = useBackToReview();
+  const openStatistics = useOpenStatistics();
+  useStatisticsShortcut(openStatistics);
   const isPdfReader = layout === "pdf";
   const compactPdfHeader = IS_IPAD && isPdfReader;
   const ownScroll = layout !== "page";
@@ -196,7 +210,7 @@ const NormalRootLayout = () => {
     run: async () => { await navigate({ to: "/cards", search: { module: sectionScope } }); },
   });
   useCommand({ ...action("navigation.statistics"), icon: ChartColumn, keywords: ["stats", "retention", "reviews", "activity"],
-    run: async () => { await navigate({ to: "/statistics", search: { module: sectionScope } }); },
+    run: openStatistics,
   });
   useCommand({
     ...action("settings.open"), icon: Settings,
@@ -307,7 +321,9 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC ? <NavigationButtons /> : returnToCards &&
+              {isTauri() && IS_MAC ? <NavigationButtons /> : statisticsPage
+                ? <ToolButton label="Back to Review" side="bottom" onClick={backToReview}><ArrowLeft /></ToolButton>
+                : returnTo === "cards" &&
                 <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}
               <div id="history-actions">{!(isTauri() && IS_MAC) && <UndoRedo />}</div>
             </div>

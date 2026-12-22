@@ -49,7 +49,7 @@ export function FileBreadcrumb() {
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const bankEnabled = useBankGate();
-  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : isCards ? "cards" : isStatistics ? "statistics" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
+  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview || isStatistics ? "review" : isCards ? "cards" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
   const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isCards || isStatistics || isQuestions) ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
@@ -74,6 +74,7 @@ export function FileBreadcrumb() {
         }
         break;
       case "review":
+        if (isStatistics) { void navigateSection("review", scopedModuleId); break; }
         // The review page is also its section root. Keep the current session.
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
@@ -89,7 +90,10 @@ export function FileBreadcrumb() {
             {moduleId || isFiles || isReview || isCards || isStatistics || isQuestions ? (
               <>
                 <BreadcrumbItem className="overflow-visible!">
-                  <ReviewScopeMenu page={page} current={scopedModuleId} />
+                  {isStatistics
+                    ? <ModuleScopeMenu page="statistics" selected={scopedModuleId}
+                        onSelect={module => void navigate({ to: "/statistics", search: previous => ({ ...previous, module }), state: true, replace: true, resetScroll: false })} />
+                    : <ReviewScopeMenu page={page} current={scopedModuleId} />}
                 </BreadcrumbItem>
                 <BreadcrumbSeparator>/</BreadcrumbSeparator>
                 {/* Keep the section controls padded without adding to either separator gap. */}
@@ -98,9 +102,16 @@ export function FileBreadcrumb() {
                     page={page}
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
-                    onSectionRoot={desktop && !isCards && !isStatistics ? onSectionRoot : undefined}
+                    onReview={isStatistics ? () => void navigateSection("review", scopedModuleId) : undefined}
+                    onSectionRoot={desktop && !isCards ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
+                {isStatistics && <>
+                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                  <BreadcrumbItem className="shrink-0">
+                    <BreadcrumbPage data-tauri-drag-region="deep">Statistics</BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>}
                 {pdf && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0">

@@ -3,7 +3,7 @@ import { useModuleSectionNavigation, useModuleSectionScope, type ModuleSection }
 import { acceptsAppShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { useBankGate } from "@/lib/question-bank";
 
-const SECTIONS: readonly ModuleSection[] = ["notes", "files", "questions", "review", "cards", "statistics"];
+const SECTIONS: readonly ModuleSection[] = ["notes", "files", "questions", "review", "cards"];
 
 export function useSectionNavigationShortcuts() {
   const navigateSection = useModuleSectionNavigation();

@@ -36,6 +36,10 @@ const currentDay = () => startOfDay(Date.now());
 const noDay = () => null;
 const subscribeNoDay = () => () => {};
 
+export function createdAtCutoff() {
+  return appStore.state.skipCardsCreatedToday ? currentDay() : null;
+}
+
 export function useCreatedAtCutoff() {
   const enabled = useSelector(appStore, (state) => state.skipCardsCreatedToday);
   return useSyncExternalStore(enabled ? subscribeDay : subscribeNoDay, enabled ? currentDay : noDay);

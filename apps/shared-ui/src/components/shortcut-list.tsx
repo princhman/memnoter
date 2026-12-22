@@ -3,7 +3,7 @@ import { capabilities } from "@/lib/backend";
 import { action, formatKeys, HOME_ACTION_IDS } from "@/lib/shortcuts";
 
 const HOME_ACTIONS = HOME_ACTION_IDS.map(action);
-const CARD_ACTIONS = ["navigation.cards", "navigation.all.cards", "navigation.statistics", "navigation.all.statistics"].map(action);
+const CARD_ACTIONS = ["navigation.cards", "navigation.all.cards", "navigation.statistics"].map(action);
 const MAC_NAVIGATION_ACTIONS = ["navigation.back", "navigation.forward"].map(action);
 
 export function ShortcutList() {

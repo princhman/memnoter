@@ -411,7 +411,7 @@ export function Statistics() {
   const navigate = useNavigate();
   const navigateSection = useModuleSectionNavigation();
   const update = (next: Partial<typeof search>) =>
-    void navigate({ to: "/statistics", search: { ...search, ...next }, replace: true, resetScroll: false });
+    void navigate({ to: "/statistics", search: { ...search, ...next }, state: true, replace: true, resetScroll: false });
   const [actions, setActions] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     setActions(document.getElementById("home-actions-slot"));

@@ -1,6 +1,6 @@
 import { useCallback, type ReactElement } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { ChartColumn, ChevronDown, FileText, Files, CircleHelp, Layers, PanelsTopLeft } from "lucide-react";
+import { ChevronDown, FileText, Files, CircleHelp, Layers, PanelsTopLeft } from "lucide-react";
 import { openReview } from "./card-navigation-guard";
 import { useBankGate } from "@/lib/question-bank";
 import { appStore, setModulePage } from "@/lib/store";
@@ -12,8 +12,7 @@ import { IconTooltip } from "./ui/icon-tooltip";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
-export type ModuleSection = "notes" | "files" | "questions" | "review" | "cards" | "statistics";
-const LABELS: Record<ModuleSection, string> = { notes: "Notes", files: "Files", questions: "Questions", review: "Review", cards: "Cards", statistics: "Statistics" };
+export type ModuleSection = "notes" | "files" | "questions" | "review" | "cards";
 
 // Shared pages retain their explicit scope, including All modules. A PDF
 // reader inherits its document's module rather than the last note's module.
@@ -40,8 +39,6 @@ export function useModuleSectionNavigation() {
       await openReview(() => navigate({ to: "/review", search: moduleId ? { module: moduleId } : {} }));
     } else if (section === "cards") {
       await navigate({ to: "/cards", search: moduleId ? { module: moduleId } : {} });
-    } else if (section === "statistics") {
-      await navigate({ to: "/statistics", search: moduleId ? { module: moduleId } : {} });
     } else if (section === "files") {
       await navigate({ to: "/files", search: moduleId ? { module: moduleId } : {} });
     } else if (section === "questions") {
@@ -66,20 +63,22 @@ export function useModuleSectionNavigation() {
 }
 
 export function SectionTooltip({ section, children, allModules = false }: { section: ModuleSection; children: ReactElement; allModules?: boolean }) {
-  const label = LABELS[section];
+  const label = { notes: "Notes", files: "Files", questions: "Questions", review: "Review", cards: "Cards" }[section];
   const keys = action(allModules && section !== "notes" ? `navigation.all.${section}` : `navigation.${section}`).keys;
   return <IconTooltip label={label} hint={formatKeys(keys)} side="right">{children}</IconTooltip>;
 }
 
-export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
+export function ModuleSectionMenu({ page, moduleId, onNotes, onReview, onSectionRoot }: {
   page: ModuleSection;
   moduleId?: string;
   onNotes?: () => void;
+  // Set on a view of Review, such as Statistics.
+  onReview?: () => void;
   onSectionRoot?: () => void;
 }) {
   const bankEnabled = useBankGate();
   const navigateSection = useModuleSectionNavigation();
-  const label = LABELS[page];
+  const label = { notes: "Notes", files: "Files", questions: "Questions", review: "Review", cards: "Cards" }[page];
   return <DropdownMenu>
     {onSectionRoot ? (
       <span className="inline-flex! items-center gap-0 overflow-visible! rounded-[min(var(--radius-md),10px)] transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50">
@@ -100,9 +99,8 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onSectionRoot }: {
         <SectionTooltip section="notes"><DropdownMenuRadioItem value="notes" closeOnClick onClick={() => { if (page === "notes") onNotes?.(); }}><FileText aria-hidden="true" />Notes</DropdownMenuRadioItem></SectionTooltip>
         <SectionTooltip section="files"><DropdownMenuRadioItem value="files" closeOnClick onClick={() => { if (page === "files") void navigateSection("files", moduleId); }}><Files aria-hidden="true" />Files</DropdownMenuRadioItem></SectionTooltip>
         {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}
-        <SectionTooltip section="review"><DropdownMenuRadioItem value="review" closeOnClick><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
+        <SectionTooltip section="review"><DropdownMenuRadioItem value="review" closeOnClick onClick={() => { if (page === "review") onReview?.(); }}><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
         <SectionTooltip section="cards"><DropdownMenuRadioItem value="cards" closeOnClick><PanelsTopLeft aria-hidden="true" />Cards</DropdownMenuRadioItem></SectionTooltip>
-        <SectionTooltip section="statistics"><DropdownMenuRadioItem value="statistics" closeOnClick><ChartColumn aria-hidden="true" />Statistics</DropdownMenuRadioItem></SectionTooltip>
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
   </DropdownMenu>;

@@ -1,29 +1,36 @@
 import { MiddleTruncate } from "@/components/middle-truncate";
 import { Kbd } from "@/components/ui/kbd";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { ReviewStatus, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
 import { CardFace } from "@/components/card-face";
 import { ReviewControls } from "@/components/review-controls";
-import { flushCardSyncs } from "@/lib/card-sync";
+import { createdAtCutoff, flushCardSyncs } from "@/lib/card-sync";
 import { GRADES } from "@/lib/fsrs";
 import { setModulePage } from "@/lib/store";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { useReviewSession } from "@/lib/use-review-session";
+import { clearParkedReview, parkedReview, parkReview } from "@/lib/review-resume";
 
 import { cardStudySource } from "@/lib/card-study-selection";
 
 type ReviewSearch = { module?: string; cardStudy?: string };
 
 export const Route = createFileRoute("/review")({
-  beforeLoad: () => flushCardSyncs(),
   validateSearch: (search: Record<string, unknown>): ReviewSearch => ({
     module: typeof search.module === "string" ? search.module : undefined,
     cardStudy: typeof search.cardStudy === "string" ? search.cardStudy : undefined,
   }),
+  beforeLoad: async ({ search }) => {
+    await flushCardSyncs();
+    // Reload a resumed review first, so it never shows the card as it was before the edit.
+    const session = parkedReview(search);
+    const source = search.cardStudy ? cardStudySource(search.cardStudy) : { moduleId: search.module };
+    if (session && source) await session.loadSource(source, createdAtCutoff());
+  },
   component: Review,
 });
 
@@ -38,8 +45,10 @@ function Review() {
   const { module: moduleId, cardStudy } = Route.useSearch();
   const selection = cardStudySource(cardStudy);
   const router = useRouter();
+  const [resumed] = useState(() => parkedReview({ module: moduleId, cardStudy }));
+  useEffect(() => clearParkedReview(), []);
   const { session, queue, card, cardReady, skipped, loading, busy, now, revealed, reviewed, error, unindexed, preview,
-    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !cardStudy || !!selection, selection);
+    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId, !cardStudy || !!selection, selection, resumed);
   const { reveal, rate, undo, redo, showNow } = session;
   const source = card ? [...(moduleId ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
 
@@ -60,8 +69,13 @@ function Review() {
             void router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId } });
           }
         : null,
+      // Statistics is a view of this review: going back picks it up.
+      statistics: () => {
+        parkReview(session, { module: moduleId, cardStudy });
+        void router.navigate({ to: "/statistics", search: moduleId ? { module: moduleId } : {}, state: { returnTo: "review" } });
+      },
     }));
-  }, [counts, currentKind, canUndo, canRedo, undo, redo, card, router]);
+  }, [counts, currentKind, canUndo, canRedo, undo, redo, card, router, session, moduleId, cardStudy]);
   useEffect(() => () => reviewActionsStore.setState(() => null), []);
 
   // The app menu's Undo and Redo, and ⌘Z and ⌘⇧Z, act on grades here.
