@@ -1,7 +1,8 @@
 import { endOfDay } from './day-clock';
 import { siblingOf } from './card-id';
 import { cardCountKind } from './card-count-kind';
-import { setCardState, studyDay, undoCardState, type CardStateEdit, type CardStateUndoToken, type ReviewSource } from './card-state';
+import { cardHistory, setCardState, studyDay, undoCardState, type CardStateEdit, type CardStateUndoToken, type ReviewSource } from './card-state';
+import { isLeech } from './card-leech';
 import { call } from './backend';
 import { writeCards } from './card-writes';
 import { backfillCards } from './card-backfill';
@@ -22,8 +23,8 @@ type GradeStep = {
   receipt?: GradeUndo;
   replayEffects?: CardStateUndoToken;
 };
-type HistoryStep = GradeStep
-  | { kind: 'state'; before: StoredCard; token: CardStateUndoToken }
+export type HistoryStep = GradeStep
+  | { kind: 'state'; before: StoredCard; token: CardStateUndoToken; stays: boolean }
   | { kind: 'cram'; before: StoredCard };
 const HISTORY_READ_RETRY_DELAYS = [100, 250];
 const HISTORY_QUEUE_ERROR = 'Could not reload the review queue. Retry to continue.';
@@ -241,19 +242,25 @@ export class ReviewSession {
     this.emit();
   };
   showNow = () => { this.earlyUntil = this.snapshot.nextDueAt; this.emit(); };
-  private async action(run: (mine: number) => Promise<void>) {
+  // `run` returns true when the card stays as it is, so the face shown stays too.
+  private async action(run: (mine: number) => Promise<boolean | void>) {
     if (this.pending || this.loading || this.queue === null) return;
     this.pending = true;
     const mine = this.generation;
+    const shown = this.snapshot.card?.id;
+    let keepFace = false;
     // Track the entire operation, including sibling availability, before any
     // later scope load is allowed to read storage.
     const operation = (async () => {
-      try { await run(mine); }
+      try { keepFace = await run(mine) === true; }
       catch (error) { if (mine === this.generation) this.error = String(error); }
       finally {
         this.pending = false;
         void queryClient.invalidateQueries({ queryKey: dueCountsKey });
-        if (mine === this.generation) { this.revealed = false; this.revealedSteps = 0; this.now = Date.now(); this.earlyUntil = null; }
+        if (mine === this.generation) {
+          if (!keepFace || !shown || this.retained?.id !== shown) { this.revealed = false; this.revealedSteps = 0; }
+          this.now = Date.now(); this.earlyUntil = null;
+        }
         this.emit();
       }
     })();
@@ -270,7 +277,9 @@ export class ReviewSession {
       card: step.result.card, log: step.result.log,
     });
   }
+  // Resolves to the grade's step when it made the card a leech and suspended it.
   rate = async (rating: Grade) => {
+    let leeched: HistoryStep | undefined;
     const { card } = this.snapshot;
     if (!card || !this.snapshot.cardReady || !this.revealed) return;
     const scheduler = this.schedulers.get(this.schedulerKey(card));
@@ -289,6 +298,11 @@ export class ReviewSession {
       this.finishStep(step);
       this.reviewed++;
       if (this.source.selection) this.consumed.add(card.id);
+      // Only a lapse can make a leech, and its effects ask for a reload.
+      if (rating === 1 && step.receipt?.reload) {
+        const history = await cardHistory(card.id).catch(() => null);
+        if (history?.schedule?.metadata?.suspended && isLeech(history.schedule)) leeched = step;
+      }
       if (step.receipt?.reload || this.source.selection) return this.reloadAfterHistoryWrite(mine);
       const remaining = (this.queue ?? []).filter(queued => queued.id !== card.id);
       const hasSibling = card.kind === 'basic' && remaining.some(queued => queued.kind === 'basic' && queued.moduleId === card.moduleId && queued.id === siblingOf(card.id));
@@ -300,6 +314,7 @@ export class ReviewSession {
       const rated = { ...card, ...step.result.card, storedReps: undefined, queueDueAt: undefined };
       this.queue = reviewDueAt(rated) < this.dayEnd ? [...rest, rated] : rest;
     });
+    return leeched;
   };
   private finishStep(step: HistoryStep) {
     this.error = null;
@@ -307,15 +322,24 @@ export class ReviewSession {
     this.undoSteps.push(step);
     this.redoSteps = [];
   }
-  editCurrentCard = async (edits: CardStateEdit[]) => {
+  // Resolves to the history step, or nothing when nothing changed. Edits can be
+  // computed once grading is held off, so they land on the card shown now.
+  editCurrentCard = async (edits: CardStateEdit[] | (() => Promise<CardStateEdit[]>)) => {
     const { card } = this.snapshot;
     if (!card) return;
+    let done: HistoryStep | undefined;
     await this.action(async mine => {
-      const token = await setCardState([card.id], edits);
-      if (mine !== this.generation || token.length === 0) return;
-      this.finishStep({ kind: 'state', before: card, token });
-      await this.reloadAfterHistoryWrite(mine);
+      const changes = typeof edits === 'function' ? await edits() : edits;
+      const token = await setCardState([card.id], changes);
+      if (mine !== this.generation || token.length === 0) return true;
+      // A flag or tag leaves the card where it is in the queue.
+      const stays = changes.every(edit => edit.field === 'flag' || edit.field === 'tags');
+      done = { kind: 'state', before: card, token, stays };
+      this.finishStep(done);
+      await this.reloadAfterHistoryWrite(mine, stays ? card : undefined);
+      return stays;
     });
+    return done;
   };
   private async reloadAfterHistoryWrite(mine: number, restored?: StoredCard) {
     for (let attempt = 0; mine === this.generation; attempt++) {
@@ -326,7 +350,7 @@ export class ReviewSession {
           this.schedulers = schedulers;
           this.dayEnd = dayEnd;
           this.queue = cards;
-          this.retained = undefined;
+          this.retained = restored && cards.find(card => card.id === restored.id);
           this.historyReload = null;
         }
         return;
@@ -355,9 +379,10 @@ export class ReviewSession {
     ]);
     return { cards: cards.map(normalizeCard), dayEnd: day?.end ?? endOfDay(studyNow) };
   }
-  undo = async () => {
+  // With `expected`, only if that is still the latest step.
+  undo = async (expected?: HistoryStep) => {
     const step = this.undoSteps[this.undoSteps.length - 1];
-    if (!step) return;
+    if (!step || expected && step !== expected) return;
     await this.action(async mine => {
       if (step.kind === 'grade') {
         step.replayEffects = await writeCards<CardStateUndoToken>('undo_review', {
@@ -372,7 +397,10 @@ export class ReviewSession {
       if (mine !== this.generation) return;
       this.error = null; this.undoSteps.pop(); this.redoSteps.push(step); this.retained = undefined;
       if (step.kind !== 'state') { this.reviewed--; this.consumed.delete(step.before.id); }
-      if (step.kind !== 'cram') await this.reloadAfterHistoryWrite(mine, step.before);
+      // The card the undone step was made on comes back on screen.
+      if (step.kind === 'cram') this.retained = step.before;
+      else await this.reloadAfterHistoryWrite(mine, step.before);
+      return step.kind === 'state' && step.stays;
     });
   };
   redo = async () => {
@@ -387,7 +415,9 @@ export class ReviewSession {
         this.reviewed++;
         if (this.source.selection) this.consumed.add(step.before.id);
       }
-      if (step.kind !== 'cram') await this.reloadAfterHistoryWrite(mine);
+      const stays = step.kind === 'state' && step.stays;
+      if (step.kind !== 'cram') await this.reloadAfterHistoryWrite(mine, stays ? step.before : undefined);
+      return stays;
     });
   };
 }

@@ -46,7 +46,8 @@ function ReviewHost() {
       load: async scope => { scopeRef.current = scope; setScope(scope ?? undefined); await session.load(scope ?? undefined, cutoffRef.current); },
       fileArrived: syncedFileArrived,
       reveal: session.reveal, showNow: session.showNow,
-      rate: session.rate, undo: session.undo, redo: session.redo,
+      rate: async grade => { await session.rate(grade); },
+      undo: () => session.undo(), redo: session.redo,
     };
     if (import.meta.env.DEV) {
       for (const method of ["rate", "undo", "redo", "reveal", "showNow"] as const) {
