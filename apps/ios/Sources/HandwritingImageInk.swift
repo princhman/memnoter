@@ -10,6 +10,9 @@ struct HandwritingImageInkTile: Hashable, Sendable {
     var scale: CGFloat { pow(2, CGFloat(level)) }
     var side: CGFloat { 512 / scale }
     var rect: CGRect { CGRect(x: CGFloat(column) * side, y: CGFloat(row) * side, width: side, height: side) }
+    // Adjacent opaque tiles share a little ink and paper so fractional zoom
+    // cannot expose a seam between their independently sampled edges.
+    var renderRect: CGRect { rect.insetBy(dx: -1 / scale, dy: -1 / scale) }
 
     static func covering(_ rect: CGRect, level: Int) -> [Self] {
         guard !rect.isEmpty else { return [] }
@@ -101,7 +104,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         requestID += 1
         worker?.cancel()
         worker = nil
-        let invalid = Set(renderOrder.filter { tile in dirty?.intersects(tile.rect) ?? true })
+        let invalid = Set(renderOrder.filter { tile in dirty?.intersects(tile.renderRect) ?? true })
         evict(invalid)
         refresh()
     }
@@ -188,7 +191,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         let paper = canvas.handwritingWhiteboard ? nil : canvas.paperPattern
         var requests: [RenderRequest] = []
         for tile in keys {
-            let regions = photoFrames.map { $0.intersection(tile.rect) }.filter { !$0.isEmpty }
+            let regions = photoFrames.map { $0.intersection(tile.renderRect) }.filter { !$0.isEmpty }
             switch rendered[tile] {
             case .ink(let bitmap):
                 display(tile, bitmap: bitmap, photos: visiblePhotos, zoom: zoom, paper: paper)
@@ -244,12 +247,12 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         for request in requests {
             if Task.isCancelled { break }
             let tile = request.tile
-            let visibleStrokes = strokes.filter { $0.frame.intersects(tile.rect) }
+            let visibleStrokes = strokes.filter { $0.frame.intersects(tile.renderRect) }
             let result: Rendered
             if visibleStrokes.isEmpty {
                 result = .empty
             } else if visibleStrokes.contains(where: { stroke in request.photos.contains(where: stroke.frame.intersects) }) {
-                let local = tile.rect.offsetBy(dx: -origin.x, dy: -origin.y)
+                let local = tile.renderRect.offsetBy(dx: -origin.x, dy: -origin.y)
                 let clippedDrawing = PKDrawing(strokes: visibleStrokes.map(\.stroke))
                 result = Tile.trueInk(clippedDrawing, in: local, scale: tile.scale).map(Rendered.ink) ?? .empty
             } else {
@@ -303,7 +306,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
     private var zoom: CGFloat = 0
 
     init(tile: HandwritingImageInkTile, bitmap: CGImage) {
-        world = tile.rect
+        world = tile.renderRect
         super.init(frame: CGRect(origin: .zero, size: world.size))
         isUserInteractionEnabled = false
         clipsToBounds = true
