@@ -1,15 +1,16 @@
 import { parseCardId } from "./card-id";
-import { clozeIdsOf } from "./cards";
+import { clozeIdsOf, groupOpener } from "./cards";
 import { editorHost } from "@/lib/editor-host";
 import type { Editor } from "@tiptap/core";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { useEffect } from "react";
 import { stopScrollRestore } from "@/lib/view-persistence";
 
-// A request to show a card's text in its note, from review's go-to action. It
-// waits until that note is open and has restored its view, then puts the
-// selection on its sentence or whole block. Not persisted.
-export type CardRevealRequest = { moduleId: string; cardId: string };
+// A request to show a card's text in its note, from review. It waits until that
+// note is open and has restored its view, then puts the selection on its
+// sentence or whole block, or with `caret` only a cursor where its answer ends,
+// ready to edit. Not persisted.
+export type CardRevealRequest = { moduleId: string; cardId: string; caret?: boolean };
 
 const cardRevealStore = createStore<CardRevealRequest | null>(null);
 
@@ -25,6 +26,7 @@ export function useCardReveal(editor: Editor | null, moduleId: string, ready: bo
     const card = parseCardId(request.cardId);
     let start: number | null = null;
     let end: number | null = null;
+    let caret: number | null = null;
     let image = false;
     editor.state.doc.descendants((node, pos) => {
       if (start !== null) return false;
@@ -37,9 +39,14 @@ export function useCardReveal(editor: Editor | null, moduleId: string, ready: bo
       if (node.attrs.cardId === card.blockId) {
         start = pos + 1;
         end = start + node.content.size;
+        caret = end;
+        // Typing after a group's marker would break it: end at the question.
+        const opener = groupOpener(node);
+        if (opener) caret = start + node.textBetween(0, opener.from, undefined, "\ufffc").trimEnd().length;
         if (card.kind === "cloze") {
           const cloze = clozeIdsOf(node).find(entry => entry.id === card.clozeId);
           if (cloze) {
+            caret = start + cloze.to;
             // Keep string offsets aligned with document positions, including
             // inline atoms and math. Only prose punctuation ends a sentence.
             let text = "";
@@ -67,6 +74,7 @@ export function useCardReveal(editor: Editor | null, moduleId: string, ready: bo
     // Clear that filter; the caret also unfolds any folded ancestor.
     const chain = editor.chain().showDocument();
     if (image) chain.setNodeSelection(start).run();
+    else if (request.caret) chain.setTextSelection(caret ?? start).run();
     else chain.setTextSelection({ from: start, to: end ?? start }).run();
     editor.view.focus();
 

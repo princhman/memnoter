@@ -1,3 +1,4 @@
+import * as Y from "yjs";
 import { browserHarness } from "./support/browser.mjs";
 // A grade still being written when the review switches module belongs to the
 // old session: it must not put the old module's cards or undo history into
@@ -161,8 +162,7 @@ test("cutoff reloads preserve the current answer, reviewed count and undo/redo",
     await retry.click();
     await page.getByText("Second", { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__writes), ["review_card", "undo_review", "review_card"]);
-    // Clicks, not Space and 4: Redo keeps focus, and Space skips a focused button.
-    await page.getByRole("button", { name: "Show answer" }).click();
+        await page.getByRole("button", { name: "Show answer" }).click();
     await page.getByRole("button", { name: /^Easy/ }).click();
     await page.getByText("You reviewed 2 cards.", { exact: true }).waitFor();
   } finally {
@@ -299,7 +299,7 @@ test("counts keep previous data during cutoff fetches and unkeyed schedules upda
   }
 });
 
-test("go to card selects its sentence in a long note; counts read learn / due / new", async () => {
+test("edit in note puts the caret after its sentence in a long note; counts read learn / due / new", async () => {
   const Y = await import('yjs');
   const doc = new Y.Doc();
   doc.getXmlFragment('default').insert(0, Array.from({ length: 75 }, (_, i) => {
@@ -344,9 +344,16 @@ test("go to card selects its sentence in a long note; counts read learn / due / 
         await page.screenshot({ path: `${process.env.PROOF_DIR}/PRI-317-${theme}.png` });
       }
       await page.evaluate(async () => (await import('/src/lib/store.ts')).setModulePage('a', 'questions'));
-      await page.getByRole('button', { name: 'Go to card in note', exact: true }).click();
+      await page.getByRole('button', { name: 'Edit in note', exact: true }).click();
       await page.waitForURL(`${url}/a`);
-      await page.waitForFunction(() => document.getSelection()?.toString() === 'The capital of the UK is {{London}}!');
+      await page.waitForFunction(() => {
+        const selection = document.getSelection();
+        if (!selection?.isCollapsed || !selection.anchorNode) return false;
+        const before = document.createRange();
+        before.setStart(selection.anchorNode.parentElement.closest('p'), 0);
+        before.setEnd(selection.anchorNode, selection.anchorOffset);
+        return before.toString().endsWith('{{London');
+      });
       const geometry = await page.locator('[data-card-id="target"]').evaluate(node => {
         const scroll = node.closest('.app-scroll-container');
         const rect = document.getSelection().getRangeAt(0).getBoundingClientRect(), bounds = scroll.getBoundingClientRect();
@@ -354,6 +361,8 @@ test("go to card selects its sentence in a long note; counts read learn / due / 
       });
       assert.ok(geometry.scrollTop > 0);
       assert.ok(geometry.top >= geometry.viewportTop && geometry.bottom <= geometry.viewportBottom);
+      // A selection still opens the format bubble with its pressed state (PRI-343).
+      await page.keyboard.press('Shift+Home');
       await page.getByRole('button', { name: 'Bold', exact: true }).click();
       await page.getByRole('button', { name: 'Bold', exact: true, pressed: true }).waitFor();
       if (process.env.PROOF_DIR) await page.screenshot({ path: `${process.env.PROOF_DIR}/PRI-343-${theme}.png` });
@@ -472,11 +481,14 @@ test("an empty review picks up the next day's cards with skip-today off", async 
     await page.addInitScript(() => {
       const dueAt = new Date(2026, 10, 6, 1).getTime();
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command === "modules") return [{ id: "a", name: "Alpha" }];
         if (command === "due_cards" && args.now >= dueAt) return [{
           id: "next", moduleId: "a", moduleName: "Alpha", section: [], kind: "basic",
           front: [{ type: "text", text: "Tomorrow's question" }], back: [],
           dueAt, state: 0, reps: 0,
         }];
+        // The collection has a card; none is due until tomorrow.
+        if (command === "card_schedules") return [{ id: "next" }];
         return [];
       } } });
     });
@@ -532,6 +544,145 @@ test("a missing image can be skipped, retried after sync and inspected by keyboa
     await page.keyboard.press("Enter");
     await mask.waitFor();
     assert.ok(await page.getByRole("button", { name: /Show answer/ }).isVisible());
+  } finally {
+    await page.close();
+  }
+});
+
+// Two new cards of one note, with a backend that applies grades and undos.
+async function openReviewOfNote(page) {
+  const note = new Y.Doc();
+  note.getXmlFragment("default").insert(0, ["First", "Second"].map(name => {
+    const block = new Y.XmlElement("paragraph");
+    block.setAttribute("cardId", name);
+    const text = new Y.XmlText();
+    text.insert(0, `${name} :: answer`);
+    block.insert(0, [text]);
+    return block;
+  }));
+  await page.addInitScript((state) => {
+    let callbacks = 0;
+    const cards = ["First", "Second"].map((name, index) => ({
+      id: name, moduleId: "a", moduleName: "Alpha", section: [], kind: "basic",
+      front: [{ type: "text", text: name }], back: [{ type: "text", text: "answer" }],
+      createdAt: 1, dueAt: Date.now() - 60_000 + index,
+      stability: 0, stabilityFast: 0, difficulty: 0, scheduledDays: 0, learningStep: 0,
+      state: 0, scheduleStatus: "new", lastReviewAt: null, reps: 0, lapses: 0, fsrsModel: null,
+    }));
+    window.__writes = [];
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command.startsWith("plugin:")) return ++callbacks;
+      if (command === "modules") return [{ id: "a", name: "Alpha" }];
+      if (command === "due_cards") return structuredClone(cards.filter(card => card.dueAt <= args.now));
+      if (command === "card_schedules") return structuredClone(cards);
+      if (command === "get_content") return { state, updates: [], files: [] };
+      if (command === "review_card" || command === "undo_review") {
+        window.__writes.push(command === "review_card" ? `${args.cardId} ${args.log.rating}` : `undo ${args.cardId}`);
+        Object.assign(cards.find(card => card.id === args.cardId), args.card ?? args.previous);
+        return null;
+      }
+      if (command === "add_update") return { id: 1, bytes: args.bytes };
+      if (["sync_cards", "index_note", "list_documents", "due_counts", "unindexed_card_modules", "unindexed_modules", "search_notes", "sidebar_items"].includes(command)) return [];
+      return null;
+    } } });
+  }, Array.from(Y.encodeStateAsUpdate(note)));
+  await page.goto(`${url}/review?module=a`);
+  await page.getByText("First", { exact: true }).waitFor();
+}
+
+test("Space and Enter grade Good once, and controls left by a click give the keys back", async () => {
+  const page = await browser.newPage();
+  try {
+    await openReviewOfNote(page);
+    const good = page.getByRole("button", { name: /^Good/ });
+    const writes = expected => page.waitForFunction(expected => JSON.stringify(window.__writes) === expected, JSON.stringify(expected));
+    // A held key reveals, and goes no further.
+    await page.keyboard.down("Space");
+    await good.waitFor();
+    await page.keyboard.down("Space");
+    await page.keyboard.up("Space");
+    assert.deepEqual(await page.evaluate(() => window.__writes), []);
+    await page.keyboard.press("Space");
+    await writes(["First 3"]);
+    await page.getByText("Second", { exact: true }).waitFor();
+    await page.keyboard.press("Enter");
+    await good.waitFor();
+    await page.keyboard.press("Enter");
+    await writes(["First 3", "Second 3"]);
+
+    // Clicking Undo must not leave Space pressing it again.
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await undo.click();
+    await writes(["First 3", "Second 3", "undo Second"]);
+    await page.getByText("Second", { exact: true }).waitFor();
+    await page.keyboard.press("Space");
+    await good.waitFor();
+    assert.equal((await page.evaluate(() => window.__writes)).length, 3);
+
+    // Nor a closed scope menu opening it again.
+    await page.getByRole("button", { name: "Select review module" }).click();
+    await page.getByRole("menu").waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu").waitFor({ state: "detached" });
+    await page.keyboard.press("Space");
+    await writes(["First 3", "Second 3", "undo Second", "Second 3"]);
+    assert.equal(await page.getByRole("menu").count(), 0);
+
+    await page.keyboard.press("Control+z");
+    await writes(["First 3", "Second 3", "undo Second", "Second 3", "undo Second"]);
+    await page.getByText("Second", { exact: true }).waitFor();
+    await page.keyboard.press("Control+Shift+Z");
+    await writes(["First 3", "Second 3", "undo Second", "Second 3", "undo Second", "Second 3"]);
+    await page.getByRole("heading", { name: /Next card|All caught up/ }).waitFor();
+    await page.keyboard.press("Control+z");
+    await page.getByText("Second", { exact: true }).waitFor();
+    await page.keyboard.press("Control+y");
+    await page.getByRole("heading", { name: /Next card|All caught up/ }).waitFor();
+    assert.equal((await page.evaluate(() => window.__writes)).length, 8);
+
+    // A button reached with Tab still answers to Space.
+    await page.locator("body").click({ position: { x: 5, y: 400 } });
+    for (let i = 0; i < 40 && !await undo.evaluate(el => el === document.activeElement); i++) await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+    await page.waitForFunction(() => window.__writes.length === 9);
+    assert.equal(await page.evaluate(() => window.__writes[8]), "undo Second");
+  } finally {
+    await page.close();
+  }
+});
+
+test("editing a card from review opens a caret on it and comes back to the same session", async () => {
+  const page = await browser.newPage();
+  try {
+    await openReviewOfNote(page);
+    const good = page.getByRole("button", { name: /^Good/ });
+    await page.keyboard.press("Space");
+    await good.waitFor();
+    await page.keyboard.press("Space");
+    await page.getByText("Second", { exact: true }).waitFor();
+    await page.keyboard.press("Space");
+    await good.waitFor();
+    await page.keyboard.press("e");
+    await page.waitForFunction(() => {
+      const selection = getSelection();
+      return document.activeElement?.classList.contains("tiptap") && selection.isCollapsed &&
+        selection.anchorNode.textContent.endsWith("answer") && selection.anchorOffset === selection.anchorNode.textContent.length &&
+        selection.anchorNode.parentElement.closest("p").textContent.startsWith("Second");
+    });
+    await page.getByRole("link", { name: "Back to review" }).or(page.getByRole("button", { name: "Back to review" })).click();
+    await page.getByText("Second", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /^Good/ }).count(), 1);
+    assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled());
+
+    // Leaving the note for anywhere else drops the way back.
+    await page.keyboard.press("e");
+    const back = page.getByRole("button", { name: "Back to review" });
+    await back.waitFor();
+    await page.getByText("Files", { exact: true }).click();
+    await page.waitForURL(`${url}/files`);
+    await page.goBack();
+    await page.locator(".tiptap[contenteditable=true]").waitFor();
+    assert.equal(await back.count(), 0);
   } finally {
     await page.close();
   }

@@ -18,6 +18,8 @@ const countLabel = (count: number, noun: string) => `${count.toLocaleString()} $
 
 export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => Promise<void> }) {
   const [session, setSession] = useState<AnkiSession>();
+  // The decks stay on screen until the closing dialog is gone.
+  const [open, setOpen] = useState(false);
   const active = useRef<AnkiSession | undefined>(undefined);
   const busyRef = useRef(false);
   const [selection, setSelection] = useState<AnkiSelection>({ roles: {} });
@@ -29,7 +31,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
   const [attempted, setAttempted] = useState(false);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState("");
-  const close = () => { setSession(undefined); setPrepared(undefined); };
+  const close = () => setOpen(false);
   useEffect(() => {
     let picking = false;
     let mounted = true;
@@ -43,7 +45,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
         active.current = selected;
         setSelection(defaultSelection(selected.package.decks));
         setSplitLargeDecks(true); setNames(new Map()); setFolders(new Map());
-        setStep(0); setError(""); setAttempted(false); setSession(selected);
+        setStep(0); setError(""); setAttempted(false); setSession(selected); setOpen(true);
       } catch (e) { if (mounted) importToast("error", "Could not open Anki package", [String(e)], "error details"); }
       finally { picking = false; }
     };
@@ -152,7 +154,8 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
     finally { setBusy(false); busyRef.current = false; }
   };
   return <>
-    <Dialog open={!!session} onOpenChange={open => { if (!open && !busy) close(); }}>
+    <Dialog open={open} onOpenChange={next => { if (!next && !busy) close(); }}
+      onOpenChangeComplete={next => { if (!next) { setSession(undefined); setPrepared(undefined); } }}>
       <DialogContent showCloseButton={!busy} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader className="shrink-0">
           <DialogTitle>Import Anki deck</DialogTitle>

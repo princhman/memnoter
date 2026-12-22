@@ -260,7 +260,8 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
       </> : <>
       <MentionedIn target={{ kind: "module", id: moduleId, nodeId: null, locator: null }} />
       <HeadingActionOverlay editor={editor} moduleId={moduleId}>
-        <EditorContent editor={editor} className="relative" />
+        {/* An empty note says how to start; see `.note-start-hint`. */}
+        <EditorContent editor={editor} className="note-start-hint relative" />
       </HeadingActionOverlay>
       <TextBubbleMenu editor={editor} notesShortcuts />
       <LinkMenu editor={editor} />

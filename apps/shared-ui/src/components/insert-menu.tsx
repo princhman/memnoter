@@ -5,13 +5,15 @@ import { action, formatKeys } from "@/lib/shortcuts";
 import { forwardRef, Fragment, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import {
   ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
-  BetweenVerticalStart, BookMinus, BookPlus, Code, Columns3, CornerDownRight, CornerLeftUp,
+  BetweenVerticalStart, BookMinus, BookPlus, Braces, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
-  ListOrdered, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Sigma,
+  ListOrdered, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
   Table2, Trash2, Type, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
-import { capabilities } from "@/lib/backend";
+import { capabilities, isNativeHost } from "@/lib/backend";
+import { cardGroupsOf, groupOpener, isCardBlock } from "@/lib/cards";
+import { requestOcclusion } from "@/lib/occlusion-request";
 import { cn } from "@/lib/utils";
 import { useActiveDescendant } from "@/hooks/use-active-descendant";
 
@@ -64,6 +66,22 @@ function pickImages(onPick: (files: File[]) => void) {
   input.click();
 }
 
+// A cloze can start at the caret in a line of its own. Inside a list or block
+// card the group is the card, so braces there make none.
+function canStartCloze(editor: Editor) {
+  const { selection, doc } = editor.state;
+  const { $from } = selection;
+  return "makeCloze" in editor.commands && selection.empty && isCardBlock($from.parent) && !groupOpener($from.parent) &&
+    !$from.parent.type.spec.code && !cardGroupsOf(doc).some(group => $from.pos >= group.from && $from.pos < group.to);
+}
+
+// Offered for selected text or a formula, beside the group card actions.
+export const clozeSelectionActions: InsertItem[] = [
+  { group: "Flashcards", title: "Cloze", notesShortcut: "card.cloze", icon: Braces, keywords: [], hint: "Hide the selection", retainSelection: true,
+    when: editor => "makeCloze" in editor.commands && editor.can().makeCloze(),
+    run: editor => { editor.chain().focus().makeCloze().run(); } },
+];
+
 // Listed in display order; a group label shows above its first item.
 export const groupCardActions: InsertItem[] = (["list", "block"] as const).flatMap(kind => ([
   { group: "Flashcards", title: `Make ${kind} card`, notesShortcut: `card.make.${kind}`, icon: BookPlus, keywords: [], hint: kind === "list" ? "Reveal one by one" : "Reveal together", retainSelection: true, when: editor => editor.can().makeGroupCard(kind), run: editor => { editor.chain().focus().makeGroupCard(kind).run(); } },
@@ -80,6 +98,13 @@ const ITEMS: InsertItem[] = [
     when: editor => editor.can().insertGroupCard(kind),
     run: (editor, range) => { editor.chain().focus().deleteRange(range).insertGroupCard(kind).run(); },
   })),
+  {
+    group: "Flashcards", title: "Cloze", icon: Braces,
+    keywords: ["cloze", "blank", "hide", "fill in", "{{"],
+    hint: "Hide a word",
+    when: (editor, options) => options?.flashcards !== false && canStartCloze(editor),
+    run: (editor, range) => { editor.chain().focus().deleteRange(range).insertContent("{{}}").setTextSelection(range.from + 2).run(); },
+  },
   {
     group: "Sections",
     title: "Parent section", notesShortcut: "section.parent",
@@ -215,6 +240,22 @@ const ITEMS: InsertItem[] = [
       pickImages((files) =>
         options.insertImages(editor, files, editor.state.selection.from),
       );
+    },
+  },
+  {
+    group: "Blocks",
+    title: "Image occlusion",
+    icon: Scan,
+    keywords: ["occlusion", "mask", "image occlusion"],
+    hint: "Hide parts of a picture",
+    // Only notes open the mask editor on the picture they were just given.
+    when: (editor, options) => !!options?.notesShortcuts && options.flashcards !== false && "makeCloze" in editor.commands && !isNativeHost(),
+    run: (editor, range, options) => {
+      editor.chain().focus().deleteRange(range).run();
+      pickImages((files) => {
+        requestOcclusion(editor);
+        options.insertImages(editor, files.slice(0, 1), editor.state.selection.from);
+      });
     },
   },
   {

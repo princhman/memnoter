@@ -214,6 +214,8 @@ function OcclusionImage({ face, src, onLoad, onError }: { face: OcclusionFace; s
               if (!event.repeat) toggle(mask.id);
             }}
             aria-label={peeked.has(mask.id) ? "Cover this area" : "Show this area"}
+            // Keep focus off it, so Space still shows the answer.
+            onMouseDown={event => event.preventDefault()}
             className={cn("occlusion-other", peeked.has(mask.id) && "is-peeked")}
             vectorEffect="non-scaling-stroke"
             onClick={() => toggle(mask.id)}

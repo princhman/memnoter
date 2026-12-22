@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { call, capabilities } from "../lib/backend.ts";
 import { menuRowClass } from "./ui/surface";
 import { EditorContextSurface, pasteClipboard } from "./editor-context-surface";
-import { InsertMenu, filterItems, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
+import { InsertMenu, filterItems, clozeSelectionActions, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
 
 type Misspelling = { word: string; from: number; to: number; suggestions: string[] };
 
@@ -102,7 +102,7 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close }: Contex
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<InsertMenuHandle>(null);
-  const items = [...(options.flashcards === false ? [] : groupCardActions).filter(item => item.when?.(editor) && item.title.toLowerCase().includes(query.toLowerCase())), ...filterItems(query, editor, options)];
+  const items = [...(options.flashcards === false ? [] : [...clozeSelectionActions, ...groupCardActions]).filter(item => item.when?.(editor) && item.title.toLowerCase().includes(query.toLowerCase())), ...filterItems(query, editor, options)];
   const dismiss = () => {
     close();
     editor.view.focus();

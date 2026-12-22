@@ -9,6 +9,7 @@ import { action, formatKeys } from "@/lib/shortcuts";
 import { CardCounts } from "@/components/card-counts";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { openReview } from "@/components/card-navigation-guard";
+import { useExpireParkedReview } from "@/lib/review-resume";
 import { BackupEditsDialog, notifyOfBackupEdits } from "@/components/settings/backup-edits-dialog";
 import { useLocalBackup } from "@/lib/local-backup";
 import { bootstrapNotes } from "@/lib/bootstrap";
@@ -173,6 +174,7 @@ const NormalRootLayout = () => {
   useLocalBackup(notifyOfBackupEdits);
   const isFullscreen = useIsFullscreen();
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
+  useExpireParkedReview(useRouterState({ select: state => state.location.pathname }));
   const layout = useRouterState({ select: state => {
     const path = state.location.pathname;
     if (/^\/files\/[^/]+/.test(path)) return "pdf";

@@ -27,6 +27,8 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "sidebar.toggle", title: "Toggle sidebar", keys: "Mod-d", menuId: "toggle-sidebar" },
   { id: "window.new", title: "New window", keys: "Mod-Shift-n", menuId: "new-window" },
   { id: "window.fullscreen", title: "Full screen", keys: "F11" },
+  { id: "review.good", title: "Good, in review", keys: "Space Enter" },
+  { id: "review.edit", title: "Edit in note, in review", keys: "e" },
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
@@ -153,7 +155,7 @@ export function bindsInJS(entry: ShortcutAction, nativeMenu: boolean): boolean {
   return !nativeMenu || !entry.menuId;
 }
 
-export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", "find.open", "palette.open", "link.edit", "section.sibling", "section.fold", "section.unfold", "math.inline", "sidebar.toggle"] as const;
+export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", "find.open", "palette.open", "link.edit", "section.sibling", "section.fold", "section.unfold", "math.inline", "sidebar.toggle", "review.good", "review.edit"] as const;
 
 // PDF commands may run from the adjacent note cursor, but never from find,
 // page-number fields, unrelated editors, or portalled menus and dialogs.

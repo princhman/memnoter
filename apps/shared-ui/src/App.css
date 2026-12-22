@@ -1997,6 +1997,11 @@ body {
         appearance: base-select;
     }
 
+    /* The customizable select lines its value up at the top otherwise. */
+    select.form-menu-select {
+        align-items: center;
+    }
+
     select.form-menu-select:focus-visible {
         outline: 2px solid var(--ring);
     }
@@ -2485,6 +2490,14 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .card-group-question > .card-info::before { flex: none; }
 .card-group-hint { margin-left: 1em; color: var(--muted-foreground); font-size: 0.7em; user-select: none; }
 .card-group-placeholder { user-select: none; color: var(--muted-foreground); pointer-events: none; }
+/* Out of flow, so the line and the caret stay where they are. */
+.note-start-hint .tiptap[contenteditable="true"] > p:only-child:has(> br.ProseMirror-trailingBreak:only-child)::before {
+    content: "Type / for commands, or question :: answer for a flashcard";
+    float: left;
+    height: 0;
+    color: var(--muted-foreground);
+    pointer-events: none;
+}
 /* Match cloze answer lines, including rendered formulas, only on dot hover. */
 .card-group-answer-hover .card-group-answer-text,
 .card-group-answer-hover .card-group-answer-math.inline-math-widget,

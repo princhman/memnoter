@@ -2,9 +2,9 @@ import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter, useSearch } from "@tanstack/react-router";
-import { Plus } from "lucide-react";
-import { NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
-import { call } from "@/lib/backend";
+import { Layers, Plus } from "lucide-react";
+import { IMPORT_ANKI_EVENT, NEW_MODULE_EVENT, requestApp } from "@/lib/app-events";
+import { call, capabilities } from "@/lib/backend";
 import { dueCountsKey, useDueCounts } from "@/lib/card-sync";
 import { startOfDay, subscribeDay } from "@/lib/day-clock";
 import { homeModule, homeActivity, type Activity } from "@/lib/home-activity";
@@ -18,7 +18,7 @@ export function Home() {
   useLayoutEffect(() => {
     setActions(document.getElementById("home-actions-slot"));
   }, []);
-  const { data: modules = [] } = useModules();
+  const { data: modules = [], isSuccess: modulesLoaded } = useModules();
   const { module: scope } = useSearch({ from: "/" });
   const setScope = (module?: string) => {
     void router.navigate({ to: "/", search: { module }, replace: true, resetScroll: false });
@@ -45,6 +45,9 @@ export function Home() {
           <Button size="sm" variant={modules.length ? "ghost" : "default"} onClick={() => requestApp(NEW_MODULE_EVENT)}>
             <Plus />New module
           </Button>
+          {modulesLoaded && !modules.length && capabilities.folderImport && <Button size="sm" variant="secondary" onClick={() => requestApp(IMPORT_ANKI_EVENT)}>
+            <Layers />Import Anki deck
+          </Button>}
           {count > 0 && <Button size="sm" onClick={() => void router.navigate({ to: "/review", search: { module: selected } })}>
             Review {count} {count === 1 ? "card" : "cards"}
           </Button>}

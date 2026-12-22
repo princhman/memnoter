@@ -1,27 +1,60 @@
 import { MiddleTruncate } from "@/components/middle-truncate";
 import { Kbd } from "@/components/ui/kbd";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { ReviewStatus, UnindexedNotes } from "@/components/review-status";
+import { NoCards, ReviewStatus, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
 import { CardFace } from "@/components/card-face";
 import { ReviewControls } from "@/components/review-controls";
-import { flushCardSyncs } from "@/lib/card-sync";
+import { createdAtCutoff, dueCountsKey, flushCardSyncs } from "@/lib/card-sync";
 import { GRADES } from "@/lib/fsrs";
 import { setModulePage } from "@/lib/store";
 import { requestCardReveal } from "@/lib/card-reveal";
 import { useNativeHistory } from "@/lib/native-history";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { useReviewSession } from "@/lib/use-review-session";
+import { IconTooltip } from "@/components/ui/icon-tooltip";
+import { capabilities, call } from "@/lib/backend";
+import { IMPORT_ANKI_EVENT, requestApp } from "@/lib/app-events";
+import { focusedByTab } from "@/lib/input-modality";
+import { clearParkedReview, parkedReview, parkReview } from "@/lib/review-resume";
+import { action, formatKeys } from "@/lib/shortcuts";
+import type { Module } from "@/lib/types";
+import { PencilLine } from "lucide-react";
 
 type ReviewSearch = { module?: string };
 
 export const Route = createFileRoute("/review")({
-  beforeLoad: () => flushCardSyncs(),
   validateSearch: (search: Record<string, unknown>): ReviewSearch =>
     typeof search.module === "string" ? { module: search.module } : {},
+  beforeLoad: async ({ search }) => {
+    await flushCardSyncs();
+    // Reload a resumed review first, so it never shows the card as it was before the edit.
+    await parkedReview(search.module)?.session.load(search.module, createdAtCutoff());
+  },
   component: Review,
 });
+
+async function hasCards(moduleId: string | undefined) {
+  const ids = moduleId ? [moduleId] : (await call<Module[]>("modules")).map(module => module.id);
+  for (const id of ids) {
+    if ((await call<unknown[]>("card_schedules", { moduleId: id })).length) return true;
+  }
+  return false;
+}
+
+// Keys typed here belong to the field, dialog or menu, not to the review.
+const OWN_KEYS = "input, textarea, [contenteditable='true'], [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']";
+
+// Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, where no app menu delivers them.
+function historyKey(event: KeyboardEvent) {
+  if (!(event.metaKey || event.ctrlKey)) return null;
+  // Other alphabets report their own letter for the same key.
+  const key = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code.replace("Key", "").toLowerCase();
+  if (key === "z") return event.shiftKey ? "redo" : "undo";
+  return key === "y" && !event.shiftKey && event.ctrlKey ? "redo" : null;
+}
 
 // Fields, such as the command palette's search, keep their own undo.
 function isTypingInField() {
@@ -33,8 +66,10 @@ function isTypingInField() {
 function Review() {
   const { module: moduleId } = Route.useSearch();
   const router = useRouter();
+  const [resumed] = useState(() => parkedReview(moduleId)?.session);
+  useEffect(() => clearParkedReview(), []);
   const { session, queue, card, cardReady, skipped, loading, busy, now, revealed, reviewed, error, unindexed, preview,
-    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId);
+    nextDueAt, canShowNow, counts, currentKind, canUndo, canRedo } = useReviewSession(moduleId, true, resumed);
   const { reveal, rate, undo, redo, showNow } = session;
   const source = card ? [...(moduleId ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
 
@@ -48,15 +83,8 @@ function Review() {
       canRedo,
       undo: () => void undo(),
       redo: () => void redo(),
-      edit: card
-        ? () => {
-            setModulePage(card.moduleId, "notes");
-            requestCardReveal({ moduleId: card.moduleId, cardId: card.id });
-            void router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId } });
-          }
-        : null,
     }));
-  }, [counts, currentKind, canUndo, canRedo, undo, redo, card, router]);
+  }, [counts, currentKind, canUndo, canRedo, undo, redo]);
   useEffect(() => () => reviewActionsStore.setState(() => null), []);
 
   // The app menu's Undo and Redo, and ⌘Z and ⌘⇧Z, act on grades here.
@@ -66,30 +94,70 @@ function Review() {
     redo: () => actions.current.redo(),
   }, true);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
-      const target = event.target as HTMLElement | null;
-      // Typing in the command palette or another field is not reviewing.
-      if (target?.closest("input, textarea, [contenteditable='true'], [role='dialog']")) return;
-      // A focused button handles Space and Enter itself.
-      const onButton = target?.closest("button");
-      if ((event.key === " " || event.key === "Enter") && !onButton) {
-        event.preventDefault();
-        if (!card && canShowNow) showNow();
-        else if (!revealed) reveal();
-        return;
-      }
-      const grade = GRADES.find(({ key }) => key === event.key);
-      if (grade && revealed) {
-        event.preventDefault();
-        void rate(grade.rating);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [reveal, rate, revealed, card, nextDueAt, canShowNow, showNow]);
+  const edit = () => {
+    if (!card) return;
+    parkReview({ session, scope: moduleId, noteId: card.moduleId });
+    setModulePage(card.moduleId, "notes");
+    requestCardReveal({ moduleId: card.moduleId, cardId: card.id, caret: true });
+    void router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId } });
+  };
 
+  const onKeyDown = useRef((_event: KeyboardEvent) => {});
+  onKeyDown.current = event => {
+    if (event.defaultPrevented || event.altKey) return;
+    const target = event.target as HTMLElement | null;
+    // Typing in the command palette or another field is not reviewing.
+    if (target?.closest(OWN_KEYS)) return;
+    if (event.metaKey || event.ctrlKey) {
+      const history = capabilities.nativeMenu ? null : historyKey(event);
+      if (!history) return;
+      event.preventDefault();
+      if (!event.repeat) void (history === "undo" ? undo() : redo());
+      return;
+    }
+    const activates = event.key === " " || event.key === "Enter";
+    // A held key must not run on through the cards, nor keep clicking a button.
+    if (event.repeat) {
+      if (activates) event.preventDefault();
+      return;
+    }
+    if (activates) {
+      const control = target?.closest<HTMLElement>("button, a[href], [role='button']");
+      // A button reached with Tab handles Space and Enter itself. One a click
+      // left focused must not take them from the card.
+      if (control && focusedByTab()) return;
+      control?.blur();
+      event.preventDefault();
+      if (!card) {
+        if (canShowNow) showNow();
+      } else if (!revealed) reveal();
+      else void rate(3);
+      return;
+    }
+    if (event.key.toLowerCase() === "e" && !event.shiftKey) {
+      event.preventDefault();
+      edit();
+      return;
+    }
+    const grade = GRADES.find(({ key }) => key === event.key);
+    if (grade && revealed) {
+      event.preventDefault();
+      void rate(grade.rating);
+    }
+  };
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKeyDown.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  const finished = queue !== null && !card && !loading && (nextDueAt !== null || (!error && skipped === 0));
+  const anyCards = useQuery({
+    queryKey: [...dueCountsKey, "any-cards", moduleId ?? null],
+    queryFn: () => hasCards(moduleId),
+    enabled: finished && nextDueAt === null,
+    gcTime: 0,
+  });
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
@@ -109,13 +177,17 @@ function Review() {
         {!card && (loading || queue === null) && !error && (
           <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
         )}
-        {queue !== null && !card && !loading && (nextDueAt !== null || (!error && skipped === 0)) && (
-          <ReviewStatus nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}>
-            <Button variant="secondary" className="mt-2" disabled={!canShowNow} onClick={() => showNow()}>
-              Show now
-              <Kbd>Space</Kbd>
-            </Button>
-          </ReviewStatus>
+        {finished && (nextDueAt !== null || !anyCards.isPending) && (
+          nextDueAt === null && anyCards.data === false && reviewed === 0 && unindexed.length === 0
+            ? <NoCards onImport={capabilities.folderImport ? () => requestApp(IMPORT_ANKI_EVENT) : undefined} />
+            : <ReviewStatus held={!canShowNow} nextDueAt={nextDueAt} now={now} reviewed={reviewed} incomplete={unindexed.length > 0}>
+                {nextDueAt !== null && canShowNow && (
+                  <Button variant="secondary" className="mt-2" onClick={() => showNow()}>
+                    Show now
+                    <Kbd>Space</Kbd>
+                  </Button>
+                )}
+              </ReviewStatus>
         )}
         {!card && skipped > 0 && (
           <Button variant="secondary" onClick={session.retrySkipped}>Retry skipped cards ({skipped})</Button>
@@ -123,9 +195,15 @@ function Review() {
         {card && (
           <section className="min-w-0 py-7 sm:py-8" aria-label="Review card">
             {/* Where the card is written. */}
-            {source.length > 0 && (
-              <p className="mb-8 text-xs text-muted-foreground"><MiddleTruncate text={source.join(" / ")} /></p>
-            )}
+            <div className="mb-8 flex items-center gap-3">
+              <p className="min-w-0 flex-1 text-xs text-muted-foreground">{source.length > 0 && <MiddleTruncate text={source.join(" / ")} />}</p>
+              <IconTooltip label="Edit in note" hint={formatKeys(action("review.edit").keys)} side="bottom">
+                <Button variant="ghost" size="xs" className="-mr-2 text-muted-foreground" onClick={edit}>
+                  <PencilLine />
+                  Edit in note
+                </Button>
+              </IconTooltip>
+            </div>
             <CardFace
               // A card graded and shown again starts with its clozes hidden.
               key={`${card.id}:${card.reps}`}
@@ -141,7 +219,7 @@ function Review() {
 
       {card && !cardReady && <Button variant="secondary" disabled={loading || busy} onClick={session.skipImage}>Skip this card</Button>}
       {card && cardReady && (
-        <ReviewControls gradingDisabled={busy || loading} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
+        <ReviewControls gradingDisabled={busy || loading} revealLabel={card.kind === "list" ? "Show next item" : undefined} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
       )}
     </div>
   );

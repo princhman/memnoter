@@ -1,4 +1,6 @@
+import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { Kbd } from "@/components/ui/kbd";
+import { action, formatKeys } from "@/lib/shortcuts";
 import { formatInterval, GRADES, type Grade } from "@/lib/fsrs";
 import { GRADE_STYLES } from "@/lib/review-palette";
 import { cn } from "@/lib/utils";
@@ -6,8 +8,9 @@ import { cn } from "@/lib/utils";
 const REVIEW_BUTTON =
   "group relative flex h-12 items-center justify-center gap-1.5 rounded-xl px-2 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring";
 
-export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradingDisabled = false }: {
+export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradingDisabled = false, revealLabel = "Show answer" }: {
   revealed: boolean;
+  revealLabel?: string;
   gradingDisabled?: boolean;
   preview?: Record<Grade, number> | null;
   now: number;
@@ -23,12 +26,12 @@ export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradi
             className={cn(REVIEW_BUTTON, "col-span-full bg-primary text-primary-foreground hover:bg-primary/80")}
             onClick={onReveal}
           >
-            Show answer
+            {revealLabel}
             <Kbd className="hidden @min-[12rem]:inline-flex">Space</Kbd>
           </button>
         ) : (
-          GRADES.map(({ rating, label, key }) => (
-            <button
+          GRADES.map(({ rating, label, key }) => {
+            const button = <button
               key={rating}
               type="button"
               disabled={gradingDisabled}
@@ -44,8 +47,12 @@ export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradi
                 )}
               </span>
               <Kbd>{key}</Kbd>
-            </button>
-          ))
+            </button>;
+            // Space and Enter are Good too.
+            return rating === 3
+              ? <IconTooltip key={rating} label={label} hint={formatKeys(action("review.good").keys)} side="top">{button}</IconTooltip>
+              : button;
+          })
         )}
       </div>
     </div>

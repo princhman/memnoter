@@ -11,6 +11,7 @@ import { isStaticRaster } from "@/lib/image-correction";
 import { writeOperation, isWriteAdmitted, type WritePermit } from "@/lib/write-lifecycle";
 import { OcclusionEditor } from "@/components/occlusion-editor";
 import { maskCards, validMasks } from "@/lib/occlusion";
+import { claimOcclusion } from "@/lib/occlusion-request";
 import { cardInfo, cardSchedulesOf } from "@/lib/flashcards";
 import { CropDialog, type Crop as ImageCrop } from "./image-crop-dialog";
 import { copyImageAttrs } from "@/lib/editor-schema/images";
@@ -244,6 +245,10 @@ export function SavedImageView(props: NodeViewProps) {
     element.replaceChildren(cardInfo(entries, due, schedules.now,
       canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null));
   }, [schedules, node.attrs.imageId, node.attrs.fileId, node.attrs.masks, isInline, canEditMasks, flashcards]);
+
+  useEffect(() => {
+    if (canEditMasks && typeof node.attrs.imageId === "string" && claimOcclusion(editor, node.attrs.imageId)) setOcclusionOpen(true);
+  }, [canEditMasks, node.attrs.imageId, editor]);
 
   const hasSrc = !!src;
   // Preview revisions must not detach editor DOM while a text caret is active.

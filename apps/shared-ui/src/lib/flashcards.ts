@@ -1,4 +1,4 @@
-import { insertGroupCard, makeGroupCard, removeGroupCard, type GroupKind } from "./group-card-commands";
+import { enterGroupAnswer, insertGroupCard, makeGroupCard, removeGroupCard, type GroupKind } from "./group-card-commands";
 import { action } from "./shortcuts.ts";
 import { isImageNode } from "./cards.ts";
 import { Fragment, Slice } from "@tiptap/pm/model";
@@ -24,6 +24,8 @@ declare module "@tiptap/core" {
       insertGroupCard: (kind: GroupKind) => ReturnType;
       makeGroupCard: (kind: GroupKind) => ReturnType;
       removeGroupCard: (kind: GroupKind) => ReturnType;
+      // Go from a group card's question to its answer.
+      enterGroupAnswer: () => ReturnType;
       // Wrap the selection in {{…}}, making it a cloze card.
       makeCloze: () => ReturnType;
       joinClozes: () => ReturnType;
@@ -523,8 +525,17 @@ function buildDecorations(doc: Node, schedules: Schedules): DecorationsState {
   for (const group of groups) {
     groupDecorations.push(Decoration.inline(group.marker.from, group.marker.to, { class: "card-group-opener" }));
     groupDecorations.push(Decoration.node(group.from, group.from + group.node.nodeSize, { class: "card-group-question" }));
-    if (!group.valid) groupDecorations.push(hint(group.marker.to, group.hint));
     if (!group.node.textContent.slice(0, group.marker.from - group.from - 1).trim()) groupDecorations.push(hint(group.from + 1, "Question", "card-group-placeholder"));
+    // The line the answer goes on says so while nothing is written there.
+    let answerAt = -1;
+    if (group.closer !== null && group.answers.length === 1 && !group.answers[0].node.textContent) {
+      const { node, pos } = group.answers[0];
+      if (node.isTextblock) answerAt = pos + 1;
+      else node.descendants((child, offset) => { if (answerAt < 0 && child.isTextblock) answerAt = pos + 2 + offset; return answerAt < 0; });
+    }
+    if (answerAt >= 0) groupDecorations.push(hint(answerAt, group.kind === "list" ? "First item" : "Answer", "card-group-placeholder"));
+    // Beside the marker, only what that placeholder does not already say.
+    if (!group.valid && (answerAt < 0 || group.hint === "Add a question")) groupDecorations.push(hint(group.marker.to, group.hint));
     if (group.closer !== null) {
       groupDecorations.push(Decoration.node(group.closer, group.to, { class: "card-group-closer" }));
       groupDecorations.push(Decoration.inline(group.closer + 1, group.to - 1, { class: "card-group-end-marker" }));
@@ -729,7 +740,7 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
 
   addCommands() {
     return {
-      insertGroupCard, makeGroupCard, removeGroupCard,
+      insertGroupCard, makeGroupCard, removeGroupCard, enterGroupAnswer,
       joinClozes:
         () =>
         ({ state, tr, dispatch }) => {
@@ -878,6 +889,7 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
 
   addKeyboardShortcuts() {
     return {
+      Enter: () => this.editor.commands.enterGroupAnswer(),
       [action("card.cloze").keys]: () => this.editor.can().removeCloze()
         ? this.editor.commands.removeCloze()
         : this.editor.commands.makeCloze(),

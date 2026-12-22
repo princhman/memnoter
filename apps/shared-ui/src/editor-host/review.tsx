@@ -84,7 +84,7 @@ function ReviewHost() {
     </>
       : (state.loading || state.queue === null) && !state.error ? <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
       : state.queue === null || state.loading || (state.nextDueAt === null && (state.skipped > 0 || state.error)) ? null
-      : <ReviewStatus nextDueAt={state.nextDueAt} now={now} reviewed={state.reviewed} incomplete={state.unindexed.length > 0} />}
+      : <ReviewStatus held={!state.canShowNow} nextDueAt={state.nextDueAt} now={now} reviewed={state.reviewed} incomplete={state.unindexed.length > 0} />}
     {!card && state.skipped > 0 && <Button className="mt-5 min-h-11 w-full" variant="secondary" onClick={session.retrySkipped}>Retry skipped cards ({state.skipped})</Button>}
   </main>;
 }

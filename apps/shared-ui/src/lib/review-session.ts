@@ -154,6 +154,8 @@ export class ReviewSession {
       const next = this.retained ?? nextInQueue(cards, this.now, this.learnAhead);
       if (next?.id !== previous?.id || next?.reps !== previous?.reps) { this.revealed = false; this.revealedSteps = 0; }
       this.scheduler = scheduler; this.queue = cards; this.loadedGeneration = this.generation;
+      // Loading a parked review: time spent in the note is not time on the card.
+      if (!this.listeners.size) this.shownAt = this.now;
       if (this.historyReload) { this.historyReload = null; this.error = null; }
       this.unindexed = unindexed.filter(note => !moduleId || note.id === moduleId);
     } catch (error) { if (token === this.loadGeneration) this.error = this.historyReload ? HISTORY_QUEUE_ERROR : String(error); }

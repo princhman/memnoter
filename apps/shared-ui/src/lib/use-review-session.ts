@@ -8,8 +8,8 @@ import { startOfDay, subscribeDay } from './day-clock';
 
 const currentDay = () => startOfDay(Date.now());
 
-export function useReviewSession(moduleId?: string, autoLoad = true) {
-  const [session] = useState(() => new ReviewSession());
+export function useReviewSession(moduleId?: string, autoLoad = true, resumed?: ReviewSession) {
+  const [session] = useState(() => resumed ?? new ReviewSession());
   // The queue ends at midnight even when today's new cards are included.
   const day = useSyncExternalStore(subscribeDay, currentDay);
   const cutoff = useCreatedAtCutoff();

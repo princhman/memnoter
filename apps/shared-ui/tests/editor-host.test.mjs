@@ -1337,6 +1337,27 @@ test('native group card commands publish menu eligibility, preserve content and 
           assert.equal(await exec('undo'), true);
           assert.equal((await snapshot()).cards[0].id, identity);
         }
+        // Writing a card: Enter after the question goes to its answer, and the marker stays.
+        for (const [kind, keys] of [['Block', ['Answer']], ['List', ['First', 'Enter', 'Second', 'Enter', 'Enter', 'After']]]) {
+          await page.evaluate(() => {
+            const e = document.querySelector('.tiptap').editor;
+            e.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+            e.commands.setTextSelection(1);
+          });
+          assert.equal(await exec(`insert${kind}Card`), true);
+          await page.waitForFunction(() => document.activeElement === document.querySelector('.tiptap'));
+          await page.keyboard.type('Question');
+          await page.keyboard.press('Enter');
+          for (const key of keys) {
+            if (key === 'Enter') await page.keyboard.press(key);
+            else await page.keyboard.type(key);
+          }
+          const written = await snapshot();
+          assert.equal(written.cards.length, 1, `${kind} card survives writing its answer: ${written.text}`);
+          assert.equal(written.cards[0].kind, kind === 'List' ? 'list' : 'basic');
+          assert.equal(written.text, kind === 'List' ? 'Question ::listFirstSecond::endAfter' : 'Question ::blockAnswer::end');
+          assert.equal(written.focused, true);
+        }
         await page.evaluate(() => {
           const e = document.querySelector('.tiptap').editor;
           e.setEditable(false); e.view.dispatch(e.state.tr);
