@@ -8,19 +8,30 @@ enum HandwritingLayout: String, Codable, CaseIterable, Identifiable, Sendable {
     var symbol: String { self == .continuous ? "arrow.up.and.down.text.horizontal" : "arrow.up.left.and.down.right.magnifyingglass" }
 
     @MainActor func create(in moduleId: String, client: CoreClient) async throws -> LibraryDocument {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appendingPathComponent("Untitled \(self == .continuous ? "handwriting" : "whiteboard").memink")
         let archive = HandwritingArchive(layout: self, paper: .blank, origin: .zero, drawing: PKDrawing())
-        try archive.encoded(includePreview: false).write(to: url)
-        let document: LibraryDocument = try await client.call("add_document", DocumentPathArgs(moduleId: moduleId, path: url.path))
+        let name = "Untitled \(self == .continuous ? "handwriting" : "whiteboard").memink"
+        let document = try await HandwritingArchive.addDocument(archive.encoded(includePreview: false),
+                                                                 named: name, in: moduleId, client: client)
         NotificationCenter.default.post(name: .coreDidWrite, object: nil)
         return document
     }
 }
 
 struct HandwritingArchive: Sendable {
+    private struct Import: Encodable, Sendable {
+        let moduleId: String?
+        let path, name: String
+    }
+
+    static func addDocument(_ bytes: Data, named name: String, in moduleId: String?, client: CoreClient) async throws -> LibraryDocument {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Handwriting.memink")
+        try bytes.write(to: url)
+        return try await client.call("add_document", Import(moduleId: moduleId, path: url.path, name: name))
+    }
+
     // MNINK001 + two little-endian UInt32 section lengths, then the JSON
     // manifest, optional PNG, and a lossless PencilKit archive to EOF.
     private static let magic = Data("MNINK001".utf8)
