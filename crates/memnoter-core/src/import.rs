@@ -398,7 +398,7 @@ struct BinaryImage {
 
 struct StagedImage {
     header: BinaryImage,
-    file: tempfile::NamedTempFile,
+    path: tempfile::TempPath,
 }
 
 pub(crate) const ANKI_STAGING_PREFIX: &str = ".anki-import-";
@@ -452,7 +452,10 @@ impl AnkiMediaStaging {
             file.write_all(take(&mut bytes, header.length)?)
                 .map_err(db_err)?;
             file.as_file().sync_all().map_err(db_err)?;
-            staged.push(StagedImage { header, file });
+            staged.push(StagedImage {
+                header,
+                path: file.into_temp_path(),
+            });
         }
         if !bytes.is_empty() {
             return Err("Unexpected bytes in Anki import payload".into());
@@ -486,7 +489,7 @@ impl AnkiMediaStaging {
     fn publish(&mut self, data_dir: &Path, written: &mut Vec<PathBuf>) -> CommandResult<()> {
         for image in std::mem::take(&mut self.images) {
             let path = crate::files::assets::path(data_dir, &image.header.id)?;
-            image.file.persist_noclobber(&path).map_err(db_err)?;
+            image.path.persist_noclobber(&path).map_err(db_err)?;
             written.push(path);
         }
         #[cfg(unix)]
@@ -751,6 +754,11 @@ mod tests {
             staging.append(&batch(0, &[255, 1, 0])).unwrap();
             assert!(staging.append(&batch(0, &[255, 1, 0])).is_err());
             staging.append(&batch(1, &[1, 0, 255])).unwrap();
+            #[cfg(target_os = "linux")]
+            assert!(std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+                .all(|path| !path.starts_with(staging.dir.path())));
             assert!(ids.iter().all(|id| !files.join(id).exists()));
             assert!(modules(&core.db).unwrap().is_empty());
             staging
