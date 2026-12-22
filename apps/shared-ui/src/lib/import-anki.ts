@@ -153,7 +153,8 @@ export async function importAnki(
         const indexed = new Set(cards.map(card => card.id));
         const mappings = module.histories.filter(card => indexed.has(card.cardId));
         if (mappings.length !== module.histories.length) {
-          warnings.push(`${module.histories.length - mappings.length} card records could not be matched in ${name}.`);
+          const lost = module.histories.length - mappings.length;
+          warnings.push(`${lost} ${lost === 1 ? "card" : "cards"} in ${name} couldn't be made. ${lost === 1 ? "Its" : "Their"} text stayed in the note.`);
         }
         const histories: ImportedHistory[] = [];
         for (let offset = 0; offset < mappings.length; offset += 250) {
