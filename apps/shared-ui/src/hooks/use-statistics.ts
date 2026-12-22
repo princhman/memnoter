@@ -10,10 +10,19 @@ export function useOpenStatistics() {
   const router = useRouter();
   const scope = useModuleSectionScope();
   return useCallback(async () => {
-    if (router.state.location.pathname === "/statistics") return;
-    const review = reviewActionsStore.state;
-    if (review) review.statistics();
-    else await router.navigate({ to: "/statistics", search: { module: scope } });
+    const { pathname, state } = router.state.location;
+    if (pathname === "/statistics") return;
+    if (pathname === "/review" && reviewActionsStore.state) {
+      await reviewActionsStore.state.openSubview("/statistics");
+      return;
+    }
+    await router.navigate({
+      to: "/statistics",
+      search: { module: scope },
+      state: pathname === "/cards" && state.returnTo === "review"
+        ? { returnTo: "review", reviewIndex: state.reviewIndex }
+        : {},
+    });
   }, [router, scope]);
 }
 
@@ -34,7 +43,10 @@ export function useBackToReview() {
   const scope = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
   return useCallback(() => {
-    if (router.state.location.state.returnTo === "review") router.history.back();
-    else void navigateSection("review", scope);
+    const { state } = router.state.location;
+    if (state.returnTo === "review") {
+      const distance = state.__TSR_index - (state.reviewIndex ?? state.__TSR_index - 1);
+      router.history.go(-distance);
+    } else void navigateSection("review", scope);
   }, [router, scope, navigateSection]);
 }

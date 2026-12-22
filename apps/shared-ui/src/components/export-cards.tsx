@@ -28,20 +28,35 @@ function exportWarnings(report: CardExportReport) {
 
 function CardExportDialog({ request, onClose }: { request: CardExportRequest; onClose: () => void }) {
   const { data: modules } = useModules();
-  const [scope, setScope] = useState<CardExportScope["type"]>(request.selected?.length ? "selection" : request.moduleId ? "module" : "all");
+  const selection = request.selected?.length ? request.selected : undefined;
+  const [scope, setScope] = useState<CardExportScope>(() => selection ? { type: "selection", ids: selection }
+    : request.moduleId ? { type: "module", id: request.moduleId } : { type: "all" });
   const [format, setFormat] = useState<CardExportOptions["format"]>("anki");
   const [scheduling, setScheduling] = useState(true);
   const [progress, setProgress] = useState<CardExportProgress>();
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState("");
   const job = useRef<AbortController | null>(null);
-  const options = [
-    ...(request.selected?.length ? [{ type: "selection" as const, label: `${request.selected.length.toLocaleString()} selected ${request.selected.length === 1 ? "card" : "cards"}` }] : []),
-    ...(request.moduleId ? [{ type: "module" as const, label: modules?.find(module => module.id === request.moduleId)?.name || "Current module" }] : []),
-    { type: "all" as const, label: "All modules" },
-  ];
+  const allModules = { scope: { type: "all" } as const, label: "All modules" };
+  const options: { scope: CardExportScope; label: string }[] = [];
+  if (selection) options.push({
+    scope: { type: "selection", ids: selection },
+    label: `${selection.length.toLocaleString()} selected ${selection.length === 1 ? "card" : "cards"}`,
+  });
+  if (request.moduleId) options.push({
+    scope: { type: "module", id: request.moduleId },
+    label: modules?.find(module => module.id === request.moduleId)?.name || "Current module",
+  });
+  options.push(allModules);
+  if (!request.moduleId && !selection) {
+    for (const module of modules ?? []) options.push({
+      scope: { type: "module", id: module.id },
+      label: module.name || "Untitled module",
+    });
+  }
   const busy = !!progress;
-  const label = options.find(option => option.type === scope)?.label;
+  const scopeKey = (value: CardExportScope) => value.type === "module" ? `module:${value.id}` : value.type;
+  const selected = options.find(option => scopeKey(option.scope) === scopeKey(scope)) ?? allModules;
   const isAnki = format === "anki";
 
   async function save() {
@@ -50,10 +65,8 @@ function CardExportDialog({ request, onClose }: { request: CardExportRequest; on
     job.current = controller;
     setError("");
     setProgress({ phase: "cards", written: 0, total: 0 });
-    const selectedScope: CardExportScope = scope === "selection" && request.selected ? { type: scope, ids: request.selected }
-      : scope === "module" && request.moduleId ? { type: scope, id: request.moduleId } : { type: "all" };
     try {
-      const report = await saveCardExport({ scope: selectedScope, format, includeScheduling: isAnki && scheduling }, controller.signal, setProgress);
+      const report = await saveCardExport({ scope: selected.scope, format, includeScheduling: isAnki && scheduling }, controller.signal, setProgress);
       if (report) {
         const warnings = exportWarnings(report);
         if (warnings) toast.warning("Export details", { description: warnings, duration: 8000 });
@@ -85,13 +98,13 @@ function CardExportDialog({ request, onClose }: { request: CardExportRequest; on
       <div className="grid gap-4">
         <div className="flex items-center justify-between gap-3">
           <span id="card-export-scope" className="text-sm">Scope</span>
-          {options.length === 1 ? <span className="text-sm">{label}</span> : <DropdownMenu>
+          {options.length === 1 ? <span className="text-sm">{selected.label}</span> : <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="sm" variant="secondary" disabled={busy}
               aria-labelledby="card-export-scope card-export-scope-value" className="min-w-0 max-w-56 justify-between" />}>
-              <span id="card-export-scope-value" className="truncate">{label}</span><ChevronDown />
+              <span id="card-export-scope-value" className="truncate">{selected.label}</span><ChevronDown />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {options.map(option => <DropdownMenuItem key={option.type} onClick={() => setScope(option.type)}>
+              {options.map(option => <DropdownMenuItem key={scopeKey(option.scope)} onClick={() => setScope(option.scope)}>
                 <span className="max-w-64 truncate">{option.label}</span>
               </DropdownMenuItem>)}
             </DropdownMenuContent>

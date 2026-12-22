@@ -3,7 +3,7 @@ import type { CardCounts } from "@/lib/card-sync";
 import { createStore } from "@tanstack/react-store";
 
 // What the toolbar offers while a review is open: taking back and redoing
-// grades in this session, and leaving for Statistics without losing it.
+// grades in this session, and opening Cards or Statistics without losing it.
 export type ReviewActions = {
   counts: CardCounts | null;
   selectionRemaining: number | null;
@@ -14,7 +14,7 @@ export type ReviewActions = {
   canRedo: boolean;
   undo: () => void;
   redo: () => void;
-  statistics: () => void;
+  openSubview: (to: "/cards" | "/statistics") => Promise<void>;
 };
 
 export const reviewActionsStore = createStore<ReviewActions | null>(null);

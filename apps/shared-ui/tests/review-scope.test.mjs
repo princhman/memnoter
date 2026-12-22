@@ -344,7 +344,7 @@ test("edit in note puts the caret after its sentence in a long note; counts read
         await page.screenshot({ path: `${process.env.PROOF_DIR}/PRI-317-${theme}.png` });
       }
       await page.evaluate(async () => (await import('/src/lib/store.ts')).setModulePage('a', 'questions'));
-      await page.getByRole('button', { name: 'Edit in note', exact: true }).click();
+      await page.locator("header.app-header").getByRole('button', { name: 'Edit in note', exact: true }).click();
       await page.waitForURL(`${url}/a`);
       await page.waitForFunction(() => {
         const selection = document.getSelection();
@@ -575,6 +575,13 @@ async function openReviewOfNote(page) {
       if (command === "modules") return [{ id: "a", name: "Alpha" }];
       if (command === "due_cards") return structuredClone(cards.filter(card => card.dueAt <= args.now));
       if (command === "card_schedules") return structuredClone(cards);
+      if (command === "browse_cards") return { cards: [], ids: [], total: 0, scopeTotal: 0 };
+      if (command === "set_card_state") {
+        const edit = args.edits[0];
+        for (const id of args.cardIds) cards.find(card => card.id === id).metadata = { flag: edit.value, tags: [] };
+        window.__writes.push(`${args.cardIds.join(",")} ${edit.field} ${edit.value}`);
+        return [{}];
+      }
       if (command === "get_content") return { state, updates: [], files: [] };
       if (command === "review_card" || command === "undo_review") {
         window.__writes.push(command === "review_card" ? `${args.cardId} ${args.log.rating}` : `undo ${args.cardId}`);
@@ -689,6 +696,59 @@ test("editing a card from review opens a caret on it and comes back to the same 
     await page.getByRole("menuitemradio", { name: "Alpha" }).click();
     await page.getByText("Second", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled(), false);
+  } finally {
+    await page.close();
+  }
+});
+
+test("the Review hub preserves the revealed card, scope and history through Cards", async () => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+  try {
+    await openReviewOfNote(page);
+    const header = page.locator("header.app-header");
+    const breadcrumb = header.getByRole("navigation", { name: "breadcrumb" });
+    const good = page.getByRole("button", { name: /^Good/ });
+    const cards = header.getByRole("button", { name: "Cards", exact: true });
+    const actions = header.getByRole("button", { name: "More card actions" });
+    await page.getByRole("button", { name: "Show answer" }).click();
+    await good.click();
+    await page.getByText("Second", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Show answer" }).click();
+    await good.waitFor();
+    const buttonPosition = await actions.boundingBox();
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Flag", exact: true }).hover();
+    await page.getByRole("menuitemradio", { name: "Red", exact: true }).click();
+    await header.getByRole("img", { name: "Red flag" }).waitFor();
+    assert.deepEqual(await actions.boundingBox(), buttonPosition);
+    assert.equal((await header.boundingBox()).height, 32);
+    assert.deepEqual(await page.evaluate(() => window.__writes), ["First 3", "Second flag 1"]);
+
+    const resumed = async () => {
+      await page.waitForURL(`${url}/review?module=a`);
+      await page.getByText("Second", { exact: true }).waitFor();
+      await good.waitFor();
+      await header.getByRole("img", { name: "Red flag" }).waitFor();
+      assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled());
+    };
+    await cards.click();
+    await page.waitForURL(`${url}/cards?module=a`);
+    await breadcrumb.getByText("Cards", { exact: true }).waitFor();
+    await breadcrumb.getByRole("button", { name: "Review", exact: true }).click();
+    await resumed();
+
+    await page.keyboard.press("Alt+c");
+    await page.waitForURL(`${url}/cards?module=a`);
+    await page.getByRole("button", { name: /^(Back to Review|Back)$/ }).click();
+    await resumed();
+
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.press(`${mod}+k`);
+    await page.getByRole("combobox", { name: "Search modules and commands" }).fill("go to cards");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(`${url}/cards?module=a`);
+    await breadcrumb.getByRole("button", { name: "Review", exact: true }).click();
+    await resumed();
   } finally {
     await page.close();
   }

@@ -48,6 +48,8 @@ export const settingsCopy = {
     "Memnoter checks at startup and hourly while open. It keeps the newest seven backups and makes one if none exists or the latest is at least 24 hours old.",
     "Restore backup"),
   backupNow: setting("backup-now", "Back up now"),
+  importCards: setting("import-cards", "Import cards", undefined, "Anki APKG COLPKG RemNote Quizlet CSV TSV"),
+  exportCards: setting("export-cards", "Export cards", undefined, "Anki APKG CSV"),
   about: setting("about", "About", "Memnoter version and build", "Beta Send feedback Report GitHub issue Support Privacy Policy"),
 };
 

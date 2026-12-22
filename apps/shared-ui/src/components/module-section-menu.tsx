@@ -1,6 +1,6 @@
 import { useCallback, type ReactElement } from "react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { ChevronDown, FileText, Files, CircleHelp, Layers, PanelsTopLeft } from "lucide-react";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import { ChevronDown, FileText, Files, CircleHelp, Layers } from "lucide-react";
 import { openReview } from "./card-navigation-guard";
 import { call } from "@/lib/backend";
 import type { Module } from "@/lib/types";
@@ -10,6 +10,7 @@ import { updatePdfPane } from "@/lib/pdf-pane";
 import { useOpenModuleId } from "@/lib/open-module";
 import { useDocuments } from "@/lib/use-documents";
 import { action, formatKeys } from "@/lib/shortcuts";
+import { reviewActionsStore } from "@/lib/review-actions";
 import { IconTooltip } from "./ui/icon-tooltip";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -34,13 +35,24 @@ export function useModuleSectionScope() {
 // Both header menus, sidebar and keyboard use the same navigation/guards.
 export function useModuleSectionNavigation() {
   const navigate = useNavigate();
+  const router = useRouter();
   const openModuleId = useOpenModuleId();
   const bankEnabled = useBankGate();
   return useCallback(async (section: ModuleSection, moduleId?: string, options: { sharedQuestions?: boolean } = {}) => {
     if (section === "review") {
       await openReview(() => navigate({ to: "/review", search: moduleId ? { module: moduleId } : {} }));
     } else if (section === "cards") {
-      await navigate({ to: "/cards", search: moduleId ? { module: moduleId } : {} });
+      const { pathname, search } = router.state.location;
+      if (pathname === "/review" && moduleId === search.module && reviewActionsStore.state) {
+        await reviewActionsStore.state.openSubview("/cards");
+      } else {
+        await navigate({
+          to: "/cards",
+          search: { module: moduleId },
+          replace: pathname === "/cards",
+          state: pathname === "/cards" ? true : undefined,
+        });
+      }
     } else if (section === "files") {
       await navigate({ to: "/files", search: moduleId ? { module: moduleId } : {} });
     } else if (section === "questions") {
@@ -62,17 +74,20 @@ export function useModuleSectionNavigation() {
         await navigate({ to: "/" });
       }
     }
-  }, [navigate, openModuleId, bankEnabled]);
+  }, [navigate, router, openModuleId, bankEnabled]);
 }
 
-export function SectionTooltip({ section, children, allModules = false }: { section: ModuleSection; children: ReactElement; allModules?: boolean }) {
-  const label = { notes: "Notes", files: "Files", questions: "Questions", review: "Review", cards: "Cards" }[section];
+const sectionLabels = { notes: "Notes", files: "Files", questions: "Questions", review: "Review" };
+type MenuSection = keyof typeof sectionLabels;
+
+export function SectionTooltip({ section, children, allModules = false }: { section: MenuSection; children: ReactElement; allModules?: boolean }) {
+  const label = sectionLabels[section];
   const keys = action(allModules && section !== "notes" ? `navigation.all.${section}` : `navigation.${section}`).keys;
   return <IconTooltip label={label} hint={formatKeys(keys)} side="right">{children}</IconTooltip>;
 }
 
 export function ModuleSectionMenu({ page, moduleId, onNotes, onReview, onSectionRoot }: {
-  page: ModuleSection;
+  page: MenuSection;
   moduleId?: string;
   onNotes?: () => void;
   // Set on a view of Review, such as Statistics.
@@ -81,7 +96,7 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onReview, onSection
 }) {
   const bankEnabled = useBankGate();
   const navigateSection = useModuleSectionNavigation();
-  const label = { notes: "Notes", files: "Files", questions: "Questions", review: "Review", cards: "Cards" }[page];
+  const label = sectionLabels[page];
   return <DropdownMenu>
     {onSectionRoot ? (
       <span className="inline-flex! items-center gap-0 overflow-visible! rounded-[min(var(--radius-md),10px)] transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50">
@@ -98,12 +113,11 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onReview, onSection
       </DropdownMenuTrigger>
     )}
     <DropdownMenuContent align="start">
-      <DropdownMenuRadioGroup value={page} onValueChange={value => { void navigateSection(value as ModuleSection, moduleId); }}>
+      <DropdownMenuRadioGroup value={page} onValueChange={value => { void navigateSection(value as MenuSection, moduleId); }}>
         <SectionTooltip section="notes"><DropdownMenuRadioItem value="notes" closeOnClick onClick={() => { if (page === "notes") onNotes?.(); }}><FileText aria-hidden="true" />Notes</DropdownMenuRadioItem></SectionTooltip>
         <SectionTooltip section="files"><DropdownMenuRadioItem value="files" closeOnClick onClick={() => { if (page === "files") void navigateSection("files", moduleId); }}><Files aria-hidden="true" />Files</DropdownMenuRadioItem></SectionTooltip>
         {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}
         <SectionTooltip section="review"><DropdownMenuRadioItem value="review" closeOnClick onClick={() => { if (page === "review") onReview?.(); }}><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
-        <SectionTooltip section="cards"><DropdownMenuRadioItem value="cards" closeOnClick><PanelsTopLeft aria-hidden="true" />Cards</DropdownMenuRadioItem></SectionTooltip>
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
   </DropdownMenu>;

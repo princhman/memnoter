@@ -1,4 +1,4 @@
-import { useModuleSectionScope } from "@/components/module-section-menu";
+import { useModuleSectionNavigation, useModuleSectionScope } from "@/components/module-section-menu";
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
@@ -171,30 +171,33 @@ function SectionShortcuts() {
 }
 
 function ReviewActions() {
-  const cardsPage = useRouterState({ select: state => state.location.pathname === "/cards" });
-  const reviewPage = useRouterState({ select: state => state.location.pathname === "/review" });
+  const pathname = useRouterState({ select: state => state.location.pathname });
   const openStatistics = useOpenStatistics();
-  const reviewCounts = useSelector(reviewActionsStore, (state) => state?.counts);
+  const navigateSection = useModuleSectionNavigation();
+  const review = useSelector(reviewActionsStore, state => state);
   // A worksheet owns the header actions; card review does not belong there.
   const worksheetOpen = useAnyWorksheetOpen() !== null;
-  const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
   const { cardStudy, module } = useSearch({ strict: false });
   const navigate = useNavigate();
-  const left = useSelector(reviewActionsStore, state => state?.selectionRemaining);
-  const studyFinished = useSelector(reviewActionsStore, state => state?.studyFinished);
-  if (cardsPage) return null;
-  const statistics = reviewPage && <ToolButton label="Statistics" hint={formatKeys(action("navigation.statistics").keys)} side="bottom" onClick={() => void openStatistics()}>
-    <ChartColumn />
-  </ToolButton>;
-  if (reviewPage && cardStudy) return cardStudyTitle(cardStudy) && !studyFinished
-    ? <>
-      {left != null && <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{left.toLocaleString()} left</span>}
-      <Button size="xs" variant="ghost" onClick={() => void navigate({ to: "/review", search: { module }, replace: true, state: {} })}>Leave study</Button>
-      {statistics}
-    </> : statistics;
+  const reviewPage = pathname === "/review";
+  if (!reviewPage && pathname !== "/cards") return !worksheetOpen && <ModuleReviewButton />;
+
   return <>
-    {reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />}
-    {statistics}
+    {reviewPage && (cardStudy
+      ? cardStudyTitle(cardStudy) && !review?.studyFinished && <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+        {review?.selectionRemaining != null && <span className="text-xs tabular-nums text-muted-foreground">{review.selectionRemaining.toLocaleString()} left</span>}
+        <Button size="sm" variant="ghost" onClick={() => void navigate({ to: "/review", search: { module }, replace: true, state: {} })}>Leave study</Button>
+      </div>
+      : review?.counts && <CardCounts className="shrink-0 text-sm" counts={review.counts} current={review.current} />)}
+    <div className="flex shrink-0 items-center gap-1">
+      {reviewPage && <ToolButton size="sm" label="Cards" hint={formatKeys(action("navigation.cards").keys)} side="bottom" onClick={() => void navigateSection("cards", module)}>
+        <PanelsTopLeft />
+        Cards
+      </ToolButton>}
+      <ToolButton label="Statistics" hint={formatKeys(action("navigation.statistics").keys)} side="bottom" onClick={() => void openStatistics()}>
+        <ChartColumn />
+      </ToolButton>
+    </div>
   </>;
 }
 
@@ -209,7 +212,7 @@ const NormalRootLayout = () => {
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
     return ["/", "/review", "/settings", "/statistics"].includes(path) ? "page" : "pane";
   } });
-  const statisticsPage = useRouterState({ select: state => state.location.pathname === "/statistics" });
+  const reviewSubview = useRouterState({ select: ({ location: { pathname } }) => pathname === "/cards" || pathname === "/statistics" });
   const backToReview = useBackToReview();
   const openStatistics = useOpenStatistics();
   useStatisticsShortcut(openStatistics);
@@ -223,6 +226,7 @@ const NormalRootLayout = () => {
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
   });
   const sectionScope = useModuleSectionScope();
+  const navigateSection = useModuleSectionNavigation();
   useEffect(() => {
     if (!isTauri()) return;
     return registerCommand({ id: "review.studyMore", title: studyMoreLabel, icon: Play, keywords: ["custom study", "practice", "cram"],
@@ -230,7 +234,7 @@ const NormalRootLayout = () => {
     });
   }, [sectionScope]);
   useCommand({ ...action("navigation.cards"), icon: PanelsTopLeft, keywords: ["browse", "flashcards", "anki"],
-    run: async () => { await navigate({ to: "/cards", search: { module: sectionScope } }); },
+    run: () => navigateSection("cards", sectionScope),
   });
   useCommand({ ...action("navigation.statistics"), icon: ChartColumn, keywords: ["stats", "retention", "reviews", "activity"],
     run: openStatistics,
@@ -316,11 +320,11 @@ const NormalRootLayout = () => {
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
-            <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}>
+            <header data-tauri-drag-region="deep" className={`app-header @container/app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}>
               <div className={`app-header-path flex items-center ${compactPdfHeader ? "min-w-0" : "h-8 flex-1"}`}>
                 <FileBreadcrumb />
               </div>
-              <div className={`ml-auto flex items-center gap-2 pr-3 ${compactPdfHeader ? "min-w-0" : "min-h-8 max-w-full shrink-0 overflow-x-auto [scrollbar-width:none]"}`}>
+              <div className={`ml-auto flex items-center pr-3 ${layout === "page" ? "gap-3" : "gap-2"} ${compactPdfHeader ? "min-w-0" : "min-h-8 max-w-full shrink-0 overflow-x-auto [scrollbar-width:none]"}`}>
                 <div id="page-actions-slot" className="contents" />
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />
@@ -345,7 +349,7 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC ? <NavigationButtons /> : statisticsPage
+              {isTauri() && IS_MAC ? <NavigationButtons /> : reviewSubview
                 ? <ToolButton label="Back to Review" side="bottom" onClick={backToReview}><ArrowLeft /></ToolButton>
                 : returnTo === "cards" &&
                 <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}

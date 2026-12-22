@@ -205,7 +205,8 @@ test("Review's header opens it, and going back resumes the same review", async (
   assert.deepEqual((await rows())[1], ["Last 7 days", "No reviews", "100% 1 / 1", "100% 1 / 1"]);
   assert.deepEqual(await figures("Card states"), { New: "1 | 50%", Learning: "0 | 0%", Young: "0 | 0%", Mature: "1 | 50%" });
   await region("Activity").getByRole("heading", { name: "1 active day" }).waitFor();
-  assert.deepEqual(await active(), ["B"]);
+  assert.match((await active())[0], /^Review/);
+  assert.equal((await active())[1], "B");
 
   // Changing what is shown keeps the way back: the answer is still revealed.
   await page.getByRole("button", { name: "Select statistics module" }).click();
@@ -223,6 +224,15 @@ test("Review's header opens it, and going back resumes the same review", async (
   await page.keyboard.press("Alt+s");
   await page.waitForURL(/statistics\?module=B/);
   await page.getByRole("navigation", { name: "breadcrumb" }).getByText("Statistics", { exact: true }).waitFor();
+  await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Review", exact: true }).click();
+  await page.waitForURL(/review\?module=B$/);
+  await page.getByRole("button", { name: /^Good/ }).waitFor();
+
+  // Statistics in Cards still belongs to the review that opened the table.
+  await page.locator("header.app-header").getByRole("button", { name: "Cards", exact: true }).click();
+  await page.waitForURL(/cards\?module=B/);
+  await page.locator("header.app-header").getByRole("button", { name: "Statistics", exact: true }).click();
+  await page.waitForURL(/statistics\?module=B/);
   await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Review", exact: true }).click();
   await page.waitForURL(/review\?module=B$/);
   await page.getByRole("button", { name: /^Good/ }).waitFor();

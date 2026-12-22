@@ -19,9 +19,10 @@ import { useMatchRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { useState } from "react";
+import { useBackToReview } from "@/hooks/use-statistics";
 import type { DocumentRecord } from "@/lib/documents";
 import { ModuleScopeMenu, ReviewScopeMenu } from "./review-scope-menu";
-import { ModuleSectionMenu, useModuleSectionNavigation, type ModuleSection } from "./module-section-menu";
+import { ModuleSectionMenu, useModuleSectionNavigation } from "./module-section-menu";
 
 function DocumentTitle({ doc }: { doc: DocumentRecord }) {
   const [open, setOpen] = useState(false);
@@ -42,6 +43,7 @@ export function FileBreadcrumb() {
   const studyTitle = isReview ? cardStudyTitle(search.cardStudy) : undefined;
   const isCards = !!matchRoute({ to: "/cards" });
   const isStatistics = !!matchRoute({ to: "/statistics" });
+  const reviewSubview = isCards ? "Cards" : isStatistics ? "Statistics" : undefined;
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
@@ -51,12 +53,13 @@ export function FileBreadcrumb() {
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const bankEnabled = useBankGate();
-  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview || isStatistics ? "review" : isCards ? "cards" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
+  const page = isQuestions ? "questions" : isFiles ? "files" : isReview || reviewSubview ? "review" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
   const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isCards || isStatistics || isQuestions) ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
   const navigateSection = useModuleSectionNavigation();
+  const backToReview = useBackToReview();
   const editor =
     moduleId && page === "notes" && activeEditor?.moduleId === moduleId ? activeEditor.editor : null;
 
@@ -76,7 +79,7 @@ export function FileBreadcrumb() {
         }
         break;
       case "review":
-        if (isStatistics) { void navigateSection("review", scopedModuleId); break; }
+        if (reviewSubview) { backToReview(); break; }
         // The review page is also its section root. Keep the current session.
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
@@ -95,7 +98,7 @@ export function FileBreadcrumb() {
                   {isStatistics
                     ? <ModuleScopeMenu page="statistics" selected={scopedModuleId}
                         onSelect={module => void navigate({ to: "/statistics", search: previous => ({ ...previous, module }), state: true, replace: true, resetScroll: false })} />
-                    : <ReviewScopeMenu page={page} current={scopedModuleId} />}
+                    : <ReviewScopeMenu page={isCards ? "cards" : page} current={scopedModuleId} />}
                 </BreadcrumbItem>
                 <BreadcrumbSeparator>/</BreadcrumbSeparator>
                 {/* Keep the section controls padded without adding to either separator gap. */}
@@ -104,14 +107,14 @@ export function FileBreadcrumb() {
                     page={page}
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
-                    onReview={isStatistics ? () => void navigateSection("review", scopedModuleId) : undefined}
-                    onSectionRoot={desktop && !isCards ? onSectionRoot : undefined}
+                    onReview={reviewSubview ? backToReview : undefined}
+                    onSectionRoot={desktop || reviewSubview ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
-                {isStatistics && <>
+                {reviewSubview && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="shrink-0">
-                    <BreadcrumbPage data-tauri-drag-region="deep">Statistics</BreadcrumbPage>
+                    <BreadcrumbPage data-tauri-drag-region="deep">{reviewSubview}</BreadcrumbPage>
                   </BreadcrumbItem>
                 </>}
                 {studyTitle && <>

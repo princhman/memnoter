@@ -5,10 +5,11 @@ import type { ReviewSession } from "./review-session";
 declare module "@tanstack/react-router" {
   interface HistoryState {
     returnTo?: "cards" | "review";
+    reviewIndex?: number;
   }
 }
 
-// A review left to edit its card's note. Going back picks it up where it was,
+// A review left for its note, Cards or Statistics. Going back picks it up,
 // with its undo history. Going anywhere else drops it.
 type ReviewScope = { module?: string; cardStudy?: string };
 let parked: (ReviewScope & { session: ReviewSession }) | null = null;
