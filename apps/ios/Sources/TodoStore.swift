@@ -25,6 +25,27 @@ struct TodoSource: Codable, Equatable, Sendable {
     }
 }
 
+struct TodoSourceRequest {
+    private var pending: (id: UUID, kind: TodoSource.Kind)?
+
+    var isOpeningHeading: Bool { pending?.kind == .heading }
+
+    mutating func begin(_ kind: TodoSource.Kind) -> UUID? {
+        guard pending == nil else { return nil }
+        let id = UUID()
+        pending = (id, kind)
+        return id
+    }
+
+    func isCurrent(_ id: UUID) -> Bool { pending?.id == id }
+
+    mutating func finish(_ id: UUID) {
+        if isCurrent(id) { cancel() }
+    }
+
+    mutating func cancel() { pending = nil }
+}
+
 struct TodoCapture: Identifiable, Decodable {
     var id: UUID { token }
     private let token = UUID()

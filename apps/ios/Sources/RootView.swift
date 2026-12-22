@@ -24,7 +24,10 @@ struct RootView: View {
     @AppStorage("selectedDestination") private var savedDestination = "home"
     private var selected: String? {
         get { savedDestination }
-        nonmutating set { savedDestination = newValue ?? "home" }
+        nonmutating set {
+            if selected == "todo", newValue != "todo" { todoSourceRequest.cancel() }
+            savedDestination = newValue ?? "home"
+        }
     }
     @AppStorage("skipCardsCreatedToday") private var skipCardsCreatedToday = false
     @AppStorage("sidebarVisible") private var sidebarVisible = true
@@ -37,12 +40,16 @@ struct RootView: View {
     @AppStorage("todoModuleScope") private var savedTodoScope = ""
     private var todoScope: String? {
         get { store.modules.contains { $0.id == savedTodoScope } ? savedTodoScope : nil }
-        nonmutating set { savedTodoScope = newValue ?? "" }
+        nonmutating set {
+            if newValue != todoScope { todoSourceRequest.cancel() }
+            savedTodoScope = newValue ?? ""
+        }
     }
+    private var todoListActive: Bool { selected == "todo" && (!isPhone || phoneSplitLayout || phoneColumn == .detail) }
     @State private var todos = TodoStore()
     @State private var todoCapture: TodoCapture?
     @State private var returningToTodo = false
-    @State private var preparingTodoHeading = false
+    @State private var todoSourceRequest = TodoSourceRequest()
     @State private var todoPdf: TodoPdfDestination?
     @State private var search = ""
     @State private var hits: [SearchHit] = []
@@ -381,6 +388,12 @@ struct RootView: View {
         .onChange(of: selected) { _, _ in
             showingFind = false
             find = ""
+        }
+        .onChange(of: todoListActive) { _, active in
+            if !active { todoSourceRequest.cancel() }
+        }
+        .onChange(of: sidebarOnScreen) { _, visible in
+            if visible, isPhone, !phoneSplitLayout { todoSourceRequest.cancel() }
         }
         .onChange(of: image) { _, item in
             guard let item else { return }
@@ -739,7 +752,8 @@ struct RootView: View {
     @AppStorage("worksheet.drawing.height") private var worksheetDrawingHeight = 0.55
 
     private var detail: AnyView {
-        ZStack {
+        let preparingTodoHeading = todoSourceRequest.isOpeningHeading
+        return ZStack {
           VStack(spacing: 0) {
             if selected == "todo" && !preparingTodoHeading {
                 Color(uiColor: .systemBackground)
@@ -824,7 +838,7 @@ struct RootView: View {
         }
           if let client = store.client, selected == "todo" || returningToTodo {
               TodoView(client: client, store: todos, modules: store.modules, moduleId: todoScope,
-                       active: selected == "todo" && (!isPhone || phoneSplitLayout || phoneColumn == .detail),
+                       active: todoListActive,
                        open: openTodoSource)
                   .background(Color(uiColor: .systemBackground))
                   .opacity(selected == "todo" ? 1 : 0)
@@ -857,7 +871,7 @@ struct RootView: View {
         .toolbar {
             if showCompactSidebarButton {
                 ToolbarItem(placement: .topBarLeading) {
-                    CompactSidebarButton()
+                    CompactSidebarButton { todoSourceRequest.cancel() }
                 }
                 if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
             }
@@ -1876,23 +1890,35 @@ struct RootView: View {
         try await session.open(document.moduleId)
         _ = try await session.callEditor(.openDocument, ["documentId": document.id], parameters: ["documentId"])
     }
-    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false, mentionReference: NoteMentionReference? = nil, fromTodo: Bool = false) {
-        guard !busy else { return }
-        if (sidebarTarget != nil || mentionReference != nil) && session?.ready != true { return }
+    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false, mentionReference: NoteMentionReference? = nil, todoRequest: UUID? = nil) {
+        let fromTodo = todoRequest != nil
+        guard !busy, todoRequest.map(canOpenTodoSource) ?? true,
+              (sidebarTarget == nil && mentionReference == nil) || session?.ready == true else {
+            if let todoRequest { todoSourceRequest.finish(todoRequest) }
+            return
+        }
+        if !fromTodo {
+            todoSourceRequest.cancel()
+            busy = true
+        }
         let generation = session?.generation
-        busy = true
-        preparingTodoHeading = fromTodo && destination != "questions" && mentionReference != nil
+        func canContinue() -> Bool {
+            guard let todoRequest else { return true }
+            return canOpenTodoSource(todoRequest) && session?.generation == generation
+        }
         Task {
             defer {
-                preparingTodoHeading = false
-                busy = false
+                if let todoRequest { todoSourceRequest.finish(todoRequest) }
+                else { busy = false }
             }
             do {
+                guard canContinue() else { return }
                 let preview = destination == "files" ? nil : librarySession
                 preview?.web.isUserInteractionEnabled = false
                 preview?.web.endEditing(true)
                 defer { if let preview, preview === librarySession { preview.web.isUserInteractionEnabled = true } }
                 if previewLoaded { try await preview?.flushForBackup() }
+                guard canContinue() else { return }
                 if transferringQuote {
                     guard let preview, let session, session.ready, destination == previewFile?.moduleId,
                           store.modules.contains(where: { $0.id == destination }),
@@ -1913,6 +1939,7 @@ struct RootView: View {
                 if preview != nil { discardLibraryPreview() }
                 try await session?.worksheetDrawing.cancel()
                 try await session?.flush()
+                guard canContinue() else { return }
                 if sidebarTarget != nil {
                     guard sectionsEnabled(destination), session?.ready == true, session?.generation == generation,
                           store.modules.contains(where: { $0.id == destination }) else { return }
@@ -1932,9 +1959,11 @@ struct RootView: View {
                             Task { do { try await session.openQuestions(questionScope) } catch { store.error = String(describing: error) } }
                         }
                     }
+                    guard canContinue() else { return }
                     questionsModule = questionScope
                 } else {
                     try await session?.closeQuestions()
+                    guard canContinue() else { return }
                     // A deferred Questions open must not replace a newer destination.
                     session?.onReady = nil
                 }
@@ -1947,19 +1976,24 @@ struct RootView: View {
                         guard let session else { return }
                         Task { do { try await session.open(destination) } catch { store.error = String(describing: error) } } } }
                 }
+                guard canContinue() else { return }
                 let moduleExists = store.modules.contains { $0.id == destination }
                 if sidebarTarget != nil {
                     guard moduleExists, sectionsEnabled(destination), session?.ready == true,
                           session?.generation == generation else { return }
                 }
-                if moduleExists { store.recordOpenedModule(destination) }
+                var missingHeading = false
                 if fromTodo, destination != "questions", let mentionReference, let session, session.generation == generation {
                     // Keep the list visible while the linked heading lays out in
                     // the attached editor.
                     let applied = try await session.navigateMention(destination, to: mentionReference)
-                    if !applied { store.error = "This reference is no longer available." }
+                    guard canContinue() else { return }
+                    missingHeading = !applied
                     await session.waitForNoteFrame()
                 }
+                guard canContinue() else { return }
+                if missingHeading { store.error = "This reference is no longer available." }
+                if moduleExists { store.recordOpenedModule(destination) }
                 selected = destination
                 returningToTodo = fromTodo
                 if isPhone { phoneColumn = .detail }
@@ -1971,7 +2005,9 @@ struct RootView: View {
                     if !applied { store.error = "This reference is no longer available." }
                 }
                 await store.refresh()
-            } catch { store.error = String(describing: error) }
+            } catch {
+                if canContinue() { store.error = String(describing: error) }
+            }
         }
     }
 
@@ -1982,18 +2018,31 @@ struct RootView: View {
 
     private func backToTodo() { navigate("todo") }
 
+    private func canOpenTodoSource(_ request: UUID) -> Bool {
+        todoListActive && !busy && todoSourceRequest.isCurrent(request)
+    }
+
+    private func failTodoSource(_ request: UUID, _ message: String) {
+        if canOpenTodoSource(request) { store.error = message }
+        todoSourceRequest.finish(request)
+    }
+
     private func openTodoSource(_ item: TodoItem) {
-        guard let source = item.source, let client = store.client, !busy else { return }
+        guard todoListActive, todoPdf == nil, !busy, let source = item.source, let client = store.client,
+              let request = todoSourceRequest.begin(source.type) else { return }
         switch source.type {
         case .heading, .question:
             guard let owner = source.moduleId, store.modules.contains(where: { $0.id == owner }) else {
-                store.error = "The linked module is no longer available."
+                failTodoSource(request, "The linked module is no longer available.")
                 return
             }
-            guard session?.ready == true else { store.error = "The editor is loading. Try again."; return }
+            guard session?.ready == true else {
+                failTodoSource(request, "The editor is loading. Try again.")
+                return
+            }
             if source.type == .heading, let id = source.headingId {
-                navigate(owner, mentionReference: NoteMentionReference(kind: .heading, nodeId: id), fromTodo: true)
-            } else if let id = source.questionId {
+                navigate(owner, mentionReference: NoteMentionReference(kind: .heading, nodeId: id), todoRequest: request)
+            } else if source.type == .question, let id = source.questionId {
                 Task {
                     do {
                         struct QuestionIndex: Decodable, Sendable {
@@ -2001,29 +2050,40 @@ struct RootView: View {
                             let questions: [Question]
                         }
                         let index: QuestionIndex? = try await client.call("question_bank_index", ModuleArgs(moduleId: owner))
-                        guard selected == "todo", !busy else { return }
+                        guard canOpenTodoSource(request) else {
+                            todoSourceRequest.finish(request)
+                            return
+                        }
                         guard index?.questions.contains(where: { $0.id == id }) == true else {
-                            store.error = "This reference is no longer available."
+                            failTodoSource(request, "This reference is no longer available.")
                             return
                         }
                         navigate("questions", questionScope: owner,
-                                 mentionReference: NoteMentionReference(kind: .question, nodeId: id), fromTodo: true)
-                    } catch { store.error = error.localizedDescription }
+                                 mentionReference: NoteMentionReference(kind: .question, nodeId: id), todoRequest: request)
+                    } catch { failTodoSource(request, error.localizedDescription) }
                 }
+            } else {
+                failTodoSource(request, "This reference is no longer available.")
             }
         case .pdf:
-            guard let id = source.documentId, let page = source.page else { return }
+            guard let id = source.documentId, let page = source.page else {
+                failTodoSource(request, "The linked PDF page is no longer available.")
+                return
+            }
             Task {
+                defer { todoSourceRequest.finish(request) }
                 do {
                     let documents: [LibraryDocument] = try await client.call("list_documents", Empty())
-                    guard selected == "todo" else { return }
+                    guard canOpenTodoSource(request) else { return }
                     guard let document = documents.first(where: { $0.id == id && $0.kind == "pdf" }),
                           page > 0, document.pageCount.map({ page <= $0 }) ?? true else {
                         store.error = "The linked PDF page is no longer available."
                         return
                     }
                     todoPdf = TodoPdfDestination(document: document, page: page)
-                } catch { store.error = error.localizedDescription }
+                } catch {
+                    if canOpenTodoSource(request) { store.error = error.localizedDescription }
+                }
             }
         }
     }
@@ -2574,9 +2634,13 @@ private struct PdfModeButton: View {
 // the sidebar without clearing the current module selection.
 private struct CompactSidebarButton: View {
     @Environment(\.dismiss) private var dismiss
+    let onDismiss: () -> Void
 
     var body: some View {
-        Button { dismiss() } label: { Image(systemName: "sidebar.left") }
+        Button {
+            onDismiss()
+            dismiss()
+        } label: { Image(systemName: "sidebar.left") }
             .accessibilityLabel("Show Sidebar")
     }
 }
