@@ -7,6 +7,7 @@ import SwiftUI
     let document: LibraryDocument
     private let client: CoreClient
     private let preferences: UserDefaults
+    let toolState: DrawingToolState
     private let directory: URL
     private var draft: DrawingDraftStore
     private let maximumSaveDelay: Duration
@@ -28,8 +29,10 @@ import SwiftUI
     private var needsPublish = false
     private var lastDrawing = PKDrawing()
     private var useStart: InkState?
+    private var completedStroke: (before: InkState, usesInk: Bool)?
     private var updatedDuringTool = false
     private let history = UndoManager()
+    @ObservationIgnored private var inputShortcuts: DrawingInputShortcuts?
     private var viewportKey: String { "handwriting.viewport.\(documentId)" }
 
     private struct InkState {
@@ -52,23 +55,6 @@ import SwiftUI
     private(set) var recoveredCopy = false
     var error: String?
     var imageError: String?
-    private(set) var lastPen: DrawingTool = .pen
-    private(set) var lastEraser: DrawingTool = .eraser
-    var tool: DrawingTool = .pen {
-        didSet {
-            if tool.usesInk { lastPen = tool }
-            if tool == .eraser || tool == .objectEraser { lastEraser = tool }
-            updateInput()
-        }
-    }
-    var ink: DrawingInk = .black { didSet { updateInput() } }
-    var inkWidth: CGFloat = 3 { didSet { updateInput() } }
-    var eraserWidth: CGFloat = 20 { didSet { updateInput() } }
-    var activeWidth: CGFloat {
-        get { tool == .eraser ? eraserWidth : inkWidth }
-        set { if tool == .eraser { eraserWidth = newValue } else { inkWidth = newValue } }
-    }
-    var activeWidthRange: ClosedRange<CGFloat> { tool == .eraser ? 4...80 : 1...10 }
     var showInkOptions = false
     var paper: DrawingPaperStyle = .blank {
         didSet {
@@ -98,6 +84,7 @@ import SwiftUI
         self.tool = tool
         if navigating { navigating = false }
         if selectingImages { selectingImages = false }
+        canvas.imageLayer?.updateDarkInk()
     }
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults,
@@ -105,6 +92,7 @@ import SwiftUI
         self.document = document
         self.client = client
         self.preferences = preferences
+        toolState = DrawingToolState(defaults: preferences, namespace: "handwriting")
         self.directory = directory
         self.maximumSaveDelay = maximumSaveDelay
         draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(document.id)")
@@ -141,11 +129,19 @@ import SwiftUI
             navigating = false
             selectingImages = true
         }
+        toolState.attach(to: canvas)
         updateInput()
+        inputShortcuts = DrawingInputShortcuts(canvas: canvas, waitForNavigation: true, canUse: { [weak self] in
+            self?.canUseInputShortcut == true
+        }, undo: { [weak self] in self?.undo() }, redo: { [weak self] in self?.redo() }, pencilAction: { [weak self] action in
+            guard let self, self.applyPencilAction(action) else { return }
+            if self.navigating { self.navigating = false }
+            if self.selectingImages { self.selectingImages = false }
+            self.canvas.imageLayer?.updateDarkInk()
+        })
     }
 
     private func updateInput() {
-        canvas.tool = tool.pencilKitTool(ink: ink, inkWidth: inkWidth, eraserWidth: eraserWidth)
         canvas.drawingPolicy = fingerDrawing ? .anyInput : .pencilOnly
         let handsOnly = navigating || selectingImages
         canvas.drawingGestureRecognizer.isEnabled = !handsOnly
@@ -290,6 +286,10 @@ import SwiftUI
             && !canvas.isZooming && !canvas.isDragging && !canvas.isDecelerating
     }
 
+    var canUseInputShortcut: Bool {
+        layout != nil && viewportIsIdle
+    }
+
     private var nearWhiteboardEdge: Bool {
         let inset = min(canvas.bounds.width, canvas.bounds.height) * 0.75
         return canvas.contentOffset.x < inset || canvas.contentOffset.y < inset
@@ -345,22 +345,25 @@ import SwiftUI
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         idleSave?.cancel()
         idleSave = nil
+        completedStroke = nil
         useStart = InkState(drawing: lastDrawing, origin: origin)
+        inputShortcuts?.setHistoryTapsEnabled(false)
         updatedDuringTool = false
+        canvas.imageLayer?.updateDarkInk()
         canvas.imageLayer?.darkInk?.beginTool()
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         let before = useStart
         useStart = nil
+        inputShortcuts?.setHistoryTapsEnabled(true)
+        if let before { completedStroke = (before, tool.usesInk) }
         if updatedDuringTool, let before {
-            lastDrawing = canvasView.drawing
-            recordUndo(before)
-            changed()
-        } else if revision != savedRevision {
-            scheduleSave()
+            finishStroke(canvasView.drawing, before: before, usesInk: tool.usesInk, endingTool: true)
+        } else {
+            canvas.imageLayer?.darkInk?.endTool(with: nil, origin: origin)
+            if revision != savedRevision { scheduleSave() }
         }
-        canvas.imageLayer?.darkInk?.endTool(with: updatedDuringTool ? lastDrawing : nil, origin: origin)
         updatedDuringTool = false
         if layout == .whiteboard && nearWhiteboardEdge { settleViewport() }
     }
@@ -373,13 +376,32 @@ import SwiftUI
         }
         let current = canvasView.drawing
         guard current != lastDrawing else { return }
-        recordUndo(InkState(drawing: lastDrawing, origin: origin))
-        lastDrawing = current
-        canvas.imageLayer?.darkInk?.replaceDrawing(current, origin: origin)
+        let edit = completedStroke
+        finishStroke(current, before: edit?.before ?? InkState(drawing: lastDrawing, origin: origin),
+                     usesInk: edit?.usesInk ?? false)
+    }
+
+    private func finishStroke(_ drawing: PKDrawing, before: InkState, usesInk: Bool, endingTool: Bool = false) {
+        completedStroke = nil
+        let erased = usesInk ? ScribbleDeletion.removingInk(in: drawing, before: before.drawing) : nil
+        if let erased {
+            placing = true
+            setDrawing(erased)
+            placing = false
+        } else {
+            lastDrawing = drawing
+        }
+        if endingTool {
+            canvas.imageLayer?.darkInk?.endTool(with: erased == nil ? drawing : nil, origin: origin)
+        } else if erased == nil {
+            canvas.imageLayer?.darkInk?.replaceDrawing(drawing, origin: origin)
+        }
+        recordUndo(before)
         changed()
     }
 
     private func setDrawing(_ drawing: PKDrawing, sameWorldInk: Bool = false) {
+        completedStroke = nil
         lastDrawing = drawing
         canvas.drawing = drawing
         if !sameWorldInk { canvas.imageLayer?.darkInk?.replaceDrawing(drawing, origin: origin) }
@@ -720,17 +742,13 @@ struct HandwritingEditor: View {
         return Menu {
             Button("Paste image", systemImage: "clipboard") { model.canvas.imageLayer?.paste() }
                 .disabled(model.canvas.imageLayer?.canPaste != true)
-            Toggle("Draw with finger", isOn: $model.fingerDrawing)
-            if model.layout == .continuous {
-                Picker("Paper style", selection: $model.paper) {
-                    ForEach(DrawingPaperStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                }
-            }
+            DrawingFingerToggle(enabled: $model.fingerDrawing)
+            if model.layout == .continuous { DrawingPaperPicker(selection: $model.paper) }
         } label: {
             if #available(iOS 26.0, *) {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                DrawingOptionsIcon()
             } else {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44).modifier(DrawingGlass())
+                DrawingOptionsIcon().modifier(DrawingGlass())
             }
         }
         .buttonStyle(.plain)

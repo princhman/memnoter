@@ -157,12 +157,28 @@ private struct WorksheetPaletteButtonStyle: ButtonStyle {
 }
 
 struct DrawingPaperPicker: View {
-    @Bindable var model: DrawingModel
+    @Binding var selection: DrawingPaperStyle
     var body: some View {
-        Picker("Paper style", selection: $model.paperStyle) {
-            Text("Blank").tag("blank")
-            Text("Lined").tag("lined")
-            Text("Grid").tag("grid")
+        Picker("Paper style", selection: $selection) {
+            ForEach(DrawingPaperStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+        }
+    }
+}
+
+struct DrawingFingerToggle: View {
+    @Binding var enabled: Bool
+    var body: some View { Toggle("Draw with finger", isOn: $enabled) }
+}
+
+struct DrawingOptionsIcon: View {
+    var noteStyle = false
+    var body: some View {
+        let ellipsis = Image(systemName: "ellipsis")
+        if noteStyle {
+            ellipsis.font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.7)).frame(width: 44, height: 44)
+        } else {
+            ellipsis.frame(width: 44, height: 44)
         }
     }
 }
@@ -191,13 +207,7 @@ private struct WorksheetPaletteDockLayout: Layout {
 
 @MainActor protocol WorksheetToolPaletteModel: AnyObject, Observable {
     var canvas: DrawingCanvas { get }
-    var tool: DrawingTool { get set }
-    var lastPen: DrawingTool { get }
-    var lastEraser: DrawingTool { get }
-    var ink: DrawingInk { get set }
-    var inkWidth: CGFloat { get set }
-    var activeWidth: CGFloat { get set }
-    var activeWidthRange: ClosedRange<CGFloat> { get }
+    var toolState: DrawingToolState { get }
     var showInkOptions: Bool { get set }
     var canUndo: Bool { get }
     var canRedo: Bool { get }
@@ -210,12 +220,46 @@ private struct WorksheetPaletteDockLayout: Layout {
 }
 
 extension WorksheetToolPaletteModel {
+    var tool: DrawingTool {
+        get { toolState.tool }
+        set { toolState.tool = newValue }
+    }
+    var previousTool: DrawingTool { toolState.previousTool }
+    var lastPen: DrawingTool { toolState.lastPen }
+    var lastEraser: DrawingTool { toolState.lastEraser }
+    var ink: DrawingInk {
+        get { toolState.ink }
+        set { toolState.ink = newValue }
+    }
+    var inkWidth: CGFloat {
+        get { toolState.inkWidth }
+        set { toolState.inkWidth = newValue }
+    }
+    var eraserWidth: CGFloat {
+        get { toolState.eraserWidth }
+        set { toolState.eraserWidth = newValue }
+    }
+    var activeWidth: CGFloat {
+        get { toolState.activeWidth }
+        set { toolState.activeWidth = newValue }
+    }
+    var activeWidthRange: ClosedRange<CGFloat> { toolState.activeWidthRange }
     var paletteDrawingToolSelected: Bool { true }
     func selectPaletteTool(_ tool: DrawingTool) { self.tool = tool }
 
     func selectPaletteInk(_ ink: DrawingInk, pen: DrawingTool) {
         self.ink = ink
         if !tool.usesInk || !paletteDrawingToolSelected { selectPaletteTool(pen) }
+    }
+
+    @discardableResult func applyPencilAction(_ action: UIPencilPreferredAction) -> Bool {
+        switch action {
+        case .switchEraser: selectPaletteTool(tool == .eraser ? previousTool : .eraser)
+        case .switchPrevious: selectPaletteTool(previousTool)
+        case .showColorPalette, .showInkAttributes: showInkOptions = true
+        default: return false
+        }
+        return true
     }
 }
 
@@ -465,7 +509,7 @@ private struct WorksheetInkChoices<Model: WorksheetToolPaletteModel>: View {
                     .accessibilityLabel("Eraser size")
             }
             Text("Stroke width").font(.headline)
-            Slider(value: $model.inkWidth, in: 1...10, step: 0.5)
+            Slider(value: $model.inkWidth, in: DrawingToolPreferences.inkWidthRange, step: 0.5)
                 .accessibilityLabel("Stroke width")
         }.padding(16).fixedSize(horizontal: false, vertical: true)
             .frame(width: 320)

@@ -45,6 +45,111 @@ final class HandwritingTests: XCTestCase {
         XCTAssertEqual(model.inkWidth, 3)
     }
 
+    @MainActor func testReopeningRestoresValidatedHandwritingToolPreferences() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "handwriting.test.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let continuous = try await HandwritingLayout.continuous.create(in: module, client: client)
+        let whiteboard = try await HandwritingLayout.whiteboard.create(in: module, client: client)
+        let noteTools = DrawingToolPreferences(defaults: defaults, namespace: "drawing")
+        noteTools.tool = .pencil
+        noteTools.ink = .red
+        noteTools.inkWidth = 2
+        noteTools.eraserWidth = 12
+        let model = HandwritingModel(document: continuous, client: client, directory: root, preferences: defaults)
+        await model.load()
+        model.selectPaletteTool(.marker)
+        model.ink = .purple
+        model.inkWidth = 6.5
+        model.eraserWidth = 35
+        try await model.flush()
+
+        for document in [continuous, whiteboard] {
+            let reopened = HandwritingModel(document: document, client: client, directory: root, preferences: defaults)
+            await reopened.load()
+            XCTAssertEqual(reopened.tool, .marker)
+            XCTAssertEqual(reopened.lastPen, .marker)
+            XCTAssertEqual(reopened.ink, .purple)
+            XCTAssertEqual(reopened.inkWidth, 6.5)
+            XCTAssertEqual(reopened.eraserWidth, 35)
+        }
+        XCTAssertEqual(noteTools.tool, .pencil)
+        XCTAssertEqual(noteTools.ink, .red)
+        XCTAssertEqual(noteTools.inkWidth, 2)
+        XCTAssertEqual(noteTools.eraserWidth, 12)
+
+        defaults.set("invalid", forKey: "handwriting.tool")
+        defaults.set("invalid", forKey: "handwriting.ink")
+        defaults.set(Double.nan, forKey: "handwriting.width")
+        defaults.set(400, forKey: "handwriting.eraserWidth")
+        let invalid = HandwritingModel(document: continuous, client: client, directory: root, preferences: defaults)
+        XCTAssertEqual(invalid.tool, .pen)
+        XCTAssertEqual(invalid.ink, .black)
+        XCTAssertEqual(invalid.inkWidth, 3)
+        XCTAssertEqual(invalid.eraserWidth, 80)
+    }
+
+    @MainActor func testScratchErasureIsOneUndoStepInBothLayoutsAfterAWhiteboardShift() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "handwriting.test.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        for layout in HandwritingLayout.allCases {
+            let document = try await layout.create(in: module, client: client)
+            let model = HandwritingModel(document: document, client: client, directory: root, preferences: defaults)
+            let canvas = model.canvas
+            canvas.frame = CGRect(x: 0, y: 0, width: 1024, height: 700)
+            await model.load()
+            let x: CGFloat = layout == .whiteboard ? 200 : 280
+            canvas.drawing = PKDrawing(strokes: [stroke(x: x, y: 400), stroke(x: x + 250, y: 400)])
+            model.canvasViewDrawingDidChange(canvas)
+            if layout == .whiteboard {
+                canvas.contentOffset = CGPoint(x: 8, y: 1200)
+                model.scrollViewDidEndDecelerating(canvas)
+                let deadline = ContinuousClock.now + .seconds(4)
+                while canvas.contentOffset.x < 1000 && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertGreaterThan(canvas.contentOffset.x, 1000)
+            }
+            let before = canvas.drawing
+            let target = try XCTUnwrap(before.strokes.first)
+            let point = try XCTUnwrap(target.path.first).location.applying(target.transform)
+            let scratch = (0..<12).map { step in
+                PKStrokePoint(location: CGPoint(x: point.x + (step.isMultiple(of: 2) ? -12 : 56),
+                                               y: point.y - 10 + CGFloat(step) * 2),
+                              timeOffset: Double(step) * 0.04, size: CGSize(width: 5, height: 5),
+                              opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            XCTAssertTrue(model.canUseInputShortcut)
+            model.canvasViewDidBeginUsingTool(canvas)
+            XCTAssertFalse(model.canUseInputShortcut)
+            model.undo()
+            XCTAssertEqual(canvas.drawing, before)
+            canvas.drawing.append(PKDrawing(strokes: [
+                PKStroke(ink: target.ink, path: PKStrokePath(controlPoints: scratch, creationDate: Date()))
+            ]))
+            model.canvasViewDrawingDidChange(canvas)
+            model.canvasViewDidEndUsingTool(canvas)
+            let erased = canvas.drawing
+            // PencilKit assigns a different identity to each newly built drawing.
+            XCTAssertEqual(erased.strokes.count, 1)
+            XCTAssertEqual(erased.strokes.first?.renderBounds, before.strokes.last?.renderBounds)
+            model.undo()
+            XCTAssertEqual(canvas.drawing, before, "One undo restores the erased ink and removes the scratch")
+            model.redo()
+            XCTAssertEqual(canvas.drawing, erased)
+            try await model.flush()
+        }
+    }
+
     @MainActor func testDeadlineSavesCompletedInkWhileAnotherStrokeIsActive() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

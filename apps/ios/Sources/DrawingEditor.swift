@@ -410,7 +410,7 @@ final class DrawingCanvas: PKCanvasView {
 
 }
 
-@MainActor @Observable final class DrawingModel: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+@MainActor @Observable final class DrawingModel: NSObject, PKCanvasViewDelegate {
     static let page = CGSize(width: 1024, height: 1440)
     let canvas = DrawingCanvas()
     let request: DrawingRequest
@@ -418,6 +418,7 @@ final class DrawingCanvas: PKCanvasView {
     private let drafts: DrawingDraftStore
     private let prototype: DrawingDraftStore
     private let preferences: UserDefaults
+    let toolState: DrawingToolState
     private var viewKey: String { "drawing.viewport.\(request.storageId)" }
     private var pendingSave: Task<Void, Never>?
     private var retired = false
@@ -430,32 +431,15 @@ final class DrawingCanvas: PKCanvasView {
     private var loading = false
     private var uploaded: (revision: Int, source: SavedFile, preview: SavedFile, size: CGSize, previewSize: CGSize)?
     private var copyId: String?
-    private let pencilInteraction = UIPencilInteraction()
+    @ObservationIgnored private var inputShortcuts: DrawingInputShortcuts?
     private let history = UndoManager()
     private var strokeStart: PKDrawing?
     private var completedStroke: (before: PKDrawing, usesInk: Bool)?
     private var applyingHistory = false
-    private var previousTool: DrawingTool = .pen
-    private(set) var lastPen: DrawingTool = .pen
-    private(set) var lastEraser: DrawingTool = .eraser
-    var tool: DrawingTool = .pen {
-        didSet {
-            if tool != oldValue { previousTool = oldValue }
-            if tool.usesInk { lastPen = tool }
-            if tool == .eraser || tool == .objectEraser { lastEraser = tool }
-            updateTool()
-            preferences.set(tool.rawValue, forKey: "drawing.tool")
-        }
+    var paper: DrawingPaperStyle {
+        get { DrawingPaperStyle(rawValue: paperStyle) ?? .blank }
+        set { paperStyle = newValue.rawValue }
     }
-    var ink: DrawingInk = .black { didSet { updateTool(); preferences.set(ink.rawValue, forKey: "drawing.ink") } }
-    var inkWidth: CGFloat = 3 { didSet { updateTool(); preferences.set(Double(inkWidth), forKey: "drawing.width") } }
-    var eraserWidth: CGFloat = 20 { didSet { updateTool(); preferences.set(Double(eraserWidth), forKey: "drawing.eraserWidth") } }
-    /// The width control sizes whichever tool is active: ink strokes or the pixel eraser.
-    var activeWidth: CGFloat {
-        get { tool == .eraser ? eraserWidth : inkWidth }
-        set { if tool == .eraser { eraserWidth = newValue } else { inkWidth = newValue } }
-    }
-    var activeWidthRange: ClosedRange<CGFloat> { tool == .eraser ? 4...80 : 1...10 }
     var paperStyle = "blank" {
         didSet {
             canvas.paperStyle = paperStyle
@@ -484,12 +468,7 @@ final class DrawingCanvas: PKCanvasView {
     init(request: DrawingRequest, directory: URL, client: CoreClient, preferences: UserDefaults) {
         self.request = request; self.client = client
         self.preferences = preferences
-        tool = DrawingTool(rawValue: preferences.string(forKey: "drawing.tool") ?? "") ?? .pen
-        ink = DrawingInk(rawValue: preferences.string(forKey: "drawing.ink") ?? "") ?? .black
-        let width = preferences.object(forKey: "drawing.width") as? Double ?? 3
-        inkWidth = width.isFinite ? min(10, max(1, width)) : 3
-        let eraser = preferences.object(forKey: "drawing.eraserWidth") as? Double ?? 20
-        eraserWidth = eraser.isFinite ? min(80, max(4, eraser)) : 20
+        toolState = DrawingToolState(defaults: preferences, namespace: "drawing")
         fingerDrawing = preferences.object(forKey: "drawing.finger") == nil
             ? UIDevice.current.userInterfaceIdiom == .phone
             : preferences.bool(forKey: "drawing.finger")
@@ -497,8 +476,6 @@ final class DrawingCanvas: PKCanvasView {
         drafts = DrawingDraftStore(directory: directory, moduleId: request.storageId)
         prototype = DrawingDraftStore(directory: directory, moduleId: request.module.id)
         super.init()
-        if tool.usesInk { lastPen = tool }
-        if tool == .eraser || tool == .objectEraser { lastEraser = tool }
         paperStyle = DrawingPaperStyle(rawValue: preferences.string(forKey: "drawing.paper") ?? "")?.rawValue ?? "blank"
         canvas.paperStyle = paperStyle
         canvas.adaptiveWorksheetInk = true
@@ -506,18 +483,12 @@ final class DrawingCanvas: PKCanvasView {
         canvas.contentSize = Self.page
         canvas.maximumSupportedContentVersion = .version2
         canvas.drawingPolicy = fingerDrawing ? .anyInput : .pencilOnly
-        updateTool()
-        pencilInteraction.delegate = self
-        canvas.addInteraction(pencilInteraction)
-        let undoTap = UITapGestureRecognizer(target: self, action: #selector(undoGesture))
-        undoTap.numberOfTouchesRequired = 2
-        undoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        canvas.addGestureRecognizer(undoTap)
-        let redoTap = UITapGestureRecognizer(target: self, action: #selector(redoGesture))
-        redoTap.numberOfTouchesRequired = 3
-        redoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        canvas.addGestureRecognizer(redoTap)
-        undoTap.require(toFail: redoTap)
+        toolState.attach(to: canvas)
+        inputShortcuts = DrawingInputShortcuts(canvas: canvas, canUse: { [weak self] in
+            guard let self else { return false }
+            return self.loaded && !self.saving && !self.usingTool
+        }, undo: { [weak self] in self?.undo() }, redo: { [weak self] in self?.redo() },
+           pencilAction: { [weak self] action in self?.applyPencilAction(action) })
         canvas.accessibilityLabel = "Drawing canvas"
     }
 
@@ -639,20 +610,11 @@ final class DrawingCanvas: PKCanvasView {
         history.beginUndoGrouping()
         registerDrawingUndo(edit.before)
         history.endUndoGrouping()
-        if edit.usesInk, let erased = eraseScribbledStrokes(in: current, before: edit.before) {
+        if edit.usesInk, let erased = ScribbleDeletion.removingInk(in: current, before: edit.before) {
             displayDrawing(erased)
             drawingChanged()
         }
         refreshHistory()
-    }
-
-    private func eraseScribbledStrokes(in drawing: PKDrawing, before: PKDrawing) -> PKDrawing? {
-        let current = drawing.strokes
-        let original = before.strokes
-        guard current.count == original.count + 1, let scratch = current.last,
-              let scribble = ScribbleDeletion(scratch: scratch) else { return nil }
-        let remaining = original.filter { !scribble.covers($0) }
-        return remaining.count < original.count ? PKDrawing(strokes: remaining) : nil
     }
 
     private func displayDrawing(_ drawing: PKDrawing) {
@@ -706,8 +668,6 @@ final class DrawingCanvas: PKCanvasView {
         try await drafts.checkpoint(snapshot, baseSourceId: baseSourceId, revision: captured)
         if captured == revision, hasLocalEdits { status = "Local draft only" }
     }
-    @objc private func undoGesture() { guard loaded, !saving, !usingTool else { return }; undo() }
-    @objc private func redoGesture() { guard loaded, !saving, !usingTool else { return }; redo() }
     func undo() {
         guard !usingTool, !processingStroke else { return }
         completedStroke = nil
@@ -724,28 +684,7 @@ final class DrawingCanvas: PKCanvasView {
 
     func worksheetAppearanceChanged(dark: Bool) {
         // PencilKit adapts canonical black ink to the current appearance.
-        updateTool()
-    }
-
-    private func updateTool() {
-        canvas.tool = tool.pencilKitTool(ink: ink, inkWidth: inkWidth, eraserWidth: eraserWidth)
-    }
-
-    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { pencilAction(UIPencilInteraction.preferredTapAction) }
-    @available(iOS 17.5, *)
-    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) { pencilAction(UIPencilInteraction.preferredTapAction) }
-    @available(iOS 17.5, *)
-    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
-        if squeeze.phase == .ended { pencilAction(UIPencilInteraction.preferredSqueezeAction) }
-    }
-    private func pencilAction(_ action: UIPencilPreferredAction) {
-        guard loaded, !saving, !usingTool else { return }
-        switch action {
-        case .switchEraser: tool = tool == .eraser ? previousTool : .eraser
-        case .switchPrevious: tool = previousTool
-        case .showColorPalette, .showInkAttributes: showInkOptions = true
-        default: break
-        }
+        toolState.updateCanvas()
     }
 
     func export() async throws -> Data { try await drafts.export(snapshot) }
@@ -991,8 +930,8 @@ struct DrawingEditor: View {
     private var optionsMenu: some View {
         Menu {
             if model.hasLocalEdits, !model.status.isEmpty { Text(model.status) }
-            Toggle("Draw with finger", isOn: $model.fingerDrawing)
-            DrawingPaperPicker(model: model)
+            DrawingFingerToggle(enabled: $model.fingerDrawing)
+            DrawingPaperPicker(selection: $model.paper)
             Button("Save a copy", systemImage: "doc.on.doc") { save(asCopy: true) }
             if model.hasLocalEdits {
                 Button("Discard local changes", systemImage: "trash", role: .destructive) { confirmingDiscard = true }
@@ -1004,9 +943,7 @@ struct DrawingEditor: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.primary.opacity(0.7)).frame(width: 44, height: 44)
-                .modifier(DrawingGlass())
+            DrawingOptionsIcon(noteStyle: true).modifier(DrawingGlass())
         }
         .accessibilityLabel("Drawing options")
         .disabled(!model.loaded || model.saving)
@@ -1041,7 +978,7 @@ struct DrawingEditor: View {
 }
 
 /// A fast series of back-and-forth passes over existing ink.
-private struct ScribbleDeletion {
+struct ScribbleDeletion {
     private struct InkPoint {
         let location: CGPoint
         let radius: CGFloat
@@ -1050,6 +987,17 @@ private struct ScribbleDeletion {
     private let segments: [(InkPoint, InkPoint)]
     private let bounds: CGRect
     private static let tolerance: CGFloat = 0.75
+
+    static func removingInk(in drawing: PKDrawing, before: PKDrawing) -> PKDrawing? {
+        let current = drawing.strokes
+        // Reject ordinary strokes before traversing the old drawing or checking
+        // intersections. Only a fast zigzag needs to look at the existing ink.
+        guard let scratch = current.last, let scribble = ScribbleDeletion(scratch: scratch) else { return nil }
+        let original = before.strokes
+        guard current.count == original.count + 1 else { return nil }
+        let remaining = original.filter { !scribble.covers($0) }
+        return remaining.count < original.count ? PKDrawing(strokes: remaining) : nil
+    }
 
     private static func inkPoints(for stroke: PKStroke) -> [InkPoint] {
         let transform = stroke.transform
