@@ -1,14 +1,13 @@
-export const IS_APPLE = typeof navigator !== "undefined" &&
-  /Mac|iPhone|iPad|iPod/.test(navigator.platform + navigator.userAgent);
-
 // iPadOS reports itself as a Mac ("MacIntel"), but Macs have no touch points.
 export const IS_IOS =
-  typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.platform + navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 
 export const IS_IPAD = IS_IOS && !/iPhone|iPod/.test(navigator.userAgent);
 
-export const IS_MAC = IS_APPLE && !IS_IOS;
+// WebKitGTK uses a Mac user agent even on Linux.
+export const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform) && !IS_IOS;
+export const IS_APPLE = IS_MAC || IS_IOS;
 
 export const IS_WINDOWS = typeof navigator !== "undefined" && /Win/.test(navigator.platform + navigator.userAgent);
 

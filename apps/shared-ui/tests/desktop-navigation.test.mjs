@@ -25,7 +25,8 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
         const setup = ({ platform, fullscreen }) => {
           Object.defineProperty(navigator, "platform", { value: platform });
           Object.defineProperty(navigator, "maxTouchPoints", { value: 0 });
-          Object.defineProperty(navigator, "userAgent", { value: platform });
+          // WebKitGTK sends a Macintosh user agent on Linux.
+          Object.defineProperty(navigator, "userAgent", { value: platform.startsWith("Linux") ? "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15" : platform });
           window.installTestBridge({ tauri: { invoke: async (command, args) => {
             if (command === "plugin:window|is_fullscreen") return fullscreen;
             if (command.startsWith("plugin:")) return 1;
@@ -299,7 +300,10 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
     const trigger = page.getByRole("button", { name: "Select module section" });
     const menu = page.getByRole("menu");
     const menuRows = menu.locator('[role="menuitem"], [role="menuitemradio"], [role="separator"]');
-    const sectionLabels = ["Notes", "Files", "Questions", "Review"];
+    const sectionLabels = ["Notes", "Files", "Questions", "Review", "Cards"];
+    const sidebar = page.locator('[data-sidebar="sidebar"]');
+    await sidebar.getByRole("button", { name: "Cards", exact: true }).waitFor();
+    assert.equal(await sidebar.getByText("Home", { exact: true }).count(), 0);
     const sectionCrumb = label => page.getByRole("navigation", { name: "breadcrumb" })
       .getByRole("button", { name: label, exact: true });
     const headings = page.locator(".tiptap > h1:visible");
@@ -324,6 +328,7 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
       if (keyboard) {
         for (const label of sectionLabels) {
           const item = menu.getByRole("menuitemradio", { name: label, exact: true });
+          await page.waitForFunction(label => document.activeElement?.textContent === label, label);
           assert.equal(await item.evaluate(node => node === document.activeElement), true, `focuses ${label}`);
           await page.keyboard.press("ArrowDown");
         }
