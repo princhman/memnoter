@@ -46,16 +46,17 @@ export default function ReviewSection({ settingIds }: { settingIds?: ReadonlySet
   const learnAhead = useSelector(appStore, state => state.learnAhead);
   const autoplay = useSelector(appStore, state => state.autoplayAudio);
   const skipToday = useSelector(appStore, state => state.skipCardsCreatedToday);
+  const audio = (!settingIds || settingIds.has(settingsCopy.autoplayAudio.id))
+    && <SettingSwitch setting={settingsCopy.autoplayAudio} checked={autoplay} onCheckedChange={setAutoplayAudio} />;
   const local = <>
-    {(!settingIds || settingIds.has(settingsCopy.autoplayAudio.id)) && <SettingSwitch setting={settingsCopy.autoplayAudio} checked={autoplay} onCheckedChange={setAutoplayAudio} />}
     {(!settingIds || settingIds.has(settingsCopy.learnAhead.id)) && <SettingSwitch setting={settingsCopy.learnAhead} checked={learnAhead} onCheckedChange={setLearnAhead} />}
     {(!settingIds || settingIds.has(settingsCopy.skipToday.id)) && <SettingSwitch setting={settingsCopy.skipToday} checked={skipToday} onCheckedChange={setSkipCardsCreatedToday} />}
   </>;
   return <section className="flex flex-col gap-3">
     {isTauri() ? <>
       {!settingIds && <p className="text-sm text-muted-foreground">Study settings sync across devices. Audio, Learn ahead and Skip cards added today are set on this device.</p>}
-      <StudyOptionFields settingIds={settingIds} localSettings={local}
+      <StudyOptionFields settingIds={settingIds} localSettings={audio} advancedSettings={local}
         preset={(!settingIds || settingIds.has(studyCopy.anki.id)) && <AnkiDefaults />} />
-    </> : local}
+    </> : <>{audio}{local}</>}
   </section>;
 }

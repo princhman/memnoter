@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Check } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -12,6 +13,8 @@ export function SettingSwitch({ setting, checked, disabled, onCheckedChange, mod
   moduleName?: string;
   onCheckedChange: (checked: boolean) => void;
 }) {
+  const labelId = useId();
+  const descriptionId = useId();
   if (moduleName !== undefined) {
     const label = `${setting.label} for ${moduleName || "Untitled module"}`;
     return (
@@ -39,10 +42,10 @@ export function SettingSwitch({ setting, checked, disabled, onCheckedChange, mod
   return (
     <label id={setting.id} className={settingRowClass}>
       <div className="flex flex-col gap-1">
-        <h2 className="font-medium">{setting.label}</h2>
-        {setting.description && <p id={`${setting.id}-description`} className="text-sm text-muted-foreground">{setting.description}</p>}
+        <h2 id={labelId} className="font-medium">{setting.label}</h2>
+        {setting.description && <p id={descriptionId} className="text-sm text-muted-foreground">{setting.description}</p>}
       </div>
-      <Switch className="mt-0.5" aria-label={setting.label} aria-describedby={setting.description ? `${setting.id}-description` : undefined} checked={checked} disabled={disabled}
+      <Switch className="mt-0.5" aria-labelledby={labelId} aria-describedby={setting.description ? descriptionId : undefined} checked={checked} disabled={disabled}
         onCheckedChange={onCheckedChange} />
     </label>
   );

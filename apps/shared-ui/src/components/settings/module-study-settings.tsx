@@ -23,7 +23,7 @@ export function ModuleStudySettings() {
     <DialogContent className="max-h-[calc(100dvh-2rem)] sm:max-w-md">
       <DialogHeader>
         <DialogTitle>{studySettingsLabel}</DialogTitle>
-        <DialogDescription>{modules?.find(module => module.id === moduleId)?.name || "Untitled module"}</DialogDescription>
+        <DialogDescription>{modules?.find(module => module.id === moduleId)?.name || "Untitled module"}<br />Inherited values follow Review settings.</DialogDescription>
       </DialogHeader>
       <StudyOptionFields key={moduleId} moduleId={moduleId} />
     </DialogContent>

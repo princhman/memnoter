@@ -55,10 +55,10 @@ function StudyNumber({ field, value, disabled, onChange }: {
   const setting = studyCopy[field];
   const bounds = numericFields[field];
   const original = value === null ? "" : String(field === "desiredRetention" ? Math.round(value * 100) : value);
-  return <div className="flex items-center gap-2">
+  return <div className="relative">
     <Input key={original} aria-label={setting.label}
       aria-describedby={setting.description ? `${setting.id}-description` : undefined}
-      className="w-[5.5rem] px-2 text-right tabular-nums placeholder:text-xs"
+      className={`w-24 appearance-textfield px-2 text-right tabular-nums placeholder:text-xs [&::-webkit-inner-spin-button]:appearance-none ${"suffix" in bounds ? "pr-11" : ""}`}
       type="number" min={bounds.min} max={bounds.max} step={1} defaultValue={original} disabled={disabled}
       placeholder={"empty" in bounds ? bounds.empty : undefined}
       onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
@@ -73,7 +73,7 @@ function StudyNumber({ field, value, disabled, onChange }: {
         onChange(input.value === "" ? null : input.valueAsNumber / (field === "desiredRetention" ? 100 : 1));
       }}
     />
-    {"suffix" in bounds && <span className="text-xs text-muted-foreground">{bounds.suffix}</span>}
+    {"suffix" in bounds && <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">{bounds.suffix}</span>}
   </div>;
 }
 
@@ -81,18 +81,21 @@ const everyday = ["newPerDay", "reviewsPerDay", "wholeDayAtOnce", "dayStartHour"
 const advanced = ["newCardOrder", "leechAction", "leechThreshold", "maxInterval"] as const;
 const isModuleField = (field: Field): field is keyof StudyOptions => field !== "wholeDayAtOnce" && field !== "dayStartHour";
 
-export function StudyOptionFields({ moduleId, settingIds, localSettings, preset }: {
+export function StudyOptionFields({ moduleId, settingIds, localSettings, advancedSettings, preset }: {
   moduleId?: string;
   settingIds?: ReadonlySet<string>;
   localSettings?: React.ReactNode;
+  advancedSettings?: React.ReactNode;
   preset?: React.ReactNode;
 }) {
   const { data, isError, refetch } = useQuery({ queryKey: studyOptionsKey, queryFn: getStudyOptions });
   const [busy, setBusy] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  if (!data) return isError
-    ? <Button variant="secondary" onClick={() => void refetch()}>Retry loading study settings</Button>
-    : null;
+  if (!data) return <>
+    {localSettings}
+    {advancedSettings}
+    {isError && <Button variant="secondary" onClick={() => void refetch()}>Retry loading study settings</Button>}
+  </>;
 
   const overrides = moduleId ? data.overrides[moduleId] : undefined;
   const values = { ...data.global, ...overrides };
@@ -114,12 +117,15 @@ export function StudyOptionFields({ moduleId, settingIds, localSettings, preset 
   const row = (field: Field) => {
     const copy = studyCopy[field];
     const overridden = overrides && field in overrides;
-    const description = [copy.description, moduleId && !overridden ? "Inherited from Review settings." : undefined].filter(Boolean).join(" ");
-    const reset = overridden && <IconTooltip label={`Reset ${copy.label} to inherited`}>
-      <Button variant="ghost" size="icon-xs" aria-label={`Reset ${copy.label} to inherited`} disabled={busy} onClick={() => void save(field)}>
-        <RotateCcw />
-      </Button>
-    </IconTooltip>;
+    const inherited = moduleId && !overridden;
+    const description = [copy.description, inherited ? "Inherited." : undefined].filter(Boolean).join(" ");
+    const reset = moduleId && <div className="w-6 shrink-0">
+      {overridden && <IconTooltip label={`Reset ${copy.label} to inherited`}>
+        <Button variant="ghost" size="icon-xs" aria-label={`Reset ${copy.label} to inherited`} disabled={busy} onClick={() => void save(field)}>
+          <RotateCcw />
+        </Button>
+      </IconTooltip>}
+    </div>;
     const toggle = field === "wholeDayAtOnce" || field === "burySiblings";
     if (toggle) return <div key={field} className="flex items-start gap-1">
       <div className="min-w-0 flex-1">
@@ -149,15 +155,16 @@ export function StudyOptionFields({ moduleId, settingIds, localSettings, preset 
   };
 
   const extra = advanced.filter(shown);
+  const hasAdvanced = extra.length > 0 || advancedSettings;
   return <>
     {everyday.filter(shown).map(row)}
     {localSettings}
-    {extra.length > 0 && (settingIds ? extra.map(row) : <div className="grid gap-3">
+    {hasAdvanced && (settingIds ? <>{extra.map(row)}{advancedSettings}</> : <div className="grid gap-3">
       <Button variant="ghost" size="sm" className="-ml-2 w-fit text-muted-foreground"
         aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(!advancedOpen)}>
         <ChevronRight className={advancedOpen ? "rotate-90" : ""} />Advanced
       </Button>
-      {advancedOpen && extra.map(row)}
+      {advancedOpen && <>{extra.map(row)}{advancedSettings}</>}
     </div>)}
     {preset}
   </>;

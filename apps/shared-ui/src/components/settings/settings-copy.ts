@@ -29,7 +29,7 @@ export const settingsCopy = {
   spelling: setting("spelling", "Spelling language",
     "The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter."),
   learnAhead: setting("learn-ahead", "Learn ahead",
-    `When no card is due, show one due in the next ${LEARN_AHEAD_MS / 60_000} minutes instead of waiting. This includes learning cards when Whole day at once is on.`),
+    `When no card is due, show one up to ${LEARN_AHEAD_MS / 60_000} minutes early. This also applies to learning cards with Whole day at once.`),
   autoplayAudio: setting("autoplay-audio", "Play audio automatically"),
   skipToday: setting("skip-today", "Skip cards added to this device today",
     "Hold new cards first indexed on this device until the next study day, even if there is room under the daily limit."),
@@ -50,12 +50,12 @@ export const settingsCopy = {
 };
 
 export const studyCopy = {
-  newPerDay: setting("new-per-day", "New cards per day", "Clear the number for no limit."),
-  reviewsPerDay: setting("reviews-per-day", "Reviews per day", "Clear the number for no limit."),
+  newPerDay: setting("new-per-day", "New cards per day", "Clear either field for no limit."),
+  reviewsPerDay: setting("reviews-per-day", "Reviews per day"),
   wholeDayAtOnce: setting("whole-day", "Whole day at once", "Show all of today’s scheduled reviews as soon as the study day starts."),
   dayStartHour: setting("day-start", "Day starts at", "Daily limits reset at this time."),
   burySiblings: setting("bury-siblings", "Keep related cards apart until tomorrow"),
-  desiredRetention: setting("retention", "Target retention", "Higher targets help you remember more and mean more reviews. Changes apply to future intervals."),
+  desiredRetention: setting("retention", "Target retention", "A higher target helps you remember more and adds reviews. Changes apply to future intervals."),
   newCardOrder: setting("new-card-order", "New card order"),
   leechAction: setting("leech-action", "Cards you often forget", "Choose what happens when a card reaches the lapse threshold."),
   leechThreshold: setting("leech-threshold", "Leech threshold"),
