@@ -24,7 +24,7 @@ const breathe = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 export type ModuleCardImport = {
   cards: ReturnType<typeof cardSnapshot>;
   histories: ImportedHistory[];
-  metadata: { cardId: string; suspended: boolean; flag: number; tags: string[] }[];
+  metadata: { cardId: string; suspended: boolean; flag: number; tags: string[]; ankiSource?: { guid: string; ord: number } }[];
   sourceKeys: string[];
   skipExisting: boolean;
   studyOptions?: Partial<StudyOptions>;
@@ -152,7 +152,12 @@ export async function importAnki(
             if (!valid) omittedTags++;
             return valid;
           });
-          return anki.suspended || anki.flag || tags.length ? [{ cardId, suspended: anki.suspended, flag: anki.flag ?? 0, tags }] : [];
+          const ord = anki.originalOrd ?? anki.ord;
+          const guid = anki.guid;
+          const ankiSource = guid && new TextEncoder().encode(guid).length <= 128 && !/[\p{Cc}]/u.test(guid) &&
+            Number.isInteger(ord) && ord >= 0 && ord < 500 ? { guid, ord } : undefined;
+          return anki.suspended || anki.flag || tags.length || ankiSource
+            ? [{ cardId, suspended: anki.suspended, flag: anki.flag ?? 0, tags, ankiSource }] : [];
         });
         if (omittedTags) warnings.push(`${omittedTags} invalid tag assignments in ${name} were left out.`);
         if (useAnkiSettings && module.mergedStudyOptions) warnings.push(`Merged decks in ${name} share the module's study settings.`);

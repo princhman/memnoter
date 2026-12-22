@@ -37,6 +37,7 @@ struct ImportMetadata {
     suspended: bool,
     flag: u8,
     tags: Vec<String>,
+    anki_source: Option<crate::card_state::AnkiSource>,
 }
 
 fn local_receipts(conn: &Connection) -> CommandResult<()> {
@@ -157,6 +158,9 @@ fn apply_card_import(tx: &Transaction, module: &str, import: CardImport) -> Comm
             }
             if !metadata.tags.is_empty() {
                 edits.push(Edit::Tags(TagEdit::add_many(metadata.tags)));
+            }
+            if let Some(source) = metadata.anki_source {
+                edits.push(Edit::AnkiSource(source));
             }
             (metadata.card_id, edits)
         })
