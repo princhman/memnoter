@@ -178,7 +178,7 @@ function Review({ search }: { search: ReviewSearch }) {
     return [{ field: "dueRange", value: { dates: await cardDueTimes(date, setAt), setAt } }];
   });
   const provenance = card ? [
-    ...(moduleId ? [] : [card.moduleName || "Untitled module"]),
+    card.moduleName || "Untitled module",
     ...card.section.filter((_, index) => !section || index !== section.length - 1),
   ] : [];
 
