@@ -89,12 +89,11 @@ pub(crate) fn import_anki_module(
     request: Request<'_>,
 ) -> CommandResult<String> {
     let (id, bytes) = staging_payload(&request)?;
-    let staging = SESSIONS
+    SESSIONS
         .get_or_init(Default::default)
         .lock()
         .map_err(|e| e.to_string())?
-        .take_media(id)?;
-    staging.commit(state.inner(), bytes)
+        .commit_media(id, state.inner(), bytes)
 }
 
 #[tauri::command(async)]

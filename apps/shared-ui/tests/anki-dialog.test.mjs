@@ -64,6 +64,10 @@ async function open(failAt = 0, pickedSession = session, mediaProbe = false) {
           return Promise.resolve();
         }
         window.mediaCalls.push("commit");
+        if (window.waitForMediaIndex) {
+          window.waitForMediaIndex = false;
+          throw new Error("Waiting for synced notes to be indexed.");
+        }
         if (window.rejectMediaCommit) throw new Error("Disk write failed");
         return window.rustCall("create_module", { name: header.name });
       }
@@ -301,8 +305,8 @@ test("attachments are staged between reads and discarded if the module fails", a
     await page.evaluate(() => { window.rejectMediaCommit = true; });
     await assert.rejects(run(), /Disk write failed/);
     assert.deepEqual(await page.evaluate(() => window.mediaCalls), ["read:16", "stage:16", "read:1", "stage:1", "commit", "discard"]);
-    await page.evaluate(() => { window.rejectMediaCommit = false; });
+    await page.evaluate(() => { window.rejectMediaCommit = false; window.waitForMediaIndex = true; });
     assert.equal((await run()).attachments, 17);
-    assert.deepEqual(await page.evaluate(() => window.mediaCalls), ["read:16", "stage:16", "read:1", "stage:1", "commit"]);
+    assert.deepEqual(await page.evaluate(() => window.mediaCalls), ["read:16", "stage:16", "read:1", "stage:1", "commit", "commit"]);
   } finally { await page.close(); }
 });

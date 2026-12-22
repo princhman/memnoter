@@ -1,5 +1,5 @@
 use super::{read_package, AnkiArchive, AnkiPackage};
-use crate::{AnkiMediaStaging, CommandResult};
+use crate::{AnkiMediaStaging, CommandResult, Core};
 use serde::Serialize;
 use std::{collections::HashMap, path::Path};
 
@@ -131,6 +131,19 @@ impl Sessions {
             .remove(id)
             .map(|(_, staging)| staging)
             .ok_or_else(|| "This Anki import is closed".into())
+    }
+
+    pub fn commit_media(&mut self, id: &str, core: &Core, bytes: &[u8]) -> CommandResult<String> {
+        let result = self
+            .staged
+            .get_mut(id)
+            .ok_or("This Anki import is closed")?
+            .1
+            .commit_retryable(core, bytes);
+        if result.as_ref().err().map(String::as_str) != Some(crate::import::ANKI_INDEX_PENDING) {
+            self.staged.remove(id);
+        }
+        result
     }
 
     pub fn close(&mut self, source_id: &str) {

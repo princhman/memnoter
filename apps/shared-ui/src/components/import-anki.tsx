@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { IMPORT_ANKI_EVENT } from "@/lib/app-events";
 import { call } from "@/lib/backend";
 import { ANKI_CARDS_PER_MODULE, ankiSourceKey, ankiSourceKeys, deckTree, defaultSelection, prepareAnkiImport, type AnkiImportPlan, type AnkiSelection, type DeckNode, type DeckRole } from "@/lib/anki-import";
-import { importAnki, sampleImportedCards, type AnkiSession, type CardImportResult } from "@/lib/import-anki";
+import { ANKI_SOURCES_CHANGED, importAnki, importedAnkiSources, sampleImportedCards, type AnkiSession, type CardImportResult } from "@/lib/import-anki";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -107,7 +107,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
       if (!selected) return;
       const keys = ankiSourceKeys(selected.package);
       const [existing, hasReviewed] = await Promise.all([
-        call<string[]>("imported_card_sources", { keys }), call<boolean>("has_reviewed_cards"),
+        importedAnkiSources(keys, setProgress), call<boolean>("has_reviewed_cards"),
       ]);
       if (!mounted.current) return;
       active.current = selected;
@@ -267,6 +267,23 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { busyRef.current = false; setBusy(false); }
   };
+  const previewAnki = async () => {
+    if (!session || busyRef.current) return;
+    if (!skipExisting) { setStep(2); return; }
+    busyRef.current = true;
+    setBusy(true); setError(""); setProgress("Checking for cards already here…");
+    try {
+      const existing = await importedAnkiSources(ankiSourceKeys(session.package), setProgress);
+      const previous = new Set(known);
+      const changed = existing.length !== previous.size || existing.some(key => !previous.has(key));
+      if (changed) setKnown(existing);
+      setStep(changed ? 0 : 2);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false); busyRef.current = false;
+    }
+  };
   const save = async () => {
     if (!plan || invalid || busyRef.current) return;
     setProgress(""); setBusy(true); busyRef.current = true; setError("");
@@ -275,10 +292,11 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
       const result = await importAnki(session, { ...plan, modules }, setProgress, { useAnkiSettings: settings, skipExisting: source !== "anki" || skipExisting });
       setSummary({ result, plan, settings });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setError(session && message === ANKI_SOURCES_CHANGED ? "" : message);
       try {
         if (session) {
-          setKnown(await call<string[]>("imported_card_sources", { keys: ankiSourceKeys(session.package) }));
+          setKnown(await importedAnkiSources(ankiSourceKeys(session.package), setProgress));
           setSkipExisting(true);
           setStep(0);
         } else {
@@ -416,7 +434,7 @@ export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => P
             setError("");
             if (step > 0) setStep(step - 1); else reset("choose");
           }}>Back</Button>}
-          {source === "anki" && step < 2 && <Button disabled={busy || invalid} onClick={() => setStep(step + 1)}>Next</Button>}
+          {source === "anki" && step < 2 && <Button disabled={busy || invalid} onClick={() => step === 0 ? setStep(1) : void previewAnki()}>Next</Button>}
           {draft && step === 0 && <Button disabled={busy || !draft.text.trim()} onClick={() => previewText(draft)}>Preview cards</Button>}
           {(source === "anki" && step === 2 || draft && step === 1) && <Button disabled={busy || invalid} onClick={() => void save()}>
             {busy ? "Importing…" : plan?.cards ? `Import ${countLabel(plan.cards, "card")}` : "Import notes"}

@@ -9,7 +9,9 @@ import type { PreviewCard } from "./card-import-text";
 import { cardsChanged } from "./card-events";
 import type { StudyOptions } from "./card-state";
 import { imageMime } from "./folder-import.ts";
-import { writeOperation } from "./write-lifecycle";
+import { writeOperation, type WritePermit } from "./write-lifecycle";
+import { flushCardSyncs } from "./card-sync";
+import { refreshDerived } from "./note-index";
 import { indexStoredNote } from "./search-index";
 import { ankiSourceKey, type AnkiImportPlan, type AnkiModelIdentity, type AnkiPackage } from "./anki-import.ts";
 import { ankiHistory, type ImportedHistory } from "./anki-schedule.ts";
@@ -21,6 +23,27 @@ export type AnkiSession = { sourceId: string; fileName: string; package: AnkiPac
 let importing = false;
 const breathe = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const MEDIA_BATCH_BYTES = 32 * 1024 * 1024;
+const ANKI_INDEX_PENDING = "Waiting for synced notes to be indexed.";
+export const ANKI_SOURCES_CHANGED = "Some cards were already imported. Refresh the preview before retrying.";
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+async function afterAnkiIndexing<T>(run: () => Promise<T>, progress: (message: string) => void, permit?: WritePermit) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await run(); }
+    catch (error) {
+      if (errorMessage(error) !== ANKI_INDEX_PENDING || attempt === 2) throw error;
+    }
+    progress("Indexing synced notes…");
+    await flushCardSyncs(permit);
+    const notes = await call<{ id: string }[]>("unindexed_card_modules");
+    for (const { id } of notes) await refreshDerived(id, permit);
+    await flushCardSyncs(permit);
+  }
+}
+
+export function importedAnkiSources(keys: string[], progress: (message: string) => void) {
+  return afterAnkiIndexing(() => call<string[]>("imported_card_sources", { keys }), progress);
+}
 
 export type ModuleCardImport = {
   cards: ReturnType<typeof cardSnapshot>;
@@ -192,8 +215,8 @@ export async function importAnki(
         try {
           const bytes = Y.encodeStateAsUpdate(persisted);
           progress(`Saving module ${noteProgress}…`);
-          const id = stagingId ? await saveAnkiModule(stagingId, name, bytes, cardData)
-            : await call<string>("import_card_module", { name, bytes: Array.from(bytes), cards: cardData });
+          const id = await afterAnkiIndexing(() => stagingId ? saveAnkiModule(stagingId, name, bytes, cardData)
+            : call<string>("import_card_module", { name, bytes: Array.from(bytes), cards: cardData }), progress, permit);
           stagingId = undefined;
           saved.push({ id, name });
           counts.cards += cards.length;
@@ -212,7 +235,7 @@ export async function importAnki(
     });
   } catch (error) {
     const completed = saved.length ? ` Saved modules: ${saved.map(m => m.name).join(", ")}.` : "";
-    throw new Error(`${error instanceof Error ? error.message : String(error)}${completed}`);
+    throw new Error(`${errorMessage(error)}${completed}`);
   } finally {
     if (stagingId) await discardAnkiMedia(stagingId).catch(error => console.error("Could not discard staged Anki attachments", error));
     if (saved.length) cardsChanged("import_card_module");

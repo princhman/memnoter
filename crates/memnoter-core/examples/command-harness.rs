@@ -58,8 +58,7 @@ fn main() {
                     anki.stage_media(id, &bytes)
                         .map(|()| serde_json::Value::Null)
                 } else {
-                    anki.take_media(id)
-                        .and_then(|stage| stage.commit(&core, &bytes))
+                    anki.commit_media(id, &core, &bytes)
                         .map(serde_json::Value::String)
                 };
                 result.map_err(serde_json::Value::String)

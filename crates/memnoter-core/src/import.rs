@@ -77,8 +77,29 @@ fn existing_sources(conn: &Connection, keys: &[String]) -> CommandResult<Vec<Str
     rows.collect::<Result<_, _>>().map_err(db_err)
 }
 
+pub(crate) const ANKI_INDEX_PENDING: &str = "Waiting for synced notes to be indexed.";
+
+fn require_anki_indexes(conn: &Connection, keys: &[String]) -> CommandResult<()> {
+    if keys.iter().any(|key| key.starts_with(r#"["anki","#))
+        && conn
+            .query_row(
+                "select exists(select 1 from contents n
+             where not exists (select 1 from card_indexed_modules i where i.module_id=n.module_id)
+               and (length(n.state) > 2 or exists (
+                 select 1 from contents_updates u where u.module_id=n.module_id)))",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+    {
+        return Err(ANKI_INDEX_PENDING.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn import_sources(db: &Db, keys: Vec<String>) -> CommandResult<Vec<String>> {
     let conn = db.lock()?;
+    require_anki_indexes(&conn, &keys)?;
     existing_sources(&conn, &keys)
 }
 
@@ -286,7 +307,7 @@ fn import_module_with(
     bytes: Vec<u8>,
     images: Vec<ImportImage>,
     cards: Option<CardImport>,
-    staged: Option<AnkiMediaStaging>,
+    staged: Option<&mut AnkiMediaStaging>,
 ) -> CommandResult<String> {
     let mut conn = db.lock()?;
     let id = Uuid::new_v4().to_string();
@@ -299,10 +320,15 @@ fn import_module_with(
         let tx = conn.transaction().map_err(db_err)?;
         if let Some(cards) = &cards {
             local_receipts(&tx)?;
-            if cards.skip_existing && !existing_sources(&tx, &cards.source_keys)?.is_empty() {
-                return Err(
-                    "Some cards were already imported. Refresh the preview before retrying.".into(),
-                );
+            if cards.skip_existing {
+                // The sync writer can invalidate card indexes any time before this transaction.
+                require_anki_indexes(&tx, &cards.source_keys)?;
+                if !existing_sources(&tx, &cards.source_keys)?.is_empty() {
+                    return Err(
+                        "Some cards were already imported. Refresh the preview before retrying."
+                            .into(),
+                    );
+                }
             }
         }
         content::module_rows::insert(&tx, &id, &name, &bytes)?;
@@ -436,7 +462,15 @@ impl AnkiMediaStaging {
         Ok(())
     }
 
-    pub fn commit(self, core: &Core, mut bytes: &[u8]) -> CommandResult<String> {
+    pub fn commit(mut self, core: &Core, bytes: &[u8]) -> CommandResult<String> {
+        self.commit_retryable(core, bytes)
+    }
+
+    pub(crate) fn commit_retryable(
+        &mut self,
+        core: &Core,
+        mut bytes: &[u8],
+    ) -> CommandResult<String> {
         let module = binary_header::<BinaryModule>(&mut bytes)?;
         import_module_with(
             core.data_dir(),
@@ -449,8 +483,8 @@ impl AnkiMediaStaging {
         )
     }
 
-    fn publish(self, data_dir: &Path, written: &mut Vec<PathBuf>) -> CommandResult<()> {
-        for image in self.images {
+    fn publish(&mut self, data_dir: &Path, written: &mut Vec<PathBuf>) -> CommandResult<()> {
+        for image in std::mem::take(&mut self.images) {
             let path = crate::files::assets::path(data_dir, &image.header.id)?;
             image.file.persist_noclobber(&path).map_err(db_err)?;
             written.push(path);
@@ -596,6 +630,9 @@ mod tests {
             cursor,
         )
         .unwrap();
+        assert!(import_sources(&dest.db, vec![key.into()]).is_err());
+        assert!(import_card_module(&dest, "Duplicate".into(), vec![0, 0], import("copy")).is_err());
+        assert_eq!(modules(&dest.db).unwrap().len(), 1);
         let mut conn = dest.db.lock().unwrap();
         let tx = conn.transaction().unwrap();
         cards::sync_module_cards_in(&tx, &module, &import("original").cards, None, 0).unwrap();
