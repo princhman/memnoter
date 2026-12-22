@@ -305,7 +305,7 @@ final class DrawingCanvas: PKCanvasView {
         }
     }
     func restoreView(_ state: DrawingViewState, maximumHeight: CGFloat = 1_000_000) {
-        guard state.top.isFinite, state.height.isFinite, state.top >= 0, state.height > state.top,
+        guard state.top.isFinite, state.height.isFinite, (libraryHandwriting || state.top >= 0), state.height > state.top,
               state.height <= maximumHeight else { return }
         documentSize.height = max(documentSize.height, state.height)
         pendingTop = state.top
@@ -321,7 +321,8 @@ final class DrawingCanvas: PKCanvasView {
         }
         // Fit the same document coordinates to each real viewport, including
         // rotation. Only the viewing scale changes; stored strokes never move.
-        let top = pendingTop ?? max(0, contentOffset.y) / max(zoomScale, 0.001)
+        let visibleTop = libraryHandwriting ? contentOffset.y : max(0, contentOffset.y)
+        let top = pendingTop ?? visibleTop / max(zoomScale, 0.001)
         let fit = bounds.width / documentSize.width
         if abs(zoomScale - fit) > 0.0001 {
             minimumZoomScale = min(zoomScale, fit)
@@ -338,7 +339,8 @@ final class DrawingCanvas: PKCanvasView {
         sendSubviewToBack(paper)
         if pendingTop != nil {
             pendingTop = nil
-            contentOffset = CGPoint(x: 0, y: min(top * fit, max(0, contentSize.height - bounds.height)))
+            let bottom = max(0, contentSize.height - bounds.height)
+            contentOffset = CGPoint(x: 0, y: min(max(-adjustedContentInset.top, top * fit), bottom))
         }
         if contentOffset.x != 0 { contentOffset.x = 0 }
         updatePaper()

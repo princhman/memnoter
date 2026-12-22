@@ -8,6 +8,43 @@ final class HandwritingTests: XCTestCase {
 
     private struct Revision: Decodable, Sendable { let contentId: String; let dirty: Bool }
 
+    @MainActor func testPaletteRestoresVariantsAndLeavesPanForDrawing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let document = try await HandwritingLayout.continuous.create(in: module, client: client)
+        let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await model.load()
+        model.canvas.frame = CGRect(x: 0, y: 0, width: 1024, height: 700)
+        model.canvas.layoutIfNeeded()
+        let clearance = DrawingPalettePlacement.thickness + 2 * DrawingPalettePlacement.inset
+        model.canvas.contentOffset.y = -clearance
+        XCTAssertEqual(model.canvas.contentOffset.y, -clearance)
+
+        model.selectPaletteTool(.marker)
+        model.selectPaletteTool(.objectEraser)
+        model.selectPaletteTool(.lasso)
+        XCTAssertEqual(model.lastPen, .marker)
+        XCTAssertEqual(model.lastEraser, .objectEraser)
+        model.navigating = true
+        XCTAssertFalse(model.paletteDrawingToolSelected)
+        model.selectPaletteTool(model.lastEraser)
+        XCTAssertTrue(model.paletteDrawingToolSelected)
+        XCTAssertEqual(model.tool, .objectEraser)
+        XCTAssertTrue(model.canvas.drawingGestureRecognizer.isEnabled)
+
+        model.navigating = true
+        model.selectPaletteInk(.blue, pen: model.lastPen)
+        XCTAssertTrue(model.paletteDrawingToolSelected)
+        XCTAssertEqual(model.tool, .marker)
+        XCTAssertEqual(model.ink, .blue)
+        model.selectPaletteTool(.eraser)
+        model.activeWidth = 28
+        XCTAssertEqual(model.eraserWidth, 28)
+        XCTAssertEqual(model.inkWidth, 3)
+    }
+
     @MainActor func testDeadlineSavesCompletedInkWhileAnotherStrokeIsActive() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

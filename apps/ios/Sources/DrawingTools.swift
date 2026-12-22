@@ -189,17 +189,80 @@ private struct WorksheetPaletteDockLayout: Layout {
     }
 }
 
+@MainActor protocol WorksheetToolPaletteModel: AnyObject, Observable {
+    var canvas: DrawingCanvas { get }
+    var tool: DrawingTool { get set }
+    var lastPen: DrawingTool { get }
+    var lastEraser: DrawingTool { get }
+    var ink: DrawingInk { get set }
+    var inkWidth: CGFloat { get set }
+    var activeWidth: CGFloat { get set }
+    var activeWidthRange: ClosedRange<CGFloat> { get }
+    var showInkOptions: Bool { get set }
+    var canUndo: Bool { get }
+    var canRedo: Bool { get }
+    var usingTool: Bool { get }
+    var paletteEnabled: Bool { get }
+    var paletteDrawingToolSelected: Bool { get }
+    func selectPaletteTool(_ tool: DrawingTool)
+    func undo()
+    func redo()
+}
+
+extension WorksheetToolPaletteModel {
+    var paletteDrawingToolSelected: Bool { true }
+    func selectPaletteTool(_ tool: DrawingTool) { self.tool = tool }
+
+    func selectPaletteInk(_ ink: DrawingInk, pen: DrawingTool) {
+        self.ink = ink
+        if !tool.usesInk || !paletteDrawingToolSelected { selectPaletteTool(pen) }
+    }
+}
+
+extension DrawingModel: WorksheetToolPaletteModel {
+    var paletteEnabled: Bool { loaded && !saving }
+}
+
+enum DrawingPalettePlacement {
+    case worksheet, handwriting
+
+    static let inset: CGFloat = 8
+    static let thickness: CGFloat = 44
+    var topInset: CGFloat { self == .worksheet ? 68 : 0 }
+    var coordinateSpace: String { self == .worksheet ? "WorksheetDrawingCanvas" : "HandwritingCanvas" }
+    var preferenceKey: String { self == .worksheet ? "worksheet.palette.edge" : "handwriting.palette.edge" }
+}
+
 /// Touch controls remain separate from the background that moves the palette.
-struct WorksheetToolPalette: View {
-    @Bindable var model: DrawingModel
+struct WorksheetToolPalette<Model: WorksheetToolPaletteModel>: View {
+    struct ExtraTool: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        let selected: Bool
+        let action: () -> Void
+    }
+
+    @Bindable var model: Model
     let viewport: CGSize
-    @AppStorage("worksheet.palette.edge") private var edge = "bottom"
+    let placement: DrawingPalettePlacement
+    var extraTools: [ExtraTool]
+    @AppStorage private var edge: String
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var translation = CGSize.zero
     @State private var dragging = false
     @State private var penMenuOpen = false
     @State private var eraserMenuOpen = false
+
+    init(model: Model, viewport: CGSize, placement: DrawingPalettePlacement = .worksheet,
+         preferences: UserDefaults? = nil, extraTools: [ExtraTool] = []) {
+        self.model = model
+        self.viewport = viewport
+        self.placement = placement
+        self.extraTools = extraTools
+        _edge = AppStorage(wrappedValue: "bottom", placement.preferenceKey, store: preferences)
+    }
 
     private var vertical: Bool { edge == "left" || edge == "right" }
     private var arrow: Edge {
@@ -210,7 +273,7 @@ struct WorksheetToolPalette: View {
         default: .bottom
         }
     }
-    private let topInset: CGFloat = 68
+    private var topInset: CGFloat { placement.topInset }
 
     private func nearest(_ point: CGPoint) -> String {
         [("left", point.x), ("right", viewport.width - point.x),
@@ -219,17 +282,29 @@ struct WorksheetToolPalette: View {
     }
     private var pen: DrawingTool { model.tool.usesInk ? model.tool : model.lastPen }
     private var eraser: DrawingTool { isErasing ? model.tool : model.lastEraser }
-    private var isErasing: Bool { model.tool == .eraser || model.tool == .objectEraser }
+    private var isInking: Bool { model.paletteDrawingToolSelected && model.tool.usesInk }
+    private var isErasing: Bool {
+        model.paletteDrawingToolSelected && (model.tool == .eraser || model.tool == .objectEraser)
+    }
 
     var body: some View {
-        // A slim bar that sits flush against its edge (8 pt inset).
-        let size = CGSize(width: vertical ? 44 : 256, height: vertical ? 256 : 44)
-        let inset: CGFloat = 8
+        let inset = DrawingPalettePlacement.inset
+        let thickness = DrawingPalettePlacement.thickness
+        // The handle is 28 points along the bar, with 6 points at each end.
+        let idealLength = 40 + CGFloat(6 + extraTools.count) * 36
+        let availableLength = vertical ? viewport.height - topInset - 2 * thickness : viewport.width - 2 * inset
+        let length = placement == .worksheet ? idealLength : min(idealLength, max(1, availableLength))
+        let compact = length < idealLength
+        let size = CGSize(width: vertical ? thickness : length, height: vertical ? length : thickness)
         let origin = CGPoint(x: edge == "left" ? inset + size.width / 2 : edge == "right" ? viewport.width - inset - size.width / 2 : viewport.width / 2,
                              y: vertical ? max(topInset + size.height / 2, viewport.height / 2)
                                 : edge == "top" ? topInset + inset + size.height / 2
                                 : viewport.height - inset - size.height / 2)
         let position = CGPoint(x: origin.x + translation.width, y: origin.y + translation.height)
+        let center = placement == .worksheet ? position : CGPoint(
+            x: min(max(position.x, size.width / 2), max(size.width / 2, viewport.width - size.width / 2)),
+            y: min(max(position.y, topInset + size.height / 2), max(topInset + size.height / 2, viewport.height - size.height / 2))
+        )
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
         ZStack {
             if dragging {
@@ -238,55 +313,75 @@ struct WorksheetToolPalette: View {
                     .position(x: viewport.width / 2, y: viewport.height / 2)
                     .allowsHitTesting(false)
             }
-            WorksheetPaletteDockLayout(center: position) {
+            WorksheetPaletteDockLayout(center: center) {
                 layout {
                     Button {} label: {
                         Capsule().fill(.secondary).frame(width: vertical ? 22 : 5, height: vertical ? 5 : 22)
                             .frame(width: vertical ? 36 : 28, height: vertical ? 28 : 36).contentShape(Rectangle())
                     }.highPriorityGesture(move(from: origin))
                         .accessibilityLabel("Move drawing tools")
-                    historyButton("Undo", symbol: "arrow.uturn.backward", enabled: model.canUndo) { model.undo() }
-                    historyButton("Redo", symbol: "arrow.uturn.forward", enabled: model.canRedo) { model.redo() }
-                    toolButton(pen, title: "Pen", selected: model.tool.usesInk) {
-                        if model.tool.usesInk { penMenuOpen = true } else { model.tool = pen }
-                    }
-                    .popover(isPresented: $penMenuOpen, arrowEdge: arrow) {
-                        variants([.pen, .pencil, .marker], presented: $penMenuOpen)
-                    }
-                    toolButton(eraser, title: "Eraser", selected: isErasing) {
-                        if isErasing { eraserMenuOpen = true } else { model.tool = eraser }
-                    }
-                    .popover(isPresented: $eraserMenuOpen, arrowEdge: arrow) {
-                        variants([.objectEraser, .eraser], presented: $eraserMenuOpen)
-                    }
-                    toolButton(.lasso, title: "Lasso", selected: model.tool == .lasso) { model.tool = .lasso }
-                    Button { model.showInkOptions = true } label: {
-                        let diameter = max(5, model.inkWidth * 1.4)
-                        Circle().fill(model.ink == .black && colorScheme == .dark ? .white : Color(uiColor: model.ink.color))
-                            .frame(width: diameter, height: diameter)
-                            .overlay(Circle().stroke(.primary.opacity(0.2), lineWidth: 1))
-                            .frame(width: 36, height: 36).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Colour and thickness")
-                    .popover(isPresented: $model.showInkOptions, arrowEdge: arrow) {
-                        WorksheetInkChoices(model: model, pen: pen)
-                            .presentationCompactAdaptation(.popover)
+                    if compact {
+                        ScrollView(vertical ? .vertical : .horizontal, showsIndicators: false) {
+                            layout { controls }
+                        }
+                        .frame(width: vertical ? nil : max(1, length - 40),
+                               height: vertical ? max(1, length - 40) : nil)
+                    } else {
+                        controls
                     }
                 }
                 .buttonStyle(WorksheetPaletteButtonStyle()).font(.system(size: 16, weight: .medium))
                 .padding(vertical ? EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4) : EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
                 .contentShape(Capsule())
                 .modifier(DrawingGlass(interactive: false))
-                .simultaneousGesture(move(from: origin))
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("WorksheetDrawingCanvas")) } action: { model.canvas.toolOverlayFrameInViewport = $0 }
+                .simultaneousGesture(move(from: origin), including: compact ? .none : .all)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(placement.coordinateSpace)) } action: {
+                    model.canvas.toolOverlayFrameInViewport = $0
+                }
             }
-            .disabled(!model.loaded || model.saving)
+            .disabled(!model.paletteEnabled)
         }
+        .allowsHitTesting(placement == .worksheet || !model.usingTool)
         .onDisappear {
             model.canvas.toolOverlayFrameInViewport = .null
             model.showInkOptions = false
         }
     }
+    @ViewBuilder private var controls: some View {
+        historyButton("Undo", symbol: "arrow.uturn.backward", enabled: model.canUndo) { model.undo() }
+        historyButton("Redo", symbol: "arrow.uturn.forward", enabled: model.canRedo) { model.redo() }
+        toolButton(pen.symbol, title: "Pen", selected: isInking) {
+            if isInking { penMenuOpen = true } else { model.selectPaletteTool(pen) }
+        }
+        .popover(isPresented: $penMenuOpen, arrowEdge: arrow) {
+            variants([.pen, .pencil, .marker], presented: $penMenuOpen)
+        }
+        toolButton(eraser.symbol, title: "Eraser", selected: isErasing) {
+            if isErasing { eraserMenuOpen = true } else { model.selectPaletteTool(eraser) }
+        }
+        .popover(isPresented: $eraserMenuOpen, arrowEdge: arrow) {
+            variants([.objectEraser, .eraser], presented: $eraserMenuOpen)
+        }
+        toolButton(DrawingTool.lasso.symbol, title: "Lasso", selected: model.paletteDrawingToolSelected && model.tool == .lasso) {
+            model.selectPaletteTool(.lasso)
+        }
+        ForEach(extraTools) { tool in
+            toolButton(tool.symbol, title: tool.title, selected: tool.selected, action: tool.action)
+        }
+        Button { model.showInkOptions = true } label: {
+            let diameter = max(5, model.inkWidth * 1.4)
+            Circle().fill(model.ink == .black && colorScheme == .dark ? .white : Color(uiColor: model.ink.color))
+                .frame(width: diameter, height: diameter)
+                .overlay(Circle().stroke(.primary.opacity(0.2), lineWidth: 1))
+                .frame(width: 36, height: 36).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Colour and thickness")
+        .popover(isPresented: $model.showInkOptions, arrowEdge: arrow) {
+            WorksheetInkChoices(model: model, pen: pen)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
     private func historyButton(_ title: String, symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -300,10 +395,10 @@ struct WorksheetToolPalette: View {
         .accessibilityLabel(title)
     }
 
-    private func toolButton(_ tool: DrawingTool, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func toolButton(_ symbol: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             // The icon keeps its colour; selection is only a tinted backing, switched without animation.
-            Image(systemName: tool.symbol)
+            Image(systemName: symbol)
                 .foregroundStyle(Color.primary)
                 .frame(width: 36, height: 36)
                 .background(selected ? Color("BrandAccent").opacity(0.22) : .clear, in: selectionShape(compactRadius: 10))
@@ -318,7 +413,7 @@ struct WorksheetToolPalette: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(tools) { tool in
                 Button {
-                    model.tool = tool
+                    model.selectPaletteTool(tool)
                     presented.wrappedValue = false
                 } label: {
                     HStack {
@@ -355,16 +450,15 @@ struct WorksheetToolPalette: View {
     }
 }
 
-private struct WorksheetInkChoices: View {
-    @Bindable var model: DrawingModel
+private struct WorksheetInkChoices<Model: WorksheetToolPaletteModel>: View {
+    @Bindable var model: Model
     let pen: DrawingTool
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             InkColourChoices(selected: model.ink) { ink in
-                model.ink = ink
-                if !model.tool.usesInk { model.tool = pen }
+                model.selectPaletteInk(ink, pen: pen)
             }
-            if model.tool == .eraser {
+            if model.paletteDrawingToolSelected && model.tool == .eraser {
                 Text("Eraser size").font(.headline)
                 Slider(value: $model.activeWidth, in: model.activeWidthRange, step: 0.5)
                     .accessibilityLabel("Eraser size")
