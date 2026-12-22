@@ -41,6 +41,7 @@ import { noteExtensions } from "@/lib/editor-schema";
 import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
+import { editFromCardDot } from "@/lib/card-dot-actions";
 import { useCardReveal } from "@/lib/card-reveal";
 import {
   TableOfContents,
@@ -217,7 +218,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   useSearchIndexing(editor, moduleId, isSuccess && !newerVersion);
 
   useCardSync(editor, moduleId, isSuccess && !newerVersion);
-  useCardSchedules(editor, moduleId, isSuccess);
+  useCardSchedules(editor, moduleId, isSuccess, editFromCardDot);
   useCardReveal(editor, moduleId, isSuccess);
 
   // pass editor into the context

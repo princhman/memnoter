@@ -14,7 +14,7 @@ import { call as invoke } from "./backend.ts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { blockIdOf } from "@/lib/cards";
 import { readCardSnapshot } from "./card-snapshot";
-import type { CardSchedule } from "@/lib/flashcards";
+import type { CardSchedule, EditCards } from "@/lib/flashcards";
 
 import { dueCountsKey } from "./card-events";
 import { studyDay } from "./card-state";
@@ -185,7 +185,7 @@ function scheduleReader(moduleId: string) {
 // When the module's cards are due and were last reviewed, shown beside each
 // card in the editor. Under the due counts' key, so every change that
 // refreshes the counts (syncs, grades, deletions) refreshes these too.
-export function useCardSchedules(editor: Editor | null, moduleId: string, ready: boolean) {
+export function useCardSchedules(editor: Editor | null, moduleId: string, ready: boolean, edit?: EditCards) {
   const cutoff = useCreatedAtCutoff();
   const { data, dataUpdatedAt } = useQuery({
     queryKey: [...dueCountsKey, "schedules", moduleId],
@@ -200,8 +200,8 @@ export function useCardSchedules(editor: Editor | null, moduleId: string, ready:
     // As of the fetch, which repeats every minute.
     editor.commands.setCardSchedules(data.map((card) =>
       cutoff !== null && card.state === 0 && card.lastReviewAt === null && card.createdAt >= cutoff
-        ? { ...card, dueAt: Math.max(card.dueAt, endOfDay(Date.now())) } : card), dataUpdatedAt);
-  }, [editor, data, dataUpdatedAt, cutoff]);
+        ? { ...card, dueAt: Math.max(card.dueAt, endOfDay(Date.now())) } : card), dataUpdatedAt, edit);
+  }, [editor, data, dataUpdatedAt, cutoff, edit]);
 }
 
 // Cards due now, split like Anki: never reviewed, in (re)learning steps, and
