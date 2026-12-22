@@ -206,6 +206,14 @@ function publish() {
   }));
 }
 
+function reportFailure({ kind, edit: { create } }: Action) {
+  // The composer has let go of a new todo's text, so the message keeps it until
+  // it is used or dismissed.
+  toast.error("Could not save todo", kind === "edit" && create
+    ? { duration: Infinity, closeButton: true, action: { label: "Try again", onClick: () => addTodo(create) } }
+    : undefined);
+}
+
 async function drain() {
   while (pending.length) {
     const action = pending[0];
@@ -217,7 +225,7 @@ async function drain() {
         else ({ todos: base, history } = result);
       } catch (error) {
         console.error("Could not save todo", error);
-        toast.error("Could not save todo");
+        reportFailure(action);
         action.failed?.();
       }
     }
@@ -236,7 +244,7 @@ export async function refreshTodos() {
 
 function enqueue(action: Action): boolean {
   if (!isWriteAdmitted()) {
-    toast.error("Could not save todo");
+    reportFailure(action);
     return false;
   }
   if (!pending.length) {

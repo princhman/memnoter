@@ -435,6 +435,77 @@ test("Back returns to a long position in a tall window", async () => {
   assert.equal(await scroller.evaluate(list => list.scrollTop), before);
 });
 
+test("a position Back cannot reach is taken when the list grows into it, and otherwise given up", async () => {
+  await seed(...Array.from({ length: 91 }, (_, index) => ({ title: `Exercise ${index}` })));
+  await open("/todo");
+  await row("Exercise 0").waitFor();
+  const scroller = page.locator("main.app-scroll-container");
+  const scrolled = () => scroller.evaluate(list => list.scrollTop);
+  const before = await scroller.evaluate(list => { list.scrollTop = list.scrollHeight; return list.scrollTop; });
+  await page.waitForTimeout(100);
+  const leave = async () => {
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await row("Exercise 90").waitFor({ state: "detached" });
+  };
+  const comeBack = async () => {
+    await page.goBack();
+    await row("Exercise 90").waitFor();
+    await page.waitForTimeout(150);
+  };
+  // The last row growing makes the list taller without drawing it again.
+  const grow = () => page.addStyleTag({ content: '[data-todo-row="Exercise 45"] { min-height: 3000px }' });
+  await leave();
+  for (let index = 0; index < 45; index++) await elsewhere(`Exercise ${index}`, { deleted: true });
+  await page.waitForTimeout(300);
+
+  await comeBack();
+  assert.ok(await scrolled() < before);
+  const tall = await grow();
+  await page.waitForFunction(before => document.querySelector("main.app-scroll-container").scrollTop === before, before);
+
+  // Left alone, the wait ends, and what grows later does not move the list.
+  await leave();
+  await tall.evaluate(style => style.remove());
+  await comeBack();
+  await page.waitForTimeout(1500);
+  const clamped = await scrolled();
+  const later = await grow();
+  await page.waitForTimeout(300);
+  assert.equal(await scrolled(), clamped);
+
+  // Moved away with no wheel, key or press, as a scrollbar can be.
+  await leave();
+  await later.evaluate(style => style.remove());
+  await comeBack();
+  await scroller.evaluate(list => { list.scrollTop = 20; });
+  await page.waitForTimeout(100);
+  await call("save_todo", { todo: { id: "Added", title: "Added", created_at: Date.now() + 1000, deleted: false } });
+  await page.evaluate(() => window.todosChanged());
+  await row("Added").waitFor();
+  await page.waitForTimeout(300);
+  assert.ok(await scrolled() < 200, `pulled back to ${await scrolled()}`);
+});
+
+test("a new todo that could not be saved is offered again with everything it had", async () => {
+  await open(`/${moduleId}`);
+  await page.locator(".tiptap[contenteditable=true] p", { hasText: "Assume the negation." }).click();
+  await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
+  await page.evaluate(() => { window.refuseSaves = true; });
+  await page.keyboard.press("Control+Shift+A");
+  const input = page.getByRole("dialog").getByPlaceholder("Add a todo");
+  await input.fill("Check the proof tomorrow");
+  await input.press("Enter");
+  const again = page.getByRole("button", { name: "Try again" });
+  await again.waitFor();
+  // Longer than a message that leaves by itself.
+  await page.waitForTimeout(4500);
+  await page.evaluate(() => { window.refuseSaves = false; });
+  await again.click();
+  const todo = await until(() => saved("Check the proof"));
+  assert.deepEqual([todo.due_on, todo.module_id, todo.source?.type, todo.source?.heading_id],
+    [dateKey(1), moduleId, "heading", "proofs"]);
+});
+
 test("quick capture from a note links the heading and gives the caret back", async () => {
   await open(`/${moduleId}`);
   const paragraph = page.locator(".tiptap[contenteditable=true] p", { hasText: "Assume the negation." });

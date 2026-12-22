@@ -5,6 +5,7 @@ import { QueryObserver } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { dateKey, formatDue, formatDueLong, parseTrailingDate } from "../src/lib/todo-date.ts";
 import { queryClient } from "../src/lib/query-client.ts";
+import { exclusiveWrite } from "../src/lib/write-lifecycle.ts";
 import { addTodo, completeTodo, deleteTodo, groupTodos, redoTodo, refreshTodos, todoHistoryStore, todosKey, undoTodo, updateTodo } from "../src/lib/todos.ts";
 
 test("parses only valid trailing dates and keeps local calendar semantics", () => {
@@ -116,6 +117,24 @@ test("failed optimistic edits roll back without losing later changes, and delete
   await setImmediate();
   assert.deepEqual(writes[3].patch, { id: todo.id, change: { completed_at: null }, expected: { completed_at: completedAt } });
   assert.deepEqual(writes.slice(-3).map(write => write.patch.change.deleted), [true, false, true]);
+});
+
+test("a new todo refused outright is offered again", async context => {
+  context.mock.method(toast, "error", () => {});
+  const writes = [];
+  const oldWindow = globalThis.window;
+  globalThis.window = { __TAURI_INTERNALS__: { async invoke(_, { args }) { writes.push(JSON.parse(JSON.stringify(args))); return true; } } };
+  context.after(() => {
+    globalThis.window = oldWindow;
+    queryClient.removeQueries({ queryKey: todosKey });
+  });
+  // A restore or a quit under way admits no writes.
+  await exclusiveWrite(async () => { addTodo({ title: "Refused", moduleId: "a", dueOn: "2026-12-30" }); });
+  assert.equal(writes.length, 0);
+  toast.error.mock.calls[0].arguments[1].action.onClick();
+  await setImmediate();
+  const { title, module_id, due_on } = writes[0].todo;
+  assert.deepEqual({ title, module_id, due_on }, { title: "Refused", module_id: "a", due_on: "2026-12-30" });
 });
 
 test("a deletion's undo takes back that deletion and nothing else", async context => {

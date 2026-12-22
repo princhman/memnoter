@@ -201,34 +201,46 @@ export function TodoList({ todos, moduleId, day, composer }: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Where Back is still scrolling to. A list not yet that tall clamps the
-  // position, which must be tried again and never remembered.
+  // Where Back is still scrolling to, and where that last left the list. A list
+  // not yet that tall clamps the position, which is never remembered.
   const target = useRef(visits.get(visit)?.top);
+  const placed = useRef(0);
   useLayoutEffect(() => {
     const scroller = root.current?.closest("main");
     if (!scroller) return;
     scroller.scrollTop = visits.get(visit)?.top ?? 0;
+    placed.current = scroller.scrollTop;
     const remember = () => {
+      if (target.current !== undefined) {
+        // Moving away from where the list was left, by any means, ends the wait.
+        if (Math.abs(scroller.scrollTop - placed.current) <= 1) return;
+        target.current = undefined;
+      }
       // A source can resize the shared scroller before this list unmounts.
-      if (target.current !== undefined || visitKey(router.history.location) !== visit) return;
+      if (visitKey(router.history.location) !== visit) return;
       visits.set(visit, { done: visits.get(visit)?.done ?? false, top: scroller.scrollTop });
     };
-    // Whoever scrolls, clicks or types first is no longer waiting to be taken back.
-    const giveUp = () => { target.current = undefined; };
-    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"];
-    for (const input of inputs) window.addEventListener(input, giveUp, { capture: true, passive: true });
     scroller.addEventListener("scroll", remember, { passive: true });
-    return () => {
-      for (const input of inputs) window.removeEventListener(input, giveUp, { capture: true });
-      scroller.removeEventListener("scroll", remember);
-    };
+    return () => scroller.removeEventListener("scroll", remember);
   }, [router, visit]);
+  // Tries again whenever the list changes size. Once every row is drawn and it
+  // has stopped growing, what is there is all there is.
   useLayoutEffect(() => {
-    const scroller = root.current?.closest("main");
-    if (!scroller || target.current === undefined) return;
-    scroller.scrollTop = target.current;
-    if (scroller.scrollTop >= target.current - 1) target.current = undefined;
-  });
+    const list = root.current;
+    const scroller = list?.closest("main");
+    if (!list || !scroller || target.current === undefined) return;
+    let timer: number | undefined;
+    const resized = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      if (target.current === undefined) return;
+      scroller.scrollTop = target.current;
+      placed.current = scroller.scrollTop;
+      if (placed.current >= target.current - 1) target.current = undefined;
+      else if (limit === Infinity) timer = window.setTimeout(() => { target.current = undefined; }, 1000);
+    });
+    resized.observe(list);
+    return () => { resized.disconnect(); window.clearTimeout(timer); };
+  }, [limit]);
 
   const toggleDone = () => {
     visits.set(visit, { top: visits.get(visit)?.top ?? 0, done: !doneOpen });
