@@ -129,6 +129,15 @@ pub enum Edit {
     ResetAt(Option<i64>),
     DueOverride(Option<DueOverride>),
     DueRange(DueRange),
+    AnkiSource(AnkiSource),
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct AnkiSource {
+    pub guid: String,
+    pub ord: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::anki::AnkiModelIdentity>,
 }
 
 #[derive(Deserialize)]
@@ -205,7 +214,7 @@ fn valid_field(field: &str, value: &Value) -> bool {
         return value.is_boolean() || value.is_null();
     }
     if value.is_null() {
-        return matches!(field, "buriedUntil" | "resetAt" | "dueOverride" | "flag")
+        return matches!(field, "buriedUntil" | "resetAt" | "dueOverride" | "flag" | "ankiSource")
             || field.starts_with("tag:");
     }
     match field {
@@ -214,6 +223,11 @@ fn valid_field(field: &str, value: &Value) -> bool {
             .as_i64()
             .is_some_and(|v| (0..=8_640_000_000_000_000).contains(&v)),
         "flag" => value.as_u64().is_some_and(|v| v <= 7),
+        "ankiSource" => serde_json::from_value::<AnkiSource>(value.clone()).is_ok_and(|source| {
+            !source.guid.is_empty() && source.guid.len() <= 128
+                && !source.guid.chars().any(char::is_control) && source.ord < 500
+                && source.model.as_ref().is_none_or(crate::anki::AnkiModelIdentity::valid)
+        }),
         "dueOverride" => serde_json::from_value::<DueOverride>(value.clone()).is_ok_and(|v| {
             valid_field("resetAt", &json!(v.set_at)) && valid_field("resetAt", &json!(v.due))
         }),
@@ -383,6 +397,12 @@ fn lineage_entries(conn: &Connection, id: &str) -> CommandResult<Entries> {
     entries(conn, &path)
 }
 
+pub(crate) fn moved_anki_source(conn: &Connection, id: &str) -> CommandResult<Option<AnkiSource>> {
+    Ok(lineage_entries(conn, id)?
+        .remove("ankiSource")
+        .and_then(|entry| serde_json::from_value(entry.value).ok()))
+}
+
 pub(crate) fn project(conn: &Connection, id: &str) -> CommandResult<()> {
     if !conn
         .prepare_cached("select exists(select 1 from cards where id=?1)")
@@ -499,6 +519,7 @@ fn edit_values(
         Edit::Suspended(v) => one("suspended", json!(v)),
         Edit::BuriedUntil(v) => one("buriedUntil", json!(v)),
         Edit::Flag(v) => one("flag", json!(v)),
+        Edit::AnkiSource(source) => one("ankiSource", json!(source)),
         Edit::ResetAt(v) => one("resetAt", json!(v)),
         Edit::DueOverride(v) => one("dueOverride", json!(v)),
         Edit::DueRange(range) => {
