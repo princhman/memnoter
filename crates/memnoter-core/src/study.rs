@@ -319,15 +319,20 @@ fn anki_defaults() -> Fields {
 pub fn apply_anki_defaults(db: &Db) -> CommandResult<Fields> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let before = json!(Settings::read(&tx)?.global);
+    let previous = apply_anki_defaults_in(&tx)?;
+    tx.commit().map_err(db_err)?;
+    Ok(previous)
+}
+
+pub(crate) fn apply_anki_defaults_in(conn: &Connection) -> CommandResult<Fields> {
+    let before = json!(Settings::read(conn)?.global);
     let mut patch = anki_defaults();
     patch.retain(|key, value| before[key] != *value);
     let previous = patch
         .keys()
         .map(|key| (key.clone(), before[key].clone()))
         .collect();
-    save(&tx, "", patch)?;
-    tx.commit().map_err(db_err)?;
+    save(conn, "", patch)?;
     Ok(previous)
 }
 

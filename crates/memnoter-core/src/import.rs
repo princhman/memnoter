@@ -26,6 +26,8 @@ pub(crate) struct CardImport {
     #[serde(default)]
     skip_existing: bool,
     #[serde(default)]
+    apply_anki_defaults: bool,
+    #[serde(default)]
     study_options: BTreeMap<String, Value>,
     folder: Option<String>,
 }
@@ -120,6 +122,9 @@ pub(crate) fn import_card_module(
 }
 
 fn apply_card_import(tx: &Transaction, module: &str, import: CardImport) -> CommandResult<()> {
+    if import.apply_anki_defaults {
+        study::apply_anki_defaults_in(tx)?;
+    }
     if !cards::sync_module_cards_in(tx, module, &import.cards, None, study::now())?.is_empty() {
         return Err(
             "A card identity is already used in another note. Preview the import again.".into(),
@@ -404,11 +409,16 @@ mod tests {
             }],
             "metadata": [{ "cardId": "fresh", "suspended": true, "flag": 6, "tags": ["math::graphs","leech"] }],
             "sourceKeys": [key], "skipExisting": true, "folder": "Anki",
+            "applyAnkiDefaults": true,
             "studyOptions": { "newPerDay": 8, "reviewsPerDay": 90, "desiredRetention": retention }
         })).unwrap()
         };
         assert!(import_card_module(&core, name.into(), vec![0, 0], import(0.25)).is_err());
         assert!(modules(&core.db).unwrap().is_empty());
+        assert_eq!(
+            serde_json::to_value(study::get(&core.db).unwrap()).unwrap()["global"]["newPerDay"],
+            Value::Null
+        );
         assert!(import_sources(&core.db, vec![key.into()])
             .unwrap()
             .is_empty());
@@ -428,6 +438,7 @@ mod tests {
         );
         assert_eq!(history["logs"][0]["durationMs"], 450);
         let settings = serde_json::to_value(study::get(&core.db).unwrap()).unwrap();
+        assert_eq!(settings["global"]["newPerDay"], 20);
         assert_eq!(settings["overrides"][&id]["newPerDay"], 8);
         assert_eq!(settings["overrides"][&id]["desiredRetention"], 0.92);
         assert!(import_card_module(&core, name.into(), vec![0, 0], import(0.92)).is_err());

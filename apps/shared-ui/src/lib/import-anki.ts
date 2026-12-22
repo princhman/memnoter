@@ -7,7 +7,7 @@ import { noteSchema } from "./editor-schema";
 import { cardSnapshot, type Segment } from "./cards";
 import type { PreviewCard } from "./card-import-text";
 import { cardsChanged } from "./card-events";
-import { applyAnkiStudyDefaults, type StudyOptions } from "./card-state";
+import type { StudyOptions } from "./card-state";
 import { imageMime } from "./folder-import.ts";
 import { writeOperation } from "./write-lifecycle";
 import { indexStoredNote } from "./search-index";
@@ -27,6 +27,7 @@ export type ModuleCardImport = {
   metadata: { cardId: string; suspended: boolean; flag: number; tags: string[]; ankiSource?: { guid: string; ord: number; model?: AnkiModelIdentity } }[];
   sourceKeys: string[];
   skipExisting: boolean;
+  applyAnkiDefaults: boolean;
   studyOptions?: Partial<StudyOptions>;
   folder: string | null;
 };
@@ -169,12 +170,12 @@ export async function importAnki(
         }
         if (studyOptions && Object.keys(studyOptions).length === 0) studyOptions = undefined;
         const sourceKeys = mappings.flatMap(({ anki }) => ankiSourceKey(anki) ?? []);
-        const cardData = { cards, histories, metadata, sourceKeys, skipExisting, studyOptions, folder: module.folder };
+        const cardData = { cards, histories, metadata, sourceKeys, skipExisting, studyOptions, folder: module.folder,
+          applyAnkiDefaults: useAnkiSettings && saved.length === 0 };
         const persisted = prosemirrorJSONToYDoc(schema, normalized, "default");
         try {
           const bytes = Y.encodeStateAsUpdate(persisted);
           progress(`Saving module ${noteProgress}…`);
-          if (useAnkiSettings && index === 0) await applyAnkiStudyDefaults(permit);
           const id = images.length ? await saveAnkiModule(name, bytes, images, cardData)
             : await call<string>("import_card_module", { name, bytes: Array.from(bytes), cards: cardData });
           saved.push({ id, name });

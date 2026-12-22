@@ -82,6 +82,18 @@ test("deck roles, name validation, cancellation and session release save nothing
     assert.deepEqual(await page.evaluate(() => call("modules")), []);
   } finally { await page.close(); }
 });
+test("a failed first module leaves study settings untouched", async () => {
+  const page = await open(1);
+  try {
+    const before = await page.evaluate(() => call("study_options"));
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("button", { name: "Import 2 cards", exact: true }).click();
+    await page.getByText("Disk write failed").waitFor();
+    assert.deepEqual(await page.evaluate(() => call("modules")), []);
+    assert.deepEqual(await page.evaluate(() => call("study_options")), before);
+  } finally { await page.close(); }
+});
 test("real commit creates modules, reuses sidebar folder, imports review history and suffixes names", async () => {
   const page = await open();
   try {
