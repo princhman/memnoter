@@ -67,7 +67,6 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         self.reportError = reportError
         super.init()
         content.isUserInteractionEnabled = false
-        content.bounds.size = CGSize(width: 1, height: 1)
         content.layer.anchorPoint = .zero
         outline.layer.borderWidth = 2
         outline.layer.borderColor = UIColor(named: "BrandAccent")?.cgColor ?? UIColor.systemBlue.cgColor
@@ -116,6 +115,11 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
             canvas.bringSubviewToFront(outline)
             canvas.bringSubviewToFront(removeButton)
         }
+        // Match the scroll workspace so the compositor can see images when
+        // the viewport is far from the canvas's local origin.
+        let extent = DrawingCanvas.whiteboardExtent
+        let size = canvas.handwritingWhiteboard ? CGSize(width: extent, height: extent) : canvas.documentSize
+        if content.bounds.size != size { content.bounds.size = size }
         let scale = canvas.zoomScale
         guard zoom != scale else { return }
         zoom = scale

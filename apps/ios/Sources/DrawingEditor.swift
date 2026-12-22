@@ -228,7 +228,6 @@ final class DrawingCanvas: PKCanvasView {
     var handwritingWhiteboard = false {
         didSet {
             paper.isHidden = handwritingWhiteboard
-            backgroundColor = handwritingWhiteboard ? .systemBackground : .clear
         }
     }
     private var whiteboardViewportSize = CGSize.zero

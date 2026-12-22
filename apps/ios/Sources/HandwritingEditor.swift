@@ -563,6 +563,7 @@ private final class HandwritingAccessibilitySurface: UIView {
     init(canvas: DrawingCanvas) {
         self.canvas = canvas
         super.init(frame: .zero)
+        backgroundColor = .systemBackground
         canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(canvas)
     }
