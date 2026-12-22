@@ -14,6 +14,7 @@
 //!   "" marking a review that was undone.
 //! - Card metadata lives in 256 identity-based "r-card-state-<hex>" shards.
 //!   Card moves project metadata across lineage without copying it into notes.
+//!   These shards and "r-study-options" carry independent revision registers.
 //! - Images: the vault's "files" map records each file's module and type, and
 //!   `sync_file_uploads` queues files to upload. Other devices download what
 //!   they are missing; the bytes go to R2, encrypted, not through the log.
@@ -1268,32 +1269,45 @@ fn save_doc(conn: &Connection, doc_id: &str, doc: &Doc) -> CommandResult<()> {
     .map_err(db_err)
 }
 
-pub(crate) fn write_map(
+// Keep register updates independent of any previous Yjs client clocks. Each
+// payload can be applied before older payloads, including across compaction.
+pub(crate) fn register_update(map_name: &str, rows: Vec<(String, String)>) -> Vec<u8> {
+    let doc = Doc::new();
+    let map = doc.get_or_insert_map(map_name);
+    let mut txn = doc.transact_mut();
+    for (key, value) in rows {
+        map.insert(&mut txn, key, value);
+    }
+    txn.encode_update_v1()
+}
+
+pub(crate) fn queue_register_updates(
     conn: &Connection,
     name: &str,
     map_name: &str,
-    rows: Vec<(String, String)>,
+    rows: impl IntoIterator<Item = CommandResult<(String, String)>>,
 ) -> CommandResult<()> {
-    let vault = name == VAULT_DOC;
-    let doc = if vault {
-        load_vault(conn)?
-    } else {
-        load_doc(conn, name)?
-    };
-    let map = doc.get_or_insert_map(map_name);
-    let update = {
-        let mut txn = doc.transact_mut();
-        for (key, value) in rows {
-            map.insert(&mut txn, key, value);
+    const TARGET_BYTES: usize = 256 * 1024;
+    let mut batch = Vec::new();
+    let mut size = 0;
+    for row in rows {
+        let (key, value) = row?;
+        let bytes = key.len() + value.len() + 32;
+        if size + bytes > TARGET_BYTES && !batch.is_empty() {
+            push_outbox(
+                conn,
+                name,
+                &register_update(map_name, std::mem::take(&mut batch)),
+            )?;
+            size = 0;
         }
-        txn.encode_update_v1()
-    };
-    if vault {
-        save_vault(conn, &doc)?;
-    } else {
-        save_doc(conn, name, &doc)?;
+        batch.push((key, value));
+        size += bytes;
     }
-    push_outbox(conn, name, &update)
+    if !batch.is_empty() {
+        push_outbox(conn, name, &register_update(map_name, batch))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn string_entries(doc: &Doc, map_name: &str) -> Vec<(String, String)> {
@@ -1733,7 +1747,6 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
         [scoped_deletes.is_some()],
     ).map_err(db_err)?;
     crate::pdf_annotations::seed(conn, &doc, scoped_deletes)?;
-    crate::study::seed_options(conn, &doc)?;
     save_vault(conn, &doc)?;
     let state = doc
         .transact()
@@ -1753,6 +1766,7 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
     .map_err(db_err)?;
     seed_reviews(conn, &modules)?;
     crate::card_state::seed(conn)?;
+    crate::study::seed_options(conn)?;
     crate::card_moves::seed(conn)
 }
 
@@ -2266,17 +2280,34 @@ pub(crate) fn outbox(conn: &Connection, limit_bytes: i64) -> CommandResult<Vec<O
 // may already cover every update, including on a staged backup restore.
 pub(crate) fn project_cached_study_state(conn: &Connection) -> CommandResult<()> {
     let mut stmt = conn
-        .prepare("select doc from sync_docs where doc glob 'r-card-state-*'")
+        .prepare("select doc from sync_docs where doc glob 'r-card-state-*' or doc=?1")
         .map_err(db_err)?;
     let names = stmt
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([crate::study::DOC], |row| row.get::<_, String>(0))
         .map_err(db_err)?;
     for name in names {
         let name = name.map_err(db_err)?;
-        crate::card_state::apply_doc(conn, &name, &load_doc(conn, &name)?)?;
+        apply_register_doc(conn, &name, &load_doc(conn, &name)?)?;
     }
+    conn.execute(
+        "delete from sync_docs where doc glob 'r-card-state-*' or doc=?1",
+        [crate::study::DOC],
+    )
+    .map_err(db_err)?;
     crate::study::apply_options(conn, &load_vault(conn)?)?;
     Ok(())
+}
+
+fn is_register_doc(name: &str) -> bool {
+    name.starts_with(crate::card_state::PREFIX) || name == crate::study::DOC
+}
+
+fn apply_register_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResult<bool> {
+    if name == crate::study::DOC {
+        crate::study::apply_options(conn, doc)
+    } else {
+        crate::card_state::apply_doc(conn, name, doc)
+    }
 }
 
 pub(crate) fn apply_remote(
@@ -2388,8 +2419,17 @@ pub(crate) fn apply_remote(
     }
     for (doc_id, entries) in reviews {
         let module_id = &doc_id[REVIEW_PREFIX.len()..];
-        let state_shard = doc_id.starts_with(crate::card_state::PREFIX);
-        if !state_shard && vault.get(module_id).is_some_and(|module| module.deleted) {
+        if is_register_doc(&doc_id) {
+            for entry in entries {
+                let doc = Doc::new();
+                doc.transact_mut()
+                    .apply_update(Update::decode_v1(&entry.bytes).map_err(db_err)?)
+                    .map_err(db_err)?;
+                result.reviews_changed |= apply_register_doc(&tx, &doc_id, &doc)?;
+            }
+            continue;
+        }
+        if vault.get(module_id).is_some_and(|module| module.deleted) {
             continue;
         }
         let doc = load_doc(&tx, &doc_id)?;
@@ -2401,10 +2441,6 @@ pub(crate) fn apply_remote(
             }
         }
         save_doc(&tx, &doc_id, &doc)?;
-        if state_shard {
-            result.reviews_changed |= crate::card_state::apply_doc(&tx, &doc_id, &doc)?;
-            continue;
-        }
         result.reviews_changed |= apply_review_doc(&tx, &doc)?;
         for card in crate::card_moves::cards_in(&tx, module_id)? {
             crate::card_moves::fold(&tx, &card)?;
@@ -2440,6 +2476,12 @@ pub(crate) fn snapshot(conn: &Connection, doc_id: &str) -> CommandResult<Option<
     }
     if let Some(op) = doc_id.strip_prefix(crate::card_moves::PREFIX) {
         return crate::card_moves::snapshot(conn, op);
+    }
+    if doc_id == crate::study::DOC {
+        return crate::study::snapshot(conn).map(Some);
+    }
+    if let Some(bucket) = doc_id.strip_prefix(crate::card_state::PREFIX) {
+        return crate::card_state::snapshot(conn, bucket);
     }
     if doc_id.starts_with(REVIEW_PREFIX) {
         return conn
@@ -3044,6 +3086,84 @@ mod tests {
         assert!(!record_update(&conn, "m", &[1]).unwrap());
         assert!(!record_module(&conn, "m", VaultChange::Name("N")).unwrap());
         assert_eq!(status(&conn).unwrap().pending, 0);
+    }
+
+    #[test]
+    fn register_snapshots_keep_winners_and_clear_markers_without_edit_history() {
+        let (dir, mut conn) = db();
+        conn.execute("insert into modules (id, name) values ('m', 'M')", [])
+            .unwrap();
+        conn.execute(
+            "insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+             values ('card','m','basic','[]','[]',10,0,0)",
+            [],
+        )
+        .unwrap();
+        enable(&mut conn, "{}").unwrap();
+        let flag = |value| [crate::card_state::Edit::Flag(Some(value))];
+        let ids = ["card".to_owned()];
+        let shard = {
+            let tx = conn.transaction().unwrap();
+            crate::card_state::edit_in(&tx, &ids, &flag(1)).unwrap();
+            crate::study::save(
+                &tx,
+                "",
+                BTreeMap::from([("newPerDay".into(), serde_json::json!(1))]),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            outbox_docs(&conn)
+                .into_iter()
+                .find(|name| name.starts_with(crate::card_state::PREFIX))
+                .unwrap()
+        };
+        let stale = snapshot(&conn, &shard).unwrap().unwrap();
+        let option_size = snapshot(&conn, crate::study::DOC).unwrap().unwrap().len();
+        let tx = conn.transaction().unwrap();
+        for i in 2..=101 {
+            crate::card_state::edit_in(&tx, &ids, &flag(i % 7)).unwrap();
+            crate::study::save(
+                &tx,
+                "",
+                BTreeMap::from([("newPerDay".into(), serde_json::json!(i))]),
+            )
+            .unwrap();
+        }
+        crate::card_state::edit_in(&tx, &ids, &flag(0)).unwrap();
+        tx.commit().unwrap();
+        let latest = snapshot(&conn, &shard).unwrap().unwrap();
+        assert!(latest.len() < stale.len() + 24, "{} bytes", latest.len());
+        assert!(snapshot(&conn, crate::study::DOC).unwrap().unwrap().len() < option_size + 24);
+        crate::delete_module_data(&mut conn, &dir.join("files"), "m").unwrap();
+        apply_remote(
+            &mut conn,
+            &dir.join("files"),
+            vec![RemoteEntry {
+                seq: 1,
+                doc: shard.clone(),
+                bytes: stale,
+            }],
+            1,
+        )
+        .unwrap();
+        // A late move may need the winner, but no active card or tag remains
+        // and rejoining with the oldest seed cannot grow or revive the shard.
+        assert_eq!(
+            conn.query_row("select count(*) from card_metadata", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("select value from card_state_entries", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "0"
+        );
+        assert_eq!(
+            snapshot(&conn, &shard).unwrap().unwrap().len(),
+            latest.len()
+        );
     }
 
     #[test]

@@ -4,11 +4,12 @@ use chrono::{Days, Local, NaiveDate, TimeDelta, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use yrs::{Doc, Map, Transact};
+use yrs::Doc;
 
 use crate::{card_state, db_err, sync, CommandResult, Db};
 
 const MAP: &str = "study_options";
+pub(crate) const DOC: &str = "r-study-options";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,21 +220,32 @@ pub(crate) fn apply_options(conn: &Connection, doc: &Doc) -> CommandResult<bool>
     Ok(changed)
 }
 
-pub(crate) fn seed_options(conn: &Connection, doc: &Doc) -> CommandResult<()> {
-    let map = doc.get_or_insert_map(MAP);
-    let mut txn = doc.transact_mut();
-    let mut stmt = conn
-        .prepare("select scope,field,value,version from study_options")
+fn option_rows(conn: &Connection) -> CommandResult<rusqlite::CachedStatement<'_>> {
+    conn.prepare_cached("select scope,field,version,value from study_options")
+        .map_err(db_err)
+}
+
+fn wire_row(row: &rusqlite::Row) -> rusqlite::Result<(String, String)> {
+    let scope: String = row.get(0)?;
+    let field: String = row.get(1)?;
+    let version: String = row.get(2)?;
+    Ok((json!([scope, field, version]).to_string(), row.get(3)?))
+}
+
+pub(crate) fn seed_options(conn: &Connection) -> CommandResult<()> {
+    let mut stmt = option_rows(conn)?;
+    let rows = stmt.query_map([], wire_row).map_err(db_err)?;
+    sync::queue_register_updates(conn, DOC, MAP, rows.map(|row| row.map_err(db_err)))
+}
+
+pub(crate) fn snapshot(conn: &Connection) -> CommandResult<Vec<u8>> {
+    let mut stmt = option_rows(conn)?;
+    let rows = stmt
+        .query_map([], wire_row)
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<_>>()
         .map_err(db_err)?;
-    let mut rows = stmt.query([]).map_err(db_err)?;
-    while let Some(row) = rows.next().map_err(db_err)? {
-        let scope: String = row.get(0).map_err(db_err)?;
-        let field: String = row.get(1).map_err(db_err)?;
-        let value: String = row.get(2).map_err(db_err)?;
-        let version: String = row.get(3).map_err(db_err)?;
-        map.insert(&mut txn, json!([scope, field, version]).to_string(), value);
-    }
-    Ok(())
+    Ok(sync::register_update(MAP, rows))
 }
 
 pub(crate) fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandResult<()> {
@@ -260,7 +272,7 @@ pub(crate) fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandRes
         update.push((json!([scope, field, version]).to_string(), value));
     }
     if !update.is_empty() && sync::is_enabled(conn)? {
-        sync::write_map(conn, sync::VAULT_DOC, MAP, update)?;
+        sync::queue_register_updates(conn, DOC, MAP, update.into_iter().map(Ok))?;
     }
     Ok(())
 }

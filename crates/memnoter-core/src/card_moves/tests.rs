@@ -955,6 +955,11 @@ fn random_card_state_and_grades_converge_through_compaction_and_sign_in() {
         )
         .unwrap();
         assert_eq!(counter(&c, "study_options", "newPerDay"), 1);
+        // Compaction must shrink the flag and options even with stale seeds,
+        // concurrent grades and copies crossing between modules.
+        for i in 0..24 {
+            edit(&a, "moved", json!([{"field":"flag","value":i % 8}]));
+        }
 
         {
             let mut conn = a.db.lock().unwrap();

@@ -2,11 +2,12 @@
 """Run with command-harness binaries built from HEAD and the v0.2.1 tag.
 
 In each checkout: CARGO_BUILD_JOBS=4 cargo build -p memnoter-core --example command-harness
-Usage: python3 scripts/tests/card-state-compat.py CURRENT_HARNESS V0_2_1_HARNESS
+Usage: python3 scripts/tests/card-state-compat.py CURRENT_HARNESS V0_2_1_HARNESS [ORIGINAL_VAULT_OPTIONS_HARNESS]
 """
 
 import contextlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -66,12 +67,10 @@ class Peer:
         return self.call("card_history", cardId=card)["schedule"]
 
 
-def upgrade_and_restore(current, legacy):
-    import os
-
+def upgrade_and_restore(current, legacy, writer_binary=None):
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         env = {**os.environ, "TMPDIR": tmp}
-        writer = Peer(current, stack, env=env)
+        writer = Peer(writer_binary or current, stack, env=env)
         with contextlib.ExitStack() as released_stack:
             released = Peer(legacy, released_stack, "--keep", env=env)
             released_dir = Path(tmp) / f"memnoter-harness-{released.child.pid}"
@@ -172,16 +171,17 @@ def stale_seed(current, legacy):
             writer.call("set_card_state", cardIds=["card"], edits=[dict(field="flag", value=6)])
             writer.call("set_study_options", patch=dict(newPerDay=5))
             newer = writer.drain()
-            shard = next(entry["doc"] for entry in newer if entry["doc"] != "vault")
+            shard = next(entry["doc"] for entry in newer if entry["doc"].startswith("r-card-state-"))
+            docs = ("vault", shard, "r-study-options")
             relay.receive(newer)
-            compacted = [relay.snapshot(doc) for doc in ("vault", shard)]
+            compacted = [relay.snapshot(doc) for doc in docs]
 
             returning.call("sync_enable", account="{}")
             stale = returning.drain()
             writer.receive(stale)
             returning.receive(compacted)
             relay.receive(stale)
-            fresh.receive([relay.snapshot(doc) for doc in ("vault", shard)])
+            fresh.receive([relay.snapshot(doc) for doc in docs])
             fresh.index(module, "card")
             for peer in (writer, returning, fresh):
                 assert peer.schedule("card")["metadata"]["flag"] == 6
@@ -249,12 +249,16 @@ def legacy_grade(current, legacy):
 
 
 if __name__ == "__main__":
-    upgrade_and_restore(*sys.argv[1:])
+    current, legacy = sys.argv[1:3]
+    upgrade_and_restore(current, legacy)
     print("v0.2.1 upgrade and same-account backup restore projected cached study state")
+    if len(sys.argv) == 4:
+        upgrade_and_restore(current, legacy, sys.argv[3])
+        print("v0.2.1 upgrade and restore projected the original vault options format")
     for _ in range(24):
-        legacy_move_and_delete(*sys.argv[1:])
+        legacy_move_and_delete(current, legacy)
     print("24 v0.2.1 move, deletion, opaque compaction and late metadata passed")
-    stale_seed(*sys.argv[1:])
+    stale_seed(current, legacy)
     print("32 stale sign-in trials passed for metadata and study options")
-    legacy_grade(*sys.argv[1:])
+    legacy_grade(current, legacy)
     print("24 v0.2.1 grade trials passed for reset and due override acknowledgement")

@@ -303,31 +303,46 @@ pub(crate) fn apply_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResu
     Ok(!changed.is_empty())
 }
 
+fn shard_rows(conn: &Connection) -> CommandResult<rusqlite::CachedStatement<'_>> {
+    conn.prepare_cached(
+        "select card_id, field, version, origin, value from card_state_entries where shard=?1",
+    )
+    .map_err(db_err)
+}
+
+fn wire_row(row: &rusqlite::Row) -> rusqlite::Result<(String, String)> {
+    let id: String = row.get(0)?;
+    let field: String = row.get(1)?;
+    Ok(wire_entry(&id, &field, &read_entry(row, 2)?))
+}
+
 pub(crate) fn seed(conn: &Connection) -> CommandResult<()> {
-    let mut stmt = conn.prepare(
-        "select shard, card_id, field, version, origin, value from card_state_entries order by shard",
-    ).map_err(db_err)?;
-    let mut rows = stmt.query([]).map_err(db_err)?;
-    let mut current = None;
-    let mut updates = Vec::new();
-    while let Some(row) = rows.next().map_err(db_err)? {
-        let bucket: u8 = row.get(0).map_err(db_err)?;
-        if let Some(prior) = current.filter(|prior| *prior != bucket) {
-            sync::write_map(conn, &doc_name(prior), MAP, std::mem::take(&mut updates))?;
-        }
-        current = Some(bucket);
-        let id: String = row.get(1).map_err(db_err)?;
-        let field: String = row.get(2).map_err(db_err)?;
-        updates.push(wire_entry(
-            &id,
-            &field,
-            &read_entry(row, 3).map_err(db_err)?,
-        ));
-    }
-    if let Some(last) = current {
-        sync::write_map(conn, &doc_name(last), MAP, updates)?;
+    let mut stmt = shard_rows(conn)?;
+    for bucket in 0..=u8::MAX {
+        let rows = stmt.query_map([bucket], wire_row).map_err(db_err)?;
+        sync::queue_register_updates(
+            conn,
+            &doc_name(bucket),
+            MAP,
+            rows.map(|row| row.map_err(db_err)),
+        )?;
     }
     Ok(())
+}
+
+pub(crate) fn snapshot(conn: &Connection, bucket: &str) -> CommandResult<Option<Vec<u8>>> {
+    let Ok(bucket) = u8::from_str_radix(bucket, 16) else {
+        return Ok(None);
+    };
+    // Keep per-ID winners and clear markers, even when no local card exists.
+    // A move from an older device can arrive after its source note was deleted.
+    let mut stmt = shard_rows(conn)?;
+    let rows = stmt
+        .query_map([bucket], wire_row)
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_err)?;
+    Ok(Some(sync::register_update(MAP, rows)))
 }
 
 fn read_entry(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Entry> {
@@ -565,11 +580,13 @@ impl WriteBatch {
             let mut updates = Vec::new();
             for (id, field, entry) in rows {
                 store(conn, bucket, &id, &field, &entry)?;
-                updates.push(wire_entry(&id, &field, &entry));
+                if synced {
+                    updates.push(Ok(wire_entry(&id, &field, &entry)));
+                }
                 changed.insert(id);
             }
             if synced {
-                sync::write_map(conn, &doc_name(bucket), MAP, updates)?;
+                sync::queue_register_updates(conn, &doc_name(bucket), MAP, updates)?;
             }
         }
         for id in &changed {
