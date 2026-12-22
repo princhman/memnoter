@@ -100,9 +100,15 @@ test('cram reviews each selected card once and undo and redo stay in the session
   const session = new ReviewSession();
   await session.loadSource({ selection: { random: true }, reschedule: false });
   assert.equal(session.getSnapshot().card.id, 'first');
+  assert.equal(session.getSnapshot().selectionRemaining, 2);
+  assert.equal(session.getSnapshot().counts, null);
   session.reveal();
   await session.rate(3);
   assert.equal(session.getSnapshot().card.id, 'second');
+  assert.equal(session.getSnapshot().selectionRemaining, 1);
+  await session.loadSource({ selection: { random: true }, reschedule: false });
+  assert.equal(session.getSnapshot().card.id, 'second');
+  assert.equal(session.getSnapshot().selectionRemaining, 1);
   await session.undo();
   assert.equal(session.getSnapshot().card.id, 'first');
   await session.redo();
@@ -111,6 +117,7 @@ test('cram reviews each selected card once and undo and redo stay in the session
   await session.rate(1);
   assert.equal(session.getSnapshot().card, undefined);
   assert.equal(session.getSnapshot().reviewed, 2);
+  assert.equal(session.getSnapshot().selectionRemaining, 0);
   assert.equal(session.getSnapshot().skipped, 0);
   assert.deepEqual(writes, []);
 });
@@ -159,4 +166,21 @@ test('retaining the displayed card after a cutoff uses the core allocation', asy
   assert.equal(session.getSnapshot().revealed, true);
   assert.equal(session.getSnapshot().counts.new, 1);
   assert.equal(reads.length, 2);
+});
+
+
+test('refreshing retention changes a revealed preview without rewriting its schedule', async () => {
+  let desiredRetention = .75;
+  const shared = { ...card('same'), state: 2, stability: 45, stabilityFast: 12, difficulty: 5, scheduleStatus: 'review', reps: 5, lastReviewAt: Date.now() - 86_400_000 };
+  const { session, writes } = review(() => [{ ...shared, study: { desiredRetention } }]);
+  await session.load('a');
+  session.reveal();
+  const { preview } = session.getSnapshot();
+  desiredRetention = .97;
+  await session.load('a');
+  const updated = session.getSnapshot();
+  assert.equal(updated.revealed, true);
+  assert.ok(updated.preview[3] < preview[3]);
+  assert.equal(updated.card.dueAt, shared.dueAt);
+  assert.deepEqual(writes, []);
 });
