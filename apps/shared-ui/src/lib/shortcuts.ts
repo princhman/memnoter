@@ -31,7 +31,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "window.new", title: "New window", keys: "Mod-Shift-n", menuId: "new-window" },
   { id: "window.fullscreen", title: "Full screen", keys: "F11" },
   { id: "review.good", title: "Show answer, then Good, in review", keys: "Space Enter" },
-  { id: "review.grade", title: "Again, Hard, Good or Easy, in review", keys: "1…4" },
+  { id: "review.grade", title: "Rate card, in review", keys: "1…4" },
   { id: "review.edit", title: "Edit in note, in review", keys: "e" },
   { id: "review.replay", title: "Replay audio, in review", keys: "r" },
   { id: "review.suspend", title: "Suspend card, in review", keys: "@ !" },
