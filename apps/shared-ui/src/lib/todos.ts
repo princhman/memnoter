@@ -142,7 +142,7 @@ function toWirePatch(patch: Patch) {
 type Edit = { id: string; change: Patch; create?: Todo };
 type HistoryEntry = { edit: Edit; inverse: Patch };
 type History = { undo: HistoryEntry[]; redo: HistoryEntry[] };
-type Action = { kind: "edit" | "undo" | "redo"; edit: Edit };
+type Action = { kind: "edit" | "undo" | "redo"; edit: Edit; failed?: () => void };
 
 let history: History = { undo: [], redo: [] };
 let visibleHistory = history;
@@ -206,6 +206,14 @@ function publish() {
   }));
 }
 
+function reportFailure({ kind, edit: { create } }: Action) {
+  // The composer has let go of a new todo's text, so the message keeps it until
+  // it is used or dismissed.
+  toast.error("Could not save todo", kind === "edit" && create
+    ? { duration: Infinity, closeButton: true, action: { label: "Try again", onClick: () => addTodo(create) } }
+    : undefined);
+}
+
 async function drain() {
   while (pending.length) {
     const action = pending[0];
@@ -217,7 +225,8 @@ async function drain() {
         else ({ todos: base, history } = result);
       } catch (error) {
         console.error("Could not save todo", error);
-        toast.error("Could not save todo");
+        reportFailure(action);
+        action.failed?.();
       }
     }
     pending.shift();
@@ -235,7 +244,7 @@ export async function refreshTodos() {
 
 function enqueue(action: Action): boolean {
   if (!isWriteAdmitted()) {
-    toast.error("Could not save todo");
+    reportFailure(action);
     return false;
   }
   if (!pending.length) {
@@ -262,14 +271,25 @@ export function addTodo(input: TodoInput): Todo {
   return todo;
 }
 
-function editTodo(id: string, change: Patch) {
-  if (!queryClient.getQueryData<Todo[]>(todosKey)?.some(todo => todo.id === id && !todo.deleted)) return;
-  enqueue({ kind: "edit", edit: { id, change } });
+// The todo as it stands now, which the page may not have drawn yet.
+export function latestTodo(id: string): Todo | undefined {
+  return queryClient.getQueryData<Todo[]>(todosKey)?.find(todo => todo.id === id && !todo.deleted);
+}
+
+function editTodo(id: string, change: Patch, failed?: () => void): Edit | undefined {
+  if (!latestTodo(id)) return;
+  const edit = { id, change };
+  return enqueue({ kind: "edit", edit, failed }) ? edit : undefined;
 }
 
 export function updateTodo(id: string, patch: Partial<TodoInput>): void { editTodo(id, patch); }
 export function completeTodo(id: string, done: boolean): void { editTodo(id, { completedAt: done ? Date.now() : undefined }); }
-export function deleteTodo(id: string): void { editTodo(id, { deleted: true }); }
+// Returns an undo of this deletion alone, which does nothing once it is no longer
+// the latest change. `failed` runs if the deletion could not be saved.
+export function deleteTodo(id: string, failed?: () => void): (() => void) | undefined {
+  const edit = editTodo(id, { deleted: true }, failed);
+  return edit && (() => { if (visibleHistory.undo[visibleHistory.undo.length - 1]?.edit === edit) step("undo"); });
+}
 
 function step(kind: "undo" | "redo"): boolean {
   const edit = visibleHistory[kind][visibleHistory[kind].length - 1]?.edit;

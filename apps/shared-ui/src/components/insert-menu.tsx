@@ -89,7 +89,10 @@ const ITEMS: InsertItem[] = [
     // Quick capture belongs to note editors, and the iOS host has none.
     when: (_editor, options) => !!options?.notesShortcuts && !isNativeHost(),
     run: (editor, range) => {
-      editor.chain().deleteRange(range).run();
+      // Untracked, so undo never brings the command back. On a line made for it, one
+      // press of undo then only removes the empty text node: removing that here
+      // would erase what another device had typed into it.
+      editor.chain().deleteRange(range).setMeta("addToHistory", false).run();
       // Capture reads the caret and selection from the focused note, and returns
       // to them. Focusing through the view leaves the scroll where it is.
       editor.view.focus();
