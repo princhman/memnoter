@@ -3,7 +3,8 @@ import { capabilities } from "@/lib/backend";
 import { action, formatKeys, HOME_ACTION_IDS } from "@/lib/shortcuts";
 
 const HOME_ACTIONS = HOME_ACTION_IDS.map(action);
-const CARD_ACTIONS = ["navigation.cards", "navigation.all.cards"].map(action);
+// Desktop only: the iPhone and iPad list comes from HOME_ACTION_IDS.
+const CARD_ACTIONS = ["navigation.cards", "navigation.all.cards", "review.good", "review.edit"].map(action);
 const MAC_NAVIGATION_ACTIONS = ["navigation.back", "navigation.forward"].map(action);
 
 export function ShortcutList() {

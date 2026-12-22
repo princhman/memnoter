@@ -157,7 +157,7 @@ export function bindsInJS(entry: ShortcutAction, nativeMenu: boolean): boolean {
   return !nativeMenu || !entry.menuId;
 }
 
-export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", "find.open", "palette.open", "link.edit", "section.sibling", "section.fold", "section.unfold", "math.inline", "sidebar.toggle", "review.good", "review.edit"] as const;
+export const HOME_ACTION_IDS = ["block.insert", "block.foldable", "module.new", "find.open", "palette.open", "link.edit", "section.sibling", "section.fold", "section.unfold", "math.inline", "sidebar.toggle"] as const;
 
 // PDF commands may run from the adjacent note cursor, but never from find,
 // page-number fields, unrelated editors, or portalled menus and dialogs.
