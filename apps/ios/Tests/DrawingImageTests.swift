@@ -87,6 +87,7 @@ final class DrawingImageTests: XCTestCase {
 extension DrawingImageTests {
     private struct ImageFileID: Encodable, Sendable { let id: String }
     private struct ImageFileContent: Decodable, Sendable { let base64: String; let dirty: Bool }
+    private struct ImageSyncAccount: Encodable, Sendable { let account: String }
 
     @MainActor func testPasteTriesAnotherRepresentationWhenTheFirstIsUnavailable() async throws {
         let canvas = DrawingCanvas(frame: CGRect(x: 0, y: 0, width: 500, height: 400))
@@ -205,6 +206,7 @@ extension DrawingImageTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let client = try await CoreClient.open(root)
+        try await client.write("sync_enable", ImageSyncAccount(account: "handwriting-image-recovery-test"))
         let module: String = try await client.call("create_module", NameArgs(name: "Image recovery"))
         let file = try await HandwritingLayout.whiteboard.create(in: module, client: client)
         let suite = "handwriting.images.\(UUID())"
@@ -251,6 +253,7 @@ extension DrawingImageTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let client = try await CoreClient.open(root)
+        try await client.write("sync_enable", ImageSyncAccount(account: "handwriting-image-background-test"))
         let module: String = try await client.call("create_module", NameArgs(name: "Background image"))
         let file = try await HandwritingLayout.continuous.create(in: module, client: client)
         let suite = "handwriting.images.\(UUID())"
