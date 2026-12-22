@@ -70,6 +70,20 @@ final class TodoUITests: XCTestCase {
         XCTAssertTrue(source.existsOrWait(timeout: 5))
         XCTAssertEqual(add.value as? String, "Keep this draft")
 
+        let scope = app.navigationBars.buttons["Module scope"]
+        XCTAssertTrue(scope.existsOrWait(timeout: 5))
+        scope.tap()
+        app.buttons["Discrete maths"].firstMatch.tap()
+        XCTAssertTrue(add.existsOrWait(timeout: 5))
+        XCTAssertEqual(add.value as? String, "Add a todo")
+        add.tap()
+        add.typeText("Save in Discrete maths")
+        if hide.exists && hide.isHittable { hide.tap() }
+        scope.tap()
+        app.buttons["All modules"].firstMatch.tap()
+        XCTAssertTrue(add.existsOrWait(timeout: 5))
+        XCTAssertEqual(add.value as? String, "Keep this draft")
+
         add.tap()
         add.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Keep this draft".count))
         add.typeText("Read proofs today\n")

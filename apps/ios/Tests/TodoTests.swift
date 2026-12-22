@@ -85,39 +85,133 @@ final class TodoTests: XCTestCase {
         XCTAssertEqual(draft.dueOn(now), "2026-12-23")
     }
 
-    @MainActor func testTitleDraftSurvivesFailedPatchAndCanRetry() async throws {
+    @MainActor func testTitleDraftSurvivesConcurrentDateAndTitleEdits() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let client = try await CoreClient.open(directory)
         let store = TodoStore()
-        let todo = TodoItem(id: "missing", title: "Read", moduleId: nil, source: nil,
-                            dueOn: nil, createdAt: 1)
-        let edit = TodoTitleEdit(todo, group: .none)
+        store.today = try XCTUnwrap(TodoDate().date("2026-12-22"))
+        let original = TodoItem(id: "one", title: "Read", moduleId: nil, source: nil, dueOn: nil, createdAt: 1)
+        let created: Bool = try await client.call("save_todo", TodoWrite(todo: original))
+        XCTAssertTrue(created)
+        await store.refresh(client)
+        let edit = TodoTitleEdit(original, group: .none)
         store.titleEdit = edit
-        edit.title = "Read the examples"
+        edit.title = "Read the examples tomorrow"
+        let concurrentDate = await store.update(original.id, [.dueOn("2026-12-26")], client: client).value
+        XCTAssertTrue(concurrentDate)
         await store.saveTitleEdit(edit, client: client)
         XCTAssertTrue(store.titleEdit === edit)
-        XCTAssertEqual(edit.title, "Read the examples")
+        XCTAssertEqual(edit.title, "Read the examples tomorrow")
         XCTAssertFalse(edit.saving)
-        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.items.first?.dueOn, "2026-12-26")
+        XCTAssertTrue(store.error?.contains("changed elsewhere") == true)
 
-        let restored: Bool = try await client.call("save_todo", TodoWrite(todo: todo))
-        XCTAssertTrue(restored)
+        let renamed = await store.update(original.id, [.title("Read the introduction")], client: client).value
+        XCTAssertTrue(renamed)
+        store.error = nil
+        await store.saveTitleEdit(edit, client: client)
+        XCTAssertTrue(store.titleEdit === edit)
+        XCTAssertEqual(store.items.first?.title, "Read the introduction")
+        XCTAssertTrue(store.error?.contains("changed elsewhere") == true)
+
+        store.error = nil
         await store.saveTitleEdit(edit, client: client)
         XCTAssertNil(store.titleEdit)
         XCTAssertEqual(store.items.first?.title, "Read the examples")
+        XCTAssertEqual(store.items.first?.dueOn, "2026-12-23")
+
+        let titleOnly = TodoTitleEdit(try XCTUnwrap(store.items.first), group: .upcoming)
+        store.titleEdit = titleOnly
+        titleOnly.title = "Finish the examples"
+        let dueMoved = await store.update(original.id, [.dueOn("2026-12-27")], client: client).value
+        XCTAssertTrue(dueMoved)
+        await store.saveTitleEdit(titleOnly, client: client)
+        XCTAssertNil(store.titleEdit)
+        XCTAssertEqual(store.items.first?.title, "Finish the examples")
+        XCTAssertEqual(store.items.first?.dueOn, "2026-12-27")
     }
 
-    func testPickedModuleOverridesScopeUntilDraftIsCleared() {
-        var draft = TodoDraft(text: "Read")
-        XCTAssertEqual(draft.owner(in: "logic"), "logic")
-        draft.chooseModule("analysis")
-        XCTAssertEqual(draft.owner(in: "logic"), "analysis")
-        draft.chooseModule(nil)
-        XCTAssertNil(draft.owner(in: "logic"))
-        draft.text = ""
-        draft.text = "Revise"
-        XCTAssertEqual(draft.owner(in: "logic"), "logic")
+    @MainActor func testDeletedTodoRejectsPendingTitlePatchAndClosesEditor() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = try await CoreClient.open(directory)
+        let store = TodoStore()
+        var item = TodoItem(id: "one", title: "Read", moduleId: nil, source: nil, dueOn: nil, createdAt: 1)
+        let created: Bool = try await client.call("save_todo", TodoWrite(todo: item))
+        XCTAssertTrue(created)
+        await store.refresh(client)
+        let edit = TodoTitleEdit(item, group: .none)
+        store.titleEdit = edit
+        edit.title = "Read the examples"
+
+        // Change the core record before the store sees a sync refresh.
+        item.deleted = true
+        let deleted: Bool = try await client.call("save_todo", TodoWrite(todo: item))
+        XCTAssertTrue(deleted)
+        let groups = TodoGroup.sections([item], moduleId: nil, today: "2026-12-22", editing: edit.placement)
+        XCTAssertTrue(groups.isEmpty)
+        await store.saveTitleEdit(edit, client: client)
+        XCTAssertNil(store.titleEdit)
+        XCTAssertTrue(store.items.first?.deleted == true)
+        XCTAssertEqual(store.items.first?.title, "Read")
+
+        store.titleEdit = edit
+        await store.refresh(client)
+        XCTAssertNil(store.titleEdit)
+
+        store.titleEdit = edit
+        let emptyClient = try await CoreClient.open(directory.appendingPathComponent("empty"))
+        await store.refresh(emptyClient)
+        XCTAssertNil(store.titleEdit)
+    }
+
+    @MainActor func testComposerKeepsDraftsAndWritesInTheirOwnScopes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = try await CoreClient.open(directory)
+        let store = TodoStore()
+        let all = store.composer(in: nil)
+        let logic = store.composer(in: "logic")
+        let geometry = store.composer(in: "geometry")
+        all.setDraft(TodoDraft(text: "Read papers", moduleId: "analysis"))
+        logic.setDraft(TodoDraft(text: "Read proofs", chosenDate: "2026-12-26", overridesDate: true))
+        XCTAssertFalse(geometry.draft.hasText)
+        XCTAssertEqual(store.composer(in: nil).draft.moduleId, "analysis")
+        XCTAssertEqual(store.composer(in: "logic").draft.chosenDate, "2026-12-26")
+
+        let pending = try XCTUnwrap(logic.add(logic.draft.text, store: store, client: client))
+        XCTAssertTrue(logic.submitting)
+        logic.setDraft(TodoDraft(text: "Read proofs", moduleId: "geometry", chosenDate: "2026-12-28", overridesDate: true))
+        XCTAssertEqual(logic.draft.chosenDate, "2026-12-26")
+        XCTAssertNil(logic.draft.moduleId)
+        XCTAssertNil(logic.add("Read proofs", store: store, client: client))
+        XCTAssertFalse(geometry.submitting)
+        await pending.value
+        XCTAssertFalse(logic.submitting)
+        XCTAssertEqual(logic.draft, TodoDraft())
+        XCTAssertEqual(store.items.first?.moduleId, "logic")
+        XCTAssertEqual(store.items.first?.dueOn, "2026-12-26")
+        XCTAssertEqual(all.draft.text, "Read papers")
+        await all.add(all.draft.text, store: store, client: client)?.value
+        XCTAssertEqual(store.items.first(where: { $0.title == "Read papers" })?.moduleId, "analysis")
+    }
+
+    func testTodoSourceRequestRejectsCompetitionAndStaleCompletion() throws {
+        var request = TodoSourceRequest()
+        let heading = try XCTUnwrap(request.begin(.heading))
+        XCTAssertTrue(request.isOpeningHeading)
+        XCTAssertNil(request.begin(.question))
+        XCTAssertNil(request.begin(.pdf))
+        request.cancel()
+        XCTAssertFalse(request.isCurrent(heading))
+
+        let question = try XCTUnwrap(request.begin(.question))
+        request.finish(heading)
+        XCTAssertTrue(request.isCurrent(question))
+        XCTAssertFalse(request.isOpeningHeading)
+        request.finish(question)
+        XCTAssertNotNil(request.begin(.pdf))
     }
 
     @MainActor func testComposerWaitsForNativeMarkedText() {

@@ -86,7 +86,7 @@ enum TodoGroup: String, CaseIterable {
         for item in items {
             let pin = editing.flatMap { $0.item.id == item.id ? $0 : nil }
             let placement = pin?.item ?? item
-            guard !placement.deleted, moduleId == nil || placement.moduleId == moduleId else { continue }
+            guard !item.deleted, moduleId == nil || placement.moduleId == moduleId else { continue }
             let group = pin?.group ?? group(for: placement, today: today, settling: settling)
             groups[group, default: []].append((item, placement))
         }
@@ -164,7 +164,7 @@ final class TodoStore {
     private(set) var items: [TodoItem] = []
     private var completionBatch = TodoCompletionBatch()
     var settling: Set<String> { completionBatch.ids }
-    let composer = TodoComposerState()
+    @ObservationIgnored private var composers: [String?: TodoComposerState] = [:]
     var titleEdit: TodoTitleEdit?
     private(set) var deletedId: String?
     private var checkOverrides: [String: Check] = [:]
@@ -188,25 +188,38 @@ final class TodoStore {
         checkOverrides[item.id]?.checked ?? (item.completedAt != nil)
     }
 
+    func composer(in scope: String?) -> TodoComposerState {
+        if let composer = composers[scope] { return composer }
+        let composer = TodoComposerState(scope: scope)
+        composers[scope] = composer
+        return composer
+    }
+
     func refresh(_ client: CoreClient) async {
         refreshGeneration += 1
         let generation = refreshGeneration
         do {
             let records: [TodoItem] = try await client.call("todos", Empty())
-            if generation == refreshGeneration { items = records }
+            guard generation == refreshGeneration else { return }
+            items = records
+            if let editing = titleEdit,
+               !records.contains(where: { $0.id == editing.placement.item.id && !$0.deleted }) {
+                titleEdit = nil
+            }
         } catch {
             if generation == refreshGeneration { self.error = error.localizedDescription }
         }
     }
 
     @discardableResult
-    private func write(_ args: TodoWrite, with client: CoreClient) -> Task<Bool, Never> {
+    private func write(_ args: TodoWrite, with client: CoreClient, onConflict: (() -> Void)? = nil) -> Task<Bool, Never> {
         let previous = writeTail
         let task = Task {
             _ = await previous?.value
             do {
                 let applied: Bool = try await client.call("save_todo", args)
                 await refresh(client)
+                if !applied { onConflict?() }
                 return applied
             } catch {
                 self.error = error.localizedDescription
@@ -224,19 +237,27 @@ final class TodoStore {
     }
 
     @discardableResult
-    func update(_ id: String, _ changes: [TodoField], client: CoreClient, expected: [TodoField]? = nil) -> Task<Bool, Never> {
+    func update(_ id: String, _ changes: [TodoField], client: CoreClient, expected: [TodoField] = [.deleted(false)],
+                onConflict: (() -> Void)? = nil) -> Task<Bool, Never> {
         write(TodoWrite(patch: .init(id: id, change: .init(values: changes),
-                                     expected: expected.map { .init(values: $0) })), with: client)
+                                     expected: .init(values: expected))), with: client, onConflict: onConflict)
     }
 
     func saveTitleEdit(_ editing: TodoTitleEdit, client: CoreClient) async {
         guard titleEdit === editing, !editing.saving else { return }
-        let saved = await editing.save(now: today) { changes in
-            let applied = await update(editing.placement.item.id, changes, client: client).value
-            if !applied, error == nil { error = "Couldn’t save the title. Edit the title and press Return to retry." }
-            return applied
+        let changes = editing.changes(now: today)
+        guard !changes.isEmpty else { titleEdit = nil; return }
+        let id = editing.placement.item.id
+        editing.saving = true
+        defer { editing.saving = false }
+        let saved = await update(id, changes, client: client, expected: editing.expected(for: changes)) {
+            guard self.titleEdit === editing, let current = self.items.first(where: { $0.id == id && !$0.deleted }) else { return }
+            editing.rebase(on: current)
+            self.error = "This todo changed elsewhere. Press Return again to save your draft."
+        }.value
+        if saved, titleEdit === editing {
+            titleEdit = nil
         }
-        if saved { titleEdit = nil }
     }
 
     func toggle(_ item: TodoItem, client: CoreClient) {

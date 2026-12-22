@@ -10,14 +10,12 @@ struct TodoDraft: Equatable {
         didSet {
             if !hasText {
                 moduleId = nil
-                overridesModule = false
                 chosenDate = nil
                 overridesDate = false
             }
         }
     }
     var moduleId: String?
-    var overridesModule = false
     var chosenDate: String?
     var overridesDate = false
 
@@ -30,51 +28,73 @@ struct TodoDraft: Equatable {
     func title(_ now: Date) -> String {
         parsed(now)?.title ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-
-    func owner(in scope: String?) -> String? { overridesModule ? moduleId : scope }
-
-    mutating func chooseModule(_ id: String?) {
-        moduleId = id
-        overridesModule = true
-    }
 }
 
 @MainActor @Observable
 final class TodoComposerState {
-    var draft = TodoDraft()
-    var submitting = false
+    let scope: String?
+    private(set) var draft = TodoDraft()
+    private(set) var submitting = false
+
+    init(scope: String?) { self.scope = scope }
+
+    func setDraft(_ value: TodoDraft) {
+        if !submitting { draft = value }
+    }
+
+    @discardableResult
+    func add(_ text: String, store: TodoStore, client: CoreClient) -> Task<Void, Never>? {
+        guard !submitting else { return nil }
+        draft.text = text
+        guard draft.hasText else { return nil }
+        let title = draft.title(store.today)
+        let due = draft.dueOn(store.today)
+        let owner = scope ?? draft.moduleId
+        submitting = true
+        return Task {
+            defer { submitting = false }
+            if await store.add(title, module: owner, date: due, source: nil, client: client) {
+                draft = TodoDraft()
+            }
+        }
+    }
 }
 
 @MainActor @Observable
 final class TodoTitleEdit {
     let placement: TodoPlacement
     var title: String
-    private(set) var saving = false
+    var saving = false
+    private var baseline: TodoItem
 
     init(_ item: TodoItem, group: TodoGroup) {
         placement = TodoPlacement(item: item, group: group)
+        baseline = item
         title = item.title
     }
 
     func changes(now: Date) -> [TodoField] {
-        guard title != placement.item.title else { return [] }
+        guard title != baseline.title else { return [] }
         let parsed = TodoDate().parse(title, now: now)
         let text = parsed?.title ?? title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
         var changes: [TodoField] = []
-        if text != placement.item.title { changes.append(.title(text)) }
-        if let parsed { changes.append(.dueOn(parsed.dueOn)) }
+        if text != baseline.title { changes.append(.title(text)) }
+        if let parsed, parsed.dueOn != baseline.dueOn { changes.append(.dueOn(parsed.dueOn)) }
         return changes
     }
 
-    func save(now: Date, write: ([TodoField]) async -> Bool) async -> Bool {
-        guard !saving else { return false }
-        let changes = changes(now: now)
-        guard !changes.isEmpty else { return true }
-        saving = true
-        defer { saving = false }
-        return await write(changes)
+    func expected(for changes: [TodoField]) -> [TodoField] {
+        var fields: [TodoField] = [.deleted(false), .title(baseline.title)]
+        let changesDate = changes.contains {
+            if case .dueOn = $0 { return true }
+            return false
+        }
+        if changesDate { fields.append(.dueOn(baseline.dueOn)) }
+        return fields
     }
+
+    func rebase(on item: TodoItem) { baseline = item }
 }
 
 struct TodoView: View {
@@ -101,8 +121,9 @@ struct TodoView: View {
                                           today: TodoDate().key(store.today), settling: store.settling, editing: editing?.placement)
         let listInset: CGFloat = 16 + max(0, (availableWidth - 720) / 2)
         List {
-            TodoListComposer(client: client, store: store, modules: modules, moduleId: moduleId,
-                             focused: $composerFocused, state: store.composer)
+            TodoListComposer(client: client, store: store, modules: modules,
+                             focused: $composerFocused, state: store.composer(in: moduleId))
+                .id(moduleId)
                 .listRowInsets(EdgeInsets(top: 5, leading: listInset, bottom: 5, trailing: listInset))
                 .listRowSeparator(.hidden)
 
@@ -158,7 +179,7 @@ struct TodoView: View {
         .onChange(of: focus) { previous, next in
             if let previous, previous != next, editing?.placement.item.id == previous { finishEditing() }
         }
-        .onChange(of: moduleId) { _, _ in finishEditing(); focus = nil }
+        .onChange(of: moduleId) { _, _ in finishEditing(); focus = nil; composerFocused = false }
         .onChange(of: active) { _, active in
             if !active { finishEditing(); focus = nil; composerFocused = false }
         }
@@ -437,38 +458,28 @@ private struct TodoListComposer: View {
     let client: CoreClient
     let store: TodoStore
     let modules: [NoteModule]
-    let moduleId: String?
     @Binding var focused: Bool
-    @Bindable var state: TodoComposerState
+    let state: TodoComposerState
     @State private var submission = TodoInputSubmission()
     @State private var calendar: TodoCalendarRequest?
 
-    var body: some View {
-        TodoComposer(draft: $state.draft, modules: moduleId == nil ? modules : nil, now: store.today,
-                     focused: $focused, submission: submission, add: add, showCalendar: { calendar = .composer($0) })
-            .sheet(item: $calendar) { target in
-                TodoCalendarSheet(value: target.dueOn, now: store.today) {
-                    state.draft.chosenDate = $0
-                    state.draft.overridesDate = true
-                }
-            }
+    private var draft: Binding<TodoDraft> {
+        Binding(get: { state.draft }, set: state.setDraft)
     }
 
-    private func add(_ text: String) {
-        guard !state.submitting else { return }
-        state.draft.text = text
-        let draft = state.draft
-        guard draft.hasText else { return }
-        let title = draft.title(store.today)
-        let due = draft.dueOn(store.today)
-        let owner = draft.owner(in: moduleId)
-        state.submitting = true
-        Task {
-            defer { state.submitting = false }
-            if await store.add(title, module: owner, date: due, source: nil, client: client), state.draft == draft {
-                state.draft = TodoDraft()
+    var body: some View {
+        TodoComposer(draft: draft, modules: state.scope == nil ? modules : nil, now: store.today,
+                     focused: $focused, submission: submission, isSaving: { state.submitting },
+                     add: { state.add($0, store: store, client: client) },
+                     showCalendar: { if !state.submitting { calendar = .composer($0) } })
+            .sheet(item: $calendar) { target in
+                TodoCalendarSheet(value: target.dueOn, now: store.today) {
+                    var updated = state.draft
+                    updated.chosenDate = $0
+                    updated.overridesDate = true
+                    state.setDraft(updated)
+                }
             }
-        }
     }
 }
 
@@ -555,7 +566,7 @@ private struct TodoCaptureSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     TodoComposer(draft: $draft, modules: nil, now: store.today, focused: $composerFocused,
-                                 submission: submission, add: save, showsAddButton: false,
+                                 submission: submission, isSaving: { saving }, add: save, showsAddButton: false,
                                  showCalendar: { calendar = .composer($0) })
                     if let source {
                         HStack(spacing: 8) {
@@ -635,6 +646,7 @@ private struct TodoComposer: View {
     let now: Date
     @Binding var focused: Bool
     let submission: TodoInputSubmission
+    let isSaving: () -> Bool
     let add: (String) -> Void
     var showsAddButton = true
     let showCalendar: (String?) -> Void
@@ -652,11 +664,12 @@ private struct TodoComposer: View {
                 }
                 .accessibilityLabel("Add todo")
                 .disabled(!draft.hasText)
+                .allowsHitTesting(!isSaving())
             } else {
                 Color.clear.frame(width: 8).accessibilityHidden(true)
             }
             TodoComposerField(text: $draft.text, focused: $focused, dateRange: parsed?.range,
-                              submission: submission, submit: add)
+                              submission: submission, isSaving: isSaving, submit: add)
                 .frame(minHeight: 44)
                 .frame(maxWidth: .infinity)
                 .layoutPriority(1)
@@ -668,11 +681,12 @@ private struct TodoComposer: View {
                 } else { Color.clear.accessibilityHidden(true) }
             }
             .frame(width: 48, height: 44)
+            .allowsHitTesting(!isSaving())
             if let modules {
                 Group {
                     if draft.hasText {
                         Menu {
-                            TodoModuleChoices(modules: modules, selection: draft.moduleId) { draft.chooseModule($0) }
+                            TodoModuleChoices(modules: modules, selection: draft.moduleId) { draft.moduleId = $0 }
                         } label: {
                             Image(systemName: draft.moduleId == nil ? "book.closed" : "book.closed.fill")
                                 .font(.footnote)
@@ -684,6 +698,7 @@ private struct TodoComposer: View {
                     } else { Color.clear.accessibilityHidden(true) }
                 }
                 .frame(width: 44, height: 44)
+                .allowsHitTesting(!isSaving())
             }
         }
         .buttonStyle(.plain)
@@ -711,6 +726,7 @@ private struct TodoComposerField: UIViewRepresentable {
     @Binding var focused: Bool
     let dateRange: NSRange?
     let submission: TodoInputSubmission
+    let isSaving: () -> Bool
     let submit: (String) -> Void
 
     func makeUIView(context: Context) -> Field {
@@ -735,6 +751,7 @@ private struct TodoComposerField: UIViewRepresentable {
         context.coordinator.field = field
         submission.field = field
         field.attached = { [weak coordinator = context.coordinator] in coordinator?.syncFocus() }
+        field.isSaving = { [weak coordinator = context.coordinator] in coordinator?.parent.isSaving() ?? false }
         return field
     }
 
@@ -749,6 +766,7 @@ private struct TodoComposerField: UIViewRepresentable {
 
     final class Field: UITextField {
         var attached: (() -> Void)?
+        var isSaving: (() -> Bool)?
         var dateRange: NSRange? { didSet { setNeedsLayout() } }
         private let dateLabel = UILabel()
 
@@ -777,14 +795,19 @@ private struct TodoComposerField: UIViewRepresentable {
             if isFirstResponder, let selection = selectedTextRange,
                compare(selection.start, to: end) == .orderedAscending,
                compare(selection.end, to: start) != .orderedAscending { return }
-            let left = caretRect(for: start)
-            let right = caretRect(for: end)
-            guard left.minX < right.minX else { return }
+            guard let nativeRange = textRange(from: start, to: end) else { return }
+            let rectangles = selectionRects(for: nativeRange).filter { !$0.rect.isEmpty }
+            guard rectangles.count == 1, let selection = rectangles.first else { return }
             dateLabel.font = font
             dateLabel.text = String(text[range])
-            dateLabel.frame = CGRect(x: left.minX, y: left.minY,
-                                     width: right.minX - left.minX, height: left.height)
+            dateLabel.textAlignment = selection.writingDirection == .rightToLeft ? .right : .left
+            dateLabel.frame = selection.rect
             dateLabel.isHidden = false
+        }
+
+        override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+            guard isSaving?() != true else { return }
+            super.setMarkedText(markedText, selectedRange: selectedRange)
         }
 
         override var intrinsicContentSize: CGSize {
@@ -817,7 +840,11 @@ private struct TodoComposerField: UIViewRepresentable {
         }
 
         @objc func changed(_ sender: UITextField) {
+            guard !parent.isSaving() else { updateText(); return }
             parent.text = sender.text ?? ""
+        }
+        func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+            !parent.isSaving()
         }
         func textFieldDidChangeSelection(_ textField: UITextField) { field?.setNeedsLayout() }
         @objc func hideKeyboard() { field?.resignFirstResponder() }
@@ -829,7 +856,7 @@ private struct TodoComposerField: UIViewRepresentable {
             }
         }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            parent.submission.submit(parent.submit)
+            if !parent.isSaving() { parent.submission.submit(parent.submit) }
             return false
         }
     }
