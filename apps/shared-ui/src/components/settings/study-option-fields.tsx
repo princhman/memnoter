@@ -41,9 +41,9 @@ function StudyChoice({ label, value, choices, disabled, onChange }: {
 const numericFields = {
   newPerDay: { min: 0, max: 4_294_967_295, empty: "No limit" },
   reviewsPerDay: { min: 0, max: 4_294_967_295, empty: "No limit" },
-  desiredRetention: { min: 70, max: 97, suffix: "%" },
-  maxInterval: { min: 1, max: 36_500, suffix: "days" },
-  leechThreshold: { min: 1, max: 36_500, suffix: "lapses" },
+  desiredRetention: { min: 70, max: 97, suffix: "%", room: "pr-7" },
+  maxInterval: { min: 1, max: 36_500, suffix: "days", room: "pr-11" },
+  leechThreshold: { min: 1, max: 36_500, suffix: "lapses", room: "pr-14" },
 } as const;
 
 function StudyNumber({ field, value, disabled, describedBy, onChange }: {
@@ -64,7 +64,7 @@ function StudyNumber({ field, value, disabled, describedBy, onChange }: {
 
   return <div className="relative">
     <Input aria-label={setting.label} aria-describedby={describedBy}
-      className={`w-24 appearance-textfield px-2 text-right tabular-nums placeholder:text-xs [&::-webkit-inner-spin-button]:appearance-none ${"suffix" in bounds ? "pr-11" : ""}`}
+      className={`w-28 appearance-textfield px-2 text-right tabular-nums placeholder:text-xs [&::-webkit-inner-spin-button]:appearance-none ${"room" in bounds ? bounds.room : ""}`}
       type="number" min={bounds.min} max={bounds.max} step={1} value={draft ?? original} disabled={disabled}
       placeholder={"empty" in bounds ? bounds.empty : undefined}
       onFocus={() => { editing.current = true; }}
