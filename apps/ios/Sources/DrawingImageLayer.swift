@@ -242,34 +242,31 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
 
     private func paste(at location: CGPoint) {
         guard canPaste else { return }
-        importImage(from: UIPasteboard.general.itemProviders, at: location)
+        let pasteboard = UIPasteboard.general
+        let change = pasteboard.changeCount
+        importImage(from: pasteboard.itemProviders, at: location) {
+            guard pasteboard.changeCount == change else { return nil }
+            for type in pasteboard.types where UTType(type)?.conforms(to: .image) == true {
+                if let data = pasteboard.data(forPasteboardType: type) { return data }
+            }
+            return nil
+        }
     }
 
     private func imageType(for provider: NSItemProvider) -> String? {
         provider.registeredContentTypes.first { $0.conforms(to: .image) }?.identifier
     }
 
-    func importImage(from providers: [NSItemProvider], at location: CGPoint) {
+    func importImage(from providers: [NSItemProvider], at location: CGPoint, clipboardData: (() -> Data?)? = nil) {
         guard canEdit(), !isDragging, importing == nil, let canvas, !canvas.bounds.isEmpty,
-              let provider = providers.first(where: { imageType(for: $0) != nil }),
-              let type = imageType(for: provider) else { return }
+              clipboardData != nil || providers.contains(where: { imageType(for: $0) != nil }) else { return }
         let centre = worldPoint(location)
         let visible = canvas.bounds.size
         let scale = max(canvas.zoomScale, 0.001)
         importing = Task { [weak self] in
             defer { self?.importing = nil }
             do {
-                let image = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<DrawingImage, Error>) in
-                    provider.loadDataRepresentation(forTypeIdentifier: type) { data, error in
-                        guard let data else {
-                            continuation.resume(throwing: error ?? DrawingImage.Failure.invalidImage)
-                            return
-                        }
-                        Task.detached(priority: .userInitiated) {
-                            continuation.resume(with: Result { try DrawingImage.prepare(data) })
-                        }
-                    }
-                }
+                let image = try await Self.loadImage(from: providers, clipboardData: clipboardData)
                 try Task.checkCancellation()
                 try await self?.insert(image, at: centre, visibleSize: CGSize(width: visible.width / scale, height: visible.height / scale))
             } catch is CancellationError {
@@ -278,6 +275,33 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
                 self?.reportError(error)
             }
         }
+    }
+
+    private static func loadImage(from providers: [NSItemProvider], clipboardData: (() -> Data?)?) async throws -> DrawingImage {
+        for provider in providers {
+            for type in provider.registeredContentTypes where type.conforms(to: .image) {
+                try Task.checkCancellation()
+                let data = await withCheckedContinuation { continuation in
+                    _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                        continuation.resume(returning: data)
+                    }
+                }
+                if let image = await prepare(data) { return image }
+                let fileData = await withCheckedContinuation { continuation in
+                    _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                        continuation.resume(returning: url.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) })
+                    }
+                }
+                if let image = await prepare(fileData) { return image }
+            }
+        }
+        if let image = await prepare(clipboardData?()) { return image }
+        throw DrawingImage.Failure.invalidImage
+    }
+
+    private static func prepare(_ data: Data?) async -> DrawingImage? {
+        guard let data else { return nil }
+        return await Task.detached(priority: .userInitiated) { try? DrawingImage.prepare(data) }.value
     }
 
     private func insert(_ image: DrawingImage, at centre: CGPoint, visibleSize: CGSize) async throws {

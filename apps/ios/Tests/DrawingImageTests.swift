@@ -85,6 +85,31 @@ final class DrawingImageTests: XCTestCase {
 }
 
 extension DrawingImageTests {
+    @MainActor func testPasteTriesAnotherRepresentationWhenTheFirstIsUnavailable() async throws {
+        let canvas = DrawingCanvas(frame: CGRect(x: 0, y: 0, width: 500, height: 400))
+        canvas.toolsEnabled = true
+        let history = UndoManager()
+        let layer = canvas.installImages(history: history, validatePaste: { _, commit in
+            commit()
+            return true
+        }, changed: {}, reportError: { XCTFail($0.localizedDescription) })
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.tiff.identifier, visibility: .all) { completion in
+            completion(nil, CocoaError(.fileReadUnknown))
+            return nil
+        }
+        let png = samplePNG()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            completion(png, nil)
+            return nil
+        }
+        XCTAssertEqual(provider.registeredContentTypes.first, .tiff)
+        layer.importImage(from: [provider], at: CGPoint(x: 200, y: 200))
+        await layer.finishImport()
+        XCTAssertEqual(layer.images.first?.bitmap.width, 1600)
+        XCTAssertTrue(history.canUndo)
+    }
+
     @MainActor func testRefusedPasteLeavesTheCanvasAndUndoHistoryUnchanged() async throws {
         let canvas = DrawingCanvas(frame: CGRect(x: 0, y: 0, width: 1000, height: 700))
         let history = UndoManager()
