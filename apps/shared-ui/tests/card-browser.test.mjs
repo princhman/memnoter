@@ -23,7 +23,7 @@ before(async () => {
   browser = await webkit.launch();
 });
 
-async function withTable(run, { timezoneId, now, count = 180 } = {}) {
+async function withTable(run, { timezoneId, now, count = 180, width = 1100 } = {}) {
   const child = spawn(`${workspace}/target/debug/examples/command-harness`, [], {
     stdio: ["pipe", "pipe", "inherit"],
     env: timezoneId ? { ...process.env, TZ: timezoneId } : process.env,
@@ -43,7 +43,7 @@ async function withTable(run, { timezoneId, now, count = 180 } = {}) {
     assert.equal(response.error, undefined, JSON.stringify(response.error));
     return response.value;
   };
-  const page = await browser.newPage({ viewport: { width: 1100, height: 740 }, timezoneId });
+  const page = await browser.newPage({ viewport: { width, height: 740 }, locale: "en-US", timezoneId });
   if (now) await page.clock.setFixedTime(now);
   try {
     const doc = new Y.Doc();
@@ -158,6 +158,43 @@ test("Set due date uses the first valid study-day minute in a DST gap", () =>
     const { schedule } = await call("card_history", { cardId: "orbit-000" });
     assert.equal(schedule.dueAt, Date.parse("2026-09-27T03:45:00+13:45"));
   }, { timezoneId: "Pacific/Chatham", now: new Date("2026-09-26T12:00:00+12:45") }));
+
+test("Cards shows its initial sort, the full due year and newest reviews first", () =>
+  withTable(async ({ call, page, grid }) => {
+    const id = "orbit-000";
+    const dueAt = Date.parse("2027-02-16T12:00:00Z");
+    const reviewTimes = ["2026-12-01", "2026-12-05", "2026-12-19"].map(date => Date.parse(date));
+    const { schedule } = await call("card_history", { cardId: id });
+    const fsrsModel = "fsrs-7";
+    await call("import_card_history", { histories: [{
+      card_id: id, fsrs_model: fsrsModel,
+      card: { ...schedule, dueAt, state: 2, scheduleStatus: "review", reps: 3, lastReviewAt: reviewTimes[2] },
+      logs: reviewTimes.map((reviewTime, index) => ({ ...schedule, fsrsModel, reviewTime, rating: index + 2 })),
+    }] });
+    await page.evaluate(async () => {
+      const { cardsChanged } = await import("/src/lib/card-events.ts");
+      cardsChanged();
+    });
+    const sort = grid.getByRole("columnheader", { name: "Created" });
+    assert.equal(await sort.getAttribute("aria-sort"), "descending");
+    const row = grid.locator(`[data-card-row="${id}"]`);
+    const due = row.getByText("Feb 16, 2027", { exact: true });
+    await due.waitFor();
+    assert.ok(await due.evaluate(cell => cell.scrollWidth <= cell.clientWidth));
+    await row.click();
+    await page.getByRole("button", { name: "Show card details" }).click();
+    const history = page.getByRole("table");
+    await history.getByText("Dec 19, 2026").waitFor();
+    const dates = await history.locator("tbody tr td:first-child").allTextContents();
+    assert.deepEqual(dates, ["Dec 19, 2026", "Dec 5, 2026", "Dec 1, 2026"]);
+    if (process.env.CARD_TABLE_PROOF_DIR) {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
+        await page.screenshot({ path: `${process.env.CARD_TABLE_PROOF_DIR}/cards-round-2-${colorScheme}.png`, animations: "disabled" });
+      }
+    }
+  }, { timezoneId: "UTC", now: new Date("2026-12-22T12:00:00Z"), width: 1440 }));
 
 test("undo skips a deleted card and still reaches earlier edits", () =>
   withTable(async ({ call, page, grid, moduleId, cards }) => {

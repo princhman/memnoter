@@ -15,14 +15,14 @@ export const CARD_COLUMNS: readonly {
   { id: "answer", label: "Answer", width: 130, primary: true },
   { id: "module", label: "Module", width: 124 },
   { id: "state", label: "State", width: 102 },
-  { id: "due", label: "Due", width: 94, numeric: true },
+  { id: "created", label: "Created", width: 104, numeric: true },
+  { id: "due", label: "Due", width: 112, numeric: true },
   { id: "interval", label: "Interval", width: 72, numeric: true },
   { id: "lapses", label: "Lapses", width: 70, numeric: true },
   { id: "reviews", label: "Reviews", width: 81, numeric: true },
   { id: "difficulty", label: "Difficulty", width: 92, numeric: true },
   { id: "tags", label: "Tags", width: 176 },
   { id: "flag", label: "Flag", width: 101 },
-  { id: "created", label: "Created", width: 104, numeric: true },
 ];
 
 export const FILTER_STATES: readonly { state: BrowserCardState; label: string }[] = [
@@ -36,7 +36,7 @@ export type ColumnPreferences = {
   hidden: BrowseCardSort[];
   widths: Partial<Record<BrowseCardSort, number>>;
 };
-const defaultHidden: BrowseCardSort[] = ["interval", "lapses", "reviews", "difficulty", "tags", "flag", "created"];
+const defaultHidden: BrowseCardSort[] = ["interval", "lapses", "reviews", "difficulty", "tags", "flag"];
 
 export function readCardColumns(): ColumnPreferences {
   try {
