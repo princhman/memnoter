@@ -118,6 +118,43 @@ test("failed optimistic edits roll back without losing later changes, and delete
   assert.deepEqual(writes.slice(-3).map(write => write.patch.change.deleted), [true, false, true]);
 });
 
+test("a deletion's undo takes back that deletion and nothing else", async context => {
+  context.mock.method(toast, "error", () => {});
+  context.mock.method(console, "error", () => {});
+  let failing = false;
+  const oldWindow = globalThis.window;
+  globalThis.window = { __TAURI_INTERNALS__: { async invoke() { if (failing) throw new Error("disk write failed"); return true; } } };
+  context.after(() => {
+    globalThis.window = oldWindow;
+    queryClient.removeQueries({ queryKey: todosKey });
+  });
+  const get = id => queryClient.getQueryData(todosKey).find(todo => todo.id === id);
+  const first = addTodo({ title: "First" });
+  const second = addTodo({ title: "Second" });
+  await setImmediate();
+
+  failing = true;
+  let failed = 0;
+  const lost = deleteTodo(first.id, () => failed++);
+  await setImmediate();
+  failing = false;
+  lost();
+  await setImmediate();
+  assert.equal(failed, 1);
+  assert.equal(get(first.id).deleted, false);
+  assert.equal(get(second.id).deleted, false);
+
+  const stale = deleteTodo(first.id);
+  updateTodo(second.id, { title: "Later change" });
+  stale();
+  assert.equal(get(second.id).title, "Later change");
+  assert.equal(get(first.id).deleted, true);
+
+  deleteTodo(second.id)();
+  assert.equal(get(second.id).deleted, false);
+  await setImmediate();
+});
+
 test("undo and redo drop stale steps and allow another field to change", async context => {
   const writes = [];
   const oldWindow = globalThis.window;

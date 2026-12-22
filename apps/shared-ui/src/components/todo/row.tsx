@@ -3,14 +3,16 @@ import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type Mouse
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { useModules } from "@/lib/modules";
-import { formatDue, parseTrailingDate } from "@/lib/todo-date";
-import { useTodoSource } from "@/lib/todo-source";
+import { isComposingKey } from "@/lib/shortcuts";
+import { parseTrailingDate } from "@/lib/todo-date";
+import type { TodoSourceView } from "@/lib/todo-source";
 import type { Todo } from "@/lib/todos";
+import type { Module } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { todoActions } from "./actions";
 import { CheckCircle } from "./check-circle";
 import { DateControl } from "./date-control";
+import { dueShort } from "./due-label";
 import { HighlightField } from "./highlight-field";
 
 export const sourceIcons = { heading: NotebookText, pdf: FileText, question: CircleHelp };
@@ -18,6 +20,7 @@ export const sourceIcons = { heading: NotebookText, pdf: FileText, question: Cir
 export type RowActions = {
   toggle: (todo: Todo) => void;
   remove: (todo: Todo) => void;
+  open: (todo: Todo) => void;
   edit: (id: string, caret?: number) => void;
   // Ends editing; `focus` returns the keyboard to the row.
   stopEditing: (focus: boolean) => void;
@@ -32,6 +35,11 @@ type Props = {
   // The group already says the date.
   hideDate: boolean;
   showModule: boolean;
+  modules: Module[];
+  // The source as plain values, so an unchanged row is not drawn again.
+  sourceLabel?: string;
+  sourceIcon?: TodoSourceView["icon"];
+  canOpen: boolean;
   editing: boolean;
   caret?: number;
   current: boolean;
@@ -46,10 +54,12 @@ export function liveRow(id: string) {
 
 const titleClass = "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] leading-5";
 
-export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, showModule, editing, caret, current, actions }: Props) {
-  const checked = todo.completedAt != null;
-  const source = useTodoSource(todo);
-  const { data: modules = [] } = useModules();
+export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, showModule, modules, sourceLabel, sourceIcon, canOpen, editing, caret, current, actions }: Props) {
+  // The mark flips on the click itself; a long list takes a few frames to catch
+  // up. `clicked` stops matching once the change, or its failure, arrives.
+  const [clicked, setClicked] = useState<Todo>();
+  const checked = (todo.completedAt != null) !== (clicked === todo);
+  const toggle = () => { setClicked(todo); actions.toggle(todo); };
   const module = modules.find(item => item.id === todo.moduleId);
   // The row may have moved to another group by the time a popup closes.
   const row = () => liveRow(todo.id);
@@ -95,16 +105,16 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
       setMenuOpen(true);
       return;
     }
-    if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isComposingKey(event.nativeEvent) || event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
     const run: Record<string, (() => void) | undefined> = {
       ArrowDown: () => actions.move(event.currentTarget, 1),
       ArrowUp: () => actions.move(event.currentTarget, -1),
-      " ": () => actions.toggle(todo),
+      " ": toggle,
       Enter: () => actions.edit(todo.id),
       d: () => setDateOpen(true),
       D: () => setDateOpen(true),
-      o: source?.open ?? undefined,
-      O: source?.open ?? undefined,
+      o: canOpen ? () => actions.open(todo) : undefined,
+      O: canOpen ? () => actions.open(todo) : undefined,
       Delete: () => actions.remove(todo),
       Backspace: () => actions.remove(todo),
     };
@@ -120,19 +130,19 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
     actions.edit(todo.id, range && event.currentTarget.contains(range.startContainer) ? range.startOffset : undefined);
   };
 
-  const SourceIcon = source && sourceIcons[source.icon];
-  const moduleName = showModule && !source && module ? module.name || "Untitled module" : undefined;
-  const meta = !!source || !!moduleName;
+  const SourceIcon = sourceIcon && sourceIcons[sourceIcon];
+  const moduleName = showModule && !SourceIcon && module ? module.name || "Untitled module" : undefined;
+  const meta = !!SourceIcon || !!moduleName;
 
   return (
     <ContextMenu onOpenChangeComplete={menuClosed}>
       <ContextMenuTrigger render={
         <div data-todo-row={todo.id} role="group" aria-label={todo.title} tabIndex={current ? 0 : -1}
           onKeyDown={onKeyDown} onFocus={() => actions.select(todo.id)}
-          className="group/todo flex items-start gap-2.5 rounded-lg px-2 py-2 text-sm outline-none hover:bg-(--ghost-hover) focus-visible:bg-muted has-[[data-popup-open]]:bg-(--ghost-hover) data-popup-open:bg-(--ghost-hover)" />
+          className="group/todo flex items-start gap-2.5 rounded-lg px-2 py-2 text-sm outline-none group-data-long/list:[contain-intrinsic-block-size:auto_20px] group-data-long/list:[content-visibility:auto] hover:bg-(--ghost-hover) focus-visible:bg-muted has-[[data-popup-open]]:bg-(--ghost-hover) data-popup-open:bg-(--ghost-hover)" />
       }>
         <button type="button" role="checkbox" aria-checked={checked} aria-label={`Complete ${todo.title}`} tabIndex={-1}
-          onClick={() => actions.toggle(todo)}
+          onClick={toggle}
           className="group/check relative mt-0.5 flex size-4 shrink-0 rounded-full outline-none after:absolute after:-inset-2 focus-visible:outline-2 focus-visible:outline-ring">
           <CheckCircle checked={checked} />
         </button>
@@ -147,11 +157,11 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
                 </div>}
             {meta && (
               <div className="col-start-1 row-start-2 flex min-w-0 max-w-full text-xs leading-5 text-muted-foreground @lg:col-start-2 @lg:row-start-1 @lg:justify-self-end @lg:pl-1.5">
-                {source && SourceIcon
-                  ? <button type="button" tabIndex={-1} disabled={!source.open} onClick={() => source.open?.()}
+                {SourceIcon
+                  ? <button type="button" tabIndex={-1} disabled={!canOpen} onClick={() => actions.open(todo)}
                       className="flex min-w-0 items-center gap-1 rounded-sm outline-none enabled:hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60">
                       <SourceIcon className="size-3 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{source.label}</span>
+                      <span className="truncate">{sourceLabel}</span>
                     </button>
                   : <span className="truncate">{moduleName}</span>}
               </div>
@@ -161,7 +171,7 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
                 onChange={dueOn => todoActions.update(todo.id, { dueOn: dueOn ?? undefined })}
                 className={cn("tabular-nums", overdue && !checked && "text-destructive hover:text-destructive aria-expanded:text-destructive",
                   (hideDate || !todo.dueOn) && "opacity-0 group-hover/todo:opacity-100 group-focus-visible/todo:opacity-100 group-has-[:focus-visible]/todo:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100")}>
-                {todo.dueOn && !hideDate ? formatDue(todo.dueOn, today) : undefined}
+                {todo.dueOn && !hideDate ? dueShort(todo.dueOn, today) : undefined}
               </DateControl>
             </div>
           </div>
@@ -189,11 +199,14 @@ function TitleEditor({ todo, today, caret, onClose }: {
   onClose: (focus: boolean) => void;
 }) {
   const field = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
-  const [value, setValue] = useState(todo.title);
-  // Enter or Escape has already dealt with the text; the blur that follows must not.
+  // The title when editing began. Another device may rename it meanwhile, and an
+  // untouched field must not write the old name back.
+  const [original] = useState(todo.title);
+  const [value, setValue] = useState(original);
+  // Set once the text is dealt with: what follows, a blur or an unmount, writes nothing.
   const done = useRef(false);
   // A date phrase the title already had was kept on purpose.
-  const parsed = value === todo.title ? null : parseTrailingDate(value, today);
+  const parsed = value === original ? null : parseTrailingDate(value, today);
 
   useLayoutEffect(() => {
     const element = field.current;
@@ -203,13 +216,19 @@ function TitleEditor({ todo, today, caret, onClose }: {
   }, []);
 
   const save = () => {
+    if (done.current || value === original) return;
+    done.current = true;
     const title = (parsed?.title ?? value).trim();
-    if (title && (title !== todo.title || parsed)) todoActions.update(todo.id, parsed ? { title, dueOn: parsed.dueOn } : { title });
+    if (title && (title !== original || parsed)) todoActions.update(todo.id, parsed ? { title, dueOn: parsed.dueOn } : { title });
   };
+  // Leaving the page with the field open keeps what was typed.
+  const latestSave = useRef(save);
+  latestSave.current = save;
+  useLayoutEffect(() => () => latestSave.current(), []);
   const close = (focus: boolean, keep: boolean) => {
     if (done.current) return;
-    done.current = true;
     if (keep) save();
+    done.current = true;
     onClose(focus);
   };
 
@@ -219,7 +238,7 @@ function TitleEditor({ todo, today, caret, onClose }: {
       onBlur={() => close(false, true)}
       onKeyDown={event => {
         event.stopPropagation();
-        if (event.nativeEvent.isComposing) return;
+        if (isComposingKey(event.nativeEvent)) return;
         if (event.key === "Enter") { event.preventDefault(); close(true, true); }
         else if (event.key === "Escape") { event.preventDefault(); close(true, false); }
       }} />

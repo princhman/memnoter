@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useCommand } from "@/lib/commands";
-import { action, matchesShortcut } from "@/lib/shortcuts";
-import { captureTodoPlace } from "@/lib/todo-source";
+import { action, isComposingKey, matchesShortcut } from "@/lib/shortcuts";
+import { captureTodoPlace, focusOrigin, type SelectionEnds } from "@/lib/todo-source";
 import { todoActions } from "./actions";
 import { TodoComposer, type ComposedTodo } from "./composer";
 import { ADD_TODO_EVENT, openTodoCapture, type TodoPlace } from "./open-capture";
@@ -14,17 +14,14 @@ import { sourceIcons } from "./row";
 
 // Returns focus with the caret, selection and scroll position it had.
 function rememberFocus() {
-  const element = document.activeElement as (HTMLElement & { editor?: Editor }) | null;
-  const selection = window.getSelection();
-  const ranges = Array.from({ length: selection?.rangeCount ?? 0 }, (_, index) => selection!.getRangeAt(index).cloneRange());
+  const { element, selection: ends } = focusOrigin() as { element: (HTMLElement & { editor?: Editor }) | null; selection: SelectionEnds | null };
   return () => {
     // ProseMirror puts its own selection back.
     if (element?.editor && !element.editor.isDestroyed) { element.editor.view.focus(); return; }
     element?.focus({ preventScroll: true });
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) return;
-    if (!ranges.length || !ranges.every(range => range.startContainer.isConnected && range.endContainer.isConnected)) return;
-    selection?.removeAllRanges();
-    for (const range of ranges) selection?.addRange(range);
+    // Anchor and focus, so a selection made backwards stays backwards.
+    if (ends && ends[0].isConnected && ends[2].isConnected) window.getSelection()?.setBaseAndExtent(...ends);
   };
 }
 
@@ -54,7 +51,7 @@ export function TodoCapture() {
   useEffect(() => {
     const onRequest = (event: Event) => show((event as CustomEvent<TodoPlace | undefined>).detail);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!matchesShortcut(event, action("todo.add").keys) || event.repeat) return;
+      if (isComposingKey(event) || !matchesShortcut(event, action("todo.add").keys) || event.repeat) return;
       if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"]')) return;
       event.preventDefault();
       event.stopPropagation();

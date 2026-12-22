@@ -12,9 +12,12 @@ import { browserHarness, installTestBridge } from "./support/browser.mjs";
 const { createServer } = browserHarness(import.meta.url);
 const workspace = fileURLToPath(new URL("../../..", import.meta.url));
 let server, browser, core, moduleId, page;
+// Makes the core refuse matching saves, as a full disk would.
+let failingSave;
 const pending = [];
 
 function call(command, args = {}) {
+  if (command === "save_todo" && args.patch && failingSave?.(args.patch.change)) return Promise.reject(new Error("disk write failed"));
   return new Promise((resolve, reject) => {
     pending.push(({ value, error }) => error ? reject(new Error(error.message ?? error)) : resolve(value));
     core.stdin.write(JSON.stringify({ command, args }) + "\n");
@@ -52,7 +55,10 @@ async function open(path) {
     route => route.fulfill({ status: 404, json: {} }));
   await page.exposeFunction("coreCall", call);
   await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${() => {
-    window.installTestBridge({ tauri: { invoke: (command, args) => {
+    const callbacks = new Map();
+    let callback = 0;
+    window.installTestBridge({ tauri: { transformCallback: run => { callbacks.set(++callback, run); return callback; }, invoke: (command, args) => {
+      if (command === "plugin:event|listen" && args.event === "desktop-todos-changed") window.todosChanged = () => callbacks.get(args.handler)({ event: args.event, id: 0 });
       if (command === "plugin:app|version") return "0.0.0";
       if (command === "plugin:window|is_fullscreen") return false;
       if (command.startsWith("plugin:") || command === "set_editor_history") return null;
@@ -66,6 +72,13 @@ async function seed(...todos) {
   for (const [index, todo] of todos.entries()) {
     await call("save_todo", { todo: { id: todo.title, created_at: Date.now() + index, deleted: false, ...todo } });
   }
+}
+
+// A change that arrives from another device or window.
+async function elsewhere(id, patch) {
+  const todo = (await call("todos")).find(todo => todo.id === id);
+  await call("save_todo", { todo: { ...todo, ...patch } });
+  await page.evaluate(() => window.todosChanged());
 }
 
 before(async () => {
@@ -122,6 +135,14 @@ test("a date typed at the end of a new todo becomes its due date", async () => {
   assert.equal(todo.due_on, dateKey(1));
   await page.getByRole("heading", { name: "Upcoming" }).waitFor();
   assert.match(await row("Read chapter four").textContent(), /Tomorrow/);
+  // With no app menu, as on Windows and Linux, the keys undo and redo.
+  await row("Read chapter four").focus();
+  await page.keyboard.press("Control+Z");
+  await row("Read chapter four").waitFor({ state: "detached" });
+  // The empty list hands the keyboard to the composer, where the keys edit text.
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Control+Shift+Z");
+  await row("Read chapter four").waitFor();
 });
 
 test("the date and module controls wait for a todo, and nothing moves when they come", async () => {
@@ -164,6 +185,29 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await shown(false);
   const todo = await until(() => saved("Read the appendix"));
   assert.deepEqual([todo.module_id, todo.due_on], [moduleId, dateKey(1)]);
+
+  // Clearing the text drops what was picked for it.
+  await composer().pressSequentially("Skim today");
+  await controls.getByRole("button", { name: "Module", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Logic" }).click();
+  await controls.getByRole("button", { name: /^Date: / }).click();
+  await page.getByRole("button", { name: "No date" }).click();
+  await composer().fill("");
+  await shown(false);
+  await composer().pressSequentially("Skim today");
+  await controls.getByRole("button", { name: "Module", exact: true }).waitFor();
+  await controls.getByRole("button", { name: /^Date: / }).waitFor();
+});
+
+test("a dead key or an input method's Enter keeps the draft in the composer", async () => {
+  await open("/todo");
+  await page.getByText("Nothing to do").waitFor();
+  await composer().pressSequentially("Half a thought");
+  await composer().dispatchEvent("keydown", { key: "Dead", code: "KeyN", altKey: true });
+  await composer().dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)));
+  assert.equal(new URL(page.url()).pathname, "/todo");
+  assert.equal(await composer().inputValue(), "Half a thought");
 });
 
 test("the end of a long new todo stays in view after a module is picked", async () => {
@@ -240,6 +284,76 @@ test("a title is edited where it stands", async () => {
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Write the proof");
 });
 
+test("an untouched title field leaves a rename made elsewhere alone", async () => {
+  await seed({ title: "Old name" });
+  await open("/todo");
+  await row("Old name").locator("[data-todo-title]").click();
+  const field = page.getByRole("textbox", { name: "Title" });
+  await field.waitFor();
+  await elsewhere("Old name", { title: "New name" });
+  await row("New name").waitFor();
+  await field.press("Enter");
+  await field.waitFor({ state: "detached" });
+  // Anything written would have been sent before this.
+  await row("New name").getByRole("checkbox").click();
+  await until(async () => (await saved("New name"))?.completed_at);
+  assert.equal(await saved("Old name"), undefined);
+});
+
+test("a title being typed stays put through a sync and settling, and is kept on leaving", async () => {
+  await seed({ title: "Moved", due_on: dateKey() }, { title: "Checked" });
+  await open("/files");
+  await page.getByRole("button", { name: /^Todo/ }).click();
+  const field = page.getByRole("textbox", { name: "Title" });
+
+  await row("Moved").locator("[data-todo-title]").click();
+  await field.fill("Moved along");
+  const before = await rects();
+  await elsewhere("Moved", { due_on: dateKey(3) });
+  await row("Moved").getByRole("button", { name: /^Date: / }).and(page.locator(":not([aria-label*='Today'])")).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await field.inputValue(), "Moved along");
+  assert.deepEqual(await rects(), before);
+  await field.press("Enter");
+  await page.getByRole("heading", { name: "Upcoming" }).waitFor();
+  await until(() => saved("Moved along"));
+
+  await row("Checked").getByRole("checkbox").click();
+  await row("Checked").locator("[data-todo-title]").click();
+  await field.fill("Checked twice");
+  // Longer than a checked row waits before it moves.
+  await page.waitForTimeout(2200);
+  assert.equal(await field.inputValue(), "Checked twice");
+  await page.goBack();
+  await field.waitFor({ state: "detached" });
+  await until(() => saved("Checked twice"));
+});
+
+test("a completion that fails to save unchecks itself, and a failed delete takes its Undo with it", async () => {
+  await seed({ title: "Stays" });
+  await open("/todo");
+  await row("Stays").waitFor();
+  await composer().pressSequentially("Added just before");
+  await composer().press("Enter");
+  await until(() => saved("Added just before"));
+  try {
+    failingSave = change => !!change.completed_at;
+    await row("Stays").getByRole("checkbox").click();
+    await page.getByText("Could not save todo").waitFor();
+    await row("Stays").getByRole("checkbox", { checked: false }).waitFor();
+    await page.getByText("Could not save todo").waitFor({ state: "detached" });
+    failingSave = change => !!change.deleted;
+    await row("Stays").focus();
+    await page.keyboard.press("Delete");
+    await page.getByText("Could not save todo").waitFor();
+    await page.getByText("Todo deleted").waitFor({ state: "detached" });
+    await row("Stays").waitFor();
+    await row("Added just before").waitFor();
+  } finally {
+    failingSave = undefined;
+  }
+});
+
 test("a deleted todo collapses, hands on the keyboard and comes back with Undo", async () => {
   await seed({ title: "Older" }, { title: "Newer" });
   await open("/todo");
@@ -306,6 +420,74 @@ test("quick capture from a note links the heading and gives the caret back", asy
   const todo = await until(() => saved("Check the base case"));
   assert.equal(todo.module_id, moduleId);
   assert.deepEqual([todo.source.type, todo.source.heading_id], ["heading", "proofs"]);
+});
+
+test("undo after adding from the slash menu never brings the command back", async () => {
+  await open(`/${moduleId}`);
+  const paragraph = page.locator(".tiptap[contenteditable=true] p", { hasText: "Assume the negation." });
+  const text = () => page.evaluate(() => document.querySelector(".tiptap").editor.state.doc.textContent);
+  // Longer than the pause that starts a new undo step.
+  const pause = () => page.waitForTimeout(700);
+  await paragraph.click();
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
+  const original = await text();
+  const count = await page.evaluate(() => document.querySelector(".tiptap").editor.state.doc.childCount);
+  await page.keyboard.type(" Indeed.");
+  await pause();
+  await page.keyboard.press("Enter");
+  await pause();
+  // Typed with a pause inside, so it spans two undo steps.
+  await page.keyboard.type("/rem");
+  await pause();
+  await page.keyboard.type("ind");
+  await page.getByRole("option", { name: /Add to Todo/ }).waitFor();
+  await pause();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").getByPlaceholder("Add a todo").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
+  // Each press undoes something the user did: the new line, then the words.
+  const lines = () => page.evaluate(() => document.querySelector(".tiptap").editor.state.doc.childCount);
+  const seen = [];
+  for (const key of ["Control+Z", "Control+Z", "Control+Shift+Z", "Control+Shift+Z"]) {
+    await page.keyboard.press(key);
+    seen.push([await lines(), await text()]);
+  }
+  const added = `${original} Indeed.`;
+  assert.deepEqual(seen, [[count, added], [count, original], [count, added], [count + 1, added]]);
+});
+
+test("quick capture from the palette returns to the note, and a backward selection stays backward", async () => {
+  await seed({ title: "Select these words" });
+  await open(`/${moduleId}`);
+  const paragraph = page.locator(".tiptap[contenteditable=true] p", { hasText: "Assume the negation." });
+  await paragraph.click();
+  await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
+  const dialog = page.getByRole("dialog").filter({ has: page.getByPlaceholder("Add a todo") });
+  await page.keyboard.press("Control+K");
+  await page.getByRole("combobox").fill("Add todo");
+  await page.getByRole("option", { name: /Add todo/ }).click();
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.waitForFunction(() => document.activeElement?.classList.contains("ProseMirror"));
+
+  await page.getByRole("button", { name: /^Todo/ }).click();
+  await row("Select these words").waitFor();
+  const ends = () => page.evaluate(() => [getSelection().anchorOffset, getSelection().focusOffset]);
+  await page.evaluate(() => {
+    document.activeElement.blur();
+    const words = document.querySelector("[data-todo-title]").firstChild;
+    getSelection().setBaseAndExtent(words, 12, words, 7);
+  });
+  await page.keyboard.press("Control+Shift+A");
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.waitForFunction(() => !getSelection().isCollapsed);
+  assert.deepEqual(await ends(), [12, 7]);
 });
 
 test("adding from the note's menus leaves nothing in the note", async () => {

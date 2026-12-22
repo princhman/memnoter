@@ -4,9 +4,11 @@ import { useRef, type KeyboardEvent, type ReactNode, type RefObject } from "reac
 import { IconTooltip } from "@/components/icon-tooltip";
 import { Button } from "@/components/ui/button";
 import { menuRowClass, menuSurfaceClass } from "@/components/ui/surface";
-import { dateKey, formatDueLong, parseTrailingDate } from "@/lib/todo-date";
+import { isComposingKey } from "@/lib/shortcuts";
+import { dateKey, parseTrailingDate } from "@/lib/todo-date";
 import { cn } from "@/lib/utils";
 import { Calendar } from "./calendar";
+import { dueLong } from "./due-label";
 
 // The one date control: a quiet calendar icon until a value is shown.
 export function DateControl({ value, children, today, open, onOpenChange, onChange, finalFocus, className, tabIndex }: {
@@ -25,7 +27,7 @@ export function DateControl({ value, children, today, open, onOpenChange, onChan
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <IconTooltip label="Date" disabled={open}>
         <Popover.Trigger render={
-          <Button variant="ghost" size="xs" tabIndex={tabIndex} aria-label={value ? `Date: ${formatDueLong(value, today)}` : "Date"}
+          <Button variant="ghost" size="xs" tabIndex={tabIndex} aria-label={value ? `Date: ${dueLong(value, today)}` : "Date"}
             className={cn("min-w-6 shrink-0 px-1 font-normal text-muted-foreground aria-expanded:bg-muted", className)}>
             {children ?? <CalendarIcon className="size-3.5" />}
           </Button>
@@ -56,6 +58,7 @@ function DateChoices({ value, today, onSelect }: { value?: string; today: Date; 
   ];
   const presetButtons = () => Array.from(rows.current?.querySelectorAll<HTMLElement>("[data-preset]") ?? []);
   const onKeyDown = (event: KeyboardEvent) => {
+    if (isComposingKey(event.nativeEvent)) return;
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
     if (!step) return;
     const buttons = presetButtons();
@@ -77,7 +80,7 @@ function DateChoices({ value, today, onSelect }: { value?: string; today: Date; 
       {presets.map(preset => preset.dueOn && (
         <button key={preset.label} type="button" data-preset className={menuRowClass} onClick={() => onSelect(preset.dueOn!)}>
           <span>{preset.label}</span>
-          <span className="ml-auto pl-4 text-xs text-muted-foreground">{formatDueLong(preset.dueOn, today)}</span>
+          <span className="ml-auto pl-4 text-xs text-muted-foreground">{dueLong(preset.dueOn, today)}</span>
         </button>
       ))}
       <Calendar value={value} today={today} onSelect={onSelect} focusRef={focusGrid}

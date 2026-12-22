@@ -10,14 +10,20 @@ export function usePresence<T extends { key: string }>(items: T[]) {
   }));
   if (state.items !== items) {
     const previous = new Map(state.shown.map(item => [item.key, item]));
-    const kept = new Set(items.map(item => item.key));
-    const shown = items.map((item): Present<T> => ({ ...item, entering: previous.get(item.key)?.entering ?? true, leaving: false }));
+    const position = new Map(items.map((item, index) => [item.key, index]));
+    // Leaving items, by the position of the item that stays ahead of them.
+    const leaving = new Map<number, Present<T>[]>();
     let after = -1;
     for (const old of state.shown) {
-      const at = shown.findIndex(item => item.key === old.key);
-      if (at !== -1) after = at;
-      else if (!kept.has(old.key)) shown.splice(++after, 0, { ...old, leaving: true });
+      const at = position.get(old.key);
+      if (at !== undefined) after = at;
+      else leaving.set(after, [...leaving.get(after) ?? [], { ...old, leaving: true }]);
     }
+    const shown: Present<T>[] = [...leaving.get(-1) ?? []];
+    items.forEach((item, index) => {
+      shown.push({ ...item, entering: previous.get(item.key)?.entering ?? true, leaving: false });
+      for (const old of leaving.get(index) ?? []) shown.push(old);
+    });
     setState({ items, shown });
   }
   const remove = useCallback((key: string) => {

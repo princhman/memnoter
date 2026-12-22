@@ -142,7 +142,7 @@ function toWirePatch(patch: Patch) {
 type Edit = { id: string; change: Patch; create?: Todo };
 type HistoryEntry = { edit: Edit; inverse: Patch };
 type History = { undo: HistoryEntry[]; redo: HistoryEntry[] };
-type Action = { kind: "edit" | "undo" | "redo"; edit: Edit };
+type Action = { kind: "edit" | "undo" | "redo"; edit: Edit; failed?: () => void };
 
 let history: History = { undo: [], redo: [] };
 let visibleHistory = history;
@@ -218,6 +218,7 @@ async function drain() {
       } catch (error) {
         console.error("Could not save todo", error);
         toast.error("Could not save todo");
+        action.failed?.();
       }
     }
     pending.shift();
@@ -262,14 +263,20 @@ export function addTodo(input: TodoInput): Todo {
   return todo;
 }
 
-function editTodo(id: string, change: Patch) {
+function editTodo(id: string, change: Patch, failed?: () => void): Edit | undefined {
   if (!queryClient.getQueryData<Todo[]>(todosKey)?.some(todo => todo.id === id && !todo.deleted)) return;
-  enqueue({ kind: "edit", edit: { id, change } });
+  const edit = { id, change };
+  return enqueue({ kind: "edit", edit, failed }) ? edit : undefined;
 }
 
 export function updateTodo(id: string, patch: Partial<TodoInput>): void { editTodo(id, patch); }
 export function completeTodo(id: string, done: boolean): void { editTodo(id, { completedAt: done ? Date.now() : undefined }); }
-export function deleteTodo(id: string): void { editTodo(id, { deleted: true }); }
+// Returns an undo of this deletion alone, which does nothing once it is no longer
+// the latest change. `failed` runs if the deletion could not be saved.
+export function deleteTodo(id: string, failed?: () => void): (() => void) | undefined {
+  const edit = editTodo(id, { deleted: true }, failed);
+  return edit && (() => { if (visibleHistory.undo[visibleHistory.undo.length - 1]?.edit === edit) step("undo"); });
+}
 
 function step(kind: "undo" | "redo"): boolean {
   const edit = visibleHistory[kind][visibleHistory[kind].length - 1]?.edit;

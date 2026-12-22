@@ -173,13 +173,19 @@ export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Eleme
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';
 const FIELDS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .ProseMirror, [role="textbox"], [role="searchbox"]';
 
+// WebKit may clear isComposing before the keydown that confirms an IME candidate.
+export function isComposingKey(event: KeyboardEvent) {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function acceptsAppShortcut(event: KeyboardEvent, allowNoteEditor = false) {
-  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return false;
+  if (event.defaultPrevented || event.repeat || isComposingKey(event)) return false;
   const blocked = (target: Element) => {
     if (target.closest(OVERLAYS)) return true;
     const field = target.closest(FIELDS);
     return !!field && !(allowNoteEditor && (field.matches('.ProseMirror') && field.closest('[data-pdf-note]')
-      || field.closest('[data-section-shortcuts]')));
+      // A dead key in the Todo composer is typing: leaving would drop the draft.
+      || event.key !== "Dead" && field.closest('[data-section-shortcuts]')));
   };
   if (event.composedPath().some(target => target instanceof Element && blocked(target))) return false;
   if (document.activeElement && blocked(document.activeElement)) return false;

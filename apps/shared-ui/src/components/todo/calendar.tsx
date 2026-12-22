@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { isComposingKey } from "@/lib/shortcuts";
 import { dateKey } from "@/lib/todo-date";
 import { cn } from "@/lib/utils";
 
@@ -61,6 +62,7 @@ export function Calendar({ value, today, onSelect, onLeaveTop, onLeaveBottom, fo
 
   const move = (date: Date) => { shouldFocus.current = true; setCursor(date); };
   const onKeyDown = (event: KeyboardEvent) => {
+    if (isComposingKey(event.nativeEvent)) return;
     const column = (cursor.getDay() - first % 7 + 7) % 7;
     const sameMonth = (date: Date) => date.getMonth() === cursor.getMonth();
     const actions: Record<string, () => void> = {

@@ -1,10 +1,12 @@
 import { useRouter } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from "react";
 import { capabilities } from "@/lib/backend";
+import { useModules } from "@/lib/modules";
 import { useNativeHistory } from "@/lib/native-history";
 import { acceptsAppShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { dateKey } from "@/lib/todo-date";
+import { useTodoSources } from "@/lib/todo-source";
 import { groupTodos, type Todo } from "@/lib/todos";
 import { cn } from "@/lib/utils";
 import { todoActions } from "./actions";
@@ -20,6 +22,19 @@ type Group = ReturnType<typeof groupTodos>[number]["id"];
 type Entry = { key: string } & ({ kind: "header"; group: Group } | { kind: "row"; group: Group; todo: Todo } | { kind: "empty" });
 
 const labels: Record<Group, string> = { overdue: "Overdue", today: "Today", upcoming: "Upcoming", none: "No date", done: "Done" };
+
+type Editing = { id: string; caret?: number; place: Pick<Todo, "completedAt" | "dueOn" | "moduleId"> };
+
+const noModules: never[] = [];
+
+// A long list draws this many rows at once and the rest right after, so neither
+// the page nor a click waits for all of them.
+const STEP = 40;
+// Past this many rows, those off screen are not painted. Shorter lists keep
+// exact heights for every row.
+const LONG = 200;
+
+type Drawn = { values: unknown[]; element: ReactElement };
 
 // Where each visit to the page was left, for Back.
 const visits = new Map<string, { top: number; done: boolean }>();
@@ -46,12 +61,18 @@ export function TodoList({ todos, moduleId, day, composer }: {
   const [visit] = useState(() => visitKey(router.history.location));
   const root = useRef<HTMLDivElement>(null);
   const [doneOpen, setDoneOpen] = useState(() => visits.get(visit)?.done ?? false);
-  const [editing, setEditing] = useState<{ id: string; caret?: number } | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
   const [selected, setSelected] = useState<string>();
   // Toggled rows, with the completion time they are still grouped by.
   const [held, setHeld] = useState<ReadonlyMap<string, number | undefined>>(new Map());
-  const settle = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(settle.current), []);
+  // Checked rows settle a moment after the last click, but never under an editor.
+  useEffect(() => {
+    if (!held.size || editing) return;
+    const timer = window.setTimeout(() => setHeld(new Map()), SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [held, !editing]);
+  const { data: modules = noModules } = useModules();
+  const sourceOf = useTodoSources(todos);
 
   // Midnight must not move the row being edited.
   const frozenDay = useRef(day);
@@ -60,7 +81,9 @@ export function TodoList({ todos, moduleId, day, composer }: {
 
   const entries = useMemo(() => {
     const byId = new Map(todos.map(todo => [todo.id, todo]));
-    const grouped = todos.map(todo => held.has(todo.id) ? { ...todo, completedAt: held.get(todo.id) } : todo);
+    // The row being edited stays where it was, whatever a sync brings.
+    const grouped = todos.map(todo => todo.id === editing?.id ? { ...todo, ...editing.place }
+      : held.has(todo.id) ? { ...todo, completedAt: held.get(todo.id) } : todo);
     const groups = groupTodos(grouped, { moduleId, today: dateKey(today) });
     const entries: Entry[] = [];
     const add = ({ id, todos }: (typeof groups)[number]) => {
@@ -72,11 +95,25 @@ export function TodoList({ todos, moduleId, day, composer }: {
     if (!entries.length) entries.push({ key: "empty", kind: "empty" });
     groups.filter(group => group.id === "done").forEach(add);
     return entries;
-  }, [todos, held, moduleId, today, doneOpen]);
+  }, [todos, held, editing, moduleId, today, doneOpen]);
   const [shown, removeShown] = usePresence(entries);
+  // Back returns to where the list was, so it draws at least that far at once.
+  const [limit, setLimit] = useState(() => STEP + Math.ceil((visits.get(visit)?.top ?? 0) / 36));
+  useEffect(() => {
+    if (limit === Infinity) return;
+    const timer = window.setTimeout(() => setLimit(limit < shown.length ? limit + STEP : Infinity));
+    return () => window.clearTimeout(timer);
+  }, [limit]);
+  // An unchanged row keeps its element, which React skips without looking into.
+  const drawn = useRef(new Map<string, Drawn>());
 
   const rowIds = entries.flatMap(entry => entry.kind === "row" ? [entry.todo.id] : []);
   const current = selected && rowIds.includes(selected) ? selected : rowIds[0];
+
+  // A todo deleted elsewhere takes its editor with it.
+  useEffect(() => {
+    if (editing && !rowIds.includes(editing.id)) setEditing(null);
+  }, [entries, editing]);
 
   // Focus follows a row into another group, or moves on when it is gone.
   useLayoutEffect(() => {
@@ -89,8 +126,8 @@ export function TodoList({ todos, moduleId, day, composer }: {
     next?.focus({ preventScroll: true });
   }, [shown]);
 
-  const latest = useRef({ held });
-  latest.current = { held };
+  const latest = useRef({ todos, held, sourceOf });
+  latest.current = { todos, held, sourceOf };
   const actions = useMemo<RowActions>(() => {
     const neighbour = (id: string) => {
       const rows = liveRows(root.current);
@@ -101,9 +138,8 @@ export function TodoList({ todos, moduleId, day, composer }: {
       toggle(todo) {
         const done = todo.completedAt == null;
         const focused = document.activeElement === liveRow(todo.id);
-        if (!latest.current.held.has(todo.id)) setHeld(map => new Map(map).set(todo.id, todo.completedAt));
-        window.clearTimeout(settle.current);
-        settle.current = window.setTimeout(() => setHeld(new Map()), SETTLE_MS);
+        // Always a new map, so each click starts the wait again.
+        setHeld(map => new Map(map).set(todo.id, map.has(todo.id) ? map.get(todo.id) : todo.completedAt));
         todoActions.complete(todo.id, done);
         if (done && focused) neighbour(todo.id)?.focus();
       },
@@ -113,7 +149,14 @@ export function TodoList({ todos, moduleId, day, composer }: {
         // After a menu that asked for the deletion has let go of focus.
         window.setTimeout(() => next?.focus());
       },
-      edit: (id, caret) => setEditing({ id, caret }),
+      open: todo => latest.current.sourceOf(todo)?.open?.(),
+      edit(id, caret) {
+        const { todos, held } = latest.current;
+        const todo = todos.find(todo => todo.id === id);
+        if (!todo) return;
+        const { dueOn, moduleId } = todo;
+        setEditing({ id, caret, place: { dueOn, moduleId, completedAt: held.has(id) ? held.get(id) : todo.completedAt } });
+      },
       stopEditing(focus) {
         setEditing(editing => {
           if (focus && editing) queueMicrotask(() => liveRow(editing.id)?.focus({ preventScroll: true }));
@@ -132,7 +175,8 @@ export function TodoList({ todos, moduleId, day, composer }: {
 
   useNativeHistory({ enabled: () => !isTyping(), undo: todoActions.undo, redo: todoActions.redo }, true);
   useEffect(() => {
-    if (capabilities.nativeHistory) return;
+    // Only macOS has a menu that sends undo and redo; elsewhere the keys do.
+    if (capabilities.nativeMenu) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const undo = matchesShortcut(event, action("history.undo").keys);
       if (!undo && !matchesShortcut(event, action("history.redo").keys)) return;
@@ -164,15 +208,32 @@ export function TodoList({ todos, moduleId, day, composer }: {
   };
 
   return (
-    <div ref={root}>
-      {shown.map(entry => (
-        <Collapse key={entry.key} entering={entry.entering} leaving={entry.leaving} onExited={() => removeShown(entry.key)}>
-          {entry.kind === "row" ? (
-            <TodoRow todo={entry.todo} today={today} overdue={entry.group === "overdue"}
-              hideDate={entry.group === "today"} showModule={!moduleId}
-              editing={!entry.leaving && editing?.id === entry.todo.id} caret={editing?.caret}
-              current={!entry.leaving && current === entry.todo.id} actions={actions} />
-          ) : entry.kind === "header" ? (
+    <div ref={root} data-long={rowIds.length > LONG || undefined} className="group/list">
+      {shown.slice(0, limit).map(entry => {
+        if (entry.kind === "row") {
+          const { todo, group, entering, leaving, key } = entry;
+          const source = sourceOf(todo);
+          const editable = !leaving && editing?.id === todo.id;
+          const caret = editable ? editing.caret : undefined;
+          const selected = !leaving && current === todo.id;
+          const canOpen = !!source?.open;
+          // Everything the row is drawn from.
+          const values = [todo, group, entering, leaving, today, moduleId, modules, source?.label, source?.icon, canOpen, editable, caret, selected];
+          const last = drawn.current.get(key);
+          if (last && values.every((value, index) => value === last.values[index])) return last.element;
+          const element = (
+            <Collapse key={key} entering={entering} leaving={leaving} onExited={() => removeShown(key)}>
+              <TodoRow todo={todo} today={today} overdue={group === "overdue"} hideDate={group === "today"}
+                showModule={!moduleId} modules={modules} sourceLabel={source?.label} sourceIcon={source?.icon} canOpen={canOpen}
+                editing={editable} caret={caret} current={selected} actions={actions} />
+            </Collapse>
+          );
+          drawn.current.set(key, { values, element });
+          return element;
+        }
+        return (
+          <Collapse key={entry.key} entering={entry.entering} leaving={entry.leaving} onExited={() => removeShown(entry.key)}>
+          {entry.kind === "header" ? (
             <h2 className="flex h-10 items-end px-2 pb-1 text-xs font-medium text-muted-foreground">
               {entry.group === "done"
                 ? <button type="button" aria-expanded={doneOpen} onClick={toggleDone}
@@ -184,8 +245,9 @@ export function TodoList({ todos, moduleId, day, composer }: {
           ) : (
             <p className="py-10 text-center text-sm text-muted-foreground">Nothing to do</p>
           )}
-        </Collapse>
-      ))}
+          </Collapse>
+        );
+      })}
     </div>
   );
 }
