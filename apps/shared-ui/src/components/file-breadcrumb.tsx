@@ -13,6 +13,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { cardStudyTitle } from "@/lib/card-study-selection";
 import { cn } from "@/lib/utils";
 import { useMatchRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { isTauri } from "@/lib/backend";
@@ -38,6 +39,7 @@ export function FileBreadcrumb() {
   const isSettings = !!matchRoute({ to: "/settings" });
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
+  const studyTitle = isReview ? cardStudyTitle(search.cardStudy) : undefined;
   const isCards = !!matchRoute({ to: "/cards" });
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
   const reader = matchRoute({ to: "/files/$documentId" });
@@ -100,6 +102,12 @@ export function FileBreadcrumb() {
                     onSectionRoot={desktop && !isCards ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
+                {studyTitle && <>
+                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbPage className="min-w-0"><MiddleTruncate text={studyTitle} /></BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>}
                 {pdf && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0">

@@ -7,6 +7,7 @@ import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
 import { FilesPanelButton, PdfHeaderActions } from "@/components/pdf-header-actions";
 import { action, formatKeys } from "@/lib/shortcuts";
+import { cardStudyTitle } from "@/lib/card-study-selection";
 import { CardCounts } from "@/components/card-counts";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { openReview } from "@/components/card-navigation-guard";
@@ -14,11 +15,14 @@ import { useExpireParkedReview } from "@/lib/review-resume";
 import { BackupEditsDialog, notifyOfBackupEdits } from "@/components/settings/backup-edits-dialog";
 import { useLocalBackup } from "@/lib/local-backup";
 import { bootstrapNotes } from "@/lib/bootstrap";
-import { createRootRoute, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import { createRootRoute, Outlet, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
 import { startSync } from "@/lib/sync/manager";
 import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
+import { StudyMore } from "@/components/study-more";
+import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
+import { Button } from "@/components/ui/button";
 import { ModuleStudySettings } from "@/components/settings/module-study-settings";
 import { ExportCards } from "@/components/export-cards";
 import CreateModule from "@/components/create-module";
@@ -39,12 +43,12 @@ import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ToolButton } from "@/components/ui/tool-button";
-import { ArrowLeft, ArrowRight, Layers, PanelsTopLeft, Settings } from "lucide-react";
+import { ArrowLeft, ArrowRight, Layers, PanelsTopLeft, Play, Settings } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
 import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
-import { useCommand } from "@/lib/commands";
+import { registerCommand, useCommand } from "@/lib/commands";
 import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
 const backAction = action("navigation.back");
@@ -171,7 +175,17 @@ function ReviewActions() {
   // A worksheet owns the header actions; card review does not belong there.
   const worksheetOpen = useAnyWorksheetOpen() !== null;
   const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
+  const reviewPage = useRouterState({ select: state => state.location.pathname === "/review" });
+  const { cardStudy, module } = useSearch({ strict: false });
+  const navigate = useNavigate();
+  const left = useSelector(reviewActionsStore, state => state?.selectionRemaining);
+  const studyFinished = useSelector(reviewActionsStore, state => state?.studyFinished);
   if (cardsPage) return null;
+  if (reviewPage && cardStudy) return cardStudyTitle(cardStudy) && !studyFinished
+    ? <>
+      {left != null && <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{left.toLocaleString()} left</span>}
+      <Button size="xs" variant="ghost" onClick={() => void navigate({ to: "/review", search: { module }, replace: true, state: {} })}>Leave study</Button>
+    </> : null;
   return reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />;
 }
 
@@ -196,6 +210,12 @@ const NormalRootLayout = () => {
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
   });
   const cardScope = useModuleSectionScope();
+  useEffect(() => {
+    if (!isTauri()) return;
+    return registerCommand({ id: "review.studyMore", title: studyMoreLabel, icon: Play, keywords: ["custom study", "practice", "cram"],
+      run: () => requestStudyMore(cardScope),
+    });
+  }, [cardScope]);
   useCommand({ ...action("navigation.cards"), icon: PanelsTopLeft, keywords: ["browse", "flashcards", "anki"],
     run: async () => { await navigate({ to: "/cards", search: { module: cardScope } }); },
   });
@@ -274,7 +294,7 @@ const NormalRootLayout = () => {
           <SectionShortcuts />
           <AppSidebar />
           <CreateModule />
-          {isTauri() && <><ExportCards /><ModuleStudySettings /></>}
+          {isTauri() && <><ExportCards /><ModuleStudySettings /><StudyMore /></>}
           <AddPdf />
 
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">

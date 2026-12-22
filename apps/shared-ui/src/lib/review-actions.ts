@@ -6,6 +6,8 @@ import { createStore } from "@tanstack/react-store";
 // grades in this session.
 export type ReviewActions = {
   counts: CardCounts | null;
+  selectionRemaining: number | null;
+  studyFinished: boolean;
   // The count the card on screen belongs to.
   current: CardCountKind | null;
   canUndo: boolean;

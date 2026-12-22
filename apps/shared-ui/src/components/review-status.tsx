@@ -65,3 +65,13 @@ export function UnindexedNotes({ notes, onOpen }: {
     </section>
   );
 }
+
+
+export function StudyFinished({ reviewed, onLeave }: { reviewed: number; onLeave: () => void }) {
+  return <div className="grid justify-items-center gap-3 text-center">
+    <CheckCircle2 className="size-10 text-emerald-800 dark:text-emerald-400" />
+    <h1 className="text-2xl font-semibold">Study session finished</h1>
+    <p className="text-muted-foreground">{reviewed.toLocaleString()} {reviewed === 1 ? "card" : "cards"} studied</p>
+    <Button variant="secondary" className="mt-2" onClick={onLeave}>Return to review</Button>
+  </div>;
+}
