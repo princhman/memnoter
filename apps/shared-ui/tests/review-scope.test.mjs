@@ -678,9 +678,11 @@ test("editing a card from review opens a caret on it and comes back to the same 
     await page.keyboard.press("e");
     const back = page.getByRole("button", { name: "Back to review" });
     await back.waitFor();
-    await page.getByRole("link", { name: "Home", exact: true }).click();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
     await back.waitFor({ state: "detached" });
-    await page.locator('a[href="/review?module=a"]').click();
+    await page.getByRole("button", { name: /^Review/ }).first().click();
+    await page.getByRole("button", { name: "Select review module" }).click();
+    await page.getByRole("menuitemradio", { name: "Alpha" }).click();
     await page.getByText("Second", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled(), false);
   } finally {
