@@ -185,13 +185,13 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         }
 
         let photoFrames = visiblePhotos.map(\.frame)
+        let paper = canvas.handwritingWhiteboard ? nil : canvas.paperPattern
         var requests: [RenderRequest] = []
         for tile in keys {
             let regions = photoFrames.map { $0.intersection(tile.rect) }.filter { !$0.isEmpty }
             switch rendered[tile] {
             case .ink(let bitmap):
-                display(tile, bitmap: bitmap, photos: visiblePhotos, zoom: zoom, paper: canvas.paperStyle,
-                        whiteboard: canvas.handwritingWhiteboard)
+                display(tile, bitmap: bitmap, photos: visiblePhotos, zoom: zoom, paper: paper)
             case .empty:
                 continue
             case .outsidePhotos(let previous) where previous == regions:
@@ -205,8 +205,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         } else {
             for tile in retained {
                 if case .ink(let bitmap) = rendered[tile] {
-                    display(tile, bitmap: bitmap, photos: visiblePhotos, zoom: zoom, paper: canvas.paperStyle,
-                            whiteboard: canvas.handwritingWhiteboard)
+                    display(tile, bitmap: bitmap, photos: visiblePhotos, zoom: zoom, paper: paper)
                 }
             }
         }
@@ -261,7 +260,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         return rendered
     }
 
-    private func display(_ tile: Tile, bitmap: CGImage, photos: [DrawingImage], zoom: CGFloat, paper: String, whiteboard: Bool) {
+    private func display(_ tile: Tile, bitmap: CGImage, photos: [DrawingImage], zoom: CGFloat, paper: UIImage?) {
         let view: HandwritingInkTileView
         if let existing = views[tile] {
             view = existing
@@ -271,7 +270,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
             if tile.level == level { content.addSubview(view) }
             else { content.insertSubview(view, at: 0) }
         }
-        view.update(photos: photos, origin: origin, paper: whiteboard ? "blank" : paper, zoom: zoom)
+        view.update(photos: photos, origin: origin, paper: paper, zoom: zoom)
         view.exclude(liveInk)
     }
 
@@ -294,12 +293,13 @@ struct HandwritingImageInkTile: Hashable, Sendable {
 @MainActor private final class HandwritingInkTileView: UIView {
     private let world: CGRect
     private let inkLayer = CALayer()
-    private let paperLines = CAShapeLayer()
+    private let paperView = UIView()
     private let clip = CAShapeLayer()
     private var photoLayers: [UUID: CALayer] = [:]
     private var photos: [DrawingImage] = []
     private var liveInk = CGRect.null
-    private var paper = ""
+    private var paper: UIImage?
+    private var paperOrigin = CGPoint.zero
     private var zoom: CGFloat = 0
 
     init(tile: HandwritingImageInkTile, bitmap: CGImage) {
@@ -311,7 +311,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
         clip.fillColor = UIColor.black.cgColor
         clip.frame = bounds
         layer.mask = clip
-        layer.addSublayer(paperLines)
+        addSubview(paperView)
         layer.addSublayer(inkLayer)
         inkLayer.frame = bounds
         inkLayer.contents = bitmap
@@ -319,7 +319,7 @@ struct HandwritingImageInkTile: Hashable, Sendable {
 
     required init?(coder: NSCoder) { fatalError("HandwritingInkTileView requires a tile") }
 
-    func update(photos: [DrawingImage], origin: CGPoint, paper: String, zoom: CGFloat) {
+    func update(photos: [DrawingImage], origin: CGPoint, paper: UIImage?, zoom: CGFloat) {
         let local = world.offsetBy(dx: -origin.x, dy: -origin.y)
         if frame != local { frame = local }
         let overlaps = photos.filter { $0.frame.intersects(world) }
@@ -341,10 +341,11 @@ struct HandwritingImageInkTile: Hashable, Sendable {
             }
             updateClip()
         }
-        if self.paper != paper || self.zoom != zoom {
+        if self.paper !== paper || self.zoom != zoom || paperOrigin != origin {
             self.paper = paper
             self.zoom = zoom
-            drawRules()
+            paperOrigin = origin
+            placePaper(relativeTo: local.origin)
         }
     }
 
@@ -380,27 +381,15 @@ struct HandwritingImageInkTile: Hashable, Sendable {
     }
     #endif
 
-    private func drawRules() {
-        guard paper == "grid" || paper == "lined" else { paperLines.path = nil; return }
-        let scale = max(1, traitCollection.displayScale)
-        let spacing = max(1, (28 * zoom * scale).rounded()) / scale / zoom
-        let path = CGMutablePath()
-        for y in stride(from: floor(world.minY / spacing) * spacing, through: world.maxY, by: spacing) {
-            let local = y - world.minY + 0.5 / zoom
-            path.move(to: CGPoint(x: 0, y: local))
-            path.addLine(to: CGPoint(x: world.width, y: local))
-        }
-        if paper == "grid" {
-            for x in stride(from: floor(world.minX / spacing) * spacing, through: world.maxX, by: spacing) {
-                let local = x - world.minX + 0.5 / zoom
-                path.move(to: CGPoint(x: local, y: 0))
-                path.addLine(to: CGPoint(x: local, y: world.height))
-            }
-        }
-        paperLines.strokeColor = UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
-            .withAlphaComponent(0.22).cgColor
-        paperLines.fillColor = nil
-        paperLines.lineWidth = 0.5 / zoom
-        paperLines.path = path
+    private func placePaper(relativeTo tileOrigin: CGPoint) {
+        guard let paper, let bitmap = paper.cgImage else { paperView.isHidden = true; return }
+        // Reuse the canvas's ruling and put its pattern on the same page grid.
+        let pattern = UIImage(cgImage: bitmap, scale: paper.scale * zoom, orientation: .up)
+        let side = pattern.size.width
+        let x = floor(tileOrigin.x / side) * side - tileOrigin.x
+        let y = floor(tileOrigin.y / side) * side - tileOrigin.y
+        paperView.frame = CGRect(x: x, y: y, width: bounds.width - x, height: bounds.height - y)
+        paperView.backgroundColor = UIColor(patternImage: pattern)
+        paperView.isHidden = false
     }
 }
