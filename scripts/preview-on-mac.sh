@@ -8,7 +8,7 @@
 #
 #   On the Mac, once:        scripts/preview-on-mac.sh serve <branch>
 #     Checks preview/<branch> out into ~/Projects/notes-preview, starts
-#     `pnpm dev` there with its own data directory, and follows the branch: each
+#     `bun run dev` there with its own data directory, and follows the branch: each
 #     later push is pulled in within ~15s and hot-reloaded (Rust changes
 #     rebuild automatically). So after the first launch no Mac-side agent is
 #     needed; the user presses Cmd+R if the window doesn't refresh by itself.
@@ -32,7 +32,7 @@ alive() { [ -f "$state/$1.pid" ] && kill -0 "$(cat "$state/$1.pid")" 2>/dev/null
 stop() {
   for name in follow dev; do
     if alive "$name"; then
-      # Kill the whole process group so pnpm, vite and the app all exit.
+      # Kill the whole process group so bun, vite and the app all exit.
       kill -- "-$(cat "$state/$name.pid")" 2>/dev/null || kill "$(cat "$state/$name.pid")" 2>/dev/null || true
     fi
     rm -f "$state/$name.pid"
@@ -54,8 +54,8 @@ sync_to() {
   before=$(git -C "$preview_dir" rev-parse HEAD 2>/dev/null || echo none)
   git -C "$preview_dir" reset --quiet --hard "$ref"
   if [ "$before" = none ] || [ ! -d "$preview_dir/node_modules" ] ||
-    ! git -C "$preview_dir" diff --quiet "$before" HEAD -- pnpm-lock.yaml; then
-    (cd "$preview_dir" && pnpm install --frozen-lockfile --silent)
+    ! git -C "$preview_dir" diff --quiet "$before" HEAD -- bun.lock; then
+    (cd "$preview_dir" && bun install --frozen-lockfile --silent)
   fi
 }
 
@@ -89,7 +89,7 @@ case "$cmd" in
     sync_to FETCH_HEAD
     mkdir -p "$data_dir"
     echo "$branch" > "$state/branch"
-    (cd "$preview_dir" && export MEMNOTER_DATA_DIR="$data_dir" && detach dev pnpm dev)
+    (cd "$preview_dir" && export MEMNOTER_DATA_DIR="$data_dir" && detach dev bun run dev)
     # Run the follower from a copy: bash reads scripts lazily, so switching
     # branches in the main checkout must not rewrite it mid-run.
     cp "$0" "$state/follow.sh"

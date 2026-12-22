@@ -74,6 +74,9 @@ class Hooks(unittest.TestCase):
             '(export MEMNOTER_DATA_DIR=/tmp/copy); pnpm dev',
             'export MEMNOTER_DATA_DIR=/tmp/copy | cat; pnpm dev',
             'git status && export MEMNOTER_DATA_DIR=/tmp/copy; pnpm dev',
+            'bun dev', 'bun run dev', 'bun tauri dev', 'bun run tauri dev', 'bun x tauri dev',
+            'bunx tauri dev', 'bun --cwd . run dev', 'bun run --cwd . tauri dev',
+            'MEMNOTER_DATA_DIR= bun run dev',
             f'git status && cd {self.isolated}; git stash pop',
         ]
         allowed = [
@@ -93,6 +96,8 @@ class Hooks(unittest.TestCase):
             'export MEMNOTER_DATA_DIR=/tmp/copy && pnpm dev',
             'export MEMNOTER_DATA_DIR=/tmp/copy || pnpm dev',
             'MEMNOTER_DATA_DIR=/tmp/copy bash -c "pnpm dev"',
+            'bun run dev:copy', 'bun run dev:ui', 'bun run --filter memnoter-shared-ui dev',
+            'bun --filter memnoter-shared-ui dev', 'MEMNOTER_DATA_DIR=/tmp/copy bun run tauri dev',
             f'cd {self.isolated} && git stash pop', f'git -C {self.isolated} reset --hard',
         ]
         for command in blocked + allowed:
@@ -102,7 +107,7 @@ class Hooks(unittest.TestCase):
                 self.assertEqual(result.returncode, 2 if command in blocked else 0, result.stderr)
                 if command in blocked:
                     self.assertIn('Blocked:', result.stderr)
-                    self.assertRegex(result.stderr, 'isolated worktree|pnpm dev:copy')
+                    self.assertRegex(result.stderr, 'isolated worktree|bun run dev:copy')
         print(f'Policy payloads checked: {len(blocked)} blocked, {len(allowed)} allowed')
 
     def test_unparseable_command_warns_but_runs(self):

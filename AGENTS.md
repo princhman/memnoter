@@ -24,11 +24,11 @@ and profiling details.
 
 | Command | Use |
 | --- | --- |
-| `pnpm check:ci` | What CI runs, plus the iOS build on the Mac. Run before a code PR; `--quick` skips the iOS build. |
-| `pnpm test` | shared-ui tests. One file: `node --experimental-strip-types --import ./tests/support/register.mjs --test tests/<name>.test.mjs` in `apps/shared-ui`. |
+| `bun run check:ci` | What CI runs, plus the iOS build on the Mac. Run before a code PR; `--quick` skips the iOS build. |
+| `bun run test` | shared-ui tests. One file: `node --experimental-strip-types --import ./tests/support/register.mjs --test tests/<name>.test.mjs` in `apps/shared-ui`. |
 | `cargo test -p memnoter-core` | Core tests. |
-| `pnpm dev:device` | LAN shared-ui server for `scripts/ios-install.sh --live` Debug installs. |
-| `pnpm dev:copy` | Desktop app on a copy of the user's notes. Use this, not `pnpm dev`, to run a branch. |
+| `bun run dev:device` | LAN shared-ui server for `scripts/ios-install.sh --live` Debug installs. |
+| `bun run dev:copy` | Desktop app on a copy of the user's notes. Use this, not `bun run dev`, to run a branch. |
 
 Prefix cargo commands with `CARGO_BUILD_JOBS=4`; other agents share the machine.
 On the Mac, cargo goes through sccache, so a fresh worktree reuses compiled
@@ -37,17 +37,17 @@ Never run a dev server in the foreground of a tool call.
 
 ## Seeing a change
 
-- **Desktop with `pnpm dev:copy` running:** save and let it reload. Vite
+- **Desktop with `bun run dev:copy` running:** save and let it reload. Vite
   hot-reloads shared-ui, and Tauri rebuilds Rust changes by itself. Don't run
-  `pnpm build`, `cargo build` or `tsc` just to show the user a change.
+  `bun run build`, `cargo build` or `tsc` just to show the user a change.
 - **On a device:** run `scripts/ios-install.sh` (add `--core` after `crates/`
   changes). That build is needed every time, so batch fixes before installing.
 - **Docs only:** Check the full PR diff with `git diff --check origin/main`
   and read the changed guidance for consistency. Skip builds, application
   tests, simulator checks and Sol review when only documentation changed.
-- **Before a code PR:** Run `pnpm check:ci`.
+- **Before a code PR:** Run `bun run check:ci`.
 - **iOS code changes:** CI has no iOS job. If your diff touches `apps/ios/` or
-  `apps/apple-shared/`, run `pnpm check:ci` on the Mac and the simulator tests
+  `apps/apple-shared/`, run `bun run check:ci` on the Mac and the simulator tests
   in `apps/ios/README.md` (Tests: iPad, then the phone suite on an iPhone)
   before you push, and report the results. Skip this when nothing under those
   folders changed.
@@ -134,7 +134,7 @@ Other agents often have uncommitted work in the same checkout.
   the user explicitly allows it for that task: they are working on that screen.
   Passive recording with `screencapture` is not computer use and is fine.
 - Record the app itself, the way the user sees it: the desktop app on the Mac
-  (`pnpm dev:copy`), the app in the simulator, or on minipc the app's own entry
+  (`bun run dev:copy`), the app in the simulator, or on minipc the app's own entry
   page served by Vite with `installTestBridge`. Never record a test fixture, a
   bare editor page, or a wrapper page built for the demo.
 - Pace it for a person watching once: type at a readable speed (no instant
@@ -152,13 +152,13 @@ Other agents often have uncommitted work in the same checkout.
 
 ## Data safety
 
-- `pnpm dev` and release builds open the user's real database. A migration run
-  there stops the installed app from starting. Use `pnpm dev:copy`.
+- `bun run dev` and release builds open the user's real database. A migration run
+  there stops the installed app from starting. Use `bun run dev:copy`.
 - Older builds delete Yjs nodes, marks and attributes they don't know, and the
   deletion syncs. If you add one, say so in your report.
 - `apps/sync` and `apps/marketing` deploy from `main` through the Cloudflare
   dashboard. Never deploy them by hand or add a deploy workflow;
-  `pnpm lint` rejects both.
+  `bun run lint` rejects both.
 - `apps/sync` goes live on merge, before any app update reaches users. It must
   keep working with the latest released app: only add endpoints and optional
   fields. A protocol change raises `version` in

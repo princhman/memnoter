@@ -9,7 +9,7 @@ WKWebView. Data lives in Application Support/Memnoter (`main.db`, `files/`,
 ## Build
 
 You need Xcode with the iOS SDK, xcodegen, Rust with the `aarch64-apple-ios` and
-`aarch64-apple-ios-sim` targets, Node and pnpm. From the repo root:
+`aarch64-apple-ios-sim` targets, Node and Bun. From the repo root:
 
 ```sh
 ./scripts/build-ios-core.sh      # Rust core → XCFramework + Swift bindings
@@ -39,7 +39,7 @@ This is an explicit local Debug opt-in. From the repository root:
 
 ```sh
 scripts/ios-install.sh --ipad --question-bank-dev
-# Add --live to use the running pnpm dev:device server.
+# Add --live to use the running bun run dev:device server.
 ```
 
 Question banks and worksheets are enabled in normal Debug and Release builds,
@@ -88,7 +88,7 @@ relaunch above throughout bank testing; this option is not a persistent switch.
 
 ## Live shared-ui development
 
-Run `pnpm dev:device` on your Mac, then in another terminal run
+Run `bun run dev:device` on your Mac, then in another terminal run
 `scripts/ios-install.sh --live` (add `--iphone` or `--all`). Keep the server
 running and the Mac and devices on the same trusted LAN; allow Local Network
 access when prompted. Set `IOS_DEV_HOST` / `IOS_DEV_PORT` to override LAN
@@ -134,7 +134,7 @@ devices.
 
 - **Sync E2E** (`testTwoNativeDatabasesMergeConcurrentYjsEdits`) needs a local
   Worker on port 8787 with `DEV_RETURN_CODE=1` in `apps/sync/.dev.vars`. Start
-  it with `pnpm dev:sync`. The test skips if the Worker is unreachable.
+  it with `bun run dev:sync`. The test skips if the Worker is unreachable.
   For a test-owned Worker with auth readiness checks and cleanup, run from the
   repository root after building the app dependencies:
 

@@ -14,7 +14,7 @@ async function fixture(t) {
   await mkdir(join(root, 'scripts'));
   await mkdir(join(root, 'bin'));
   await copyFile(wrapper, join(root, 'scripts/ios-test-with-worker.mjs'));
-  await writeFile(join(root, 'bin/pnpm'), `#!/usr/bin/env node
+  await writeFile(join(root, 'bin/bun'), `#!/usr/bin/env node
 const http=require('node:http'),fs=require('node:fs');
 const mode=process.env.WORKER_SCENARIO;
 fs.writeFileSync('worker-started','yes');

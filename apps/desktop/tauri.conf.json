@@ -4,9 +4,9 @@
   "version": "0.2.1",
   "identifier": "com.vladyslavnalyvaiko.memnoter",
   "build": {
-    "beforeDevCommand": "pnpm dev:ui",
+    "beforeDevCommand": "bun run dev:ui",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "bun run build",
     "frontendDist": "../shared-ui/dist"
   },
   "app": {

@@ -1,7 +1,7 @@
 # Memnoter brand assets
 
 - `icon-white.png`: original approved master, 1254 × 1254. Keep this one.
-- `app-icon.png`: `icon-purple-1024.png` as a macOS-style rounded square. The app icons in `apps/desktop/icons` are generated from it with `pnpm tauri icon brand/app-icon.png`.
+- `app-icon.png`: `icon-purple-1024.png` as a macOS-style rounded square. The app icons in `apps/desktop/icons` are generated from it with `bun run tauri icon brand/app-icon.png`.
 - `icon-purple-1024.png`, `icon-reversed-transparent.png`: iOS app icon sources.
 - `icon-purple-256.png`: welcome mark in the apps and social icon on the website.
 - `icon-transparent.png`, `favicon.ico`: website.

@@ -10,11 +10,11 @@ From the repository root, with Node 22+ and internet access:
 
 ```sh
 node apps/marketing/build.mjs
-pnpm --dir apps/marketing preview
+bun run --cwd apps/marketing preview
 ```
 
 The preview uses Wrangler from the workspace's sync package. If needed, install
-it with `pnpm install --filter memnoter-sync`. Open http://127.0.0.1:4173 to
+it with `bun install --filter memnoter-sync`. Open http://127.0.0.1:4173 to
 check the site, including `/changelog`, `/support`, and `/privacy`. Rebuild after editing source
 files.
 
@@ -66,8 +66,8 @@ it as static assets. From the repository root, refresh it when demo code or a
 shared editor or review dependency changes, and include the generated changes:
 
 ```sh
-pnpm install --frozen-lockfile --filter memnoter-shared-ui
-pnpm --dir apps/shared-ui build:marketing-demo
+bun install --frozen-lockfile --filter memnoter-shared-ui
+bun run --cwd apps/shared-ui build:marketing-demo
 node apps/marketing/build.mjs
 ```
 

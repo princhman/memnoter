@@ -4,11 +4,11 @@
 # uses. (On 2026-11-09 a build from main moved main.db to schema 7 and the
 # installed 0.1.3 app then refused to start.)
 #
-#   pnpm dev:copy                 copy real data, then `tauri dev` on the copy
-#   pnpm dev:copy --keep          reuse the previous copy instead of refreshing it
-#   pnpm dev:copy --empty         start with disposable test data, without reading real notes
-#   pnpm dev:copy --no-launch     only make the copy and print its path
-#   MEMNOTER_COPY_DIR=/fresh/path pnpm dev:copy --offline-from /path/to/current/dev-copy
+#   bun run dev:copy                 copy real data, then `tauri dev` on the copy
+#   bun run dev:copy --keep          reuse the previous copy instead of refreshing it
+#   bun run dev:copy --empty         start with disposable test data, without reading real notes
+#   bun run dev:copy --no-launch     only make the copy and print its path
+#   MEMNOTER_COPY_DIR=/fresh/path bun run dev:copy --offline-from /path/to/current/dev-copy
 #
 # --offline-from takes a private snapshot of an existing development vault and
 # permanently disables sync in the snapshot. Reopen with --keep and the same
@@ -147,7 +147,7 @@ PYOFFLINE
   )
   echo "Offline preview: $copy (sync permanently disabled)"
   [ "$launch" = true ] || exit 0
-  MEMNOTER_DATA_DIR="$copy" exec pnpm tauri dev
+  MEMNOTER_DATA_DIR="$copy" exec bun run tauri dev
 fi
 
 if [ "${MEMNOTER_QUESTION_BANK_DEV:-}" = 1 ] && [ "$empty" != true ] && [ ! -f "$copy/.question-bank-development" ]; then
@@ -182,4 +182,4 @@ fi
 version=$(sqlite3 "$copy/main.db" "PRAGMA user_version" 2>/dev/null || echo "?")
 echo "Dev data: $copy (schema $version)"
 [ "$launch" = true ] || exit 0
-MEMNOTER_DATA_DIR="$copy" exec pnpm tauri dev
+MEMNOTER_DATA_DIR="$copy" exec bun run tauri dev

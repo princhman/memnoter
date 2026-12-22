@@ -4,9 +4,9 @@ The Cloudflare Worker behind Memnoter's cloud sync, served at
 `https://sync.memnoter.com`.
 
 ```sh
-pnpm install
-pnpm test     # Worker, Durable Objects and R2, run locally
-pnpm dev      # local server on :8787 (needs .dev.vars, see wrangler.jsonc)
+bun install
+bun run test     # Worker, Durable Objects and R2, run locally
+bun run dev      # local server on :8787 (needs .dev.vars, see wrangler.jsonc)
 ```
 
 ## App Review sign-in
@@ -17,8 +17,8 @@ numeric code of at least 12 digits so reviewers can type it on the iOS keypad.
 The Worker ignores the code unless it is at least 12 digits after trimming whitespace.
 
 ```sh
-pnpm exec wrangler secret put REVIEW_EMAIL
-pnpm exec wrangler secret put REVIEW_CODE
+bun x wrangler secret put REVIEW_EMAIL
+bun x wrangler secret put REVIEW_CODE
 ```
 
 Include the email and code in the App Store review notes. The reviewer requests

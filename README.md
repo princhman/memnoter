@@ -152,31 +152,31 @@ for the interface.
 
 ## Development
 
-You need Node 22.6+, [pnpm](https://pnpm.io), a Rust toolchain and the
+You need Node 22.6+, [Bun](https://bun.com) 1.5+, a Rust toolchain and the
 [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your platform.
 
 ```sh
-pnpm install
-pnpm dev            # run the desktop app with hot reload
+bun install
+bun run dev            # run the desktop app with hot reload
 ```
 
 | Command | Runs |
 | --- | --- |
-| `pnpm dev` | Desktop app |
-| `pnpm dev:copy` | Desktop app on a fresh copy of your notes |
-| `pnpm dev:ui` | Shared UI in a browser, without native data |
-| `pnpm dev:sync` | Sync server on port 8787 |
-| `pnpm dev:sync-test` | Sync server and two desktop copies, with throwaway data |
-| `pnpm dev:marketing` | Build and serve the marketing site on port 4173 |
-| `pnpm dev:ios` | Build the iPad dependencies and open Xcode |
-| `pnpm check:ci` | Everything CI runs: lint, build, tests, clippy, sync typecheck and the iOS build |
+| `bun run dev` | Desktop app |
+| `bun run dev:copy` | Desktop app on a fresh copy of your notes |
+| `bun run dev:ui` | Shared UI in a browser, without native data |
+| `bun run dev:sync` | Sync server on port 8787 |
+| `bun run dev:sync-test` | Sync server and two desktop copies, with throwaway data |
+| `bun run dev:marketing` | Build and serve the marketing site on port 4173 |
+| `bun run dev:ios` | Build the iPad dependencies and open Xcode |
+| `bun run check:ci` | Everything CI runs: lint, build, tests, clippy, sync typecheck and the iOS build |
 | `scripts/ios-install.sh` | Build and install on your iPad (`--iphone`, `--all`) |
 | `scripts/preview-on-mac.sh` | Follow a branch pushed from another machine in a desktop preview |
 
 Before opening a pull request:
 
 ```sh
-pnpm check:ci          # add --quick to skip the iOS build
+bun run check:ci          # add --quick to skip the iOS build
 ```
 
 Agents: see [AGENTS.md](AGENTS.md).

@@ -77,12 +77,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
-      - uses: pnpm/action-setup@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
 
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
-          cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -92,7 +93,7 @@ jobs:
         with:
           workspaces: ". -> target"
 
-      - run: pnpm install --frozen-lockfile
+      - run: bun install --frozen-lockfile
 
       - name: Require static liblzma before packaging the Mac app
         if: runner.os == 'macOS'
@@ -112,6 +113,7 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
+          tauriScript: bun run tauri
           tagName: ${{ github.ref_name }}
           releaseName: Memnoter ${{ github.ref_name }}
           releaseBody: ${{ needs.release-notes.outputs.body }}
@@ -236,18 +238,19 @@ jobs:
             exit 1
           fi
 
-      - uses: pnpm/action-setup@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
           # build-ios-core.sh builds both slices of the XCFramework.
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: swatinem/rust-cache@v2
       - run: brew install xcodegen
-      - run: pnpm install --frozen-lockfile
+      - run: bun install --frozen-lockfile
       - run: ./scripts/build-ios-core.sh
       - run: ./scripts/build-ios-web.sh
       - run: xcodegen generate

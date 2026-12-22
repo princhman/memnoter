@@ -53,7 +53,7 @@ elif name=='xcodebuild':
         (p/'Info.plist').write_text('framework');(p/'core.a').write_text('compiled core')
         if os.environ.get('MUTATE_CORE')=='1':(r/'crates/core/src/lib.rs').write_text('edit while compiling')
     elif os.environ.get('MUTATE_NATIVE')=='1':(r/'apps/ios/Sources/View.swift').write_text('edit while compiling')
-elif name=='pnpm':
+elif name=='bun':
     p=r/'apps/shared-ui/dist/ios';p.mkdir(parents=True,exist_ok=True)
     (p/'editor.html').write_text('<html>editor</html>')
     if os.environ.get('MUTATE_WEB')=='1':(r/'apps/shared-ui/src/editor.ts').write_text('edit while compiling')
@@ -64,7 +64,7 @@ elif name=='xcrun' and args[:3]==['devicectl','list','devices']:
     print('00008101-0013399E0CD8001E')
 ''')
         tool.chmod(0o755)
-        for name in ('cargo', 'xcodebuild', 'xcodegen', 'pnpm', 'node', 'rsync', 'xcrun'):
+        for name in ('cargo', 'xcodebuild', 'xcodegen', 'bun', 'node', 'rsync', 'xcrun'):
             (self.bin / name).symlink_to(tool.name)
         self.env = {**os.environ, 'PATH': str(self.bin) + os.pathsep + os.environ['PATH']}
         self.env.pop('MEMNOTER_ALLOW_DIRTY_BUILD', None)

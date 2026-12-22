@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 pub(super) fn directory(selected: Option<OsString>, production: &Path) -> io::Result<PathBuf> {
     let selected = selected.filter(|value| !value.is_empty()).ok_or_else(|| {
         io::Error::new(io::ErrorKind::PermissionDenied,
-            "Debug builds require disposable data. Use pnpm dev:copy, or set MEMNOTER_DATA_DIR to an absolute disposable directory.")
+            "Debug builds require disposable data. Use bun run dev:copy, or set MEMNOTER_DATA_DIR to an absolute disposable directory.")
     })?;
     let selected = PathBuf::from(selected);
     if !selected.is_absolute() {
@@ -19,7 +19,7 @@ pub(super) fn directory(selected: Option<OsString>, production: &Path) -> io::Re
     if selected.starts_with(&production) || production.starts_with(&selected) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "MEMNOTER_DATA_DIR must be separate from the installed app's data. Use pnpm dev:copy.",
+            "MEMNOTER_DATA_DIR must be separate from the installed app's data. Use bun run dev:copy.",
         ));
     }
     Ok(selected)

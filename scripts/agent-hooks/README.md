@@ -8,7 +8,7 @@ A command the parser can't follow (a heredoc, for example) runs with a warning o
 Git guards apply to this repository's primary checkout (including subdirectories), found
 through `git rev-parse --git-common-dir`; `MEMNOTER_MAIN_CHECKOUT` overrides it.
 Isolated worktrees may use destructive Git commands; dev launches always need a data override.
-Use `pnpm dev:copy` to launch against disposable data.
+Use `bun run dev:copy` to launch against disposable data.
 The parser handles literal commands, quotes, chains, `cd`, `git -C`, env prefixes and shell `-c`.
 This is an accident guard, not a shell sandbox: aliases, scripts, dynamic expansion,
 command substitution, heredocs and arbitrary shell control flow are not fully interpreted.

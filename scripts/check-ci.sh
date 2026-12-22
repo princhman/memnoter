@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs what .github/workflows/ci.yml runs, so a PR is green before it is pushed.
 #
-#   pnpm check:ci           all jobs, plus the iOS build on macOS
-#   pnpm check:ci --quick   skip the iOS build
+#   bun run check:ci         all jobs, plus the iOS build on macOS
+#   bun run check:ci --quick   skip the iOS build
 #
 # CI has no iOS job. With iOS changes, run this on the Mac and the iOS
 # simulator tests (apps/ios/README.md, Tests) before pushing.
@@ -36,17 +36,17 @@ run "repository and build contracts" python3 -m unittest discover -s scripts/tes
 run "generated native artifacts" python3 scripts/ios-build-inputs.py check-generated
 run "agent safety hooks" python3 scripts/agent-hooks/test_hooks.py
 run "script lifecycle contracts" python3 scripts/with-build-slot.py --resource worker:8787 -- node --test scripts/tests/*.test.mjs
-run "build" pnpm build
+run "build" bun run build
 run "marketing editor freshness" node scripts/check-marketing-demo.mjs
-run "lint" pnpm lint
+run "lint" bun run lint
 run "fetch locked Rust sources for browser tests" cargo fetch --locked
-run "shared-ui tests" pnpm --filter memnoter-shared-ui test:ci
+run "shared-ui tests" bun run --filter memnoter-shared-ui test:ci
 run "cargo test" cargo test --workspace
 run "cargo clippy" cargo clippy --workspace --all-targets -- -D warnings
 
 # Job: sync-server (ubuntu-latest)
-run "sync typecheck" pnpm --filter memnoter-sync typecheck
-run "sync tests" pnpm --filter memnoter-sync test
+run "sync typecheck" bun run --filter memnoter-sync typecheck
+run "sync tests" bun run --filter memnoter-sync test
 
 # iOS build: local only, not in CI
 if [ "$quick" = true ]; then

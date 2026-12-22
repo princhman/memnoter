@@ -33,7 +33,7 @@ try {
   const stale = [...new Set([...expected.keys(), ...committed.keys()])]
     .filter(name => expected.get(name) !== committed.get(name));
   if (stale.length) {
-    console.error(`Stale marketing editor assets:\n${stale.join('\n')}\nRun pnpm --dir apps/shared-ui build:marketing-demo and include its output.`);
+    console.error(`Stale marketing editor assets:\n${stale.join('\n')}\nRun bun run --cwd apps/shared-ui build:marketing-demo and include its output.`);
     process.exitCode = 1;
   }
 } finally { await rm(output, { recursive: true, force: true }); }

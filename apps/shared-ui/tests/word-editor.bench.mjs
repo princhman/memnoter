@@ -7,7 +7,7 @@ import { chromium, webkit } from 'playwright';
 import JSZip from 'jszip';
 import { installTestBridge } from './support/browser.mjs';
 
-// Run against `pnpm --dir apps/shared-ui exec vite build` output. Profiles are
+// Run against `bun --cwd apps/shared-ui x vite build` output. Profiles are
 // separate runs (WORD_PROFILE=1); never compare their instrumented timings.
 const sizes = (process.env.WORD_SIZES ?? '10,50,100,200').split(',').map(Number);
 const samples = Number(process.env.WORD_SAMPLES ?? 25);

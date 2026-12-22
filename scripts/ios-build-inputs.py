@@ -14,7 +14,7 @@ RECEIPT = FRAMEWORK / 'memnoter-build-inputs.json'
 INPUTS = {
     'core': ('crates/', 'Cargo.toml', 'Cargo.lock', '.cargo/',
              'scripts/build-ios-core.sh', 'scripts/ios-build-inputs.py', 'scripts/with-build-slot.py'),
-    'web': ('apps/shared-ui/', 'patches/', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+    'web': ('apps/shared-ui/', 'patches/', 'bun.lock',
             'package.json', 'scripts/build-ios-web.sh', 'scripts/generate-bridge-protocol.mjs'),
     'native': ('apps/ios/Sources/', 'apps/ios/Resources/Assets.xcassets/',
                'apps/ios/Resources/PrivacyInfo.xcprivacy', 'apps/ios/project.yml',

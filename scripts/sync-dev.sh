@@ -23,11 +23,11 @@ pids=()
 cleanup() { kill "${pids[@]}" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
-(cd "$root/apps/sync" && pnpm install --frozen-lockfile >/dev/null && pnpm exec wrangler dev --port 8787 --persist-to "$data/server") &
+(cd "$root/apps/sync" && bun install --frozen-lockfile >/dev/null && bun x wrangler dev --port 8787 --persist-to "$data/server") &
 pids+=($!)
 
 # Copy A runs Vite and builds the debug binary.
-(cd "$root" && MEMNOTER_DATA_DIR="$data/a" pnpm tauri dev) &
+(cd "$root" && MEMNOTER_DATA_DIR="$data/a" bun run tauri dev) &
 pids+=($!)
 
 # Copy B reuses that binary and Vite server once they are up.

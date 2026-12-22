@@ -50,7 +50,7 @@ After a requested merge, clean up merged work. For a requested release, follow t
 
 **Testing sessions (pair-fix).** Every brief starts with: "Fix and show only.
 No tests, reviewers, sol loops, simulator passes or CI waits." Show the fix by
-saving into the running `pnpm dev:copy` checkout, or by installing straight to
+saving into the running `bun run dev:copy` checkout, or by installing straight to
 the device the user is testing on; the user is the tester. One cheap check
 stays: before handing over a device build, take one screenshot of the exact
 state the user reported, on that build. It should take a minute or two; if it
@@ -133,7 +133,7 @@ The orchestrator decides how work splits; the user doesn't have to.
   reporting for yourself.
   If a delegate fails a task once, do it yourself; this matters most for hangs,
   freezes and native-only bugs.
-- At most **3 heavy delegates** (cargo, `pnpm build`, browser suites, xcodebuild)
+- At most **3 heavy delegates** (cargo, `bun run build`, browser suites, xcodebuild)
   per machine. 9–12 at once pushed the Mac to load 330. Queue the rest or send
   TS/Rust-only work to minipc.
 - Release your own device session before handing simulator work to a delegate.
@@ -197,13 +197,13 @@ compare before recording; preserve local edits when updating the checkout.
 
 | Platform | Show the user | Proof (video or screenshot) | Cost |
 | --- | --- | --- | --- |
-| Mac desktop | `pnpm dev:copy`; save and it reloads | `screencapture -v -V <secs> out.mov` with Screen Recording permission on the Mac | cheap |
+| Mac desktop | `bun run dev:copy`; save and it reloads | `screencapture -v -V <secs> out.mov` with Screen Recording permission on the Mac | cheap |
 | Windows | no Windows machine; Chromium stands in | `PROOF_DIR=<dir>` on a shared-ui test (below) | cheap |
 | iPad / iPhone simulator | build for the simulator (below) | `agent-device record start --scope device <file>.mp4`, then `record stop` | expensive (iOS build) |
 | User's iPad / iPhone | `scripts/ios-install.sh [--iphone\|--all]` | only the user can record | expensive |
 
 - **Handing back for the user to test:** the change is already running where
-  they'll test it (`pnpm dev:copy` reloaded on the right branch, or installed
+  they'll test it (`bun run dev:copy` reloaded on the right branch, or installed
   on the named device with its build stamp). Confirm it launched, or say
   exactly what to open. Say what to open, what to do and what they should see.
   When they ask for comparison proof, give a matched before/after for every
@@ -239,9 +239,9 @@ compare before recording; preserve local edits when updating the checkout.
 
 **Profiling** (verified on the Mac 2026-11-11 unless marked):
 
-- **Mac desktop:** measure a production frontend, never `pnpm dev`:
-  `pnpm tauri build --debug --no-bundle` run with `MEMNOTER_DATA_DIR` pointing
-  at a `pnpm dev:copy` copy. Then `sample <pid> 5 -file out.txt` on `memnoter`
+- **Mac desktop:** measure a production frontend, never `bun run dev`:
+  `bun run tauri build --debug --no-bundle` run with `MEMNOTER_DATA_DIR` pointing
+  at a `bun run dev:copy` copy. Then `sample <pid> 5 -file out.txt` on `memnoter`
   and on its `com.apple.WebKit.WebContent` process (the one started right after
   it; `ps -A -o pid,lstart,comm`), or `xcrun xctrace record --template 'Time
   Profiler' --attach <pid> --time-limit 10s --output out.trace`. Headless tests
@@ -268,7 +268,7 @@ compare before recording; preserve local edits when updating the checkout.
 
 - Claude Code and Codex safety hooks: see `scripts/agent-hooks/README.md` (Codex hooks require trust review).
 
-- Launch branches for the user with `pnpm dev:copy`. If a migration did run on
+- Launch branches for the user with `bun run dev:copy`. If a migration did run on
   the real database, update `/Applications/Memnoter.app` or tell the user.
 - Before releasing a new Yjs node, mark or attribute, warn the user and update
   all their devices first. Old builds delete unknown content and it syncs.

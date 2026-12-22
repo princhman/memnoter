@@ -10,7 +10,7 @@ node scripts/generate-bridge-protocol.mjs
 inputs=$(python3 scripts/ios-build-inputs.py hash web)
 dist=apps/shared-ui/dist/ios
 case "${1:-}" in
-  "") pnpm --filter memnoter-shared-ui build --mode ios ;;
+  "") bun run --filter memnoter-shared-ui build --mode ios ;;
   --prebuilt) test -f "$dist/editor.html" ;;
   *) echo "Usage: $0 [--prebuilt]" >&2; exit 2 ;;
 esac

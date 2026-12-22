@@ -31,7 +31,7 @@ GIT_MESSAGE = ('Blocked: destructive Git command targets the shared main checkou
                'Other agents may own its changes; stash/pop can also leave stale Rust mtimes. '
                'Use git status/diff and commit only your own paths, or use an isolated worktree.')
 DEV_MESSAGE = ('Blocked: dev launch without a nonempty MEMNOTER_DATA_DIR can migrate the real '
-               'main.db and break the installed app. Use pnpm dev:copy, or explicitly set '
+               'main.db and break the installed app. Use bun run dev:copy, or explicitly set '
                'MEMNOTER_DATA_DIR to a disposable data directory.')
 # Retain the distinction between quoted punctuation (an argument) and shell operators.
 TOKEN = re.compile(r'''(?P<space>\s+)|(?P<comment>\#[^\n]*)|(?P<op>&&|\|\||[;&|(){}<>])|(?P<word>(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s;&|(){}<>"'\\])+)''')
@@ -178,19 +178,27 @@ def check_simple(args, cwd, env, depth):
             env.pop(arg, None)
     elif exe == 'git':
         git_command(args[1:], cwd)
-    elif exe in ('pnpm', 'tauri'):
+    elif exe in ('bun', 'bunx', 'pnpm', 'tauri'):
         rest = args[1:]
         while rest and rest[0].startswith('-'):
             option = rest.pop(0)
             if option in ('--filter', '-F', '-r', '--recursive') or option.startswith('--filter='):
                 return cwd, env  # Workspace package dev servers do not run the desktop shell.
-            if option in ('-C', '--dir', '--prefix') and rest:
+            if option in ('-C', '--dir', '--prefix', '--cwd') and rest:
                 rest.pop(0)
-        if exe == 'pnpm' and rest[:1] == ['run']:
+        if exe == 'bunx':
+            exe, rest = 'bun', ['x', *rest]
+        if exe in ('bun', 'pnpm') and rest[:1] == ['run']:
             rest = rest[1:]
-        dev = (exe == 'tauri' and rest[:1] == ['dev']) or (exe == 'pnpm' and
+            while rest and rest[0].startswith('-'):
+                option = rest.pop(0)
+                if option in ('--filter', '-F') or option.startswith('--filter='):
+                    return cwd, env
+                if option == '--cwd' and rest:
+                    rest.pop(0)
+        dev = (exe == 'tauri' and rest[:1] == ['dev']) or (exe in ('bun', 'pnpm') and
               (rest[:1] == ['dev'] or rest[:2] == ['tauri', 'dev'] or
-               rest[:3] == ['exec', 'tauri', 'dev']))
+               rest[:3] in (['exec', 'tauri', 'dev'], ['x', 'tauri', 'dev'])))
         value = local.get('MEMNOTER_DATA_DIR', '')
         value = os.path.expandvars(value)
         if dev and (not value or '$' in value or '`' in value):

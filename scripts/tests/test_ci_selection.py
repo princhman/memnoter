@@ -77,7 +77,7 @@ class SelectionTests(unittest.TestCase):
             'apps/shared-ui/tests/fixtures/shared-images-yjs.json': {'browser', 'benchmark', 'rust'},
             'apps/sync/test/fixtures/protocol.json': {'frontend', 'browser', 'sync', 'rust'},
             'crates/memnoter-ffi/src/lib.rs': FULL,
-            'patches/history.patch': FULL, 'pnpm-lock.yaml': FULL,
+            'patches/history.patch': FULL, 'bun.lock': FULL,
             'package.json': FULL, 'Cargo.toml': FULL,
             '.github/workflows/ci.yml': FULL, 'scripts/check-ci.sh': FULL,
             'scripts/ci/select-checks.py': FULL, 'unclassified/file.md': FULL,
