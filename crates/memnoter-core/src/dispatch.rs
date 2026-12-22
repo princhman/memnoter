@@ -79,6 +79,8 @@ commands! { core;
     import_module(name: String, bytes: Vec<u8>, images: Vec<ImportImage>) => crate::import_module(core.data_dir(), &core.db, name, bytes, images);
     create_module(name: String) => crate::create_module(&core.db, name);
     file_folder_items() => crate::file_folders::file_folder_items(&core.db);
+    todos() => crate::todos::todos(&core.db);
+    save_todo(todo: Option<crate::todos::Todo>, patch: Option<crate::todos::TodoPatch>) => crate::todos::save_todo(&core.db, todo, patch);
     save_file_folder_item(item: crate::file_folders::FileFolderItem) => crate::file_folders::save_file_folder_item(&core.db, item);
     place_folder(id: String, target: crate::file_folders::FolderPlacementTarget) => crate::file_folders::place_folder(&core.db, id, target);
     delete_file_folder_contents(folder_id: String, expected: crate::file_folders::FolderContents) => crate::file_folders::delete_file_folder_contents(core.data_dir(), &core.db, folder_id, expected);

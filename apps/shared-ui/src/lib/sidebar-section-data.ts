@@ -103,7 +103,7 @@ export function sidebarSectionsFromDoc(doc: Y.Doc) {
 }
 
 export function resolveSidebarSection(state: EditorState, target: SectionTarget) {
-  const chapters = outline(state.doc).filter(item => item.level === 1);
+  const headings = outline(state.doc);
   const binding: unknown = ySyncPluginKey.getState(state)?.binding;
   let legacyNode: unknown;
   if (target.kind === "legacy-heading" && binding instanceof ProsemirrorBinding) {
@@ -114,6 +114,6 @@ export function resolveSidebarSection(state: EditorState, target: SectionTarget)
     }
   }
   return target.kind === "heading"
-    ? chapters.find(item => item.id === target.id)
-    : chapters.find(item => state.doc.nodeAt(item.pos) === legacyNode);
+    ? headings.find(item => item.id === target.id)
+    : headings.find(item => item.level === 1 && state.doc.nodeAt(item.pos) === legacyNode);
 }

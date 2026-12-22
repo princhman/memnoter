@@ -1,0 +1,242 @@
+import { BookOpen, Calendar, CircleHelp, Ellipsis, FileText, NotebookText, Pencil, Trash2, Unlink } from "lucide-react";
+import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { Button } from "@/components/ui/button";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { isComposingKey } from "@/lib/shortcuts";
+import { parseTrailingDate } from "@/lib/todo-date";
+import type { TodoSourceView } from "@/lib/todo-source";
+import type { Todo } from "@/lib/todos";
+import type { Module } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { todoActions } from "./actions";
+import { CheckCircle } from "./check-circle";
+import { DateControl } from "./date-control";
+import { dueShort } from "./due-label";
+import { HighlightField } from "./highlight-field";
+
+export const sourceIcons = { heading: NotebookText, pdf: FileText, question: CircleHelp };
+
+export type RowActions = {
+  toggle: (id: string) => void;
+  remove: (todo: Todo) => void;
+  open: (todo: Todo) => void;
+  edit: (id: string, caret?: number) => void;
+  // Ends editing; `focus` returns the keyboard to the row.
+  stopEditing: (focus: boolean) => void;
+  move: (from: HTMLElement, step: 1 | -1) => void;
+  select: (id: string) => void;
+};
+
+type Props = {
+  todo: Todo;
+  today: Date;
+  overdue: boolean;
+  // The group already says the date.
+  hideDate: boolean;
+  showModule: boolean;
+  modules: Module[];
+  // The source as plain values, so an unchanged row is not drawn again.
+  sourceLabel?: string;
+  sourceIcon?: TodoSourceView["icon"];
+  canOpen: boolean;
+  editing: boolean;
+  caret?: number;
+  current: boolean;
+  actions: RowActions;
+};
+
+// The row showing a todo now, not one that is on its way out.
+export function liveRow(id: string) {
+  return Array.from(document.querySelectorAll<HTMLElement>("[data-todo-row]"))
+    .find(element => element.dataset.todoRow === id && !element.closest("[data-leaving]")) ?? null;
+}
+
+const titleClass = "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] leading-5";
+
+export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, showModule, modules, sourceLabel, sourceIcon, canOpen, editing, caret, current, actions }: Props) {
+  const checked = todo.completedAt != null;
+  const module = modules.find(item => item.id === todo.moduleId);
+  // The row may have moved to another group by the time a popup closes.
+  const row = () => liveRow(todo.id);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dateOpen, setDateOpen] = useState(false);
+  // Set by "Date" in a menu; the picker opens once that menu has closed.
+  const dateNext = useRef(false);
+  const menuClosed = (open: boolean) => {
+    if (open || !dateNext.current) return;
+    dateNext.current = false;
+    setDateOpen(true);
+  };
+  // A menu that opens the picker or the editor must not take focus back.
+  const takesFocus = useRef(false);
+  const menuFocus = () => {
+    if (!takesFocus.current) return true;
+    takesFocus.current = false;
+    return false;
+  };
+
+  const items = (
+    <>
+      <DropdownMenuItem onClick={() => { takesFocus.current = true; actions.edit(todo.id); }}><Pencil />Edit</DropdownMenuItem>
+      <DropdownMenuItem onClick={() => { takesFocus.current = true; dateNext.current = true; }}><Calendar />Date</DropdownMenuItem>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger><BookOpen />Module</DropdownMenuSubTrigger>
+        <DropdownMenuSubContent>
+          <DropdownMenuRadioGroup value={todo.moduleId ?? ""} onValueChange={next => todoActions.update(todo.id, { moduleId: next || undefined })}>
+            <DropdownMenuRadioItem value="" closeOnClick>No module</DropdownMenuRadioItem>
+            {modules.map(item => <DropdownMenuRadioItem key={item.id} value={item.id} closeOnClick>{item.name || "Untitled module"}</DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      {todo.source && <DropdownMenuItem onClick={() => todoActions.update(todo.id, { source: undefined })}><Unlink />Remove link</DropdownMenuItem>}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem variant="destructive" onClick={() => { takesFocus.current = true; actions.remove(todo); }}><Trash2 />Delete</DropdownMenuItem>
+    </>
+  );
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
+      event.preventDefault();
+      setMenuOpen(true);
+      return;
+    }
+    if (isComposingKey(event.nativeEvent) || event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+    const run: Record<string, (() => void) | undefined> = {
+      ArrowDown: () => actions.move(event.currentTarget, 1),
+      ArrowUp: () => actions.move(event.currentTarget, -1),
+      " ": () => actions.toggle(todo.id),
+      Enter: () => actions.edit(todo.id),
+      d: () => setDateOpen(true),
+      D: () => setDateOpen(true),
+      o: canOpen ? () => actions.open(todo) : undefined,
+      O: canOpen ? () => actions.open(todo) : undefined,
+      Delete: () => actions.remove(todo),
+      Backspace: () => actions.remove(todo),
+    };
+    const action = run[event.key];
+    if (!action) return;
+    event.preventDefault();
+    if (!event.repeat || event.key.startsWith("Arrow")) action();
+  };
+
+  const startEditing = (event: MouseEvent<HTMLElement>) => {
+    // Put the caret where the title was clicked.
+    const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    actions.edit(todo.id, range && event.currentTarget.contains(range.startContainer) ? range.startOffset : undefined);
+  };
+
+  const SourceIcon = sourceIcon && sourceIcons[sourceIcon];
+  const moduleName = showModule && !SourceIcon && module ? module.name || "Untitled module" : undefined;
+  const meta = !!SourceIcon || !!moduleName;
+
+  return (
+    <ContextMenu onOpenChangeComplete={menuClosed}>
+      <ContextMenuTrigger render={
+        <div data-todo-row={todo.id} role="group" aria-label={todo.title} tabIndex={current ? 0 : -1}
+          onKeyDown={onKeyDown} onFocus={() => actions.select(todo.id)}
+          className="group/todo flex items-start gap-2.5 rounded-lg px-2 py-2 text-sm outline-none group-data-long/list:[contain-intrinsic-block-size:auto_20px] group-data-long/list:[content-visibility:auto] hover:bg-(--ghost-hover) focus-visible:bg-muted has-[[data-popup-open]]:bg-(--ghost-hover) data-popup-open:bg-(--ghost-hover)" />
+      }>
+        <button type="button" role="checkbox" aria-checked={checked} aria-label={`Complete ${todo.title}`} tabIndex={-1}
+          onClick={() => actions.toggle(todo.id)}
+          className="group/check relative mt-0.5 flex size-4 shrink-0 rounded-full outline-none after:absolute after:-inset-2 focus-visible:outline-2 focus-visible:outline-ring">
+          <CheckCircle checked={checked} />
+        </button>
+        <div className="@container min-w-0 flex-1">
+          <div className={cn("grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2.5",
+            meta ? "@lg:grid-cols-[minmax(0,max-content)_minmax(6rem,1fr)_auto]" : "@lg:grid-cols-[minmax(0,1fr)_auto]")}>
+            {editing
+              ? <TitleEditor todo={todo} today={today} caret={caret} onClose={actions.stopEditing} />
+              : <div data-todo-title onClick={startEditing}
+                  className={cn(titleClass, "cursor-text transition-colors duration-150 decoration-muted-foreground", checked && "text-muted-foreground line-through")}>
+                  {todo.title}
+                </div>}
+            {meta && (
+              <div className="col-start-1 row-start-2 flex min-w-0 max-w-full text-xs leading-5 text-muted-foreground @lg:col-start-2 @lg:row-start-1 @lg:justify-self-end @lg:pl-1.5">
+                {SourceIcon
+                  ? <button type="button" tabIndex={-1} disabled={!canOpen} onClick={() => actions.open(todo)}
+                      className="flex min-w-0 items-center gap-1 rounded-sm outline-none enabled:hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60">
+                      <SourceIcon className="size-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{sourceLabel}</span>
+                    </button>
+                  : <span className="truncate">{moduleName}</span>}
+              </div>
+            )}
+            <div className={cn("col-start-2 row-start-1 -my-0.5 flex w-20 justify-end", meta && "@lg:col-start-3")}>
+              <DateControl value={todo.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} tabIndex={-1} finalFocus={row}
+                onChange={dueOn => todoActions.update(todo.id, { dueOn: dueOn ?? undefined })}
+                className={cn("tabular-nums", overdue && !checked && "text-destructive hover:text-destructive aria-expanded:text-destructive",
+                  (hideDate || !todo.dueOn) && "opacity-0 group-hover/todo:opacity-100 group-focus-visible/todo:opacity-100 group-has-[:focus-visible]/todo:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100")}>
+                {todo.dueOn && !hideDate ? dueShort(todo.dueOn, today) : undefined}
+              </DateControl>
+            </div>
+          </div>
+        </div>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} onOpenChangeComplete={menuClosed}>
+          <DropdownMenuTrigger render={
+            <Button variant="ghost" size="icon-xs" tabIndex={-1} aria-label={`Actions for ${todo.title}`}
+              className="-my-0.5 text-muted-foreground opacity-0 group-hover/todo:opacity-100 group-focus-visible/todo:opacity-100 group-has-[:focus-visible]/todo:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100">
+              <Ellipsis className="size-3.5" />
+            </Button>
+          } />
+          <DropdownMenuContent align="end" finalFocus={() => menuFocus() ? row() : false}>{items}</DropdownMenuContent>
+        </DropdownMenu>
+      </ContextMenuTrigger>
+      <ContextMenuContent finalFocus={() => menuFocus() ? row() : false}>{items}</ContextMenuContent>
+    </ContextMenu>
+  );
+});
+
+// The title as a field: the same text in the same box, so nothing moves.
+function TitleEditor({ todo, today, caret, onClose }: {
+  todo: Todo;
+  today: Date;
+  caret?: number;
+  onClose: (focus: boolean) => void;
+}) {
+  const field = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
+  // The title when editing began. Another device may rename it meanwhile, and an
+  // untouched field must not write the old name back.
+  const [original] = useState(todo.title);
+  const [value, setValue] = useState(original);
+  // Set once the text is dealt with: what follows, a blur or an unmount, writes nothing.
+  const done = useRef(false);
+  // A date phrase the title already had was kept on purpose.
+  const parsed = value === original ? null : parseTrailingDate(value, today);
+
+  useLayoutEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    element.setSelectionRange(caret ?? element.value.length, caret ?? element.value.length);
+  }, []);
+
+  const save = () => {
+    if (done.current || value === original) return;
+    done.current = true;
+    const title = (parsed?.title ?? value).trim();
+    if (title && (title !== original || parsed)) todoActions.update(todo.id, parsed ? { title, dueOn: parsed.dueOn } : { title });
+  };
+  // Leaving the page with the field open keeps what was typed.
+  const latestSave = useRef(save);
+  latestSave.current = save;
+  useLayoutEffect(() => () => latestSave.current(), []);
+  const close = (focus: boolean, keep: boolean) => {
+    if (done.current) return;
+    if (keep) save();
+    done.current = true;
+    onClose(focus);
+  };
+
+  return (
+    <HighlightField ref={field} multiline value={value} highlight={parsed} className={titleClass} aria-label="Title"
+      onChange={event => setValue(event.target.value.replace(/\n/g, " "))}
+      onBlur={() => close(false, true)}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (isComposingKey(event.nativeEvent)) return;
+        if (event.key === "Enter") { event.preventDefault(); close(true, true); }
+        else if (event.key === "Escape") { event.preventDefault(); close(true, false); }
+      }} />
+  );
+}

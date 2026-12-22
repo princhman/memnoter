@@ -40,14 +40,16 @@ function DialogContent({
   children,
   showCloseButton = true,
   finalFocus,
+  overlayClassName,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
+  overlayClassName?: string;
 }) {
   const host = useEditorHost();
   return (
     <DialogPortal>
-      <DialogOverlay />
+      <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         finalFocus={finalFocus ?? (host.restoreFocus ? undefined : false)}

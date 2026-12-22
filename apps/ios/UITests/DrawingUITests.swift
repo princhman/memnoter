@@ -62,9 +62,26 @@ final class DrawingUITests: XCTestCase {
         app.revealEditorIfCovered()
         let actions = app.navigationBars.buttons["Note actions"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: actions)], timeout: 8), .completed)
-        actions.tap()
-        let insert = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Insert drawing")).firstMatch
-        XCTAssertTrue(insert.existsOrWait(timeout: 5)); insert.tap()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let editor = app.webViews.textViews.firstMatch
+            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.08)).tap()
+            let hideKeyboard = app.buttons["Hide keyboard"].firstMatch
+            XCTAssertTrue(hideKeyboard.existsOrWait(timeout: 8))
+            let insert = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Insert")).firstMatch
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: hideKeyboard.frame.minX - 20, dy: hideKeyboard.frame.midY))
+            let end = origin.withOffset(CGVector(dx: 45, dy: hideKeyboard.frame.midY))
+            for _ in 0..<3 where !insert.isHittable {
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            XCTAssertTrue(insert.isHittable)
+            insert.tap()
+        } else {
+            actions.tap()
+        }
+        let title = UIDevice.current.userInterfaceIdiom == .phone ? "Drawing" : "Insert drawing"
+        let drawingAction = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        XCTAssertTrue(drawingAction.existsOrWait(timeout: 5)); drawingAction.tap()
         let canvas = app.scrollViews["Drawing canvas"].firstMatch
         XCTAssertTrue(canvas.existsOrWait(timeout: 10))
         app.buttons["Blue ink"].tap()
