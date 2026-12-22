@@ -7,6 +7,7 @@ import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { NoCards, ReviewStatus, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
 import { CardFace } from "@/components/card-face";
+import { CardInfoSheet } from "@/components/card-info-sheet";
 import { ReviewControls } from "@/components/review-controls";
 import { createdAtCutoff, dueCountsKey, flushCardSyncs } from "@/lib/card-sync";
 import { GRADES, type Grade } from "@/lib/fsrs";
@@ -83,6 +84,7 @@ function isTypingInField() {
 }
 
 // One toast at a time names the last card action and offers to take it back.
+// At the top, clear of the grade buttons.
 const REVIEW_TOAST = "review-card-action";
 
 function Review() {
@@ -96,13 +98,14 @@ function Review() {
   const { reveal, showNow } = session;
   const tags = useBrowserTags(moduleId);
   const [editing, setEditing] = useState<{ action: "tags" | "due" | "forget"; cardId: string }>();
+  const [info, setInfo] = useState(false);
 
   // Anything that changes the history retires the toast's Undo.
   const [history] = useState(() => {
     const undo = (step?: HistoryStep) => { toast.dismiss(REVIEW_TOAST); return session.undo(step); };
     const redo = () => { toast.dismiss(REVIEW_TOAST); return session.redo(); };
     const say = (message: string, step: HistoryStep) => {
-      toast(message, { id: REVIEW_TOAST, duration: 5000, action: { label: "Undo", onClick: () => void undo(step) } });
+      toast(message, { id: REVIEW_TOAST, duration: 5000, position: "top-center", style: { top: 16 }, action: { label: "Undo", onClick: () => void undo(step) } });
     };
     const rate = async (rating: Grade) => {
       toast.dismiss(REVIEW_TOAST);
@@ -253,6 +256,7 @@ function Review() {
     canUnsuspend: false,
     canUnbury: false,
     keys: REVIEW_CARD_KEYS,
+    onInfo: () => { toast.dismiss(REVIEW_TOAST); setInfo(true); },
     buryLabel: "Bury until tomorrow",
   };
 
@@ -337,6 +341,7 @@ function Review() {
       {card && cardReady && (
         <ReviewControls gradingDisabled={busy || loading} revealLabel={card.kind === "list" ? "Show next item" : undefined} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
       )}
+      {info && card && <CardInfoSheet card={card} now={now} onClose={() => setInfo(false)} />}
       {editing?.action === "tags" && card && <CardTagEditor count={1} tags={tags} current={card.metadata?.tags ?? []}
         onClose={() => setEditing(undefined)}
         onApply={changes => answerDialog("Tags updated", [{ field: "tags", value: changes }])} />}
