@@ -161,11 +161,13 @@ export function setStudyOptions(moduleId: string | null, patch: Partial<GlobalSt
   return writeStudyData<void>('set_study_options', { moduleId, patch, inherit });
 }
 
+type AnkiDefaultsUndo = Partial<Record<keyof GlobalStudyOptions, { previous: unknown; revision: string }>>;
+
 export function applyAnkiStudyDefaults(permit?: WritePermit) {
-  return writeStudyData<Partial<GlobalStudyOptions>>('apply_anki_study_defaults', {}, permit);
+  return writeStudyData<AnkiDefaultsUndo>('apply_anki_study_defaults', {}, permit);
 }
 
-export function undoAnkiStudyDefaults(previous: Partial<GlobalStudyOptions>) {
+export function undoAnkiStudyDefaults(previous: AnkiDefaultsUndo) {
   return writeStudyData<void>("undo_anki_study_defaults", { previous });
 }
 

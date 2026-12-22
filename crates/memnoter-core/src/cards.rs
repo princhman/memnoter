@@ -1539,6 +1539,24 @@ mod tests {
     }
 
     #[test]
+    fn preset_undo_keeps_a_later_explicit_choice_of_the_same_value() {
+        let f = Fixture::new();
+        let previous = study::apply_anki_defaults(&f.db).unwrap();
+        for (field, value) in [
+            ("newPerDay", json!(12)),
+            ("newPerDay", json!(20)),
+            ("reviewsPerDay", json!(200)),
+        ] {
+            study::set(&f.db, None, BTreeMap::from([(field.into(), value)]), vec![]).unwrap();
+        }
+        study::undo_anki_defaults(&f.db, previous).unwrap();
+        let global = &json!(study::get(&f.db).unwrap())["global"];
+        assert_eq!(global["newPerDay"], 20);
+        assert_eq!(global["reviewsPerDay"], 200);
+        assert_eq!(global["wholeDayAtOnce"], false);
+    }
+
+    #[test]
     fn extra_new_preview_matches_the_grant_and_respects_module_overrides() {
         let f = Fixture::new();
         let now = study::now();

@@ -129,7 +129,7 @@ commands! { core;
     study_options() => crate::study::get(&core.db);
     set_study_options(module_id: Option<String>, patch: std::collections::BTreeMap<String, serde_json::Value>, inherit: Option<Vec<String>>) => crate::study::set(&core.db, module_id, patch, inherit.unwrap_or_default());
     apply_anki_study_defaults() => crate::study::apply_anki_defaults(&core.db);
-    undo_anki_study_defaults(previous: std::collections::BTreeMap<String, serde_json::Value>) => crate::study::undo_anki_defaults(&core.db, previous);
+    undo_anki_study_defaults(previous: crate::study::AnkiDefaultsUndo) => crate::study::undo_anki_defaults(&core.db, previous);
     study_day(now: i64) => crate::study::current_day(&core.db, now);
     study_selection_count(module_id: Option<String>, now: i64, selection: crate::study::Selection) => crate::cards::study_selection_count(&core.db, module_id, now, selection);
     preview_extra_new_cards(module_id: Option<String>, count: u32, now: i64, created_at_cutoff: Option<i64>) =>

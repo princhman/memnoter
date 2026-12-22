@@ -248,33 +248,39 @@ pub(crate) fn snapshot(conn: &Connection) -> CommandResult<Vec<u8>> {
     Ok(sync::register_update(MAP, rows))
 }
 
-pub(crate) fn save(conn: &Connection, scope: &str, fields: Fields) -> CommandResult<()> {
+fn option_version(conn: &Connection, scope: &str, field: &str) -> CommandResult<Option<String>> {
+    conn.query_row(
+        "select version from study_options where scope=?1 and field=?2",
+        params![scope, field],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+pub(crate) fn save(
+    conn: &Connection,
+    scope: &str,
+    fields: Fields,
+) -> CommandResult<BTreeMap<String, String>> {
+    let mut revisions = BTreeMap::new();
     let mut update = Vec::new();
     for (field, value) in fields {
         if !valid_option(scope, &field, &value) {
             return Err(format!("Invalid study option {field}"));
         }
         let value = value.to_string();
-        let prior: Option<(String, String)> = conn
-            .query_row(
-                "select value,version from study_options where scope=?1 and field=?2",
-                params![scope, field],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
-        if prior.as_ref().is_some_and(|(text, _)| *text == value) {
-            continue;
-        }
-        let version =
-            card_state::next_version(prior.as_ref().map(|(_, version)| version.as_str()))?;
+        // An explicit write supersedes an earlier choice even when the value matches.
+        let prior = option_version(conn, scope, &field)?;
+        let version = card_state::next_version(prior.as_deref())?;
         store_option(conn, scope, &field, &value, &version)?;
         update.push((json!([scope, field, version]).to_string(), value));
+        revisions.insert(field, version);
     }
     if !update.is_empty() && sync::is_enabled(conn)? {
         sync::queue_register_updates(conn, DOC, MAP, update.into_iter().map(Ok))?;
     }
-    Ok(())
+    Ok(revisions)
 }
 
 pub fn get(db: &Db) -> CommandResult<OptionsResponse> {
@@ -316,7 +322,15 @@ fn anki_defaults() -> Fields {
     ])
 }
 
-pub fn apply_anki_defaults(db: &Db) -> CommandResult<Fields> {
+#[derive(Serialize, Deserialize)]
+pub struct AnkiDefaultUndo {
+    previous: Value,
+    revision: String,
+}
+
+pub type AnkiDefaultsUndo = BTreeMap<String, AnkiDefaultUndo>;
+
+pub fn apply_anki_defaults(db: &Db) -> CommandResult<AnkiDefaultsUndo> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
     let previous = apply_anki_defaults_in(&tx)?;
@@ -324,30 +338,33 @@ pub fn apply_anki_defaults(db: &Db) -> CommandResult<Fields> {
     Ok(previous)
 }
 
-pub(crate) fn apply_anki_defaults_in(conn: &Connection) -> CommandResult<Fields> {
+pub(crate) fn apply_anki_defaults_in(conn: &Connection) -> CommandResult<AnkiDefaultsUndo> {
     let before = json!(Settings::read(conn)?.global);
     let mut patch = anki_defaults();
     patch.retain(|key, value| before[key] != *value);
-    let previous = patch
-        .keys()
-        .map(|key| (key.clone(), before[key].clone()))
-        .collect();
-    save(conn, "", patch)?;
-    Ok(previous)
+    let revisions = save(conn, "", patch)?;
+    Ok(revisions
+        .into_iter()
+        .map(|(key, revision)| {
+            let previous = before[&key].clone();
+            (key, AnkiDefaultUndo { previous, revision })
+        })
+        .collect())
 }
 
-pub fn undo_anki_defaults(db: &Db, mut previous: Fields) -> CommandResult<()> {
+pub fn undo_anki_defaults(db: &Db, previous: AnkiDefaultsUndo) -> CommandResult<()> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let current = json!(Settings::read(&tx)?.global);
     let preset = anki_defaults();
-    // A change made after applying the preset takes precedence over Undo.
-    previous.retain(|key, _| {
-        preset
-            .get(key)
-            .is_some_and(|expected| current[key] == *expected)
-    });
-    save(&tx, "", previous)?;
+    let mut patch = Fields::new();
+    for (field, change) in previous {
+        if preset.contains_key(&field)
+            && option_version(&tx, "", &field)?.as_deref() == Some(&change.revision)
+        {
+            patch.insert(field, change.previous);
+        }
+    }
+    save(&tx, "", patch)?;
     tx.commit().map_err(db_err)
 }
 
@@ -371,6 +388,7 @@ pub(crate) fn save_extension(
         module.unwrap_or_default(),
         BTreeMap::from([(key, json!(count))]),
     )
+    .map(|_| ())
 }
 
 #[derive(Serialize, Clone)]
@@ -415,7 +433,10 @@ pub(crate) fn day_boundary(date: NaiveDate, hour: u32) -> CommandResult<i64> {
     Err("Invalid local study day".into())
 }
 
-pub(crate) fn study_date(time: chrono::DateTime<Local>, hour: u32) -> CommandResult<(NaiveDate, i64)> {
+pub(crate) fn study_date(
+    time: chrono::DateTime<Local>,
+    hour: u32,
+) -> CommandResult<(NaiveDate, i64)> {
     let mut date = time.date_naive();
     let mut start = day_boundary(date, hour)?;
     if time.timestamp_millis() < start {
