@@ -19,7 +19,6 @@ import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
 import CreateModule from "@/components/create-module";
 import { TodoCapture } from "@/components/todo/capture";
-import { TODO_ACTIONS_SLOT } from "@/components/todo/composer";
 import {
   SidebarInset,
   SidebarProvider,
@@ -176,7 +175,9 @@ const NormalRootLayout = () => {
   const isFullscreen = useIsFullscreen();
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
   const layout = useRouterState({ select: state => {
-    const path = state.location.pathname;
+    // The page on screen, not the one still loading: its padding must not
+    // change under it.
+    const path = state.matches[state.matches.length - 1]?.pathname ?? state.location.pathname;
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
     return ["/", "/review", "/settings", "/todo"].includes(path) ? "page" : "pane";
   } });
@@ -278,7 +279,6 @@ const NormalRootLayout = () => {
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
-                <div id={TODO_ACTIONS_SLOT} className="contents" />
                 <ReviewActions />
                 {isTauri() && IS_MAC && <UndoRedo />}
                 <FilesPanelButton />
