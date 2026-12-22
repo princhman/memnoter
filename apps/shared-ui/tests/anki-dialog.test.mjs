@@ -138,7 +138,7 @@ test("real commit creates modules, reuses sidebar folder, imports review history
     await page.getByRole("button", { name: "Import 2 cards", exact: true }).click();
     await page.getByText("Imported 2 modules and 2 cards.", { exact: true }).waitFor();
     await page.getByRole("heading", { name: "Import complete" }).waitFor();
-    assert.match(await page.getByRole("dialog").innerText(), /2 tagged cards, 2 flagged cards, 2 schedules, 4 reviews/);
+    assert.match(await page.getByRole("dialog").innerText(), /2 tagged cards, 2 flagged cards, 2 schedules and 4 reviews/);
     const stored = await page.evaluate(async () => {
       const modules = await call("modules");
       const cards = await call("due_cards", { moduleId: null, now: 2000000000000, createdBefore: null });
