@@ -414,7 +414,7 @@ export function Statistics() {
     void navigate({ to: "/statistics", search: { ...search, ...next }, state: true, replace: true, resetScroll: false });
   const [actions, setActions] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    setActions(document.getElementById("home-actions-slot"));
+    setActions(document.getElementById("page-actions-slot"));
   }, []);
   const { data: modules = [], isSuccess: modulesReady } = useModules();
   const moduleId = homeModule(modules, search.module) ?? null;

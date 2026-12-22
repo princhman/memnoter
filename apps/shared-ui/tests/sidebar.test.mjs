@@ -122,7 +122,8 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
       await menu.waitFor({ state: 'hidden' });
     }
 
-    await page.getByRole('button', { name: 'New module', exact: true }).click();
+    await page.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('menuitem', { name: 'New module' }).click();
     const name = page.getByRole('textbox', { name: 'Name', exact: true });
     await name.press('?');
     assert.equal(await name.inputValue(), '?');
@@ -375,59 +376,75 @@ test('letting go of a row inside its own folder, away from other rows, does not 
   } finally { await page.close(); }
 });
 
-test('Home scopes the whole page to a subject and opens its review queue', async () => {
-  const page = await browser.newPage({ viewport: { width: 1200, height: 920 } });
+test('"/" reopens the last note, else opens Review, else welcomes', async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   try {
-    await page.addInitScript(() => {
-      const today = new Date();
-      const day = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'), String(today.getDate()).padStart(2, '0')].join('-');
-      const modules = [{ id: 'logic', name: 'Logic' }, { id: 'algebra', name: 'Algebra' }];
-      window.installTestBridge({ tauri: { invoke: async command => {
+    await context.addInitScript(() => {
+      const modules = () => JSON.parse(localStorage.getItem('test-modules') ?? '[]');
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command.startsWith('plugin:')) return 1;
-        if (command === 'modules') return modules;
-        if (command === 'home_activity') return [
-          ...modules.map(({ id }, i) => ({ moduleId: id, day, reviews: i + 1 })),
-          { moduleId: 'logic', day: (today.getFullYear() - 2) + '-06-01', reviews: 5 },
-        ];
-        if (command === 'due_counts') return modules.map(({ id }, i) => ({
-          moduleId: id, new: 0, learning: 0, review: i + 1, laterNew: 0, laterLearning: 0, laterReview: 0,
-        }));
+        if (command === 'modules') return modules();
+        if (command === 'delete_module') localStorage.setItem('test-modules', JSON.stringify(modules().filter(m => m.id !== args.moduleId)));
         if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
         return [];
       } } });
     });
-    await page.goto(appOrigin() + '/?module=removed');
-    const year = new Date().getFullYear();
-    const picker = page.getByRole('button', { name: 'Select home module' });
-    await picker.getByText('All modules').first().waitFor();
-    await page.getByText('3 reviews in ' + year).waitFor();
-    await page.getByLabel('Activity period').selectOption('0');
-    await page.getByText('3 reviews in the last year').waitFor();
-    const period = page.getByLabel('Activity period');
-    await period.selectOption(String(year - 2));
-    await page.getByRole('button', { name: /, 5 reviews$/ }).click();
-    await page.getByRole('button', { name: 'Logic 5 reviews' }).click();
-    await page.waitForURL('**/?module=logic');
-    await page.getByText('5 reviews in ' + (year - 2)).waitFor();
-    await picker.click();
-    await page.getByRole('menuitemradio', { name: 'Algebra' }).click();
-    await page.getByText('0 reviews in ' + (year - 2)).waitFor();
-    assert.equal(await period.inputValue(), String(year - 2));
-    await picker.click();
-    await page.getByRole('menuitemradio', { name: 'All modules' }).click();
-    await period.selectOption(String(year));
-    const header = page.locator('header.app-header');
-    for (const name of ['Select home module', 'New module', 'Review 3 cards']) {
-      assert.equal(await header.getByRole('button', { name, exact: true }).count(), 1);
-    }
-    await page.getByRole('button', { name: 'Today, 3 reviews' }).click();
-    await page.getByRole('button', { name: 'Logic 1 review' }).click();
-    await page.getByText('1 review in ' + year).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Writing', exact: true }).count(), 0);
-    await page.getByText('1 active day', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Review 1 card' }).click();
-    await page.waitForURL('**/review?module=logic');
+    const page = await context.newPage();
+    const at = path => page.waitForURL(url => url.pathname + url.search === path);
+    const newModule = page.getByRole('main').getByRole('button', { name: /^New module/ });
+    const sidebar = page.locator('[data-slot="sidebar"]');
+    const remove = async name => {
+      await sidebar.getByRole('link', { name, exact: true }).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Delete' }).click();
+      await page.getByRole('button', { name: 'Delete module' }).click();
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+    };
+    // As synced modules arrive or leave.
+    const sync = (modules, deleted) => page.evaluate(async ({ modules, deleted }) => {
+      const { applyRemoteChanges } = await import('/src/lib/sync/apply-remote.ts');
+      localStorage.setItem('test-modules', JSON.stringify(modules));
+      applyRemoteChanges({ updates: [], deleted, modulesChanged: true, reviewsChanged: false, filesChanged: false }, false);
+    }, { modules, deleted });
+    const [logic, algebra, sets] = [['logic', 'Logic'], ['algebra', 'Algebra'], ['sets', 'Sets']].map(([id, name]) => ({ id, name }));
+
+    // No modules: the welcome, with nothing highlighted.
+    await page.goto(appOrigin());
+    await newModule.waitFor();
+    await page.getByRole('main').getByRole('button', { name: /^Import cards/ }).waitFor();
+    assert.equal(await sidebar.locator('[data-active="true"]').count(), 0);
+    assert.equal(await page.getByRole('link', { name: 'Home', exact: true }).count(), 0);
+    await sync([logic, algebra, sets], []);
+    await at('/review');
+
+    // A launch with nothing to restore opens Review for All modules, and Back does not bounce.
+    const fresh = await context.newPage();
+    await fresh.goto(appOrigin() + '/?module=logic');
+    await fresh.waitForURL('**/review');
+    assert.equal(await fresh.evaluate(() => window.navigation?.canGoBack ?? history.length > 2), false);
+    await fresh.close();
+
+    // A launch reopens the last note.
+    await sidebar.getByRole('link', { name: 'Algebra', exact: true }).click();
+    await at('/algebra');
+    await page.locator('.tiptap[contenteditable="true"]').waitFor();
+    await page.goto(appOrigin());
+    await at('/algebra');
+
+    // Deleting the open module, here or elsewhere, opens Review rather than another note.
+    await remove('Algebra');
+    await at('/review');
+    await sidebar.getByRole('link', { name: 'Sets', exact: true }).click();
+    await at('/sets');
+    await sync([logic], ['sets']);
+    await at('/review');
+
+    await sidebar.getByRole('link', { name: 'Logic', exact: true }).click();
+    await at('/logic');
+    await remove('Logic');
+    await at('/');
+    await newModule.waitFor();
   } finally {
-    await page.close();
+    await context.close();
   }
 });

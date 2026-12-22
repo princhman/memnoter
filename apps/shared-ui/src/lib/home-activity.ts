@@ -27,3 +27,12 @@ export function homeActivity(rows: Activity[], today: Date, moduleId?: string) {
   }
   return days;
 }
+
+// Calendar shades 0 to 4, scaled to the shown period's own busier days: the
+// 90th percentile of its active days is darkest, so one huge day does not wash
+// out the rest. The floor keeps a few reviews from looking like a heavy day.
+export function shadeScale(counts: number[]) {
+  const active = counts.filter(count => count > 0).sort((a, b) => a - b);
+  const full = Math.max(4, active[Math.floor((active.length - 1) * 0.9)] ?? 0);
+  return (count: number) => Math.min(4, Math.ceil(count * 4 / full));
+}

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { dateKey, offsetDay, type Activity, type homeActivity } from "@/lib/home-activity";
+import { dateKey, offsetDay, shadeScale, type Activity, type homeActivity } from "@/lib/home-activity";
 import { Button } from "./ui/button";
 
 type Scope = { names: Map<string, string>; onSelect: (id?: string) => void };
@@ -29,13 +29,14 @@ export function ActivityCalendar({ days, today, names, onSelect, heading: Headin
     const date = offsetDay(start, index);
     const key = dateKey(date);
     const rows = days.get(key) ?? [];
-    const level = reviewCount(rows) / 40;
+    const count = reviewCount(rows);
     const label = key === dateKey(today) ? "Today" : date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
-    return { date, key, future: date > today, level, label: label + ", " + describe(rows) };
+    return { date, key, future: date > today, count, label: label + ", " + describe(rows) };
   }), [days, start, today, length]);
   const last = dates.find(d => d.key === dateKey(today)) ?? dates[length - 1];
   const current = dates.find(d => d.key === (hover ?? picked)) ?? last;
-  const active = dates.filter(d => d.level > 0).length;
+  const active = dates.filter(d => d.count > 0).length;
+  const shade = shadeScale(dates.map(d => d.count));
   const colors = ["var(--muted)", tint(28), tint(50), tint(73), tint(100)];
   return <section aria-label="Activity" className="space-y-3">
     <div className="flex items-center justify-between">
@@ -57,10 +58,10 @@ export function ActivityCalendar({ days, today, names, onSelect, heading: Headin
         {["Mon", "Wed", "Fri"].map((name, i) => <span key={name} className="relative" style={{ gridColumn: 1, gridRow: 2 + i * 2 }}>
           <span className="absolute top-1/2 -translate-y-1/2">{name}</span>
         </span>)}
-        {dates.map(({ key, label, level, future }, i) => <button disabled={future} key={key} aria-label={label} aria-pressed={picked === key}
+        {dates.map(({ key, label, count, future }, i) => <button disabled={future} key={key} aria-label={label} aria-pressed={picked === key}
           className="disabled:invisible aspect-square w-full cursor-pointer rounded-[3px] hover:outline-1 aria-pressed:outline-2 outline-foreground"
           style={{ gridColumn: 2 + Math.floor((i + pad) / 7), gridRow: 2 + (i + pad) % 7,
-            background: colors[Math.min(4, Math.ceil(level * 4))] }}
+            background: colors[shade(count)] }}
           tabIndex={key === (picked ?? last.key) ? 0 : -1}
           onKeyDown={event => {
             const step = new Map([["ArrowLeft", -7], ["ArrowRight", 7], ["ArrowUp", -1], ["ArrowDown", 1]]).get(event.key);
