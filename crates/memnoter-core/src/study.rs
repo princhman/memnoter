@@ -377,7 +377,7 @@ pub(crate) fn save_extension(
 #[serde(rename_all = "camelCase")]
 pub struct StudyDay {
     #[serde(skip)]
-    date: NaiveDate,
+    pub(crate) date: NaiveDate,
     pub label: String,
     hour: u32,
     pub start: i64,
@@ -396,32 +396,41 @@ impl StudyDay {
     }
 }
 
-fn day_boundary(date: NaiveDate, hour: u32) -> CommandResult<i64> {
+pub(crate) fn day_boundary(date: NaiveDate, hour: u32) -> CommandResult<i64> {
     let wall = date.and_hms_opt(hour, 0, 0).ok_or("Invalid study day")?;
     // A selected hour can be skipped when clocks go forward. Start at the
     // first valid local minute. During a fold use the first occurrence.
     for minutes in 0..24 * 60 {
-        if let Some(timestamp) = Local
-            .from_local_datetime(&(wall + TimeDelta::minutes(minutes)))
-            .earliest()
-        {
-            return Ok(timestamp.timestamp_millis());
+        let wall = wall
+            .checked_add_signed(TimeDelta::minutes(minutes))
+            .ok_or("Invalid local study day")?;
+        match Local.from_local_datetime(&wall) {
+            chrono::MappedLocalTime::Single(at) => return Ok(at.timestamp_millis()),
+            chrono::MappedLocalTime::Ambiguous(a, b) => {
+                return Ok(a.timestamp_millis().min(b.timestamp_millis()));
+            }
+            chrono::MappedLocalTime::None => {}
         }
     }
     Err("Invalid local study day".into())
 }
 
-fn day_at(now: i64, hour: u32) -> CommandResult<StudyDay> {
+pub(crate) fn study_date(time: chrono::DateTime<Local>, hour: u32) -> CommandResult<(NaiveDate, i64)> {
+    let mut date = time.date_naive();
+    let mut start = day_boundary(date, hour)?;
+    if time.timestamp_millis() < start {
+        date = date.pred_opt().ok_or("Invalid study day")?;
+        start = day_boundary(date, hour)?;
+    }
+    Ok((date, start))
+}
+
+pub(crate) fn day_at(now: i64, hour: u32) -> CommandResult<StudyDay> {
     let time = Local
         .timestamp_millis_opt(now)
         .single()
         .ok_or("Invalid study time")?;
-    let mut date = time.date_naive();
-    let mut start = day_boundary(date, hour)?;
-    if now < start {
-        date = date.pred_opt().ok_or("Invalid study day")?;
-        start = day_boundary(date, hour)?;
-    }
+    let (date, start) = study_date(time, hour)?;
     let end = day_boundary(date.succ_opt().ok_or("Invalid study day")?, hour)?;
     Ok(StudyDay {
         date,

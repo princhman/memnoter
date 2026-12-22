@@ -13,10 +13,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use chrono::{DateTime, Duration, Local, NaiveDate, Timelike};
 use rusqlite::{params, Connection};
 
-use crate::{cards::review_availability, db_err, CommandResult, Db};
+use crate::{cards::review_availability, db_err, study, CommandResult, Db};
 
 // Every UTC offset and daylight saving change falls on a quarter hour, so all
 // reviews in one quarter hour share a study day and an hour of the day.
@@ -140,44 +140,6 @@ struct Cards {
     median_difficulty: Option<f64>,
 }
 
-struct Clock {
-    day_start_hour: u32,
-}
-
-impl Clock {
-    fn local(&self, ms: i64) -> Option<NaiveDateTime> {
-        DateTime::from_timestamp_millis(ms).map(|at| at.with_timezone(&Local).naive_local())
-    }
-
-    // Wall-clock arithmetic, so a 23 or 25 hour day stays one day.
-    fn day_of(&self, local: NaiveDateTime) -> NaiveDate {
-        (local - Duration::hours(self.day_start_hour.into())).date()
-    }
-
-    fn day(&self, ms: i64) -> CommandResult<NaiveDate> {
-        self.local(ms)
-            .map(|local| self.day_of(local))
-            .ok_or_else(|| "Invalid time".into())
-    }
-
-    /// The first instant of a study day.
-    fn start(&self, day: NaiveDate) -> CommandResult<i64> {
-        let mut local = day
-            .and_hms_opt(self.day_start_hour, 0, 0)
-            .ok_or("Invalid day start hour")?;
-        // The clock may skip over the start of the day.
-        for _ in 0..8 {
-            // A repeated hour has two instants; chrono doesn't promise their order.
-            let found = Local.from_local_datetime(&local);
-            if let (Some(a), Some(b)) = (found.earliest(), found.latest()) {
-                return Ok(a.timestamp_millis().min(b.timestamp_millis()));
-            }
-            local += Duration::milliseconds(SLOT_MS);
-        }
-        Err("Invalid day start".into())
-    }
-}
-
 pub fn statistics(
     db: &Db,
     module_id: Option<String>,
@@ -187,10 +149,8 @@ pub fn statistics(
     if day_start_hour > 23 {
         return Err("The day start hour must be between 0 and 23".into());
     }
-    let clock = Clock { day_start_hour };
-    let today = clock.day(now)?;
-    let today_start = clock.start(today)?;
-    let tomorrow_start = clock.start(today + Duration::days(1))?;
+    let day = study::day_at(now, day_start_hour)?;
+    let (today, today_start, tomorrow_start) = (day.date, day.start, day.end);
     let module_id = module_id.as_deref();
     let bounds = Bounds { now, today, today_start, tomorrow_start };
 
@@ -199,10 +159,10 @@ pub fn statistics(
         day: today.to_string(),
         ..Default::default()
     };
-    reviews(&conn, module_id, &clock, today, tomorrow_start, &mut stats)?;
+    reviews(&conn, module_id, day_start_hour, today, tomorrow_start, &mut stats)?;
     stats.today.cards = cards_studied(&conn, module_id, today_start, tomorrow_start)?;
     stats.cards = card_states(&conn, module_id)?;
-    stats.future_due = future_due(&conn, module_id, &clock, &bounds)?;
+    stats.future_due = future_due(&conn, module_id, day_start_hour, &bounds)?;
     Ok(stats)
 }
 
@@ -210,7 +170,7 @@ pub fn statistics(
 fn reviews(
     conn: &Connection,
     module_id: Option<&str>,
-    clock: &Clock,
+    day_start_hour: u32,
     today: NaiveDate,
     tomorrow_start: i64,
     stats: &mut Statistics,
@@ -254,10 +214,12 @@ fn reviews(
         let (day, hour) = match slots.get(&slot) {
             Some(&known) => known,
             None => {
-                let Some(local) = clock.local(slot * SLOT_MS) else {
+                let Some(local) = DateTime::from_timestamp_millis(slot * SLOT_MS)
+                    .map(|at| at.with_timezone(&Local)) else {
                     continue;
                 };
-                let found = (clock.day_of(local), local.hour() as usize);
+                let (date, _) = study::study_date(local, day_start_hour)?;
+                let found = (date, local.hour() as usize);
                 slots.insert(slot, found);
                 found
             }
@@ -430,7 +392,7 @@ fn card_states(conn: &Connection, module_id: Option<&str>) -> CommandResult<Card
 fn future_due(
     conn: &Connection,
     module_id: Option<&str>,
-    clock: &Clock,
+    day_start_hour: u32,
     bounds: &Bounds,
 ) -> CommandResult<FutureDue> {
     let effective = review_availability();
@@ -455,7 +417,7 @@ fn future_due(
         days: vec![0; FUTURE_DAYS],
     };
 
-    let end = clock.start(bounds.today + Duration::days(FUTURE_DAYS as i64))?;
+    let end = study::day_boundary(bounds.today + Duration::days(FUTURE_DAYS as i64), day_start_hour)?;
     let mut stmt = conn
         .prepare(&format!(
             "{effective} select due_at / {SLOT_MS}, count(*) from effective_cards
@@ -475,7 +437,9 @@ fn future_due(
         .map_err(db_err)?;
     while let Some(row) = rows.next().map_err(db_err)? {
         let slot: i64 = row.get(0).map_err(db_err)?;
-        let day = clock.day(slot * SLOT_MS)?;
+        let local = DateTime::from_timestamp_millis(slot * SLOT_MS)
+            .ok_or("Invalid due time")?.with_timezone(&Local);
+        let (day, _) = study::study_date(local, day_start_hour)?;
         if let Some(count) = due.days.get_mut((day - bounds.today).num_days() as usize) {
             *count += row.get::<_, i64>(1).map_err(db_err)?;
         }

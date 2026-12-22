@@ -414,6 +414,43 @@ fn the_day_starts_at_the_chosen_hour() {
     assert_eq!(night["day"], "2026-03-18");
 }
 
+#[cfg(unix)]
+#[test]
+fn repeated_hour_uses_the_same_boundary_for_counts_and_due_dates() {
+    if std::env::var_os("MEMNOTER_STATISTICS_FOLD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "statistics::tests::repeated_hour_uses_the_same_boundary_for_counts_and_due_dates"])
+            .env("TZ", "Antarctica/Troll")
+            .env("MEMNOTER_STATISTICS_FOLD", "1")
+            .output().unwrap();
+        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+        return;
+    }
+    let f = Fixture::new();
+    let utc = |hour, minute| chrono::Utc.with_ymd_and_hms(2026, 10, 25, hour, minute, 0)
+        .unwrap().timestamp_millis();
+    let second_0130 = utc(1, 30);
+    let start = utc(0, 0);
+    f.card("A", Card { id: "c", state: 2, due: second_0130, interval: 30.0, difficulty: 5.0 });
+    f.log("c", second_0130, 2, 30.0, 3, None);
+    let day_start = |hour| {
+        dispatch(&f.core, "set_study_options", &json!({"patch":{"dayStartHour":hour}}).to_string()).unwrap();
+        let out = dispatch(&f.core, "study_day", &json!({"now":second_0130}).to_string()).unwrap();
+        serde_json::from_str::<Value>(&out).unwrap()["start"].as_i64().unwrap()
+    };
+    assert_eq!(day_start(2), start);
+    let stats = f.statistics_at(None, second_0130, 2);
+    assert_eq!(stats["day"], "2026-10-25");
+    assert_eq!(stats["today"]["cards"], 1);
+    assert_eq!(stats["today"]["reviews"], 1);
+    assert_eq!(stats["days"][0]["day"], "2026-10-25");
+    assert_eq!(stats["futureDue"]["days"][0], 1);
+
+    // 01:00 itself repeats. The first occurrence is still the boundary.
+    assert_eq!(day_start(1),
+        chrono::Utc.with_ymd_and_hms(2026, 10, 24, 23, 0, 0).unwrap().timestamp_millis());
+}
+
 // Europe/London skips 01:00 on 29 March 2026 and repeats it on 25 October. The
 // time zone belongs to the process, so this reruns itself in that zone.
 #[cfg(unix)]
