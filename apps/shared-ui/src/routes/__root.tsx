@@ -11,6 +11,7 @@ import { CardCounts } from "@/components/card-counts";
 import { reviewActionsStore } from "@/lib/review-actions";
 import { openReview } from "@/components/card-navigation-guard";
 import { useExpireParkedReview } from "@/lib/review-resume";
+import { useBackToReview, useOpenStatistics, useStatisticsShortcut } from "@/hooks/use-statistics";
 import { BackupEditsDialog, notifyOfBackupEdits } from "@/components/settings/backup-edits-dialog";
 import { useLocalBackup } from "@/lib/local-backup";
 import { bootstrapNotes } from "@/lib/bootstrap";
@@ -38,7 +39,7 @@ import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ToolButton } from "@/components/ui/tool-button";
-import { ArrowLeft, ArrowRight, Layers, PanelsTopLeft, Settings } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChartColumn, Layers, PanelsTopLeft, Settings } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
@@ -166,12 +167,19 @@ function SectionShortcuts() {
 
 function ReviewActions() {
   const cardsPage = useRouterState({ select: state => state.location.pathname === "/cards" });
+  const reviewPage = useRouterState({ select: state => state.location.pathname === "/review" });
+  const openStatistics = useOpenStatistics();
   const reviewCounts = useSelector(reviewActionsStore, (state) => state?.counts);
   // A worksheet owns the header actions; card review does not belong there.
   const worksheetOpen = useAnyWorksheetOpen() !== null;
   const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
   if (cardsPage) return null;
-  return reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />;
+  return <>
+    {reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />}
+    {reviewPage && <ToolButton label="Statistics" hint={formatKeys(action("navigation.statistics").keys)} side="bottom" onClick={() => void openStatistics()}>
+      <ChartColumn />
+    </ToolButton>}
+  </>;
 }
 
 const NormalRootLayout = () => {
@@ -183,8 +191,12 @@ const NormalRootLayout = () => {
   const layout = useRouterState({ select: state => {
     const path = state.location.pathname;
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
-    return ["/", "/review", "/settings"].includes(path) ? "page" : "pane";
+    return ["/", "/review", "/settings", "/statistics"].includes(path) ? "page" : "pane";
   } });
+  const statisticsPage = useRouterState({ select: state => state.location.pathname === "/statistics" });
+  const backToReview = useBackToReview();
+  const openStatistics = useOpenStatistics();
+  useStatisticsShortcut(openStatistics);
   const isPdfReader = layout === "pdf";
   const compactPdfHeader = IS_IPAD && isPdfReader;
   const ownScroll = layout !== "page";
@@ -194,9 +206,12 @@ const NormalRootLayout = () => {
   useCommand({ id: "review.all", icon: Layers, title: "Review all cards", keywords: ["flashcards"],
     run: () => openReview(() => navigate({ to: "/review", search: {} })),
   });
-  const cardScope = useModuleSectionScope();
+  const sectionScope = useModuleSectionScope();
   useCommand({ ...action("navigation.cards"), icon: PanelsTopLeft, keywords: ["browse", "flashcards", "anki"],
-    run: async () => { await navigate({ to: "/cards", search: { module: cardScope } }); },
+    run: async () => { await navigate({ to: "/cards", search: { module: sectionScope } }); },
+  });
+  useCommand({ ...action("navigation.statistics"), icon: ChartColumn, keywords: ["stats", "retention", "reviews", "activity"],
+    run: openStatistics,
   });
   useCommand({
     ...action("settings.open"), icon: Settings,
@@ -308,12 +323,14 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC ? <NavigationButtons /> : returnTo === "cards" &&
+              {isTauri() && IS_MAC ? <NavigationButtons /> : statisticsPage
+                ? <ToolButton label="Back to Review" side="bottom" onClick={backToReview}><ArrowLeft /></ToolButton>
+                : returnTo === "cards" &&
                 <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}
               <div id="history-actions">{!(isTauri() && IS_MAC) && <UndoRedo />}</div>
             </div>
           </div>
-          <CommandPalette cardScope={cardScope} />
+          <CommandPalette cardScope={sectionScope} />
           <BackupEditsDialog />
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>

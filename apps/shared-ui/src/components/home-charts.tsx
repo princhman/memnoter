@@ -16,7 +16,7 @@ function describe(rows: Activity[]) {
   return reviews.toLocaleString() + (reviews === 1 ? " review" : " reviews");
 }
 
-export function ActivityCalendar({ days, today, names, onSelect }: Scope & { days: Summary; today: Date }) {
+export function ActivityCalendar({ days, today, names, onSelect, heading: Heading = "h1" }: Scope & { days: Summary; today: Date; heading?: "h1" | "h2" }) {
   const thisYear = today.getFullYear();
   const [year, setYear] = useState(thisYear);
   const first = Math.min(year || thisYear, ...Array.from(days.keys(), key => Number(key.slice(0, 4))));
@@ -40,7 +40,7 @@ export function ActivityCalendar({ days, today, names, onSelect }: Scope & { day
   return <section aria-label="Activity" className="space-y-3">
     <div className="flex items-center justify-between">
       <div>
-        <h1 className="font-heading text-xl font-semibold">{active} active {active === 1 ? "day" : "days"}</h1>
+        <Heading className={`font-heading font-semibold ${Heading === "h1" ? "text-xl" : "text-base"}`}>{active} active {active === 1 ? "day" : "days"}</Heading>
         <p className="text-sm text-muted-foreground">{describe(dates.flatMap(d => days.get(d.key) ?? []))} {year ? "in " + year : "in the last year"}</p>
       </div>
       <select aria-label="Activity period" className="cursor-pointer rounded-md bg-background px-2 py-1 text-sm hover:bg-accent"

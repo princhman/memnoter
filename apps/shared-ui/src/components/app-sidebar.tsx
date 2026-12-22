@@ -228,7 +228,7 @@ const AppSidebar = () => {
   const sections: { id: ModuleSection; label: string; icon: typeof FileText; active: boolean }[] = [
     { id: "files", label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
-    { id: "review", label: "Review", icon: Layers, active: !moduleId && !!matchRoute({ to: "/review" }) },
+    { id: "review", label: "Review", icon: Layers, active: !moduleId && !!(matchRoute({ to: "/review" }) || matchRoute({ to: "/statistics" })) },
     { id: "cards", label: "Cards", icon: PanelsTopLeft, active: !moduleId && !!matchRoute({ to: "/cards" }) },
   ];
 

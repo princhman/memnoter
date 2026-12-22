@@ -133,6 +133,7 @@ commands! { core;
     extend_new_cards(module_id: Option<String>, count: u32, now: i64) => crate::study::extend_new(&core.db, module_id, count, now);
     card_schedules(module_id: String) => crate::cards::card_schedules(&core.db, module_id);
     home_activity() => crate::activity::history(&core.db);
+    statistics(module_id: Option<String>, now: i64, day_start_hour: Option<u32>) => crate::statistics::statistics(&core.db, module_id, now, day_start_hour.unwrap_or(0));
     due_counts(now: i64, day_end: i64, created_at_cutoff: Option<i64>) => crate::cards::study_counts(&core.db, now, day_end, created_at_cutoff);
     import_card_module(name: String, bytes: Vec<u8>, cards: crate::import::CardImport) => crate::import::import_card_module(core, name, bytes, cards);
     imported_card_sources(keys: Vec<String>) => crate::import::import_sources(&core.db, keys);

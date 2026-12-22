@@ -90,8 +90,13 @@ function Review() {
       canRedo,
       undo: () => void undo(),
       redo: () => void redo(),
+      // Statistics is a view of this review: going back picks it up.
+      statistics: () => {
+        parkReview(session, { module: moduleId, cardStudy });
+        void router.navigate({ to: "/statistics", search: moduleId ? { module: moduleId } : {}, state: { returnTo: "review" } });
+      },
     }));
-  }, [counts, currentKind, canUndo, canRedo, undo, redo]);
+  }, [counts, currentKind, canUndo, canRedo, undo, redo, router, session, moduleId, cardStudy]);
   useEffect(() => () => reviewActionsStore.setState(() => null), []);
 
   // The app menu's Undo and Redo, and ⌘Z and ⌘⇧Z, act on grades here.

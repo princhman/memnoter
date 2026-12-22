@@ -23,12 +23,12 @@ export function ReviewScopeMenu({ page = "review", current }: { page?: ModuleSec
 }
 
 export function ModuleScopeMenu({ page, selected: scope, onSelect }: {
-  page: ModuleSection | "home";
+  page: ModuleSection | "home" | "statistics";
   selected?: string;
   onSelect: (id?: string) => void;
 }) {
   const { data: modules = [] } = useModules();
-  const selected = page === "home" ? homeModule(modules, scope) : scope;
+  const selected = page === "home" || page === "statistics" ? homeModule(modules, scope) : scope;
   const selectedModule = modules.find(module => module.id === selected);
   return (
     <DropdownMenu>
