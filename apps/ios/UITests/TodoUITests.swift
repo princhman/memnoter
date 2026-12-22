@@ -43,13 +43,17 @@ final class TodoUITests: XCTestCase {
         let actions = app.navigationBars.buttons["Note actions"]
         XCTAssertTrue(actions.existsOrWait(timeout: 5))
         actions.tap()
-        app.buttons["Add to Todo"].firstMatch.tap()
+        let capture = app.buttons.matching(NSPredicate(format: "label == %@", "Add to Todo")).firstMatch
+        XCTAssertTrue(capture.existsOrWait(timeout: 5))
+        // The first iPad menu row overlaps its toolbar anchor. Tap inside the
+        // visible menu content, clear of the anchor.
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
         let sheetAdd = app.textFields["todo.add"]
         XCTAssertTrue(sheetAdd.existsOrWait(timeout: 5))
         XCTAssertTrue(app.staticTexts["Discrete maths / Induction"].exists)
         sheetAdd.tap()
         sheetAdd.typeText("Try the strong induction proof")
-        app.navigationBars["Add to Todo"].buttons["Add"].tap()
+        app.navigationBars.buttons["Add"].firstMatch.tap()
         XCTAssertTrue(app.webViews.staticTexts["Base cases"].existsOrWait(timeout: 5))
         showTodo(in: app)
         app.revealEditorIfCovered()
