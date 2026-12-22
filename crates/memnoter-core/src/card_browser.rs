@@ -1,7 +1,28 @@
 use rusqlite::{types::Value, Connection};
 use serde::{Deserialize, Serialize};
+use unicode_casefold::UnicodeCaseFold;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{card_state::tag_key, cards, db_err, study, CommandResult, Db};
+
+fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        text.nfkc().case_fold().nfc().collect()
+    }
+}
+
+pub(crate) fn register_search_functions(conn: &Connection) -> CommandResult<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "card_search_fold",
+        1,
+        FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| ctx.get_raw(0).as_str().map(fold).map_err(Into::into),
+    )
+    .map_err(db_err)
+}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,8 +297,10 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
         .filter(|v| !v.is_empty())
         .map(str::to_owned);
     if let Some(text) = text {
-        filter
-            .push_str(" and (instr(lower(c.front),lower(?))>0 or instr(lower(c.back),lower(?))>0)");
+        filter.push_str(
+            " and (instr(card_search_fold(c.front),?)>0 or instr(card_search_fold(c.back),?)>0)",
+        );
+        let text = fold(&text);
         args.extend([text.clone().into(), text.into()]);
     }
     study::add_filter(
@@ -334,10 +357,11 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
         match term.kind {
             TermKind::Text { value } => {
                 filter.push_str(&format!(
-                    "instr(lower({}),lower(?))>0 or instr(lower({}),lower(?))>0",
+                    "instr(card_search_fold({}),?)>0 or instr(card_search_fold({}),?)>0",
                     face_text("c.front"),
                     face_text("c.back")
                 ));
+                let value = fold(&value);
                 args.extend([value.clone().into(), value.into()]);
             }
             TermKind::State { value } => filter.push_str(state_filter(value, &mut args, now)),
@@ -347,8 +371,8 @@ fn read_page(conn: &Connection, query: BrowseQuery, now: i64) -> CommandResult<P
             }
             TermKind::Tag { value } => tag_filter(&mut filter, &mut args, &value, true),
             TermKind::Module { value } => {
-                filter.push_str("m.name=? collate nocase");
-                args.push(value.into());
+                filter.push_str("card_search_fold(m.name)=?");
+                args.push(fold(&value).into());
             }
             TermKind::Property {
                 property: Property::Due,
@@ -548,6 +572,34 @@ mod tests {
         .unwrap();
         let matches = read_page(&conn, query, now).unwrap();
         assert_eq!(matches.ids.unwrap(), ["active"]);
+    }
+
+    #[test]
+    fn unicode_case_variants_match_faces_deck_names_and_tags() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        conn.execute_batch(
+            r#"insert into modules(id,name) values ('m','ÉTUDE');
+               insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+               values ('card','m','basic','[{"type":"text","text":"ÉTUDE"}]',
+                 '[{"type":"text","text":"Straße"}]',0,0,0);"#,
+        )
+        .unwrap();
+        conn.execute(
+            "insert into card_tags values ('card',?1,'ÉTUDE::ÉTÉ')",
+            [tag_key("ÉTUDE::ÉTÉ")],
+        )
+        .unwrap();
+        for query in [
+            serde_json::json!({"text":"étude"}),
+            serde_json::json!({"terms":[{"kind":"text","value":"étude"}]}),
+            serde_json::json!({"terms":[{"kind":"text","value":"STRASSE"}]}),
+            serde_json::json!({"terms":[{"kind":"module","value":"e\u{301}tude"}]}),
+            serde_json::json!({"terms":[{"kind":"tag","value":"étude"}]}),
+        ] {
+            let page = read_page(&conn, serde_json::from_value(query.clone()).unwrap(), 0).unwrap();
+            assert_eq!(page.total, 1, "{query}");
+        }
     }
 
     #[test]

@@ -358,6 +358,7 @@ pub(crate) fn protect_fenced_vault(conn: &Connection) -> CommandResult<()> {
 }
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
+    crate::card_browser::register_search_functions(conn)?;
     let version: i64 = conn
         .query_row("pragma user_version", [], |r| r.get(0))
         .map_err(db_err)?;
