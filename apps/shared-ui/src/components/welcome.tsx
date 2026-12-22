@@ -8,7 +8,7 @@ import { useModules } from "@/lib/modules";
 function Start({ icon: Icon, title, line, event }: { icon: typeof Plus; title: string; line: string; event: string }) {
   return <button type="button" onClick={() => requestApp(event)}
     className="flex w-full cursor-pointer items-center gap-4 rounded-2xl px-4 py-3 text-left hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring">
-    <Icon aria-hidden="true" className="size-5 shrink-0 text-primary" />
+    <Icon aria-hidden="true" className="size-5 shrink-0 text-control-accent" />
     <span className="min-w-0">
       <span className="block text-sm font-medium">{title}</span>
       <span className="block text-sm text-muted-foreground">{line}</span>
