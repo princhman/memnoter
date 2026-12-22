@@ -269,8 +269,7 @@ test("the Review home opens Statistics and resumes today’s revealed card", asy
 
   await page.getByRole("button", { name: "Cards", exact: true }).click();
   await page.getByRole("grid", { name: "Flashcards" }).locator("[data-loaded=true]").first().click();
-  await page.getByRole("group", { name: "Selection actions" }).getByRole("button", { name: "More card actions" }).click();
-  await page.getByRole("menuitem", { name: "Study selection" }).click();
+  await page.getByRole("group", { name: "Selection actions" }).getByRole("button", { name: "Study", exact: true }).click();
   await breadcrumb.getByText("Selected cards", { exact: true }).waitFor();
   await page.locator("header.app-header").getByText("1 left", { exact: true }).waitFor();
   await page.getByRole("button", { name: /^Back(?: to Review)?$/ }).click();
