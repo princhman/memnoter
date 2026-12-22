@@ -38,6 +38,8 @@ final class TodoUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Discrete maths / Induction"].exists)
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCTAssertTrue(app.keyboards.firstMatch.existsOrWait(timeout: 5))
+        } else {
+            _ = app.toolbars.buttons["Hide keyboard"].firstMatch.existsOrWait(timeout: 3)
         }
         // Typing without tapping the field also checks autofocus when the iPad
         // uses the hardware keyboard and only shows its shortcut bar.

@@ -597,7 +597,13 @@ private struct TodoCaptureSheet: View {
             // A toolbar menu can still own the keyboard window as it dismisses.
             // Hand it off after its dismissal transition.
             do { try await Task.sleep(for: .milliseconds(280)) } catch { return }
-            composerFocused = true
+            for _ in 0..<8 {
+                guard !Task.isCancelled, !saving else { return }
+                if let field = submission.field, field.window?.isKeyWindow == true, field.isEnabled {
+                    if field.isFirstResponder || field.becomeFirstResponder() { return }
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
         }
     }
 
@@ -758,6 +764,7 @@ private struct TodoComposerField: UIViewRepresentable {
                 dateLabel.isUserInteractionEnabled = false
                 dateLabel.textColor = UIColor(named: "TodoAccent")
                 dateLabel.backgroundColor = .secondarySystemBackground
+                dateLabel.lineBreakMode = .byClipping
                 addSubview(dateLabel)
                 clipsToBounds = true
             }
