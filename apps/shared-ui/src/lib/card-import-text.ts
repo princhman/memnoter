@@ -20,6 +20,7 @@ export type CardTable = {
   metadataColumns: number[];
   html: boolean;
   header: boolean;
+  memnoterCsv: boolean;
 };
 
 export function readDelimited(text: string, separator: string, limit = Infinity): string[][] {
@@ -93,9 +94,21 @@ export function parseCardTable(source: string, fileName = ""): CardTable {
   const specified = headers.get("separator");
   const separator = specified ? separators.get(specified.toLowerCase()) ?? specified : detectSeparator(body, fileName);
   const rows = readDelimited(body, separator);
+  const memnoterCsv = !headers.size && separator === "," &&
+    rows[0]?.join(",") === "question,answer,module,section,tags,state,due,interval,memnoter escaped fields v1";
+  if (memnoterCsv) {
+    for (const row of rows.slice(1)) {
+      const escaped = Number(row[8]);
+      if (!Number.isInteger(escaped) || escaped < 0 || escaped > 255) continue;
+      for (let column = 0; column < 8; column++) {
+        if ((escaped & (1 << column)) && row[column]?.startsWith("'")) row[column] = row[column].slice(1);
+      }
+    }
+  }
   const column = (key: string) => Number(headers.get(key) ?? 0) - 1;
   const tag = column("tags column"), deck = column("deck column");
   const metadataColumns = [deck, column("notetype column"), column("guid column")];
+  if (memnoterCsv) metadataColumns.push(8);
   const excluded = new Set([tag, ...metadataColumns]);
   const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
   const labels = (headers.get("columns") ? readDelimited(headers.get("columns")!, separator)[0] : undefined) ?? [];
@@ -110,7 +123,7 @@ export function parseCardTable(source: string, fileName = ""): CardTable {
     return "ignore";
   });
   return {
-    rows, labels: header ? rows[0] : labels, mapping, deck, defaultDeck: headers.get("deck"), header,
+    rows, labels: header ? rows[0] : labels, mapping, deck, defaultDeck: headers.get("deck"), header, memnoterCsv,
     defaultTags: parseTags(headers.get("tags") ?? ""), metadataColumns,
     html: /^(true|yes|1)$/i.test(headers.get("html") ?? ""),
   };
@@ -152,6 +165,7 @@ export function planCardTable(
   let skipped = 0, media = 0, duplicateCards = 0, ignored = 0;
   const ignoredColumns = roles.flatMap((role, index) => role === "ignore" && !table.metadataColumns.includes(index) ? [index] : []);
   const lines = (value: string) => {
+    if (table.memnoterCsv) return value.split("\n").map(line => line ? [importText(line)] : []);
     if (!table.html) return plainLines(value);
     const parsed = htmlToLines(value, () => { media++; return undefined; }, () => { media++; return []; });
     return parsed.lines;

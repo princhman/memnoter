@@ -324,6 +324,47 @@ fn intentional_second_import_cannot_claim_the_original_export_guid() {
 }
 
 #[test]
+fn csv_escapes_formula_starters_without_changing_plain_signed_numbers() {
+    let (dir, core, _) = fixture();
+    let cases = [
+        ("=1+1", "'=1+1"),
+        ("+SUM(A1)", "'+SUM(A1)"),
+        ("-5", "-5"),
+        ("-5+1", "'-5+1"),
+        ("@SUM(A1)", "'@SUM(A1)"),
+        ("  =1+1", "'  =1+1"),
+        ("\t=3", "'\t=3"),
+        ("\r=4", "\"'\r=4\""),
+        ("'=5", "'=5"),
+    ];
+    let cards = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (front, _))| {
+            serde_json::from_value(json!({"id":format!("csv-{i}"),"kind":"basic",
+            "front":[{"type":"text","text":front}], "back":[{"type":"text","text":"Answer"}]}))
+            .unwrap()
+        })
+        .collect();
+    crate::cards::sync_cards(&core.db, "other".into(), cards, None).unwrap();
+    let path = dir.path().join("formulas.csv");
+    write(
+        &core,
+        &path,
+        Format::Csv,
+        Scope::Module { id: "other".into() },
+        false,
+    );
+    let csv = std::fs::read_to_string(path).unwrap();
+    for (_, expected) in cases {
+        assert!(
+            csv.contains(&format!("\r\n{expected},Answer,")),
+            "{expected:?}: {csv:?}"
+        );
+    }
+}
+
+#[test]
 fn csv_quotes_text_and_cancellation_preserves_an_existing_file() {
     let (dir, core, _) = fixture();
     let path = dir.path().join("cards.csv");
@@ -338,8 +379,8 @@ fn csv_quotes_text_and_cancellation_preserves_an_existing_file() {
     );
     assert_eq!(report.cards, 1);
     let csv = std::fs::read_to_string(&path).unwrap();
-    assert!(csv.starts_with("question,answer,module,section,tags,state,due,interval\r\n\"Cells, \"\"why\"\"?\nx^{2}\",能源[Image: Diagram],Biology,Cells,biology::cell cycle,suspended,"));
-    assert!(csv.ends_with(",5\r\n"));
+    assert!(csv.starts_with("question,answer,module,section,tags,state,due,interval,memnoter escaped fields v1\r\n\"Cells, \"\"why\"\"?\nx^{2}\",能源[Image: Diagram],Biology,Cells,biology::cell cycle,suspended,"));
+    assert!(csv.ends_with(",5,0\r\n"));
     let cancel = AtomicBool::new(false);
     let result = export(
         &core,

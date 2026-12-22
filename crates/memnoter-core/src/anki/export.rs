@@ -309,7 +309,7 @@ fn write_export(
     {
         let mut file = BufWriter::new(output.as_file_mut());
         if !anki {
-            file.write_all(b"question,answer,module,section,tags,state,due,interval\r\n")
+            file.write_all(b"question,answer,module,section,tags,state,due,interval,memnoter escaped fields v1\r\n")
                 .map_err(db_err)?;
         }
         let mut write = |group: &[Card], report: &mut Report| -> CommandResult<()> {
@@ -396,9 +396,14 @@ fn write_csv_row(file: &mut impl Write, module: &Module, card: &Card) -> Command
         due,
         card.interval.to_string(),
     ];
-    for (index, value) in values.iter().enumerate() {
+    let mut escaped = 0_u8;
+    for (index, mut value) in values.into_iter().enumerate() {
         if index != 0 {
             file.write_all(b",").map_err(db_err)?;
+        }
+        if needs_csv_guard(&value) {
+            escaped |= 1 << index;
+            value.insert(0, '\'');
         }
         if value.contains([',', '"', '\r', '\n']) {
             write!(file, "\"{}\"", value.replace('"', "\"\"")).map_err(db_err)?;
@@ -406,7 +411,24 @@ fn write_csv_row(file: &mut impl Write, module: &Module, card: &Card) -> Command
             file.write_all(value.as_bytes()).map_err(db_err)?;
         }
     }
-    file.write_all(b"\r\n").map_err(db_err)
+    write!(file, ",{escaped}\r\n").map_err(db_err)
+}
+
+fn needs_csv_guard(value: &str) -> bool {
+    let text = value.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    if value[..value.len() - text.len()].contains(['\t', '\r', '\n']) {
+        return true;
+    }
+    match text.as_bytes().first() {
+        Some(b'=' | b'@') => true,
+        // A signed decimal literal can't read a cell or invoke a function.
+        Some(b'+' | b'-') => {
+            let digits = &text[1..].trim_end();
+            !digits.bytes().all(|ch| ch.is_ascii_digit() || ch == b'.')
+                || digits.parse::<f64>().is_err()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

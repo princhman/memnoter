@@ -64,3 +64,18 @@ test("RemNote directions, clozes, hints and nested Markdown survive extraction",
   assert.equal(doc.child(1).child(0).child(1).type.name, "bulletList");
   assert.equal(plan.skippedCards, 1);
 });
+
+test("Memnoter CSV restores guarded formulas, controls and literal apostrophes", () => {
+  const header = "question,answer,module,section,tags,state,due,interval,memnoter escaped fields v1";
+  const exported = header + "\r\n'=1+1,-5,M,,tag,new,,0,1\r\n" +
+    "\"'\r=4\",'\t@A1,M,,,new,,0,3\r\n'=literal,5,M,,,new,,0,0\r\n";
+  const table = parseCardTable(exported, "Cards.csv");
+  assert.deepEqual(table.rows.slice(1).map(row => row.slice(0, 2)), [
+    ["=1+1", "-5"], ["\r=4", "\t@A1"], ["'=literal", "5"],
+  ]);
+  const { cards } = planCardTable(table, table.mapping, table.header, "Cards.csv", "csv");
+  assert.deepEqual(cards.map(({question, answer}) => [question, answer]), [
+    ["=1+1", "-5"], ["\r=4", "\t@A1"], ["'=literal", "5"],
+  ]);
+  assert.equal(parseCardTable("question,answer\r\n'=1+1,5").rows[1][0], "'=1+1");
+});
