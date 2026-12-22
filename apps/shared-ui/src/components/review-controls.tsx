@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { Kbd } from "@/components/ui/kbd";
 import { action, formatKeys } from "@/lib/shortcuts";
@@ -8,7 +9,8 @@ import { cn } from "@/lib/utils";
 const REVIEW_BUTTON =
   "group relative flex h-12 items-center justify-center gap-1.5 rounded-xl px-2 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring";
 
-export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradingDisabled = false, revealLabel = "Show answer", revealKey = "Space" }: {
+export function ReviewControls({ ref, revealed, preview, now, onReveal, onRate, gradingDisabled = false, revealLabel = "Show answer", revealKey = "Space" }: {
+  ref?: Ref<HTMLDivElement>;
   revealed: boolean;
   revealLabel?: string;
   // Space goes into the answer box while there is one.
@@ -20,8 +22,8 @@ export function ReviewControls({ revealed, preview, now, onReveal, onRate, gradi
   onRate: (rating: Grade) => void;
 }) {
   return (
-    <div className="@container mt-auto w-full shrink-0 pt-6 pb-2">
-      <div className="grid grid-cols-1 gap-2 @min-[14rem]:grid-cols-2 @min-[40rem]:grid-cols-4">
+    <div ref={ref} className="@container mt-auto w-full shrink-0 pt-6 pb-2">
+      <div className="grid min-h-54 grid-cols-1 content-end gap-2 @min-[14rem]:min-h-26 @min-[14rem]:grid-cols-2 @min-[40rem]:min-h-12 @min-[40rem]:grid-cols-4">
         {!revealed ? (
           <button
             type="button"

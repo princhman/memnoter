@@ -18,8 +18,10 @@ import {
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
-export function FileBreadcrumbList({ children }: { children: ReactNode }) {
-  return <BreadcrumbList className="flex-nowrap gap-x-2.5 @max-[20rem]/path:gap-x-[7px] whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">{children}</BreadcrumbList>;
+export function FileBreadcrumbList({ children, compact = false }: { children: ReactNode; compact?: boolean }) {
+  return <BreadcrumbList className={`flex-nowrap gap-x-2.5 ${compact
+    ? "@max-[20rem]/path:gap-x-1 @max-[20rem]/path:[&_button]:text-xs @max-[20rem]/path:[&_[data-slot=breadcrumb-page]]:text-xs"
+    : "@max-[20rem]/path:gap-x-[7px]"} whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0`}>{children}</BreadcrumbList>;
 }
 
 const sectionNumbers = new WeakMap<PMNode, Map<number, string>>();

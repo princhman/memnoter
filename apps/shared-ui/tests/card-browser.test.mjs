@@ -90,6 +90,7 @@ async function withTable(run, { timezoneId, now, count = 180, width = 1100, anki
 
 test("select all reaches every matching card beyond the DOM window and bulk flags can be undone", () =>
   withTable(async ({ call, grid, page, search }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await search.fill('"Satellites are in orbit" -moon');
     await page.getByText("165 cards", { exact: true }).waitFor();
     assert.ok(await grid.locator("[data-card-row]").count() < 40);
@@ -97,10 +98,16 @@ test("select all reaches every matching card beyond the DOM window and bulk flag
     await page.keyboard.press(`${mod}+a`);
     await page.getByText("165 selected", { exact: true }).waitFor();
 
-    await page.getByRole("group", { name: "Selection actions" }).getByRole("button", { name: "Flag", exact: true }).click();
+    const actions = page.getByRole("group", { name: "Selection actions" });
+    await actions.getByRole("button", { name: "Flag", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Red", exact: true }).click();
-    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Flagged 165 cards" });
+    const toaster = page.locator('[data-sonner-toaster][data-x-position="right"][data-y-position="bottom"]');
+    const toast = toaster.locator('[data-sonner-toast][data-mounted="true"]').filter({ hasText: "Flagged 165 cards" });
     await toast.waitFor();
+    const bounds = await toast.boundingBox();
+    assert.equal(bounds.x + bounds.width, page.viewportSize().width - 16);
+    assert.ok(bounds.y + bounds.height < (await actions.boundingBox()).y);
+    assert.equal(await toast.count(), 1);
     assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 165);
 
     await toast.getByRole("button", { name: "Undo" }).click();

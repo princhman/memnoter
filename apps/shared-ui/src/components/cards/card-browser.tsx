@@ -33,6 +33,7 @@ import {
 import { CardBrowserToolbar, NoCards } from "./card-browser-toolbar";
 import { CardGrid } from "./card-grid";
 import { CardPreview } from "./card-preview";
+import { reserveToastBottomBar } from "@/components/ui/sonner";
 import { useBrowseCards, useBrowserTags, useCardSearchText } from "./use-browse-cards";
 import "./card-browser.css";
 
@@ -41,8 +42,6 @@ type HistoryEntry = CardBrowserReceipt;
 const undoStack: HistoryEntry[] = [];
 const redoStack: HistoryEntry[] = [];
 const changeToast = "card-browser-change";
-// Clear of the footer's selection actions and the menus that open above them.
-const changeToastPlace = { position: "bottom-center" as const, style: { marginBottom: 32 } };
 
 function cardCount(count: number) {
   return `${count.toLocaleString()} ${count === 1 ? "card" : "cards"}`;
@@ -250,7 +249,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
       toast.dismiss(changeToast);
       if (token.changes < latest.changes) {
         const verb = redo ? "redone" : "undone";
-        toast(token.changes ? `Available changes ${verb}` : `No changes could be ${verb}`, changeToastPlace);
+        toast(token.changes ? `Available changes ${verb}` : `No changes could be ${verb}`);
       }
     });
   }
@@ -266,14 +265,14 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
         targets = targets.filter(id => matching.has(id));
       }
       if (!targets.length) {
-        toast("The selected cards no longer match", changeToastPlace);
+        toast("The selected cards no longer match");
         return;
       }
       const token = await editCardsInBrowser(targets, changes, redoStack.map(receipt => receipt.id));
       if (!token) return;
       redoStack.length = 0;
       undoStack.push(token);
-      toast(label(cardCount(targets.length)), { id: changeToast, ...changeToastPlace, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
+      toast(label(cardCount(targets.length)), { id: changeToast, duration: 5000, action: { label: "Undo", onClick: () => void reverse(false, token) } });
     });
   }
 
@@ -425,7 +424,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
         <p className="px-4 text-sm text-muted-foreground">Select a card to see its details</p>
       </aside>)}
     </div>
-    {!noCards && <div className="cards-footer">
+    {!noCards && <div ref={reserveToastBottomBar} className="cards-footer">
       <div className="cards-totals">
         <span>{snapshot.data && cardCount(snapshot.data.total)}</span>
         {cardIds && <Button size="xs" variant="pressed" onClick={showAll} aria-label="Clear imported cards filter">Imported cards <X /></Button>}

@@ -91,7 +91,7 @@ export function FileBreadcrumb() {
       {!desktop && <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />}
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
-          <FileBreadcrumbList>
+          <FileBreadcrumbList compact={!!studyTitle}>
             {moduleId || isFiles || isReview || isCards || isStatistics || isQuestions ? (
               <>
                 <BreadcrumbItem className="overflow-visible!">

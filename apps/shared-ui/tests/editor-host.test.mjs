@@ -110,6 +110,7 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
             state: args.moduleId === 'one' ? saved : args.moduleId === 'newer' ? newer : [], updates: [], files: [],
           };
           if (command === 'add_update') value = { id: window.messages.length, bytes: args.bytes };
+          if (command === 'set_card_state') value = [{}];
           if (['sync_cards', 'card_schedules', 'unindexed_card_modules', 'unindexed_modules', 'list_documents'].includes(command)) value = [];
           window.__memnoterBridge.resolve(id, value);
         });
@@ -162,6 +163,13 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
 
     assert.equal(await page.evaluate(() => window.memnoterEditor.navigateSidebar('one', { kind: 'add' })), 'applied');
     await page.evaluate(() => window.memnoterEditor.setBottomInset(380));
+    await page.evaluate(async () => {
+      const { editFromCardDot } = await import('/src/lib/card-dot-actions.ts');
+      await editFromCardDot(['test-card'], [{ field: 'flag', value: 1 }]);
+    });
+    const toaster = page.locator('[data-sonner-toaster][data-x-position="right"][data-y-position="bottom"]');
+    await toaster.getByText('Flagged red', { exact: true }).waitFor();
+    assert.equal(await toaster.evaluate(node => getComputedStyle(node).bottom), '396px');
     const newSection = await latest();
     assert.equal(newSection.sections.find(section => section.key === newSection.focusedKey)?.title, 'Untitled section');
     assert.equal(newSection.sections.length, 5);

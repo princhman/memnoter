@@ -184,9 +184,9 @@ function ReviewActions() {
 
   return <>
     {reviewPage && (cardStudy
-      ? cardStudyTitle(cardStudy) && !review?.studyFinished && <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+      ? cardStudyTitle(cardStudy) && !review?.studyFinished && <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
         {review?.selectionRemaining != null && <span className="text-xs tabular-nums text-muted-foreground">{review.selectionRemaining.toLocaleString()} left</span>}
-        <Button size="sm" variant="ghost" onClick={() => void navigate({ to: "/review", search: { module }, replace: true, state: {} })}>Leave study</Button>
+        <Button size="xs" variant="ghost" onClick={() => void navigate({ to: "/review", search: { module }, replace: true, state: {} })}>Leave study</Button>
       </div>
       : review?.counts && <CardCounts className="shrink-0 text-sm" counts={review.counts} current={review.current} />)}
     <div className="flex shrink-0 items-center gap-1">
@@ -206,19 +206,16 @@ const NormalRootLayout = () => {
   const isFullscreen = useIsFullscreen();
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
   const returnTo = useRouterState({ select: state => state.location.state.returnTo });
-  useExpireParkedReview(useRouterState({ select: state => state.location.pathname }), returnTo);
-  const layout = useRouterState({ select: state => {
-    const path = state.location.pathname;
-    if (/^\/files\/[^/]+/.test(path)) return "pdf";
-    return ["/", "/review", "/settings", "/statistics"].includes(path) ? "page" : "pane";
-  } });
-  const reviewSubview = useRouterState({ select: ({ location: { pathname } }) => pathname === "/cards" || pathname === "/statistics" });
+  const pathname = useRouterState({ select: state => state.location.pathname });
+  useExpireParkedReview(pathname, returnTo);
+  const reviewPage = pathname === "/review";
+  const reviewSubview = pathname === "/cards" || pathname === "/statistics";
+  const isPdfReader = /^\/files\/[^/]+/.test(pathname);
+  const ownScroll = !["/", "/review", "/settings", "/statistics"].includes(pathname);
   const backToReview = useBackToReview();
   const openStatistics = useOpenStatistics();
   useStatisticsShortcut(openStatistics);
-  const isPdfReader = layout === "pdf";
   const compactPdfHeader = IS_IPAD && isPdfReader;
-  const ownScroll = layout !== "page";
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();
@@ -320,11 +317,11 @@ const NormalRootLayout = () => {
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
-            <header data-tauri-drag-region="deep" className={`app-header @container/app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}>
+            <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${reviewPage ? "@container/app-header" : ""} ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}>
               <div className={`app-header-path flex items-center ${compactPdfHeader ? "min-w-0" : "h-8 flex-1"}`}>
                 <FileBreadcrumb />
               </div>
-              <div className={`ml-auto flex items-center pr-3 ${layout === "page" ? "gap-3" : "gap-2"} ${compactPdfHeader ? "min-w-0" : "min-h-8 max-w-full shrink-0 overflow-x-auto [scrollbar-width:none]"}`}>
+              <div className={`ml-auto flex items-center gap-2 pr-3 ${reviewPage ? "@min-[43rem]/app-header:gap-3" : ""} ${compactPdfHeader ? "min-w-0" : "min-h-8 max-w-full shrink-0 overflow-x-auto [scrollbar-width:none]"}`}>
                 <div id="page-actions-slot" className="contents" />
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />

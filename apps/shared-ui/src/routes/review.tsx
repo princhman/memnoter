@@ -8,6 +8,7 @@ import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { NoCards, ReviewStatus, StudyFinished, UnindexedNotes } from "@/components/review-status";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
+import { reserveToastBottomBar } from "@/components/ui/sonner";
 import { CardFace } from "@/components/card-face";
 import { CardInfoSheet } from "@/components/card-info-sheet";
 import { ReviewControls } from "@/components/review-controls";
@@ -92,7 +93,6 @@ function isTypingInField() {
 }
 
 // One toast at a time names the last card action and offers to take it back.
-// At the top, clear of the grade buttons.
 const REVIEW_TOAST = "review-card-action";
 
 function Review() {
@@ -124,7 +124,7 @@ function Review() {
     const undo = (step?: HistoryStep) => { toast.dismiss(REVIEW_TOAST); return session.undo(step); };
     const redo = () => { toast.dismiss(REVIEW_TOAST); return session.redo(); };
     const say = (message: string, step: HistoryStep) => {
-      toast(message, { id: REVIEW_TOAST, duration: 5000, position: "top-center", style: { top: 16 }, action: { label: "Undo", onClick: () => void undo(step) } });
+      toast(message, { id: REVIEW_TOAST, duration: 5000, action: { label: "Undo", onClick: () => void undo(step) } });
     };
     const rate = async (rating: Grade) => {
       toast.dismiss(REVIEW_TOAST);
@@ -391,7 +391,7 @@ function Review() {
       )}
       {card && !cardReady && <Button variant="secondary" disabled={loading || busy} onClick={session.skipImage}>Skip this card</Button>}
       {card && cardReady && (
-        <ReviewControls gradingDisabled={busy || loading} revealKey={expected === null ? undefined : "Enter"} revealLabel={card.kind === "list" ? "Show next item" : undefined} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
+        <ReviewControls ref={reserveToastBottomBar} gradingDisabled={busy || loading} revealKey={expected === null ? undefined : "Enter"} revealLabel={card.kind === "list" ? "Show next item" : undefined} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
       )}
       {info && card && <CardInfoSheet card={card} now={now} onClose={() => setInfo(false)} />}
       {editing?.action === "tags" && card && <CardTagEditor count={1} tags={tags} current={card.metadata?.tags ?? []}
