@@ -194,6 +194,15 @@ pub struct CardSchedule {
     due_at: i64,
     last_review_at: Option<i64>,
     state: i64,
+    // Left out when unset, as most cards are.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+    #[serde(skip_serializing_if = "is_unflagged")]
+    flag: u8,
+}
+
+fn is_unflagged(flag: &u8) -> bool {
+    *flag == 0
 }
 
 fn json_text(value: &serde_json::Value) -> CommandResult<String> {
@@ -845,8 +854,8 @@ pub fn card_schedules(db: &Db, module_id: String) -> CommandResult<Vec<CardSched
 
     let mut stmt = conn
         .prepare(&format!(
-            "{} select id, review_due_at, last_review_at, state, created_at from review_cards
-             where module_id = ?1 and deleted_at is null order by id",
+            "{} select id, review_due_at, last_review_at, state, created_at, suspended, flag
+             from review_cards where module_id = ?1 and deleted_at is null order by id",
             review_availability()
         ))
         .map_err(db_err)?;
@@ -858,6 +867,8 @@ pub fn card_schedules(db: &Db, module_id: String) -> CommandResult<Vec<CardSched
                 last_review_at: row.get(2)?,
                 state: row.get(3)?,
                 created_at: row.get(4)?,
+                suspended: row.get(5)?,
+                flag: row.get(6)?,
             })
         })
         .map_err(db_err)?;
