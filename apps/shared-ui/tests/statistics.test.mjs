@@ -165,6 +165,16 @@ test("every number matches the fixture", async () => {
   assert.deepEqual(await figures("Difficulty"), { Median: "53% | 8 cards" });
   await region("Hour of day").getByRole("button", { name: /^9:00.AM to 10:00.AM: 4 reviews, 75% correct$/ }).first().waitFor();
 
+  // The year's heatmap, with the deleted card's review and not the future one.
+  const activity = region("Activity");
+  await activity.getByRole("heading", { name: "7 active days" }).waitFor();
+  await activity.getByText("12 reviews in 2026").waitFor();
+  await activity.getByText("Today, 5 reviews").waitFor();
+  await activity.getByLabel("Activity period").selectOption("2025");
+  // Both days in December, both in March and the five in June.
+  await activity.getByRole("heading", { name: "9 active days" }).waitFor();
+  await activity.getByLabel("Activity period").selectOption("2026");
+
   // Arrows move along the bars, and the focused one is named below.
   const due = region("Future due");
   await due.getByRole("button", { name: "Today: 2 cards due" }).focus();
@@ -182,14 +192,17 @@ test("every number matches the fixture", async () => {
   await page.close();
 });
 
-test("Home and the command palette open it, scoped to one module", async () => {
-  const { page, region, figures, rows } = await open("/?module=B");
-  await page.getByRole("button", { name: "Statistics", exact: true }).click();
+test("the sidebar, Alt-S and the command palette open it, and the menus scope it", async () => {
+  const { page, region, figures, rows } = await open("/review?module=B");
+  await page.getByRole("button", { name: "Select review module" }).waitFor();
+  await page.keyboard.press("Alt+s");
+  await page.waitForURL(/statistics\?module=B/);
   await region("Today").waitFor();
   assert.equal((await figures("Today")).Reviews, "0 | none yet");
   assert.equal((await figures("Today"))["Current streak"], "1 day");
   assert.deepEqual((await rows())[1], ["Last 7 days", "No reviews", "100% 1 / 1", "100% 1 / 1"]);
   assert.deepEqual(await figures("Card states"), { New: "1 | 50%", Learning: "0 | 0%", Young: "0 | 0%", Mature: "1 | 50%" });
+  await region("Activity").getByRole("heading", { name: "1 active day" }).waitFor();
 
   // The breadcrumb's module menu changes the scope.
   await page.getByRole("button", { name: "Select statistics module" }).click();
@@ -198,12 +211,54 @@ test("Home and the command palette open it, scoped to one module", async () => {
   await region("Today").getByText("on 4 cards").waitFor();
   assert.equal((await figures("Card states")).Mature, "2 | 22%");
 
-  await page.getByRole("button", { name: "Select statistics module" }).click();
-  await page.getByRole("menuitemradio", { name: "All modules" }).click();
+  // The sidebar opens it for all modules, and a day of the heatmap narrows it.
+  await page.getByRole("button", { name: "Statistics", exact: true }).click();
   await page.waitForURL(current => !current.search.includes("module="));
+  await region("Activity").getByRole("button", { name: "Mar 17, 2 reviews" }).click();
+  await region("Activity").getByRole("button", { name: "B 1 review" }).click();
+  await page.waitForURL(/module=B/);
+
+  // The section menu is the one Cards and Review have.
+  await page.getByRole("button", { name: "Select module section" }).click();
+  await page.getByRole("menuitemradio", { name: "Cards" }).click();
+  await page.waitForURL(/cards\?.*module=B/);
+  await page.getByRole("button", { name: "Select module section" }).click();
+  await page.getByRole("menuitemradio", { name: "Statistics" }).click();
+  await page.waitForURL(/statistics\?module=B/);
+
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  await page.keyboard.press("Alt+Shift+S");
+  await page.waitForURL(current => current.pathname === "/statistics" && !current.search.includes("module="));
+  await page.goto(url + "/review");
+  await page.getByRole("button", { name: "Select review module" }).waitFor();
   await page.keyboard.press("Control+k");
   await page.getByRole("combobox", { name: "Search modules and commands" }).fill("statistics");
   await page.keyboard.press("Enter");
+  await page.waitForURL(/\/statistics/);
   await region("Today").waitFor();
+  await page.close();
+});
+
+// Last: it changes the collection the tests above read.
+test("it follows the study day, retention targets and suspended cards", async () => {
+  await call("set_study_options", { moduleId: null, patch: { dayStartHour: 10, desiredRetention: 0.8 } });
+  await call("set_study_options", { moduleId: "A", patch: { desiredRetention: 0.95 } });
+  await call("set_card_state", { cardIds: ["o1"], edits: [{ field: "suspended", value: true }] });
+  const { page, errors, region, figures, rows } = await open("/statistics");
+  await region("Today").waitFor();
+  // The day began at 10:00, so this morning's earlier answers were yesterday's.
+  assert.equal((await figures("Today")).Reviews, "2 | on 2 cards");
+  assert.deepEqual((await rows())[1], ["Last 7 days", "80% 4 / 5", "66.7% 2 / 3", "75% 6 / 8"]);
+  await region("True retention").getByText("Default target 80%").waitFor();
+  await region("Activity").getByText("Today, 2 reviews").waitFor();
+  // o1 is suspended; y1, due at 08:00, was due in the study day now over.
+  assert.deepEqual(await figures("Future due"), { Overdue: "2", "Next 30 days": "5", "Per day": "0.2", "Daily load": "2.3" });
+  assert.deepEqual(await figures("Card states"),
+    { New: "3 | 27%", Learning: "2 | 18%", Young: "2 | 18%", Mature: "3 | 27%", Suspended: "1 | 9%" });
+
+  await page.getByRole("button", { name: "Select statistics module" }).click();
+  await page.getByRole("menuitemradio", { name: "A", exact: true }).click();
+  await region("True retention").getByText("Target 95%", { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
   await page.close();
 });
