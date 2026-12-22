@@ -5,6 +5,8 @@ import XCTest
 final class HandwritingTests: XCTestCase {
     private struct FileID: Encodable, Sendable { let id: String }
     private struct ImportFile: Encodable, Sendable { let name, path: String }
+    private struct RenameFile: Encodable, Sendable { let id, name: String }
+    private struct Account: Encodable, Sendable { let account: String }
 
     private struct Revision: Decodable, Sendable { let contentId: String; let dirty: Bool }
 
@@ -138,6 +140,7 @@ final class HandwritingTests: XCTestCase {
             ]))
             model.canvasViewDrawingDidChange(canvas)
             model.canvasViewDidEndUsingTool(canvas)
+            try await model.flush()
             let erased = canvas.drawing
             // PencilKit assigns a different identity to each newly built drawing.
             XCTAssertEqual(erased.strokes.count, 1)
@@ -212,40 +215,183 @@ final class HandwritingTests: XCTestCase {
         XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path))).drawing, ink)
     }
 
-    @MainActor func testStalePublicationRetriesThroughConflictResolution() async throws {
+    @MainActor func testDeletedDocumentRestoresInkWithItsNameAndOnlyCreatesOneCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let name = "Vectors / practice.tex"
+        let ink = PKDrawing(strokes: [stroke(x: 100, y: 200)])
+
+        for deleteModule in [false, true] {
+            let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+            let original = try await HandwritingLayout.continuous.create(in: module, client: client)
+            try await client.write("rename_document", RenameFile(id: original.id, name: name))
+            let before: [LibraryDocument] = try await client.call("list_documents", Empty())
+            let renamed = try XCTUnwrap(before.first { $0.id == original.id })
+            let model = HandwritingModel(document: renamed, client: client, directory: root, preferences: .standard)
+            await model.load()
+            model.canvas.drawing = ink
+            model.canvasViewDrawingDidChange(model.canvas)
+
+            if deleteModule {
+                try await client.write("delete_module", ModuleArgs(moduleId: module))
+            } else {
+                try await client.write("delete_document", FileID(id: original.id))
+            }
+            let recoveryDraft = DrawingDraftStore(directory: root, moduleId: "handwriting:\(original.id)")
+            let files = root.appendingPathComponent("files")
+            let parked = root.appendingPathComponent("parked-files")
+            try FileManager.default.moveItem(at: files, to: parked)
+            try Data().write(to: files)
+            await model.save(.checkpoint)
+            XCTAssertNotNil(model.error)
+            XCTAssertFalse(model.canCloseWithRecovery, "A deleted document cannot reopen this draft")
+            let retained = try await recoveryDraft.load()
+            XCTAssertNotNil(retained, "Keep the old draft until the replacement is durable")
+            try FileManager.default.removeItem(at: files)
+            try FileManager.default.moveItem(at: parked, to: files)
+
+            await HandwritingEditor.retryAfterSaveAlert(model: model, dismiss: { XCTFail("An autosave retry must leave the editor open") })
+            XCTAssertNil(model.error)
+            XCTAssertTrue(model.recoveredCopy)
+            XCTAssertNotEqual(model.document.id, original.id)
+            XCTAssertEqual(model.document.name, name)
+            XCTAssertEqual(model.document.moduleId, deleteModule ? "" : module)
+            let removed = try await recoveryDraft.load()
+            XCTAssertNil(removed)
+            try await model.flush(publish: true)
+            let after: [LibraryDocument] = try await client.call("list_documents", Empty())
+            XCTAssertEqual(Set(after.map(\.id)), Set(before.filter { $0.id != original.id }.map(\.id) + [model.document.id]))
+            let reopened = HandwritingModel(document: model.document, client: client, directory: root, preferences: .standard)
+            await reopened.load()
+            XCTAssertEqual(reopened.canvas.drawing, ink)
+        }
+    }
+
+    @MainActor func testCloseAndBackgroundCaptureFinalStrokeAfterToolEnd() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+
+        for (layout, intent) in [(HandwritingLayout.continuous, HandwritingModel.SaveIntent.close), (.whiteboard, .background)] {
+            let document = try await layout.create(in: module, client: client)
+            let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+            await model.load()
+            let canvas = model.canvas
+            canvas.delegate = nil // Deliver tool end before PencilKit posts its final drawing change.
+            let first = stroke(x: 200, y: 300)
+            canvas.drawing = PKDrawing(strokes: [first])
+            model.canvasViewDrawingDidChange(canvas)
+            model.canvasViewDidBeginUsingTool(canvas)
+            model.canvasViewDidEndUsingTool(canvas)
+            model.undo()
+            XCTAssertEqual(canvas.drawing.strokes.count, 1, "History must wait for the ending stroke")
+            let finished = PKDrawing(strokes: [first, stroke(x: 300, y: 400)])
+            canvas.drawing = finished
+
+            var dismissed = false
+            await model.save(intent, dismiss: { dismissed = true })
+            XCTAssertNil(model.error)
+            XCTAssertEqual(dismissed, intent == .close)
+            let path: String = try await client.call("document_path", FileID(id: document.id))
+            XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path))).drawing, finished)
+        }
+    }
+
+    @MainActor func testBackgroundSaveWaitsForAnActiveStrokeAndItsFinalChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        let document = try await HandwritingLayout.continuous.create(in: module, client: client)
+        let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await model.load()
+        let canvas = model.canvas
+        canvas.delegate = nil
+        model.canvasViewDidBeginUsingTool(canvas)
+
+        let backgroundSave = Task { await model.save(.background) }
+        try await Task.sleep(for: .milliseconds(80))
+        model.canvasViewDidEndUsingTool(canvas)
+        let finished = PKDrawing(strokes: [stroke(x: 220, y: 320)])
+        canvas.drawing = finished
+        model.canvasViewDrawingDidChange(canvas)
+
+        await backgroundSave.value
+        XCTAssertNil(model.error)
+        let path: String = try await client.call("document_path", FileID(id: document.id))
+        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path))).drawing, finished)
+    }
+
+    @MainActor func testBackgroundSaveTimesOutAndKeepsInkIfToolEndIsMissing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let client = try await CoreClient.open(root)
         let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
         let document = try await HandwritingLayout.whiteboard.create(in: module, client: client)
-        let first = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
-        await first.load()
-        let firstInk = PKDrawing(strokes: [stroke(x: 4120, y: 4130)])
-        first.canvas.drawing = firstInk
-        first.canvasViewDrawingDidChange(first.canvas)
-        try await first.flush()
+        let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+        await model.load()
+        let canvas = model.canvas
+        canvas.delegate = nil
+        model.canvasViewDidBeginUsingTool(canvas)
+        let visible = PKDrawing(strokes: [stroke(x: 4200, y: 4200)])
+        canvas.drawing = visible
+        model.canvasViewDrawingDidChange(canvas)
 
-        let second = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
-        await second.load()
-        let secondInk = PKDrawing(strokes: [stroke(x: 4230, y: 4280), stroke(x: 4270, y: 4280)])
-        second.canvas.drawing = secondInk
-        second.canvasViewDrawingDidChange(second.canvas)
-        try await second.flush()
-
-        do {
-            try await first.flush(publish: true)
-            XCTFail("A stale editor must not publish another editor's revision")
-        } catch {
-            XCTAssertTrue(error.localizedDescription.contains("changed elsewhere"))
+        let started = ContinuousClock.now
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            XCTFail("Background save waited for a tool-end callback that never arrived")
+            model.canvasViewDidEndUsingTool(canvas)
         }
-        try await first.flush(publish: true)
-        XCTAssertTrue(first.recoveredCopy)
-        let files: [LibraryDocument] = try await client.call("list_documents", Empty())
-        let copy = try XCTUnwrap(files.first { $0.id != document.id })
-        let originalPath: String = try await client.call("document_path", FileID(id: document.id))
-        let copyPath: String = try await client.call("document_path", FileID(id: copy.id))
-        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: originalPath))).drawing, secondInk)
-        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: copyPath))).drawing, firstInk)
+        defer { watchdog.cancel() }
+        await model.save(.background)
+        XCTAssertLessThan(started.duration(to: .now), .seconds(3))
+        XCTAssertNil(model.error)
+        let path: String = try await client.call("document_path", FileID(id: document.id))
+        XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: path))).drawing, visible)
+    }
+
+    @MainActor func testRetryAlertActionPublishesAndFinishesCloseOnlyWhenRequested() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        try await client.write("sync_enable", Account(account: "handwriting-retry-test"))
+        let module: String = try await client.call("create_module", NameArgs(name: "Ink"))
+        for intent in [HandwritingModel.SaveIntent.close, .background] {
+            let document = try await HandwritingLayout.whiteboard.create(in: module, client: client)
+            let first = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+            await first.load()
+            let firstInk = PKDrawing(strokes: [stroke(x: 4120, y: 4130)])
+            first.canvas.drawing = firstInk
+            first.canvasViewDrawingDidChange(first.canvas)
+            try await first.flush()
+
+            let second = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+            await second.load()
+            let secondInk = PKDrawing(strokes: [stroke(x: 4230, y: 4280), stroke(x: 4270, y: 4280)])
+            second.canvas.drawing = secondInk
+            second.canvasViewDrawingDidChange(second.canvas)
+            try await second.flush()
+
+            var dismissed = false
+            await first.save(intent, dismiss: { dismissed = true })
+            XCTAssertFalse(dismissed)
+            XCTAssertTrue(first.error?.contains("changed elsewhere") == true)
+            first.error = nil // SwiftUI dismisses the alert before running its Retry action.
+            await HandwritingEditor.retryAfterSaveAlert(model: first, dismiss: { dismissed = true })
+            XCTAssertEqual(dismissed, intent == .close)
+            XCTAssertNil(first.error)
+            XCTAssertTrue(first.recoveredCopy)
+            let copy = FileID(id: first.document.id)
+            let published: Revision = try await client.call("read_document_content", copy)
+            XCTAssertFalse(published.dirty, "Retry must publish the recovered ink for either intent")
+            let originalPath: String = try await client.call("document_path", FileID(id: document.id))
+            let copyPath: String = try await client.call("document_path", copy)
+            XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: originalPath))).drawing, secondInk)
+            XCTAssertEqual(try HandwritingArchive.decode(Data(contentsOf: URL(fileURLWithPath: copyPath))).drawing, firstInk)
+        }
     }
 
     @MainActor func testBothLayoutsRoundTripThroughFilesAndRestoreViewport() async throws {

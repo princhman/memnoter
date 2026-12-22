@@ -85,6 +85,9 @@ final class DrawingImageTests: XCTestCase {
 }
 
 extension DrawingImageTests {
+    private struct ImageFileID: Encodable, Sendable { let id: String }
+    private struct ImageFileContent: Decodable, Sendable { let base64: String; let dirty: Bool }
+
     @MainActor func testPasteTriesAnotherRepresentationWhenTheFirstIsUnavailable() async throws {
         let canvas = DrawingCanvas(frame: CGRect(x: 0, y: 0, width: 500, height: 400))
         canvas.toolsEnabled = true
@@ -105,7 +108,7 @@ extension DrawingImageTests {
         }
         XCTAssertEqual(provider.registeredContentTypes.first, .tiff)
         layer.importImage(from: [provider], at: CGPoint(x: 200, y: 200))
-        await layer.finishImport()
+        try await layer.finishImport()
         XCTAssertEqual(layer.images.first?.bitmap.width, 1600)
         XCTAssertTrue(history.canUndo)
     }
@@ -121,7 +124,7 @@ extension DrawingImageTests {
         }, reportError: { reported = $0 })
         let provider = NSItemProvider(item: samplePNG() as NSData, typeIdentifier: UTType.png.identifier)
         layer.importImage(from: [provider], at: CGPoint(x: 200, y: 200))
-        await layer.finishImport()
+        try await layer.finishImport()
         XCTAssertTrue(layer.images.isEmpty)
         XCTAssertFalse(history.canUndo)
         XCTAssertEqual(reported?.localizedDescription, DrawingImage.Failure.fileLimit.localizedDescription)
@@ -146,7 +149,7 @@ extension DrawingImageTests {
             let provider = NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)
             let bounds = model.canvas.bounds
             layer.importImage(from: [provider], at: CGPoint(x: bounds.midX, y: bounds.midY))
-            await layer.finishImport()
+            try await layer.finishImport()
             let image = try XCTUnwrap(layer.images.first, model.imageError ?? "The image should be pasted")
             XCTAssertTrue(model.canUndo)
             model.undo()
@@ -196,6 +199,100 @@ extension DrawingImageTests {
         reopened.canvas.frame = model.canvas.frame
         await reopened.load()
         XCTAssertEqual(reopened.canvas.imageLayer?.images, [image])
+    }
+
+    @MainActor func testDeletingAnOpenHandwritingDocumentRecoversItsMovedImage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Image recovery"))
+        let file = try await HandwritingLayout.whiteboard.create(in: module, client: client)
+        let suite = "handwriting.images.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let model = HandwritingModel(document: file, client: client, directory: root, preferences: preferences)
+        model.canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        await model.load()
+        let layer = try XCTUnwrap(model.canvas.imageLayer)
+        let provider = NSItemProvider(item: samplePNG() as NSData, typeIdentifier: UTType.png.identifier)
+        layer.importImage(from: [provider], at: CGPoint(x: model.canvas.bounds.midX, y: model.canvas.bounds.midY))
+        try await layer.finishImport()
+        let initial = try XCTUnwrap(layer.images.first)
+        try await model.flush(publish: true)
+
+        try await client.write("delete_document", ImageFileID(id: file.id))
+        let move = try XCTUnwrap(layer.selectionActions().first { $0.name == "Move right" })
+        XCTAssertTrue(move.actionHandler?(move) == true)
+        let moved = try XCTUnwrap(layer.images.first)
+        XCTAssertNotEqual(moved.frame, initial.frame)
+
+        var dismissed = false
+        await model.save(.close, dismiss: { dismissed = true })
+        XCTAssertTrue(dismissed)
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.recoveredCopy)
+        XCTAssertNotEqual(model.document.id, file.id)
+        XCTAssertEqual(model.document.name, file.name)
+        let stored: ImageFileContent = try await client.call("read_document_content", ImageFileID(id: model.document.id))
+        XCTAssertFalse(stored.dirty)
+        let bytes = try XCTUnwrap(Data(base64Encoded: stored.base64))
+        XCTAssertThrowsError(try HandwritingArchive.decode(bytes, maximumSupportedVersion: .inkOnly)) {
+            XCTAssertEqual($0 as? HandwritingArchive.Failure, .unsupportedVersion)
+        }
+        XCTAssertEqual(try HandwritingArchive.decode(bytes).images, [moved])
+
+        let reopened = HandwritingModel(document: model.document, client: client, directory: root, preferences: preferences)
+        reopened.canvas.frame = model.canvas.frame
+        await reopened.load()
+        XCTAssertEqual(reopened.canvas.imageLayer?.images, [moved])
+    }
+
+    @MainActor func testBackgroundSaveKeepsAnImageWhileItsProviderIsStillLoading() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let module: String = try await client.call("create_module", NameArgs(name: "Background image"))
+        let file = try await HandwritingLayout.continuous.create(in: module, client: client)
+        let suite = "handwriting.images.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let model = HandwritingModel(document: file, client: client, directory: root, preferences: preferences)
+        model.canvas.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        await model.load()
+        let layer = try XCTUnwrap(model.canvas.imageLayer)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let png = samplePNG()
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            Task {
+                for await _ in gate.stream { break }
+                completion(png, nil)
+            }
+            return nil
+        }
+        layer.importImage(from: [provider], at: CGPoint(x: model.canvas.bounds.midX, y: model.canvas.bounds.midY))
+        XCTAssertTrue(layer.isImporting)
+
+        var returned = false
+        let background = Task {
+            await model.save(.background)
+            returned = true
+        }
+        defer { background.cancel() }
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertFalse(returned)
+        XCTAssertTrue(layer.images.isEmpty)
+        gate.continuation.yield(())
+        gate.continuation.finish()
+        await background.value
+
+        XCTAssertNil(model.error)
+        let image = try XCTUnwrap(layer.images.first)
+        let stored: ImageFileContent = try await client.call("read_document_content", ImageFileID(id: file.id))
+        XCTAssertFalse(stored.dirty)
+        let bytes = try XCTUnwrap(Data(base64Encoded: stored.base64))
+        XCTAssertEqual(try HandwritingArchive.decode(bytes).images, [image])
     }
 
     func testImageOnlyHandwritingPublishesPreviewAndRestoresWorldCoordinates() throws {

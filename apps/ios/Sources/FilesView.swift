@@ -476,6 +476,10 @@ private struct HandwritingThumbnail: View {
 struct StandalonePdfReader: View {
     let client: CoreClient
     let document: LibraryDocument
+    var todos: TodoStore? = nil
+    var initialPage: Int? = nil
+    @State private var currentPage = 1
+    @State private var todoCapture: TodoCapture?
     @Environment(\.dismiss) private var dismiss
     @State private var pdf: PDFDocument?
     @State private var error: String?
@@ -484,7 +488,7 @@ struct StandalonePdfReader: View {
         NavigationStack {
             Group {
                 if let pdf {
-                    StandalonePdfSurface(document: pdf, documentID: document.id)
+                    StandalonePdfSurface(document: pdf, documentID: document.id, initialPage: initialPage, currentPage: $currentPage)
                 } else if let error {
                     ContentUnavailableView("Can't open PDF", systemImage: "doc.text", description: Text(error))
                 } else {
@@ -495,11 +499,25 @@ struct StandalonePdfReader: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close PDF", systemImage: "xmark") { dismiss() }
+                    Button(initialPage == nil ? "Close PDF" : "Back to Todo",
+                           systemImage: initialPage == nil ? "xmark" : "chevron.backward") { dismiss() }
                         .labelStyle(.iconOnly)
+                }
+                if todos != nil, pdf != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("PDF actions", systemImage: "ellipsis.circle") {
+                            Button("Add to Todo", systemImage: "checklist") {
+                                let module = document.moduleId.isEmpty ? nil : document.moduleId
+                                let source = TodoSource(type: .pdf, label: "\(document.displayName), page \(currentPage)",
+                                                        moduleId: module, documentId: document.id, page: currentPage)
+                                todoCapture = TodoCapture(moduleId: module, source: source)
+                            }
+                        }
+                    }
                 }
             }
         }
+        .todoCapturePanel(client: client, store: todos, capture: $todoCapture)
         .tint(Color("BrandAccent"))
         .task {
             do {
@@ -521,11 +539,29 @@ struct StandalonePdfReader: View {
 private struct StandalonePdfSurface: UIViewRepresentable {
     let document: PDFDocument
     let documentID: String
+    let initialPage: Int?
+    @Binding var currentPage: Int
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor final class Coordinator: NSObject {
+        var currentPage: Binding<Int>?
+
+        @objc func pageChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView, let page = view.currentPage,
+                  let index = view.document?.index(for: page), index != NSNotFound else { return }
+            Task { currentPage?.wrappedValue = index + 1 }
+        }
+    }
 
     func makeUIView(context: Context) -> StandalonePageView {
         let view = StandalonePageView()
         view.zoomKey = "standalonePdfZoom." + documentID
         view.displayMode = .singlePageContinuous
+        view.initialPage = initialPage
+        context.coordinator.currentPage = $currentPage
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.pageChanged(_:)),
+                                               name: .PDFViewPageChanged, object: view)
         view.document = document
         view.autoScales = true
         return view
@@ -535,7 +571,8 @@ private struct StandalonePdfSurface: UIViewRepresentable {
         if view.document !== document { view.document = document }
     }
 
-    static func dismantleUIView(_ view: StandalonePageView, coordinator: ()) {
+    static func dismantleUIView(_ view: StandalonePageView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
         if view.didOpen && view.scaleFactor.isFinite && view.scaleFactor > 0 {
             UserDefaults.standard.set(Double(view.scaleFactor), forKey: view.zoomKey)
         }
@@ -544,11 +581,12 @@ private struct StandalonePdfSurface: UIViewRepresentable {
 
 private final class StandalonePageView: PDFView {
     var zoomKey = ""
+    var initialPage: Int?
     private(set) var didOpen = false
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard !didOpen, bounds.width > 0, let page = document?.page(at: 0) else { return }
+        guard !didOpen, bounds.width > 0, let page = document?.page(at: max(0, (initialPage ?? 1) - 1)) ?? document?.page(at: 0) else { return }
         let rect = page.bounds(for: displayBox)
         let width = page.rotation % 180 == 0 ? rect.width : rect.height
         guard width > 0 else { return }

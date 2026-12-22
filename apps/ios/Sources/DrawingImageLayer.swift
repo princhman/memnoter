@@ -200,6 +200,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     }
 
     var isDragging: Bool { drag != nil }
+    var isImporting: Bool { importing != nil }
     var canDelete: Bool { selection != nil && canEdit() && !isDragging }
     var canPaste: Bool { canEdit() && !isDragging && importing == nil && UIPasteboard.general.hasImages }
     var canSelectVisibleImage: Bool { isSelecting && canEdit() && images.contains(where: isVisible) }
@@ -257,7 +258,11 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         paste(at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
     }
 
-    func finishImport() async { await importing?.value }
+    func finishImport() async throws {
+        // The background save must stop waiting when its UIKit task expires.
+        while isImporting { try await Task.sleep(for: .milliseconds(12)) }
+        try Task.checkCancellation()
+    }
 
     private func paste(at location: CGPoint) {
         guard canPaste else { return }

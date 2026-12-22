@@ -183,6 +183,17 @@ export interface SidebarSectionSnapshot {
   error?: string;
 }
 export type MentionReference = { kind: "heading" | "image" | "question" | "worksheet"; nodeId: string };
+export interface NativeTodoCapture {
+  module_id: string;
+  title: string;
+  source?: {
+    type: "heading" | "question";
+    module_id: string;
+    label: string;
+    heading_id?: string;
+    question_id?: string;
+  };
+}
 export interface NativeEvents {
   viewState: NativeViewState;
   cardsChanged: null;
@@ -198,6 +209,7 @@ export interface NativeEvents {
   slideshow: { open: boolean };
   editDrawing: { moduleId: string; imageId: string; sourceId: string | null };
   pickPdfs: { moduleId: string };
+  captureTodo: NativeTodoCapture;
   openModule: { moduleId: string; reference?: MentionReference };
   pdfViewState: { documentId: string; page: number; zoom: number };
   pdfState: { moduleId: string | null; open: boolean; coveringNote: boolean; focused: boolean };
@@ -238,6 +250,7 @@ export interface EditorApi {
   reorderSidebarSection(move: SectionReorder): Promise<void>;
   setSidebarSectionsTracking(enabled: boolean): void;
   navigateSidebar(moduleId: string, target: SidebarTarget): SidebarNavigationResult;
+  readTodoCapture(moduleId: string, moduleName: string): NativeTodoCapture | null;
   navigateMention(moduleId: string, reference: MentionReference): boolean;
   setOutlineTracking(enabled: boolean): void;
   focus(): boolean;

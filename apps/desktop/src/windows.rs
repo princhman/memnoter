@@ -248,6 +248,7 @@ pub fn announce(
             ("desktop-documents-changed", serde_json::Value::Null)
         }
         "save_annotation_update" => ("desktop-annotations-changed", args["documentId"].clone()),
+        "save_todo" => ("desktop-todos-changed", serde_json::Value::Null),
         _ => return,
     };
     if let Err(error) = app.emit_filter(event.0, event.1, |target| match target {

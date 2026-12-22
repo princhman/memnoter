@@ -4,14 +4,13 @@ import SwiftUI
 
 @MainActor @Observable final class HandwritingModel: NSObject, PKCanvasViewDelegate, WorksheetToolPaletteModel {
     let canvas = DrawingCanvas()
-    let document: LibraryDocument
+    private(set) var document: LibraryDocument
     private let client: CoreClient
     private let preferences: UserDefaults
     let toolState: DrawingToolState
     private let directory: URL
     private var draft: DrawingDraftStore
     private let maximumSaveDelay: Duration
-    private var documentId: String
     private var contentId = ""
     private var origin = CGPoint.zero {
         didSet { canvas.imageLayer?.origin = origin }
@@ -25,15 +24,16 @@ import SwiftUI
     private var revision = 0
     private var savedRevision = 0
     private var checkpointRevision: Int?
+    private var draftIsReachable = false
     private var checkpointSerial = 0
     private var needsPublish = false
     private var lastDrawing = PKDrawing()
     private var useStart: InkState?
     private var completedStroke: (before: InkState, usesInk: Bool)?
-    private var updatedDuringTool = false
+    private var strokeCompletion: Task<Void, Never>?
     private let history = UndoManager()
     @ObservationIgnored private var inputShortcuts: DrawingInputShortcuts?
-    private var viewportKey: String { "handwriting.viewport.\(documentId)" }
+    private var viewportKey: String { "handwriting.viewport.\(document.id)" }
 
     private struct InkState {
         let drawing: PKDrawing
@@ -53,6 +53,8 @@ import SwiftUI
     private(set) var canUndo = false
     private(set) var canRedo = false
     private(set) var recoveredCopy = false
+    private(set) var closing = false
+    private(set) var failedSave: SaveIntent?
     var error: String?
     var imageError: String?
     var showInkOptions = false
@@ -78,7 +80,10 @@ import SwiftUI
     var usingTool: Bool { useStart != nil }
     var paletteEnabled: Bool { layout != nil }
     var paletteDrawingToolSelected: Bool { !navigating && !selectingImages }
-    var canCloseWithRecovery: Bool { checkpointRevision == revision }
+    var canCloseWithRecovery: Bool {
+        draftIsReachable && checkpointRevision == revision && canvas.imageLayer?.isImporting != true
+    }
+    private var processingStroke: Bool { strokeCompletion != nil }
 
     func selectPaletteTool(_ tool: DrawingTool) {
         self.tool = tool
@@ -95,7 +100,6 @@ import SwiftUI
         self.directory = directory
         self.maximumSaveDelay = maximumSaveDelay
         draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(document.id)")
-        documentId = document.id
         #if targetEnvironment(simulator)
         fingerDrawing = preferences.object(forKey: "handwriting.fingerDrawing") == nil || preferences.bool(forKey: "handwriting.fingerDrawing")
         #else
@@ -117,14 +121,14 @@ import SwiftUI
         }, reportError: { [weak self] in self?.imageError = $0.localizedDescription })
         images.canEdit = { [weak self] in
             guard let self else { return false }
-            return canvas.toolsEnabled && !loading && !usingTool
+            return canvas.toolsEnabled && !loading && !closing && !usingTool && !processingStroke
         }
         images.acceptsLongPress = { [weak self] in
             guard let self else { return false }
             return !fingerDrawing || navigating || selectingImages
         }
         images.didPaste = { [weak self] in
-            guard let self, canvas.toolsEnabled, !usingTool else { return }
+            guard let self, canvas.toolsEnabled, !closing, !usingTool else { return }
             navigating = false
             selectingImages = true
         }
@@ -133,7 +137,7 @@ import SwiftUI
         inputShortcuts = DrawingInputShortcuts(canvas: canvas, waitForNavigation: true, canUse: { [weak self] in
             self?.canUseInputShortcut == true
         }, undo: { [weak self] in self?.undo() }, redo: { [weak self] in self?.redo() }, pencilAction: { [weak self] action in
-            guard let self, self.applyPencilAction(action) else { return }
+            guard let self, !self.usingTool, !self.processingStroke, self.applyPencilAction(action) else { return }
             if self.navigating { self.navigating = false }
             if self.selectingImages { self.selectingImages = false }
         })
@@ -149,7 +153,7 @@ import SwiftUI
     func load() async {
         guard loading else { return }
         do {
-            let content: Content = try await client.call("read_document_content", DocumentId(id: documentId))
+            let content: Content = try await client.call("read_document_content", DocumentId(id: document.id))
             let recoveryBytes = try await draft.load()
             let (archive, recoveryBase) = try await Task.detached(priority: .userInitiated) {
                 guard let bytes = Data(base64Encoded: content.base64) else { throw CocoaError(.fileReadCorruptFile) }
@@ -279,12 +283,12 @@ import SwiftUI
     }
 
     private var viewportIsIdle: Bool {
-        !placing && !loading && !usingTool && canvas.imageLayer?.isDragging != true
+        !placing && !loading && !usingTool && !processingStroke && canvas.imageLayer?.isDragging != true
             && !canvas.isZooming && !canvas.isDragging && !canvas.isDecelerating
     }
 
     var canUseInputShortcut: Bool {
-        layout != nil && viewportIsIdle
+        layout != nil && !closing && viewportIsIdle
     }
 
     private var nearWhiteboardEdge: Bool {
@@ -312,7 +316,7 @@ import SwiftUI
             self.preparingRebase = false
             guard self.viewportIsIdle, self.nearWhiteboardEdge else { return }
             let current = self.viewport()
-            guard self.revision == generation, self.origin == previous,
+            guard self.revision == generation, self.origin == previous, self.canvas.drawing == drawing,
                   current.x == state.x, current.y == state.y, current.zoom == state.zoom else {
                 // An edit or another pan completed during preparation. Take a
                 // fresh snapshot so neither newer ink nor the viewport moves.
@@ -339,33 +343,38 @@ import SwiftUI
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         idleSave?.cancel()
         idleSave = nil
+        if let strokeCompletion {
+            strokeCompletion.cancel()
+            self.strokeCompletion = nil
+            captureDrawingChange(canvasView.drawing)
+        }
         completedStroke = nil
         useStart = InkState(drawing: lastDrawing, origin: origin)
         inputShortcuts?.setHistoryTapsEnabled(false)
-        updatedDuringTool = false
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        let before = useStart
+        guard let before = useStart else { return }
         useStart = nil
-        inputShortcuts?.setHistoryTapsEnabled(true)
-        if let before { completedStroke = (before, tool.usesInk) }
-        if updatedDuringTool, let before {
-            finishStroke(canvasView.drawing, before: before, usesInk: tool.usesInk)
-        } else if revision != savedRevision {
-            scheduleSave()
+        completedStroke = (before, tool.usesInk)
+        strokeCompletion = Task { [weak self] in
+            // PencilKit can deliver the last drawing change after tool end.
+            await Task.yield()
+            guard let self, !Task.isCancelled else { return }
+            self.captureDrawingChange(canvasView.drawing)
+            self.strokeCompletion = nil
+            self.inputShortcuts?.setHistoryTapsEnabled(true)
+            if self.revision != self.savedRevision, self.idleSave == nil { self.scheduleSave() }
+            if self.layout == .whiteboard && self.nearWhiteboardEdge { self.settleViewport() }
         }
-        updatedDuringTool = false
-        if layout == .whiteboard && nearWhiteboardEdge { settleViewport() }
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard !loading, !placing else { return }
-        if usingTool {
-            updatedDuringTool = true
-            return
-        }
-        let current = canvasView.drawing
+        guard !loading, !placing, !usingTool, !processingStroke else { return }
+        captureDrawingChange(canvasView.drawing)
+    }
+
+    private func captureDrawingChange(_ current: PKDrawing) {
         guard current != lastDrawing else { return }
         let edit = completedStroke
         finishStroke(current, before: edit?.before ?? InkState(drawing: lastDrawing, origin: origin),
@@ -417,12 +426,12 @@ import SwiftUI
     }
 
     func undo() {
-        guard !usingTool, canvas.imageLayer?.isDragging != true else { return }
+        guard !closing, !usingTool, !processingStroke, canvas.imageLayer?.isDragging != true else { return }
         history.undo()
         refreshHistory()
     }
     func redo() {
-        guard !usingTool, canvas.imageLayer?.isDragging != true else { return }
+        guard !closing, !usingTool, !processingStroke, canvas.imageLayer?.isDragging != true else { return }
         history.redo()
         refreshHistory()
     }
@@ -439,7 +448,7 @@ import SwiftUI
             do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
             guard let self else { return }
             self.idleSave = nil
-            if !self.usingTool { await self.checkpoint() }
+            if !self.usingTool { await self.save(.checkpoint) }
         }
         if deadlineSave == nil {
             deadlineSave = Task { [weak self] in
@@ -447,28 +456,31 @@ import SwiftUI
                 do { try await Task.sleep(for: delay) } catch { return }
                 guard let self else { return }
                 self.deadlineSave = nil
-                await self.checkpoint()
+                await self.save(.checkpoint)
             }
         }
     }
 
     private func acceptPaste(_ proposed: [DrawingImage], commit: @MainActor () -> Void) async throws -> Bool {
         guard let layout else { throw CancellationError() }
+        if let strokeCompletion { await strokeCompletion.value }
         if usingTool {
             try await Task.sleep(for: .milliseconds(50))
             return false
         }
+        captureDrawingChange(canvas.drawing)
         let generation = revision
         let archive = snapshot(layout, images: proposed)
         let result = await Task.detached(priority: .userInitiated) { Result { try archive.checkPasteSize() } }.value
         try Task.checkCancellation()
-        guard generation == revision, origin == archive.origin, !usingTool else { return false }
+        guard generation == revision, origin == archive.origin, !usingTool, !processingStroke,
+              canvas.drawing == lastDrawing else { return false }
         do { try result.get() }
         catch HandwritingArchive.Failure.tooLarge { throw DrawingImage.Failure.fileLimit }
         commit()
         // Imported bytes cannot be recreated from the PencilKit drawing. Start
         // the crash checkpoint as soon as the image is on the canvas.
-        await checkpoint()
+        await save(.checkpoint)
         return true
     }
 
@@ -477,15 +489,82 @@ import SwiftUI
                            viewport: viewport(), images: images)
     }
 
-    private func checkpoint() async {
-        do { try await flush() }
-        catch { self.error = error.localizedDescription }
+    enum SaveIntent: Int {
+        case checkpoint, background, close
     }
 
+    func save(_ intent: SaveIntent, retrying: Bool = false, dismiss: () -> Void = {}) async {
+        if intent == .close {
+            guard !closing else { return }
+            closing = true
+        }
+        defer { if intent == .close { closing = false } }
+        do {
+            try Task.checkCancellation()
+            let publish = intent != .checkpoint
+            if intent == .background { try await waitForBackgroundStroke() }
+            if publish || retrying { try await canvas.imageLayer?.finishImport() }
+            if publish {
+                if !usingTool && !processingStroke { captureDrawingChange(canvas.drawing) }
+            }
+            try await flush(publish: publish)
+            if publish {
+                try Task.checkCancellation()
+                captureDrawingChange(canvas.drawing)
+                if revision != savedRevision || needsPublish { try await flush(publish: true) }
+            }
+            if intent.rawValue >= (failedSave?.rawValue ?? 0) {
+                failedSave = nil
+                error = nil
+            }
+            if intent == .close { dismiss() }
+        } catch is CancellationError {
+            return
+        } catch {
+            if intent.rawValue >= (failedSave?.rawValue ?? 0) {
+                failedSave = intent
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func waitForBackgroundStroke() async throws {
+        guard usingTool || processingStroke else { return }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while usingTool || processingStroke {
+            if ContinuousClock.now >= deadline {
+                // PencilKit may never report tool end after suspension. Let
+                // the save capture the ink that is already on the canvas.
+                useStart = nil
+                completedStroke = nil
+                strokeCompletion?.cancel()
+                strokeCompletion = nil
+                inputShortcuts?.setHistoryTapsEnabled(true)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(12))
+        }
+    }
+
+    func canKeepDraftOnClose() async -> Bool {
+        guard canCloseWithRecovery else { return false }
+        draftIsReachable = (try? await documentExists()) ?? false
+        if !canCloseWithRecovery {
+            error = "The original file is unavailable. Keep the editor open and retry to save your ink."
+        }
+        return canCloseWithRecovery
+    }
+
+    func keepEditingAfterSaveFailure() { failedSave = nil }
+
     func flush(publish: Bool = false) async throws {
+        try Task.checkCancellation()
+        while let strokeCompletion { await strokeCompletion.value }
         checkpointViewport()
         let requestedRevision = revision
         while layout != nil {
+            try Task.checkCancellation()
+            while let strokeCompletion { await strokeCompletion.value }
             if let write {
                 try await write.value
                 if !publish && savedRevision >= requestedRevision { return }
@@ -494,10 +573,16 @@ import SwiftUI
             guard revision != savedRevision || (publish && needsPublish) else { return }
             let work = Task {
                 defer { write = nil }
-                if revision != savedRevision {
-                    try await persistDraft()
-                } else {
-                    try await publishRevision()
+                do {
+                    if revision != savedRevision {
+                        try await persistDraft()
+                    } else {
+                        try await publishRevision()
+                    }
+                } catch {
+                    let exists = checkpointRevision != nil ? (try? await documentExists()) : nil
+                    draftIsReachable = exists == true
+                    throw error
                 }
             }
             write = work
@@ -525,31 +610,50 @@ import SwiftUI
         }.value
         try await draft.save(recovery, revision: serial)
         checkpointRevision = generation
+        draftIsReachable = false
 
-        let base64 = try await Task.detached(priority: .utility) {
-            try archive.encoded(ink: ink).base64EncodedString()
-        }.value
-        let args = Save(id: documentId, expectedContentId: base, bytesBase64: base64)
+        let bytes = try await Task.detached(priority: .utility) { try archive.encoded(ink: ink) }.value
         let saved: LibraryDocument
         do {
-            saved = try await client.call("save_document_content", args)
-        } catch MemnoterError.Storage(message: "STALE_DOCUMENT_CONTENT") {
-            saved = try await client.call("resolve_document_conflict", args)
+            saved = try await saveManaged(bytes, basedOn: base)
+        } catch {
+            // A dirty revision can already have a core conflict copy. Let core
+            // find it first, and recover here only once the original is gone.
+            guard try await !documentExists() else { throw error }
+            draftIsReachable = false
+            let modules: [NoteModule] = try await client.call("modules", Empty())
+            let module = modules.first { $0.id == document.moduleId }
+            saved = try await HandwritingArchive.addDocument(bytes, named: document.name, in: module?.id, client: client)
         }
-        try? await draft.remove(through: serial)
+        guard let revisionId = saved.contentId else { throw CocoaError(.coderReadCorrupt) }
+        let previousDraft = draft
         checkpointRevision = nil
-        if saved.id != documentId {
-            documentId = saved.id
+        if saved.id != document.id {
+            document = saved
             draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(saved.id)")
             recoveredCopy = true
             checkpointViewport()
         }
-        guard let revisionId = saved.contentId else { throw CocoaError(.coderReadCorrupt) }
         contentId = revisionId
         savedRevision = generation
         needsPublish = true
-        error = nil
+        try? await previousDraft.remove(through: serial)
         NotificationCenter.default.post(name: .coreDidWrite, object: nil)
+    }
+
+    private func saveManaged(_ bytes: Data, basedOn base: String) async throws -> LibraryDocument {
+        let base64 = await Task.detached(priority: .utility) { bytes.base64EncodedString() }.value
+        let args = Save(id: document.id, expectedContentId: base, bytesBase64: base64)
+        do {
+            return try await client.call("save_document_content", args)
+        } catch MemnoterError.Storage(message: "STALE_DOCUMENT_CONTENT") {
+            return try await client.call("resolve_document_conflict", args)
+        }
+    }
+
+    private func documentExists() async throws -> Bool {
+        let files: [LibraryDocument] = try await client.call("list_documents", Empty())
+        return files.contains { $0.id == document.id }
     }
 
     private var errorForStalePublication: CocoaError {
@@ -561,17 +665,21 @@ import SwiftUI
     private func publishRevision() async throws {
         let published: LibraryDocument
         do {
-            published = try await client.call("publish_document", Publish(id: documentId, expectedContentId: contentId))
+            published = try await client.call("publish_document", Publish(id: document.id, expectedContentId: contentId))
         } catch MemnoterError.Storage(message: "STALE_DOCUMENT_CONTENT") {
             // Keep the canvas and its original receipt together. Saving the
             // snapshot again lets core resolve it against the remote version.
             savedRevision = -1
             needsPublish = false
             throw errorForStalePublication
+        } catch {
+            guard try await !documentExists() else { throw error }
+            savedRevision = -1
+            needsPublish = false
+            return
         }
         if let id = published.contentId { contentId = id }
         needsPublish = false
-        error = nil
         NotificationCenter.default.post(name: .coreDidWrite, object: nil)
     }
 }
@@ -642,7 +750,6 @@ struct HandwritingEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: HandwritingModel
-    @State private var closing = false
     private let preferences: UserDefaults
 
     init(document: LibraryDocument, client: CoreClient, directory: URL, preferences: UserDefaults) {
@@ -659,7 +766,7 @@ struct HandwritingEditor: View {
                 GeometryReader { geometry in
                     ZStack {
                         HandwritingCanvasSurface(model: model)
-                            .allowsHitTesting(!closing)
+                            .allowsHitTesting(!model.closing)
                         if model.layout != nil {
                             WorksheetToolPalette(model: model, viewport: geometry.size,
                                                  placement: .handwriting, preferences: preferences, extraTools: [
@@ -673,7 +780,7 @@ struct HandwritingEditor: View {
                                     model.selectingImages.toggle()
                                 }
                             ])
-                            .allowsHitTesting(!closing)
+                            .allowsHitTesting(!model.closing)
                         }
                         if model.loading { ProgressView("Opening handwriting…") }
                         else if model.layout == nil, let error = model.error {
@@ -687,9 +794,11 @@ struct HandwritingEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close handwriting", systemImage: "xmark", action: close)
+                    Button("Close handwriting", systemImage: "xmark") {
+                        Task { await model.save(.close, dismiss: { dismiss() }) }
+                    }
                         .labelStyle(.iconOnly)
-                        .disabled(closing || model.usingTool)
+                        .disabled(model.closing || model.usingTool)
                 }
                 if model.layout != nil {
                     ToolbarItem(placement: .topBarTrailing) { optionsMenu }
@@ -701,24 +810,48 @@ struct HandwritingEditor: View {
         .task { await model.load() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .background, model.layout != nil else { return }
-            let token = UIApplication.shared.beginBackgroundTask(withName: "Save handwriting")
-            Task {
-                defer { UIApplication.shared.endBackgroundTask(token) }
-                await save(publish: true)
-            }
+            saveInBackground()
         }
         .alert("Couldn't save handwriting", isPresented: Binding(get: { model.layout != nil && model.error != nil },
                                                                  set: { if !$0 { model.error = nil } })) {
-            Button("Retry") { Task { await save() } }
-            if model.canCloseWithRecovery {
-                Button("Close and keep draft") { dismiss() }
+            Button("Retry") {
+                Task { await Self.retryAfterSaveAlert(model: model, dismiss: { dismiss() }) }
             }
-            Button("Keep editing", role: .cancel) {}
+            if model.canCloseWithRecovery {
+                Button("Close and keep draft") {
+                    Task { if await model.canKeepDraftOnClose() { dismiss() } }
+                }
+            }
+            Button("Keep editing", role: .cancel) { model.keepEditingAfterSaveFailure() }
         } message: { Text(model.error ?? "") }
         .alert("Couldn't paste image", isPresented: Binding(get: { model.imageError != nil },
                                                            set: { if !$0 { model.imageError = nil } })) {
             Button("OK") { model.imageError = nil }
         } message: { Text(model.imageError ?? "") }
+    }
+
+    static func retryAfterSaveAlert(model: HandwritingModel, dismiss: () -> Void) async {
+        guard let intent = model.failedSave else { return }
+        await model.save(intent, retrying: true, dismiss: dismiss)
+    }
+
+    private func saveInBackground() {
+        var token = UIBackgroundTaskIdentifier.invalid
+        var work: Task<Void, Never>?
+        func end() {
+            guard token != .invalid else { return }
+            let ending = token
+            token = .invalid
+            UIApplication.shared.endBackgroundTask(ending)
+        }
+        token = UIApplication.shared.beginBackgroundTask(withName: "Save handwriting") {
+            work?.cancel()
+            end()
+        }
+        work = Task {
+            defer { end() }
+            await model.save(.background)
+        }
     }
 
     private var optionsMenu: some View {
@@ -737,24 +870,7 @@ struct HandwritingEditor: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Handwriting options")
-        .disabled(closing)
+        .disabled(model.closing)
         .allowsHitTesting(!model.usingTool)
-    }
-
-    private func save(publish: Bool = false) async {
-        do { try await model.flush(publish: publish) }
-        catch { model.error = error.localizedDescription }
-    }
-
-    private func close() {
-        closing = true
-        model.canvas.toolsEnabled = false
-        Task {
-            defer { closing = false }
-            await model.canvas.imageLayer?.finishImport()
-            await save(publish: true)
-            if model.error == nil || model.layout == nil { dismiss() }
-            else { model.canvas.toolsEnabled = true }
-        }
     }
 }

@@ -2,7 +2,7 @@ import { alignTable, fullWidthTable, selectedTable } from "../lib/table-alignmen
 import { outline, headingId, outlineBlocks, UNTITLED_SECTION } from "../lib/outline.ts";
 import { headingMathLabel } from "../lib/heading-label";
 import type { Node } from "@tiptap/pm/model";
-import type { EditorState, ExecCommand, OutlineBlock } from "./protocol";
+import type { EditorState, ExecCommand, NativeTodoCapture, OutlineBlock } from "./protocol";
 import { sectionOffset, sectionToTop } from "./scroll.ts";
 import { suppressesTextInput } from "../lib/editor-input.ts";
 import type { Editor } from "@tiptap/core";
@@ -69,6 +69,21 @@ export function revealOutlineTarget(editor: Editor, pos: number, focusing = fals
   }
   const focus = getFocusedSectionRange(editor.state);
   if (!focusing && focus && (pos < focus.from || pos >= focus.to)) editor.commands.showDocument();
+}
+
+export function readTodoCapture(editor: Editor, moduleId: string, moduleName: string): NativeTodoCapture {
+  const { doc, selection } = editor.state;
+  const { $head, from, to } = selection;
+  const pos = $head.depth > 0 ? $head.before(1) : $head.pos;
+  const heading = outline(doc).slice().reverse().find(item => item.pos <= pos);
+  const title = selection.empty ? "" : doc.textBetween(from, to, " ").replace(/\s+/g, " ").trim();
+  return {
+    module_id: moduleId,
+    title,
+    source: heading?.id ? {
+      type: "heading", module_id: moduleId, heading_id: heading.id, label: `${moduleName} / ${heading.title}`,
+    } : undefined,
+  };
 }
 
 export function editorState(editor: Editor, reduced = false): EditorState {

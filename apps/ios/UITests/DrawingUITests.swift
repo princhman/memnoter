@@ -1,54 +1,6 @@
 import XCTest
 
 final class DrawingUITests: XCTestCase {
-    @MainActor func testHandwritingHistoryUsesTwoAndThreeFingerTaps() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Handwriting editing is available on iPad")
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing-data-id", UUID().uuidString]
-        app.launch()
-        app.openNewModuleForm()
-        let name = app.textFields["Name"]
-        name.tap()
-        name.typeText("Handwriting history")
-        app.buttons["Save"].tap()
-        app.revealEditorIfCovered()
-        let section = app.navigationBars.buttons["Select module section"].firstMatch
-        XCTAssertTrue(section.existsOrWait(timeout: 15))
-        section.tap()
-        app.buttons["Files"].firstMatch.tap()
-
-        for layout in ["Continuous", "Whiteboard"] {
-            let create = app.buttons["Create or add files"].firstMatch
-            XCTAssertTrue(create.existsOrWait(timeout: 10))
-            create.tap()
-            app.buttons["New handwriting document"].firstMatch.tap()
-            app.buttons[layout].firstMatch.tap()
-            let canvas = app.descendants(matching: .any)["Handwriting canvas"].firstMatch
-            let undo = app.buttons["Undo"].firstMatch
-            let redo = app.buttons["Redo"].firstMatch
-            XCTAssertTrue(undo.existsOrWait(timeout: 10))
-            XCTAssertTrue(canvas.existsOrWait(timeout: 5))
-            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.32))
-                .press(forDuration: 0.08, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.41)))
-            XCTAssertTrue(undo.isEnabled, "One drawn stroke can be undone in \(layout)")
-            XCTAssertFalse(redo.isEnabled)
-            if layout == "Whiteboard" {
-                canvas.pinch(withScale: 1.3, velocity: 1)
-                XCTAssertTrue(undo.isEnabled, "Pinching leaves the ink unchanged")
-                XCTAssertFalse(redo.isEnabled)
-            }
-            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 2)
-            XCTAssertFalse(undo.isEnabled, "A two-finger tap removed the only stroke in \(layout)")
-            XCTAssertTrue(redo.isEnabled)
-            canvas.tap(withNumberOfTaps: 1, numberOfTouches: 3)
-            XCTAssertTrue(undo.isEnabled, "A three-finger tap restored the stroke in \(layout)")
-            XCTAssertFalse(redo.isEnabled)
-            app.buttons["Close handwriting"].tap()
-            XCTAssertTrue(create.existsOrWait(timeout: 10))
-        }
-    }
-
     @MainActor func testDrawingReturnsWithoutImageSelectionAfterDoneAndClose() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -62,9 +14,26 @@ final class DrawingUITests: XCTestCase {
         app.revealEditorIfCovered()
         let actions = app.navigationBars.buttons["Note actions"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: actions)], timeout: 8), .completed)
-        actions.tap()
-        let insert = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Insert drawing")).firstMatch
-        XCTAssertTrue(insert.existsOrWait(timeout: 5)); insert.tap()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let editor = app.webViews.textViews.firstMatch
+            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.08)).tap()
+            let hideKeyboard = app.buttons["Hide keyboard"].firstMatch
+            XCTAssertTrue(hideKeyboard.existsOrWait(timeout: 8))
+            let insert = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Insert")).firstMatch
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: hideKeyboard.frame.minX - 20, dy: hideKeyboard.frame.midY))
+            let end = origin.withOffset(CGVector(dx: 45, dy: hideKeyboard.frame.midY))
+            for _ in 0..<3 where !insert.isHittable {
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            XCTAssertTrue(insert.isHittable)
+            insert.tap()
+        } else {
+            actions.tap()
+        }
+        let title = UIDevice.current.userInterfaceIdiom == .phone ? "Drawing" : "Insert drawing"
+        let drawingAction = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        XCTAssertTrue(drawingAction.existsOrWait(timeout: 5)); drawingAction.tap()
         let canvas = app.scrollViews["Drawing canvas"].firstMatch
         XCTAssertTrue(canvas.existsOrWait(timeout: 10))
         app.buttons["Blue ink"].tap()

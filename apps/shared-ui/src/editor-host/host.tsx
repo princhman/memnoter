@@ -37,7 +37,7 @@ import { imageStatusStore, flushAll } from "@/lib/write-lifecycle";
 import { flushPersistedViews } from "@/lib/view-persistence";
 import { headingMathLabel } from "@/lib/heading-label";
 import { headingNumbers, headingNumberingKey } from "@/lib/heading-numbering";
-import { editorOutline, editorOutlines, editorState, execEditor, outlineBlockGroups } from "./commands";
+import { editorOutline, editorOutlines, editorState, execEditor, outlineBlockGroups, readTodoCapture } from "./commands";
 
 import { editorFragment, focusedSidebarSection, liveSidebarSections } from "@/lib/sidebar-section-data";
 import { reorderSavedSidebarSection, reorderSidebarSection } from "@/lib/section-reorder";
@@ -174,9 +174,13 @@ export function Host() {
         flushSync(() => pdfActions.current?.closeFiles());
         return navigateSidebar(current.editor, target);
       },
+      readTodoCapture(id, name) {
+        if (questionSurface.current.open || active.current?.moduleId !== id) return null;
+        return readTodoCapture(getEditor(true), id, name);
+      },
       navigateMention(id, reference) {
         const current = active.current;
-        if (!IS_IPAD || opening.current || questionSurface.current.open || current?.moduleId !== id ||
+        if ((!IS_IPAD && reference.kind !== "heading") || opening.current || questionSurface.current.open || current?.moduleId !== id ||
             !current.isReady || current.editor.isDestroyed || isSchemaReadOnly(current.editor)) return false;
         flushSync(() => pdfActions.current?.closeFiles());
         const result = navigateMention(current.editor, reference);
@@ -246,7 +250,7 @@ export function Host() {
           const id = active.current?.moduleId;
           if (id) updatePdfPane(id, { open: false });
           await router.navigate({ to: "/" });
-          showQuestions(true, scope, IS_IPAD ? reference : null);
+          showQuestions(true, scope, IS_IPAD || reference?.kind === "question" ? reference : null);
         }).catch(error => { throw fail(error); });
         queue = settled(operation);
         return operation;

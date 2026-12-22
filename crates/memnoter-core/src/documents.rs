@@ -86,6 +86,16 @@ pub fn add_document(
     module_id: Option<String>,
     path: String,
 ) -> CommandResult<DocumentRecord> {
+    add_document_with_name(data_dir, db, module_id, path, None)
+}
+
+pub(crate) fn add_document_with_name(
+    data_dir: &Path,
+    db: &Db,
+    module_id: Option<String>,
+    path: String,
+    name: Option<String>,
+) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
     if path.is_dir() {
         let name = format!("{}.tex", path.file_name().and_then(|name|name.to_str()).ok_or("Invalid project name")?);
@@ -93,17 +103,14 @@ pub fn add_document(
     }
     let file = std::fs::File::open(path).map_err(db_err)?;
     validate_size(file.metadata().map_err(db_err)?.len())?;
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("Invalid document name")?
-        .to_owned();
+    let source_name = path.file_name().and_then(|s| s.to_str())
+        .ok_or("Invalid document name")?;
     // Bound the read too, in case the source grows after the metadata check.
     let mut bytes = Vec::new();
     file.take(max_file_bytes() + 1)
         .read_to_end(&mut bytes)
         .map_err(db_err)?;
-    add_document_bytes(data_dir, db, module_id, name, bytes)
+    add_document_bytes_named(data_dir, db, module_id, source_name, name, bytes)
 }
 
 pub fn add_document_bytes(
@@ -113,10 +120,22 @@ pub fn add_document_bytes(
     name: String,
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
+    add_document_bytes_named(data_dir, db, module_id, &name, None, bytes)
+}
+
+fn add_document_bytes_named(
+    data_dir: &Path,
+    db: &Db,
+    module_id: Option<String>,
+    source_name: &str,
+    name: Option<String>,
+    bytes: Vec<u8>,
+) -> CommandResult<DocumentRecord> {
     validate_size(bytes.len() as u64)?;
-    let bytes = crate::latex_archive::import(&name, bytes)?;
+    let bytes = crate::latex_archive::import(source_name, bytes)?;
     validate_size(bytes.len() as u64)?;
-    let kind = detect_kind(&bytes, &name)?;
+    let kind = detect_kind(&bytes, source_name)?;
+    let name = name.as_deref().unwrap_or(source_name);
     let file_type = mime(kind);
     let id = Uuid::new_v4().to_string();
     let conn = db.lock()?;

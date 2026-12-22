@@ -18,6 +18,7 @@ import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
 import CreateModule from "@/components/create-module";
+import { TodoCapture } from "@/components/todo/capture";
 import {
   SidebarInset,
   SidebarProvider,
@@ -174,9 +175,11 @@ const NormalRootLayout = () => {
   const isFullscreen = useIsFullscreen();
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
   const layout = useRouterState({ select: state => {
-    const path = state.location.pathname;
+    // The page on screen, not the one still loading: its padding must not
+    // change under it.
+    const path = state.matches[state.matches.length - 1]?.pathname ?? state.location.pathname;
     if (/^\/files\/[^/]+/.test(path)) return "pdf";
-    return ["/", "/review", "/settings"].includes(path) ? "page" : "pane";
+    return ["/", "/review", "/settings", "/todo"].includes(path) ? "page" : "pane";
   } });
   const isPdfReader = layout === "pdf";
   const compactPdfHeader = IS_IPAD && isPdfReader;
@@ -301,6 +304,7 @@ const NormalRootLayout = () => {
             </div>
           </div>
           <CommandPalette />
+          <TodoCapture />
           <BackupEditsDialog />
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>
