@@ -12,12 +12,16 @@ import {
 } from "@/lib/card-export";
 
 function exportWarnings(report: CardExportReport) {
+  const dropped = report.newCardsWithDroppedDueDates;
   return [
     report.missingMedia > 0 && `${report.missingMedia.toLocaleString()} missing or unsupported attachments.`,
     report.simplifiedCards > 0 && "List steps and card types without a direct match were saved as basic cards.",
     report.mergedTags > 0 && "Sibling cards share their note’s tags in Anki.",
     report.changedTags > 0 && "Anki tags use underscores in place of spaces.",
     report.changedIdentities > 0 && "Some cards shared an original Anki identity and received new IDs.",
+    dropped > 0 && (dropped === 1
+      ? "Anki keeps 1 card new and omits its manually set due date."
+      : `Anki keeps ${dropped.toLocaleString()} cards new and omits their manually set due dates.`),
     report.changedNoteTypes > 0 && "Anki may report conflicts when updating notes with a different original note type.",
   ].filter(Boolean).join(" ");
 }

@@ -61,6 +61,7 @@ pub struct Report {
     pub changed_tags: usize,
     pub changed_identities: usize,
     pub changed_note_types: usize,
+    pub new_cards_with_dropped_due_dates: usize,
 }
 
 struct Job<'a> {

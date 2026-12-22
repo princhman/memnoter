@@ -346,6 +346,10 @@ impl Package {
             .map_err(db_err)?;
         for (card, ord) in note.cards.into_iter().filter(|(card, _)| card.picked) {
             let deck = self.deck(module, &card.section);
+            // Anki uses a new card's due field for its queue position.
+            if self.scheduling && card.state == 0 && card.has_due_override {
+                report.new_cards_with_dropped_due_dates += 1;
+            }
             self.add_card(conn, card, nid, deck, ord, job)?;
         }
         Ok(())

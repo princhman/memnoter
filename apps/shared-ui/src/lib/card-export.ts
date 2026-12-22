@@ -26,6 +26,7 @@ export type CardExportReport = {
   changedTags: number;
   changedIdentities: number;
   changedNoteTypes: number;
+  newCardsWithDroppedDueDates: number;
 };
 
 export function requestCardExport(request: CardExportRequest = {}) {

@@ -324,6 +324,33 @@ fn intentional_second_import_cannot_claim_the_original_export_guid() {
 }
 
 #[test]
+fn scheduled_export_discloses_due_dates_that_new_cards_cannot_keep() {
+    let (dir, core, _) = fixture();
+    let set_at = Utc::now().timestamp_millis();
+    card_state::edit(
+        &core.db,
+        vec!["pair".into(), "basic".into()],
+        vec![Edit::DueOverride(Some(crate::card_state::DueOverride {
+            due: set_at + 7 * 86_400_000,
+            set_at,
+        }))],
+    )
+    .unwrap();
+    let path = dir.path().join("scheduled.apkg");
+    for (format, scheduling, expected) in [
+        (Format::Anki, true, 1),
+        (Format::Anki, false, 0),
+        (Format::Csv, true, 0),
+    ] {
+        let report = write(&core, &path, format, Scope::All, scheduling);
+        assert_eq!(
+            serde_json::to_value(report).unwrap()["newCardsWithDroppedDueDates"],
+            expected
+        );
+    }
+}
+
+#[test]
 fn csv_escapes_formula_starters_without_changing_plain_signed_numbers() {
     let (dir, core, _) = fixture();
     let cases = [
