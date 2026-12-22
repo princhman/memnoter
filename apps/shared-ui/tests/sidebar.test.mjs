@@ -122,7 +122,8 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
       await menu.waitFor({ state: 'hidden' });
     }
 
-    await page.getByRole('button', { name: 'New module', exact: true }).click();
+    await page.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('menuitem', { name: 'New module' }).click();
     const name = page.getByRole('textbox', { name: 'Name', exact: true });
     await name.press('?');
     assert.equal(await name.inputValue(), '?');
