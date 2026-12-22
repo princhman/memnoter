@@ -64,7 +64,6 @@ function ImportSummary({ result, plan, settings }: { result: CardImportResult; p
 export function ImportAnkiDialog({ onImported }: { onImported: (id: string) => Promise<void> }) {
   const [source, setSource] = useState<Source | null>(null);
   const [session, setSession] = useState<AnkiSession>();
-  // The decks stay on screen until the closing dialog is gone.
   const active = useRef<AnkiSession | undefined>(undefined);
   const busyRef = useRef(false);
   const mounted = useRef(false);

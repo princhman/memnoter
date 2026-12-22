@@ -9,7 +9,7 @@ export function NoCards({ onImport }: { onImport?: () => void }) {
       <Layers className="size-10 text-muted-foreground" />
       <h1 className="text-2xl font-semibold">No cards yet</h1>
       <p className="text-muted-foreground">Write <code className="whitespace-nowrap rounded-md bg-muted px-1.5 py-0.5 text-sm text-foreground">question :: answer</code> on a line in a note.</p>
-      {onImport && <Button variant="secondary" className="mt-2" onClick={onImport}>Import Anki deck</Button>}
+      {onImport && <Button variant="secondary" className="mt-2" onClick={onImport}>Import cards</Button>}
     </div>
   );
 }

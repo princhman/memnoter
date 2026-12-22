@@ -53,7 +53,7 @@ export function Home() {
             <Plus />New module
           </Button>
           {modulesLoaded && !modules.length && capabilities.folderImport && <Button size="sm" variant="secondary" onClick={() => requestApp(IMPORT_ANKI_EVENT)}>
-            <Layers />Import Anki deck
+            <Layers />Import cards
           </Button>}
           {count > 0 && <Button size="sm" onClick={() => void router.navigate({ to: "/review", search: { module: selected } })}>
             Review {count} {count === 1 ? "card" : "cards"}
