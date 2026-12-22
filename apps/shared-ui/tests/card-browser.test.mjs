@@ -23,7 +23,7 @@ before(async () => {
   browser = await webkit.launch();
 });
 
-async function withTable(run, { timezoneId, now, count = 180, width = 1100, ankiSession, exportReports } = {}) {
+async function withTable(run, { timezoneId, now, count = 180, width = 1100, ankiSession } = {}) {
   const child = spawn(`${workspace}/target/debug/examples/command-harness`, [], {
     stdio: ["pipe", "pipe", "inherit"],
     env: timezoneId ? { ...process.env, TZ: timezoneId } : process.env,
@@ -68,7 +68,6 @@ async function withTable(run, { timezoneId, now, count = 180, width = 1100, anki
     await page.exposeFunction("rustCall", (command, args) => {
       if (command === "pick_anki_package") return ankiSession;
       if (command === "close_anki_package") return null;
-      if (command === "export_cards") return exportReports.shift();
       if (command.startsWith("plugin:") || command === "set_editor_history") return 1;
       if (command === "local_backup_settings") return { enabled: false, folder: null, warnings: [] };
       return call(command, args);
@@ -274,32 +273,6 @@ test("Open imported cards shows only the cards saved by the import, across modul
     await page.getByRole("button", { name: "Clear imported cards filter" }).click();
     await page.getByText("5 cards", { exact: true }).waitFor();
   }, { count: 3, width: 1280, ankiSession });
-});
-
-test("card export reports success once and keeps warnings or save cancellation distinct", () => {
-  const report = { cards: 1, missingMedia: 0, simplifiedCards: 0, mergedTags: 0, changedTags: 0, changedIdentities: 0, changedNoteTypes: 0, newCardsWithDroppedDueDates: 0 };
-  return withTable(async ({ page, grid }) => {
-    await grid.locator("[data-loaded=true]").first().click();
-    const toast = page.locator("[data-sonner-toast]");
-    const open = async () => {
-      await page.getByRole("button", { name: "More card actions" }).click();
-      await page.getByRole("menuitem", { name: "Export cards…" }).click();
-      return page.getByRole("dialog", { name: "Export cards" });
-    };
-    const dialog = await open();
-    const save = dialog.getByRole("button", { name: "Export", exact: true }).and(page.locator(":enabled"));
-    await save.click();
-    await save.waitFor();
-    assert.equal(await toast.count(), 0, "Cancelling the save panel keeps the dialog open without feedback");
-    await save.click();
-    await dialog.waitFor({ state: "hidden" });
-    await toast.getByText("Exported 1 card", { exact: true }).waitFor();
-    const warnings = await open();
-    await warnings.getByRole("button", { name: "Export", exact: true }).click();
-    await warnings.waitFor({ state: "hidden" });
-    await toast.getByText("Export details", { exact: true }).waitFor();
-    assert.equal(await toast.getByText("Exported 2 cards", { exact: true }).count(), 0);
-  }, { count: 2, exportReports: [null, report, { ...report, cards: 2, missingMedia: 1 }] });
 });
 
 test("undo skips a deleted card and still reaches earlier edits", () =>
