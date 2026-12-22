@@ -420,6 +420,55 @@ fn rejects_things_that_are_not_packages() {
 }
 
 #[test]
+fn filtered_cards_use_their_original_due_units_in_both_package_formats() {
+    let dir = temp();
+    let db = dir.0.join("collection.db");
+    legacy_db(
+        &db,
+        &[
+            (1, 100, vec!["Review", "A"], vec![(0, 12)]),
+            (2, 100, vec!["Learning", "A"], vec![(0, 12)]),
+            (3, 100, vec!["Relearning", "A"], vec![(0, 12)]),
+            (4, 100, vec!["New", "A"], vec![(0, 12)]),
+        ],
+    );
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "update cards set odid=11, due=1700000080;
+         update cards set type=2, queue=4, odue=0 where id=1001;
+         update cards set type=1, queue=4, odue=1700000000 where id=1002;
+         update cards set type=3, queue=1, odue=7 where id=1003;
+         update cards set type=0, queue=4, odue=23 where id=1004;",
+        )
+        .unwrap();
+    let bytes = std::fs::read(&db).unwrap();
+    for (entry, collection) in [
+        ("collection.anki2", bytes.clone()),
+        ("collection.anki21b", zstd(&bytes)),
+    ] {
+        let path = dir.0.join("filtered.apkg");
+        zip_of(&path, &[(entry, collection)]);
+        let package = read_package(&AnkiArchive::open(&path).unwrap()).unwrap();
+        let cards: Vec<_> = package
+            .items
+            .iter()
+            .map(|item| (item.cards[0].deck_id, item.cards[0].due))
+            .collect();
+        assert_eq!(
+            cards,
+            [
+                (11, Some(1_000_000)),
+                (11, Some(1_700_000_000_000)),
+                (11, Some((1000 + 7 * 86400) * 1000)),
+                (11, None)
+            ],
+            "{entry}"
+        );
+    }
+}
+
+#[test]
 fn schedules_and_mask_owners_survive_package_reading() {
     let dir = temp();
     let db = dir.0.join("collection.anki2");

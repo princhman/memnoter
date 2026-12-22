@@ -16,6 +16,7 @@ pub struct RawCard {
     interval: i64,
     factor: i64,
     flag: u8,
+    filtered: bool,
     reps: i64,
     lapses: i64,
 }
@@ -37,7 +38,7 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
         .prepare(
             "select id, nid, ord, case when odid != 0 then odid else did end,
                     type, queue, case when odid != 0 then odue else due end,
-                    ivl, factor, reps, lapses, flags & 7
+                    ivl, factor, reps, lapses, flags & 7, odid != 0
              from cards order by nid, ord",
         )
         .map_err(db_err)?
@@ -55,6 +56,7 @@ pub fn read(conn: &Connection) -> CommandResult<Cards> {
                 reps: row.get(9)?,
                 lapses: row.get(10)?,
                 flag: row.get(11)?,
+                filtered: row.get(12)?,
             })
         })
         .map_err(db_err)?
@@ -102,12 +104,16 @@ impl RawCard {
             3 => CardKind::Relearning,
             _ => CardKind::New,
         };
-        // Suspended and buried queues hide the original queue. Epoch seconds
-        // are still distinguishable from collection-relative day numbers.
-        let due = match (kind, self.queue) {
-            (CardKind::New, _) => None,
-            (_, 1 | 4) => Some(self.due.saturating_mul(1000)),
-            _ if self.due >= 100_000_000 => Some(self.due.saturating_mul(1000)),
+        // A filtered queue describes the borrowed due value, not odue.
+        // Learning and relearning can be due either intraday (epoch seconds)
+        // or on a collection-relative day, even when buried or suspended.
+        let due = match kind {
+            CardKind::New => None,
+            CardKind::Learning | CardKind::Relearning
+                if (!self.filtered && self.queue == 1) || self.due >= 100_000_000 =>
+            {
+                Some(self.due.saturating_mul(1000))
+            }
             _ => Some(
                 created
                     .saturating_add(self.due.saturating_mul(86_400))
