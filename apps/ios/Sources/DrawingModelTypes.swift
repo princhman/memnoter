@@ -1,4 +1,153 @@
 import PencilKit
+import Observation
+
+struct DrawingToolPreferences {
+    let defaults: UserDefaults
+    let namespace: String
+
+    var tool: DrawingTool {
+        get { defaults.string(forKey: "\(namespace).tool").flatMap(DrawingTool.init(rawValue:)) ?? .pen }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: "\(namespace).tool") }
+    }
+
+    var ink: DrawingInk {
+        get { defaults.string(forKey: "\(namespace).ink").flatMap(DrawingInk.init(rawValue:)) ?? .black }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: "\(namespace).ink") }
+    }
+
+    var inkWidth: CGFloat {
+        get { width("width", in: Self.inkWidthRange, fallback: 3) }
+        nonmutating set { defaults.set(Double(newValue), forKey: "\(namespace).width") }
+    }
+
+    var eraserWidth: CGFloat {
+        get { width("eraserWidth", in: Self.eraserWidthRange, fallback: 20) }
+        nonmutating set { defaults.set(Double(newValue), forKey: "\(namespace).eraserWidth") }
+    }
+
+    private func width(_ name: String, in range: ClosedRange<CGFloat>, fallback: CGFloat) -> CGFloat {
+        guard let value = defaults.object(forKey: "\(namespace).\(name)") as? Double, value.isFinite else { return fallback }
+        return min(range.upperBound, max(range.lowerBound, CGFloat(value)))
+    }
+
+    static let inkWidthRange: ClosedRange<CGFloat> = 1...10
+    static let eraserWidthRange: ClosedRange<CGFloat> = 4...80
+}
+
+@MainActor @Observable final class DrawingToolState {
+    private let preferences: DrawingToolPreferences
+    @ObservationIgnored private weak var canvas: DrawingCanvas?
+    private(set) var previousTool: DrawingTool = .pen
+    private(set) var lastPen: DrawingTool = .pen
+    private(set) var lastEraser: DrawingTool = .eraser
+
+    var tool: DrawingTool {
+        didSet {
+            if tool != oldValue { previousTool = oldValue }
+            rememberVariant()
+            preferences.tool = tool
+            updateCanvas()
+        }
+    }
+    var ink: DrawingInk { didSet { preferences.ink = ink; updateCanvas() } }
+    var inkWidth: CGFloat { didSet { preferences.inkWidth = inkWidth; updateCanvas() } }
+    var eraserWidth: CGFloat { didSet { preferences.eraserWidth = eraserWidth; updateCanvas() } }
+    var activeWidth: CGFloat {
+        get { tool == .eraser ? eraserWidth : inkWidth }
+        set { if tool == .eraser { eraserWidth = newValue } else { inkWidth = newValue } }
+    }
+    var activeWidthRange: ClosedRange<CGFloat> {
+        tool == .eraser ? DrawingToolPreferences.eraserWidthRange : DrawingToolPreferences.inkWidthRange
+    }
+
+    init(defaults: UserDefaults, namespace: String) {
+        let preferences = DrawingToolPreferences(defaults: defaults, namespace: namespace)
+        self.preferences = preferences
+        tool = preferences.tool
+        ink = preferences.ink
+        inkWidth = preferences.inkWidth
+        eraserWidth = preferences.eraserWidth
+        rememberVariant()
+    }
+
+    private func rememberVariant() {
+        if tool.usesInk { lastPen = tool }
+        if tool == .eraser || tool == .objectEraser { lastEraser = tool }
+    }
+
+    func attach(to canvas: DrawingCanvas) {
+        self.canvas = canvas
+        updateCanvas()
+    }
+
+    func updateCanvas() {
+        canvas?.tool = tool.pencilKitTool(ink: ink, inkWidth: inkWidth, eraserWidth: eraserWidth)
+    }
+}
+
+@MainActor final class DrawingInputShortcuts: NSObject, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
+    private let canUse: () -> Bool
+    private let undo: () -> Void
+    private let redo: () -> Void
+    private let pencilAction: (UIPencilPreferredAction) -> Void
+    private let undoTap = UITapGestureRecognizer()
+    private let redoTap = UITapGestureRecognizer()
+
+    init(canvas: DrawingCanvas, waitForNavigation: Bool = false, canUse: @escaping () -> Bool,
+         undo: @escaping () -> Void, redo: @escaping () -> Void, pencilAction: @escaping (UIPencilPreferredAction) -> Void) {
+        self.canUse = canUse
+        self.undo = undo
+        self.redo = redo
+        self.pencilAction = pencilAction
+        super.init()
+
+        let pencil = UIPencilInteraction()
+        pencil.delegate = self
+        canvas.addInteraction(pencil)
+        undoTap.addTarget(self, action: #selector(undoTapped))
+        undoTap.numberOfTouchesRequired = 2
+        redoTap.addTarget(self, action: #selector(redoTapped))
+        redoTap.numberOfTouchesRequired = 3
+        for tap in [undoTap, redoTap] {
+            tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            canvas.addGestureRecognizer(tap)
+            if waitForNavigation {
+                tap.delegate = self
+                tap.require(toFail: canvas.panGestureRecognizer)
+                if let pinch = canvas.pinchGestureRecognizer { tap.require(toFail: pinch) }
+            }
+        }
+        undoTap.require(toFail: redoTap)
+    }
+
+    func setHistoryTapsEnabled(_ enabled: Bool) {
+        undoTap.isEnabled = enabled
+        redoTap.isEnabled = enabled
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        canUse()
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { canUse() }
+
+    @objc private func undoTapped() { if canUse() { undo() } }
+    @objc private func redoTapped() { if canUse() { redo() } }
+
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        if canUse() { pencilAction(UIPencilInteraction.preferredTapAction) }
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        if canUse() { pencilAction(UIPencilInteraction.preferredTapAction) }
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        if squeeze.phase == .ended, canUse() { pencilAction(UIPencilInteraction.preferredSqueezeAction) }
+    }
+}
 
 // PKDrawing is Sendable. Copy its value on the main actor, then encode and
 // render that fixed revision away from the canvas/input thread.
