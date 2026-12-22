@@ -18,7 +18,7 @@ import { HighlightField } from "./highlight-field";
 export const sourceIcons = { heading: NotebookText, pdf: FileText, question: CircleHelp };
 
 export type RowActions = {
-  toggle: (todo: Todo) => void;
+  toggle: (id: string) => void;
   remove: (todo: Todo) => void;
   open: (todo: Todo) => void;
   edit: (id: string, caret?: number) => void;
@@ -55,11 +55,7 @@ export function liveRow(id: string) {
 const titleClass = "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] leading-5";
 
 export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, showModule, modules, sourceLabel, sourceIcon, canOpen, editing, caret, current, actions }: Props) {
-  // The mark flips on the click itself; a long list takes a few frames to catch
-  // up. `clicked` stops matching once the change, or its failure, arrives.
-  const [clicked, setClicked] = useState<Todo>();
-  const checked = (todo.completedAt != null) !== (clicked === todo);
-  const toggle = () => { setClicked(todo); actions.toggle(todo); };
+  const checked = todo.completedAt != null;
   const module = modules.find(item => item.id === todo.moduleId);
   // The row may have moved to another group by the time a popup closes.
   const row = () => liveRow(todo.id);
@@ -109,7 +105,7 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
     const run: Record<string, (() => void) | undefined> = {
       ArrowDown: () => actions.move(event.currentTarget, 1),
       ArrowUp: () => actions.move(event.currentTarget, -1),
-      " ": toggle,
+      " ": () => actions.toggle(todo.id),
       Enter: () => actions.edit(todo.id),
       d: () => setDateOpen(true),
       D: () => setDateOpen(true),
@@ -142,7 +138,7 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
           className="group/todo flex items-start gap-2.5 rounded-lg px-2 py-2 text-sm outline-none group-data-long/list:[contain-intrinsic-block-size:auto_20px] group-data-long/list:[content-visibility:auto] hover:bg-(--ghost-hover) focus-visible:bg-muted has-[[data-popup-open]]:bg-(--ghost-hover) data-popup-open:bg-(--ghost-hover)" />
       }>
         <button type="button" role="checkbox" aria-checked={checked} aria-label={`Complete ${todo.title}`} tabIndex={-1}
-          onClick={toggle}
+          onClick={() => actions.toggle(todo.id)}
           className="group/check relative mt-0.5 flex size-4 shrink-0 rounded-full outline-none after:absolute after:-inset-2 focus-visible:outline-2 focus-visible:outline-ring">
           <CheckCircle checked={checked} />
         </button>

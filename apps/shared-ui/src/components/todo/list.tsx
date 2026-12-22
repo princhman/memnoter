@@ -7,7 +7,7 @@ import { useNativeHistory } from "@/lib/native-history";
 import { acceptsAppShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { dateKey } from "@/lib/todo-date";
 import { useTodoSources } from "@/lib/todo-source";
-import { groupTodos, type Todo } from "@/lib/todos";
+import { groupTodos, latestTodo, type Todo } from "@/lib/todos";
 import { cn } from "@/lib/utils";
 import { todoActions } from "./actions";
 import { Collapse } from "./collapse";
@@ -97,8 +97,12 @@ export function TodoList({ todos, moduleId, day, composer }: {
     return entries;
   }, [todos, held, editing, moduleId, today, doneOpen]);
   const [shown, removeShown] = usePresence(entries);
-  // Back returns to where the list was, so it draws at least that far at once.
-  const [limit, setLimit] = useState(() => STEP + Math.ceil((visits.get(visit)?.top ?? 0) / 36));
+  // Back returns to where the list was, so it draws that far, and a window past
+  // it, at once.
+  const [limit, setLimit] = useState(() => {
+    const top = visits.get(visit)?.top;
+    return STEP + (top ? Math.ceil((top + window.innerHeight) / 36) : 0);
+  });
   useEffect(() => {
     if (limit === Infinity) return;
     const timer = window.setTimeout(() => setLimit(limit < shown.length ? limit + STEP : Infinity));
@@ -106,6 +110,11 @@ export function TodoList({ todos, moduleId, day, composer }: {
   }, [limit]);
   // An unchanged row keeps its element, which React skips without looking into.
   const drawn = useRef(new Map<string, Drawn>());
+  // Until it is gone for good: a removed row stays in `shown` while it leaves.
+  useEffect(() => {
+    const keys = new Set(shown.map(entry => entry.key));
+    for (const key of drawn.current.keys()) if (!keys.has(key)) drawn.current.delete(key);
+  }, [shown]);
 
   const rowIds = entries.flatMap(entry => entry.kind === "row" ? [entry.todo.id] : []);
   const current = selected && rowIds.includes(selected) ? selected : rowIds[0];
@@ -135,13 +144,16 @@ export function TodoList({ todos, moduleId, day, composer }: {
       return rows[index + 1] ?? rows[index - 1] ?? composer.current;
     };
     return {
-      toggle(todo) {
+      toggle(id) {
+        // Not the row's copy: a second click can arrive before it is drawn again.
+        const todo = latestTodo(id);
+        if (!todo) return;
         const done = todo.completedAt == null;
-        const focused = document.activeElement === liveRow(todo.id);
+        const focused = document.activeElement === liveRow(id);
         // Always a new map, so each click starts the wait again.
-        setHeld(map => new Map(map).set(todo.id, map.has(todo.id) ? map.get(todo.id) : todo.completedAt));
-        todoActions.complete(todo.id, done);
-        if (done && focused) neighbour(todo.id)?.focus();
+        setHeld(map => new Map(map).set(id, map.has(id) ? map.get(id) : todo.completedAt));
+        todoActions.complete(id, done);
+        if (done && focused) neighbour(id)?.focus();
       },
       remove(todo) {
         const next = neighbour(todo.id);
@@ -189,18 +201,34 @@ export function TodoList({ todos, moduleId, day, composer }: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Where Back is still scrolling to. A list not yet that tall clamps the
+  // position, which must be tried again and never remembered.
+  const target = useRef(visits.get(visit)?.top);
   useLayoutEffect(() => {
     const scroller = root.current?.closest("main");
     if (!scroller) return;
     scroller.scrollTop = visits.get(visit)?.top ?? 0;
     const remember = () => {
       // A source can resize the shared scroller before this list unmounts.
-      if (visitKey(router.history.location) !== visit) return;
+      if (target.current !== undefined || visitKey(router.history.location) !== visit) return;
       visits.set(visit, { done: visits.get(visit)?.done ?? false, top: scroller.scrollTop });
     };
+    // Whoever scrolls, clicks or types first is no longer waiting to be taken back.
+    const giveUp = () => { target.current = undefined; };
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"];
+    for (const input of inputs) window.addEventListener(input, giveUp, { capture: true, passive: true });
     scroller.addEventListener("scroll", remember, { passive: true });
-    return () => scroller.removeEventListener("scroll", remember);
+    return () => {
+      for (const input of inputs) window.removeEventListener(input, giveUp, { capture: true });
+      scroller.removeEventListener("scroll", remember);
+    };
   }, [router, visit]);
+  useLayoutEffect(() => {
+    const scroller = root.current?.closest("main");
+    if (!scroller || target.current === undefined) return;
+    scroller.scrollTop = target.current;
+    if (scroller.scrollTop >= target.current - 1) target.current = undefined;
+  });
 
   const toggleDone = () => {
     visits.set(visit, { top: visits.get(visit)?.top ?? 0, done: !doneOpen });

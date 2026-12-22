@@ -62,6 +62,8 @@ async function open(path) {
       if (command === "plugin:app|version") return "0.0.0";
       if (command === "plugin:window|is_fullscreen") return false;
       if (command.startsWith("plugin:") || command === "set_editor_history") return null;
+      // A refusal that arrives before the page has drawn the change.
+      if (command === "save_todo" && window.refuseSaves) return Promise.reject(new Error("disk full"));
       return window.coreCall(command, args);
     } } });
   }})();`);
@@ -354,6 +356,23 @@ test("a completion that fails to save unchecks itself, and a failed delete takes
   }
 });
 
+test("two clicks in a row, or a save that fails at once, leave the circle unchecked", async () => {
+  await seed({ title: "Twice" });
+  await open("/todo");
+  const box = row("Twice").getByRole("checkbox");
+  await box.waitFor();
+  // Both clicks land before the page has heard of the first.
+  await box.evaluate(box => { box.click(); box.click(); });
+  await page.waitForTimeout(500);
+  assert.equal(await box.getAttribute("aria-checked"), "false");
+  assert.equal((await saved("Twice")).completed_at ?? null, null);
+
+  await page.evaluate(() => { window.refuseSaves = true; });
+  await box.click();
+  await page.getByText("Could not save todo").waitFor();
+  await row("Twice").getByRole("checkbox", { checked: false }).waitFor();
+});
+
 test("a deleted todo collapses, hands on the keyboard and comes back with Undo", async () => {
   await seed({ title: "Older" }, { title: "Newer" });
   await open("/todo");
@@ -396,6 +415,24 @@ test("Back restores the bottom of a scrolled Todo list after opening a source", 
   await source.waitFor();
   assert.equal(await done.getAttribute("aria-expanded"), "true");
   await page.waitForFunction(top => Math.abs(document.querySelector("main.app-scroll-container").scrollTop - top) <= 1, before);
+});
+
+test("Back returns to a long position in a tall window", async () => {
+  // More than the first batch of rows, in a window that needs them all to reach the end.
+  await seed(...Array.from({ length: 91 }, (_, index) => ({ title: `Exercise ${index}` })));
+  await open("/todo");
+  await page.setViewportSize({ width: 1200, height: 2300 });
+  await row("Exercise 0").waitFor();
+  const scroller = page.locator("main.app-scroll-container");
+  const before = await scroller.evaluate(list => { list.scrollTop = list.scrollHeight; return list.scrollTop; });
+  assert.ok(before > 1000);
+  await page.waitForTimeout(100);
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await row("Exercise 0").waitFor({ state: "detached" });
+  await page.goBack();
+  await row("Exercise 0").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await scroller.evaluate(list => list.scrollTop), before);
 });
 
 test("quick capture from a note links the heading and gives the caret back", async () => {
@@ -448,15 +485,47 @@ test("undo after adding from the slash menu never brings the command back", asyn
   await page.keyboard.press("Escape");
   await page.getByRole("dialog").waitFor({ state: "detached" });
   await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
-  // Each press undoes something the user did: the new line, then the words.
+  // The command never returns. On this line made for it, the first press only
+  // removes the empty text node, which stays because another device may type in it.
   const lines = () => page.evaluate(() => document.querySelector(".tiptap").editor.state.doc.childCount);
   const seen = [];
-  for (const key of ["Control+Z", "Control+Z", "Control+Shift+Z", "Control+Shift+Z"]) {
+  for (const key of ["Control+Z", "Control+Z", "Control+Z", "Control+Shift+Z", "Control+Shift+Z"]) {
     await page.keyboard.press(key);
     seen.push([await lines(), await text()]);
   }
   const added = `${original} Indeed.`;
-  assert.deepEqual(seen, [[count, added], [count, original], [count, added], [count + 1, added]]);
+  assert.deepEqual(seen, [[count + 1, added], [count, added], [count, original], [count, added], [count + 1, added]]);
+});
+
+// The note as the core holds it.
+async function savedNote() {
+  const { state, updates } = await call("get_content", { moduleId });
+  const doc = new Y.Doc();
+  for (const bytes of [state, ...updates.map(update => update.bytes)]) if (bytes.length) Y.applyUpdate(doc, Uint8Array.from(bytes));
+  return doc;
+}
+
+const commandText = doc => doc.getXmlFragment("default").toArray().map(line => line.firstChild)
+  .find(text => text?.toString().includes("/remind"));
+
+test("adding to Todo keeps what another device typed on the command's line", async () => {
+  await open(`/${moduleId}`);
+  const paragraph = page.locator(".tiptap[contenteditable=true] p", { hasText: "Assume the negation." });
+  await paragraph.click();
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/remind");
+  await page.getByRole("option", { name: /Add to Todo/ }).waitFor();
+  // The other device has the command, and types on after it while offline.
+  const other = await until(async () => { const doc = await savedNote(); return commandText(doc) && doc; });
+  commandText(other).insert("/remind".length, " the milk");
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").getByPlaceholder("Add a todo").waitFor();
+  await until(async () => !commandText(await savedNote()));
+  const merged = await savedNote();
+  Y.applyUpdate(merged, Y.encodeStateAsUpdate(other));
+  assert.match(merged.getXmlFragment("default").toString(), / the milk/);
 });
 
 test("quick capture from the palette returns to the note, and a backward selection stays backward", async () => {

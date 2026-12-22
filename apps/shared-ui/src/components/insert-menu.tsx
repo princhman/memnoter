@@ -11,8 +11,6 @@ import {
   Table2, Trash2, Type, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
-import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import * as Y from "yjs";
 import { capabilities, isNativeHost } from "@/lib/backend";
 import { openTodoCapture } from "./todo/open-capture";
 import { cn } from "@/lib/utils";
@@ -67,26 +65,6 @@ function pickImages(onPick: (files: File[]) => void) {
   input.click();
 }
 
-// Undo must neither bring the typed command back nor spend a press on it.
-function removeTypedCommand(editor: Editor, range: Range) {
-  editor.chain().deleteRange(range).setMeta("addToHistory", false).run();
-  // On an empty line, typing the command also created the line's text node. Left
-  // there, undoing the new line would do nothing, so it goes out of history too.
-  const binding = ySyncPluginKey.getState(editor.state)?.binding;
-  const line = editor.state.selection.$from.parent;
-  const element = binding && [...binding.mapping].find(([, node]) => node === line)?.[0];
-  const text = element instanceof Y.XmlElement && element.length === 1 ? element.firstChild : null;
-  if (!(element instanceof Y.XmlElement) || !(text instanceof Y.XmlText) || text.length) return;
-  // Only a node that never held anything else: undo cannot restore into a removed one.
-  let typed = 0;
-  for (let item = text._start; item; item = item.right) typed += item.length;
-  if (typed !== range.to - range.from) return;
-  binding.mux(() => binding.doc.transact((transaction: Y.Transaction) => {
-    transaction.meta.set("addToHistory", false);
-    element.delete(0, 1);
-  }, ySyncPluginKey));
-}
-
 // Listed in display order; a group label shows above its first item.
 export const groupCardActions: InsertItem[] = (["list", "block"] as const).flatMap(kind => ([
   { group: "Flashcards", title: `Make ${kind} card`, notesShortcut: `card.make.${kind}`, icon: BookPlus, keywords: [], hint: kind === "list" ? "Reveal one by one" : "Reveal together", retainSelection: true, when: editor => editor.can().makeGroupCard(kind), run: editor => { editor.chain().focus().makeGroupCard(kind).run(); } },
@@ -111,7 +89,10 @@ const ITEMS: InsertItem[] = [
     // Quick capture belongs to note editors, and the iOS host has none.
     when: (_editor, options) => !!options?.notesShortcuts && !isNativeHost(),
     run: (editor, range) => {
-      removeTypedCommand(editor, range);
+      // Untracked, so undo never brings the command back. On a line made for it, one
+      // press of undo then only removes the empty text node: removing that here
+      // would erase what another device had typed into it.
+      editor.chain().deleteRange(range).setMeta("addToHistory", false).run();
       // Capture reads the caret and selection from the focused note, and returns
       // to them. Focusing through the view leaves the scroll where it is.
       editor.view.focus();

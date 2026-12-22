@@ -263,8 +263,13 @@ export function addTodo(input: TodoInput): Todo {
   return todo;
 }
 
+// The todo as it stands now, which the page may not have drawn yet.
+export function latestTodo(id: string): Todo | undefined {
+  return queryClient.getQueryData<Todo[]>(todosKey)?.find(todo => todo.id === id && !todo.deleted);
+}
+
 function editTodo(id: string, change: Patch, failed?: () => void): Edit | undefined {
-  if (!queryClient.getQueryData<Todo[]>(todosKey)?.some(todo => todo.id === id && !todo.deleted)) return;
+  if (!latestTodo(id)) return;
   const edit = { id, change };
   return enqueue({ kind: "edit", edit, failed }) ? edit : undefined;
 }
