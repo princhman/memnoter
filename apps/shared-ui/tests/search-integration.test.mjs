@@ -114,7 +114,7 @@ test('Review and navigation saves finish while search-only backfill is pending',
   const indexingStarted = Promise.withResolvers();
   const finishIndex = Promise.withResolvers();
   const unexpected = [];
-  const card = { id: 'due', moduleId: outdated[0], kind: 'basic', state: 0, dueAt: Date.now() - 1000 };
+  const card = { id: 'due', moduleId: outdated[0], kind: 'basic', state: 0, dueAt: Date.now() - 1000, front: [], back: [] };
   const idle = Promise.withResolvers();
   window.requestIdleCallback = callback => { void idle.promise.then(callback); };
   mockIPC((command, args) => {
