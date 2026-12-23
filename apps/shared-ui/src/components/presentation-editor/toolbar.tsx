@@ -1,3 +1,4 @@
+import { PresentationCitationTools, usePresentationCitations } from "./citations";
 import { DocumentZoom } from "../document-zoom";
 import { toast } from "sonner";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -118,10 +119,11 @@ function PresentationFontItems({ families, theme, current, source, choose }: {
 }
 
 const chromeValue = (s: EditorSnapshot) => ({ mode: s.mode, status: s.status, selection: s.selection.kind, geometry: s.geometry?.kind, fill: s.geometry?.fill, lineColor: s.geometry?.lineColor, format: s.format, image: !!s.image, cropping: s.image?.cropping, cropShape: s.image?.shape, transparency: s.image?.transparency, table: !!s.table });
-export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) {
+export function PresentationToolbar({ editor, moduleId = null }: { editor: PptxEditorInstance; moduleId?: string | null }) {
   const state = usePresentationValue(editor, chromeValue);
   const disabled = state.mode === "view" || state.status !== "ready";
   const run = (command: EditorCommand) => { editor.exec(command); editor.focus(); };
+  const citations = usePresentationCitations(editor, moduleId);
   const file = useRef<HTMLInputElement>(null);
   const newSlideGroup = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -168,6 +170,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
     <ToolButton label="Text box" hint={presentationHint("textBox")} disabled={disabled || !editor.can({ type: "insertTextBox" }).ok}
       onMouseDown={event => event.preventDefault()} onClick={() => { close?.(); run({ type: "insertTextBox" }); }}><Type /></ToolButton>
     <ToolButton label="Image" hint={presentationHint("image")} disabled={disabled} onClick={() => { close?.(); file.current?.click(); }}><ImagePlus /></ToolButton>
+    <PresentationCitationTools editor={editor} citations={citations} disabled={disabled} close={close} />
   </>;
   const layouts = <LayoutMenu editor={editor} insert anchor={narrow ? undefined : newSlideGroup.current} />;
   const listOptions = <Menu triggerClassName="h-7 w-4" label="Bulleted list options" icon={<ChevronDown className="size-3" />} disabled={disabled}><TextListItems editor={editor} /></Menu>;
@@ -247,6 +250,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
     </div>;
   return <div ref={bar} role="toolbar" aria-label="Presentation formatting" className="presentation-toolbar">
     {contextFirst ? [contextRow, insertRow] : [insertRow, contextRow]}
+    {citations?.picker}
   </div>;
 }
 export function ArrangeMenu({ editor, compact = false }: { editor: PptxEditorInstance; compact?: boolean }) {

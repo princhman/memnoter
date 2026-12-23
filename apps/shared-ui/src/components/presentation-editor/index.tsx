@@ -280,7 +280,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
     <div className="presentation-edit-controls">
     {header ? createPortal(<>{leading}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!IS_IOS && !leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{controls}</div>}
-    <PresentationToolbar editor={editor} />
+    <PresentationToolbar editor={editor} moduleId={doc.moduleId} />
     </div>
     {opened && !loadError && state.error && state.bytes && <p role="alert" className="max-h-24 overflow-auto px-3 py-1 text-sm text-destructive [overflow-wrap:anywhere]">{state.error}</p>}
     {opened && !owned && state.bytes && session.serializer && session.serializer !== serializer && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
