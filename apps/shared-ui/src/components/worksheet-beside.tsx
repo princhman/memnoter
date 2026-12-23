@@ -1,3 +1,4 @@
+import { agentPanel, hideChat, useChatShowing } from "@/lib/agent/settings";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { useQuery } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
@@ -173,6 +174,18 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
 
 function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: BesideProps) {
   const [open, setOpen] = useState(false);
+  // Chat takes this side while it shows; the reference stays mounted behind it.
+  const chat = useChatShowing();
+  const shown = open && !chat;
+  useEffect(() => {
+    let closed = agentPanel.state.closed;
+    const subscription = agentPanel.subscribe(() => {
+      if (agentPanel.state.closed === closed) return;
+      closed = agentPanel.state.closed;
+      setOpen(false);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
   const [width, setWidth] = useState(() => parsePdfPane(null).width);
   const [view, setView] = useState<ReferenceView>({ kind: "files" });
   const root = useRef<HTMLDivElement>(null);
@@ -188,8 +201,9 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     if (open && aside.current?.contains(document.activeElement)) {
       trigger.current?.focus({ preventScroll: true });
     }
-    setOpen(!open);
-  }, [open, outerScroll]);
+    hideChat();
+    setOpen(!shown);
+  }, [open, shown, outerScroll]);
   useLayoutEffect(() => {
     const scroller = open ? main.current : outerScroll();
     if (scroll.current !== null && scroller) scroller.scrollTop = scroll.current;
@@ -199,6 +213,7 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     if (!pdfRequest || worksheetPdfRequest.state !== pdfRequest) return;
     if (!open) scroll.current = outerScroll()?.scrollTop ?? 0;
     setView({ kind: "pdf", documentId: pdfRequest.documentId });
+    hideChat();
     setOpen(true);
     worksheetPdfRequest.setState(() => null);
   }, [pdfRequest, open, outerScroll]);
@@ -219,8 +234,8 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [shortcut.keys, toggle, toolbar]);
 
-  const button = <ToolButton ref={trigger} label={open ? "Hide files" : "Show files"}
-    hint={formatKeys(shortcut.keys)} pressed={open} onClick={toggle} className="worksheet-beside-open shrink-0"><PanelRight /></ToolButton>;
+  const button = <ToolButton ref={trigger} label={shown ? "Hide files" : "Show files"}
+    hint={formatKeys(shortcut.keys)} pressed={shown} onClick={toggle} className="worksheet-beside-open shrink-0"><PanelRight /></ToolButton>;
   return <div ref={root} className="worksheet-beside" data-desktop-pane data-split={open || undefined}>
     {toolbar && createPortal(button, toolbar)}
     <div ref={main} className={open ? "worksheet-beside-main app-scroll-container flex-1" : undefined}>

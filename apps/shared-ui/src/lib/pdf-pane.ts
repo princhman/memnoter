@@ -1,5 +1,6 @@
 import { createStore, useSelector } from "@tanstack/react-store";
 import { windowViewStorage } from "./backend";
+import { hideChat } from "./agent/settings";
 import { parsePdfPane, type PdfPaneState } from "./pdf-state";
 function readPane(moduleId: string): PdfPaneState {
   try { return parsePdfPane(JSON.parse(windowViewStorage().getItem(`pdf-pane:${moduleId}`) ?? "null")); }
@@ -13,6 +14,8 @@ function paneStore(moduleId: string) {
 }
 export function updatePdfPane(moduleId: string, patch: Partial<PdfPaneState>) {
   const store = paneStore(moduleId);
+  // Asking for a file switches the side panel to Files.
+  if (patch.open) hideChat();
   store.setState(state => ({ ...state, ...patch }));
   try { windowViewStorage().setItem(`pdf-pane:${moduleId}`, JSON.stringify(store.state)); } catch { /* Storage may be unavailable. */ }
 }

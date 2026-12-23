@@ -16,6 +16,6 @@ function render(text: string) {
 }
 
 export const ReplyMarkdown = memo(function ReplyMarkdown({ text }: { text: string }) {
-  return <div className="space-y-2 wrap-break-word [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:bg-muted [&_pre]:p-3 [&_pre_code]:p-0 [&_table]:block [&_table]:overflow-x-auto [&_td]:pr-3 [&_th]:pr-3 [&_th]:text-left [&_ul]:list-disc [&_ul]:pl-5"
+  return <div className="agent-reply select-text"
     dangerouslySetInnerHTML={{ __html: render(text) }} />;
 });

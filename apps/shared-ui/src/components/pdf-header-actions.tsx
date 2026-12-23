@@ -3,6 +3,7 @@ import { useMatchRoute, useRouterState } from "@tanstack/react-router";
 import { PanelRight } from "lucide-react";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
+import { useChatShowing } from "@/lib/agent/settings";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { FileCreateMenu } from "./file-create-menu";
 import { ToolButton } from "./ui/tool-button";
@@ -40,7 +41,9 @@ export function FilesPanelButton() {
 function PanelToggle({ moduleId }: { moduleId: string }) {
   const pane = usePdfPane(moduleId);
   const worksheet = useWorksheetOpen(moduleId);
+  const chat = useChatShowing();
+  const shown = pane.open && !chat;
   if (worksheet) return null;
-  return <ToolButton hint={formatKeys(action("pdf.toggle-pane").keys)} label={pane.open ? "Hide files" : "Show files"} pressed={pane.open}
-    onClick={() => updatePdfPane(moduleId, { open: !pane.open })}><PanelRight /></ToolButton>;
+  return <ToolButton hint={formatKeys(action("pdf.toggle-pane").keys)} label={shown ? "Hide files" : "Show files"} pressed={shown}
+    onClick={() => updatePdfPane(moduleId, { open: !shown })}><PanelRight /></ToolButton>;
 }

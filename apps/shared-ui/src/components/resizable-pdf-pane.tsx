@@ -1,21 +1,29 @@
 import { useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
+import { useChatShowing } from "@/lib/agent/settings";
+import { cn } from "@/lib/utils";
 
 // Leave room for the main content when the container can fit both panes.
 const MIN_MAIN = 360;
 const clampWidth = (width: number) => Math.max(320, Math.min(4000, width));
 const paneWidth = (width: number) => `min(${width}px, max(320px, calc(100% - ${MIN_MAIN}px)))`;
 
-export function ResizablePdfPane({ width, onWidthChange, label, dividerLabel, paneRef, children }: {
+export function ResizablePdfPane({ width, onWidthChange, label, dividerLabel, paneRef, chat, hidden, children }: {
   width: number;
   onWidthChange: (width: number) => void;
   label: string;
   dividerLabel?: string;
   paneRef?: Ref<HTMLElement>;
+  /** The agent chat itself; every other pane gives way while it shows. */
+  chat?: boolean;
+  hidden?: boolean;
   children: ReactNode;
 }) {
+  const covered = useChatShowing() && !chat;
+  // Kept at its size and mounted, so scroll positions and open files stay.
+  const concealed = hidden || covered;
   return <>
-    <PdfPaneDivider label={dividerLabel} width={width} onWidthChange={onWidthChange} />
-    <aside ref={paneRef} aria-label={label} className="flex min-h-0 shrink-0 flex-col bg-background" style={{ width: paneWidth(width) }}>
+    {!concealed && <PdfPaneDivider label={dividerLabel} width={width} onWidthChange={onWidthChange} />}
+    <aside ref={paneRef} aria-label={label} className={cn("flex min-h-0 shrink-0 flex-col bg-background", concealed && "pointer-events-none invisible absolute inset-y-0 right-0 -z-10 opacity-0")} style={{ width: paneWidth(width) }}>
       {children}
     </aside>
   </>;

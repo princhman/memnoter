@@ -3,6 +3,7 @@ import { receiveDocumentDrop } from "./add-pdf";
 import { useBankGate } from "@/lib/question-bank";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
+import { agentPanel, useChatShowing } from "@/lib/agent/settings";
 import { setModulePage, setOpenedModule, useModulePage } from "@/lib/store";
 import { QuestionBank } from "./question-bank";
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
@@ -37,6 +38,18 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   // A remembered file that was since deleted falls back to the list.
   const active = docs.find(doc => doc.id === pane.active);
   const open = pane.open;
+  const chat = useChatShowing();
+  const shown = open && !chat;
+  // Closing the side panel closes Files too, not only the chat over it.
+  useEffect(() => {
+    let closed = agentPanel.state.closed;
+    const subscription = agentPanel.subscribe(() => {
+      if (agentPanel.state.closed === closed) return;
+      closed = agentPanel.state.closed;
+      updatePdfPane(moduleId, { open: false });
+    });
+    return () => subscription.unsubscribe();
+  }, [moduleId]);
   // The pane's width depends on its container (paneWidth uses %), so publish
   // the measured width for page-level overlays positioned beside it.
   const aside = useRef<HTMLElement>(null);
@@ -44,28 +57,28 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   useLayoutEffect(() => {
     const root = document.documentElement.style;
     const element = aside.current;
-    if (!open || !element) return;
+    if (!shown || !element) return;
     const publish = () => root.setProperty("--pdf-pane-width", `${element.getBoundingClientRect().width}px`);
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(element);
     return () => { observer.disconnect(); root.removeProperty("--pdf-pane-width"); };
-  }, [open, pane.width]);
+  }, [shown, pane.width]);
   useEffect(() => {
     if (worksheetOpen) return;
     return registerCommand({ id: "pdf.toggle-pane", title: "Toggle files panel", keywords: ["pdf"],
-      run: () => updatePdfPane(moduleId, { open: !pane.open }) });
-  }, [moduleId, pane.open, worksheetOpen]);
+      run: () => updatePdfPane(moduleId, { open: !shown }) });
+  }, [moduleId, shown, worksheetOpen]);
   useEffect(() => {
     if (worksheetOpen) return;
     const toggle = (event: KeyboardEvent) => {
       if (!matchesShortcut(event, action("pdf.toggle-pane").keys) || !acceptsPdfShortcut(event, [root.current])) return;
       event.preventDefault(); event.stopPropagation();
-      updatePdfPane(moduleId, { open: !pane.open });
+      updatePdfPane(moduleId, { open: !shown });
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [moduleId, pane.open, worksheetOpen]);
+  }, [moduleId, shown, worksheetOpen]);
   return <div ref={root} onDragOverCapture={event => {
     if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
   }} onDropCapture={event => {
