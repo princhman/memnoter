@@ -435,19 +435,23 @@ struct FilesView: View {
         loading = false
     }
     private func delete(_ document: LibraryDocument) {
-        mutate("delete_document", LibraryDocumentArgs(id: document.id)) {
-            guard document.kind == "handwriting" else { return }
-            try await HandwritingRecovery.discardDraft(of: document, in: directory)
+        let args = LibraryDocumentArgs(id: document.id)
+        guard document.kind == "handwriting" else { return mutate("delete_document", args) }
+        mutate {
+            try await HandwritingRecovery.deletingDraft(of: document, in: directory) {
+                try await client.write("delete_document", args)
+            }
         }
     }
-    private func mutate<A: Encodable & Sendable>(_ command: String, _ args: A,
-                                                 preparing: @escaping () async throws -> Void = {}) {
+    private func mutate<A: Encodable & Sendable>(_ command: String, _ args: A) {
+        mutate { try await client.write(command, args) }
+    }
+    private func mutate(_ change: @escaping () async throws -> Void) {
         saving = true
         Task {
             defer { saving = false }
             do {
-                try await preparing()
-                try await client.write(command, args)
+                try await change()
                 await reload()
             } catch { self.error = error.localizedDescription }
         }

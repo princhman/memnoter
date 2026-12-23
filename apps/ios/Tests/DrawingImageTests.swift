@@ -138,6 +138,22 @@ final class DrawingImageTests: XCTestCase {
         XCTAssertEqual(shown(59), 1600)
     }
 
+    @MainActor func testAPileOfVisiblePhotosStaysWithinTheMemoryBudget() async throws {
+        var shown: [UUID: UIImage] = [:]
+        let cache = DrawingImageCache { shown[$0] = $1 }
+        let photo = try DrawingImage.prepare(noisePhoto())
+        let pile = (0..<100).map { _ in
+            DrawingImage(id: UUID(), frame: CGRect(x: 0, y: 0, width: 800, height: 600), bytes: photo.bytes, pixelSize: photo.pixelSize)
+        }
+        cache.update(pile.map { .init(image: $0, pixels: 1600, distance: 0) })
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !pile.allSatisfy({ (shown[$0.id]?.size.width ?? 0) > 160 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(pile.allSatisfy { (shown[$0.id]?.size.width ?? 0) > 160 })
+        XCTAssertLessThanOrEqual(cache.sharpPixels, DrawingImageCache.pixelBudget)
+    }
+
     private func samplePNG() -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

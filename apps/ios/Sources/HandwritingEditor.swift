@@ -20,6 +20,7 @@ import SwiftUI
     private var pendingViewport: HandwritingViewport?
     private var idleSave: Task<Void, Never>?
     private var deadlineSave: Task<Void, Never>?
+    private var fullSave: Task<Void, Never>?
     private var write: Task<Void, any Error>?
     private var revision = 0
     private var savedRevision = 0
@@ -257,11 +258,15 @@ import SwiftUI
     }
 
     func closed() {
-        Self.openEditors.remove(self)
-        let draft = draft
-        Task { await draft.removeUnusedImages() }
-        // Files can now restore a draft that has no document.
-        if checkpointRevision != nil { NotificationCenter.default.post(name: .coreDidWrite, object: nil) }
+        for pending in [idleSave, deadlineSave, fullSave] { pending?.cancel() }
+        Task {
+            // A save still in flight can be replacing a deleted document.
+            while let write { try? await write.value }
+            await draft.removeUnusedImages()
+            Self.openEditors.remove(self)
+            // Files can now restore a draft that has no document.
+            if checkpointRevision != nil { NotificationCenter.default.post(name: .coreDidWrite, object: nil) }
+        }
     }
 
     func placeInitialViewport() {
@@ -609,9 +614,18 @@ import SwiftUI
 
     /// The checkpoint already protects every edit. A full save writes all the
     /// photos again, so it runs less often as they add up.
-    private func fullSaveIsDue(bytes: Int) -> Bool {
-        let megabytes = max(0, Double(bytes) / 1_048_576 - 4)
-        return lastFullSave.duration(to: .now) >= .seconds(megabytes * 4)
+    private func fullSaveDate(bytes: Int) -> ContinuousClock.Instant {
+        lastFullSave + .seconds(max(0, Double(bytes) / 1_048_576 - 4) * 4)
+    }
+
+    private func scheduleFullSave(at date: ContinuousClock.Instant) {
+        guard fullSave == nil else { return }
+        fullSave = Task { [weak self] in
+            do { try await Task.sleep(until: date, clock: .continuous) } catch { return }
+            guard let self else { return }
+            self.fullSave = nil
+            if self.revision != self.savedRevision { await self.save(.checkpoint) }
+        }
     }
 
     private func persistDraft(publishing: Bool) async throws {
@@ -634,7 +648,13 @@ import SwiftUI
         }.value
         try await draft.save(checkpoint, images: archive.images, revision: serial)
         checkpointRevision = generation
-        guard publishing || fullSaveIsDue(bytes: archive.images.reduce(ink.count) { $0 + $1.bytes.count }) else { return }
+        let due = fullSaveDate(bytes: archive.images.reduce(ink.count) { $0 + $1.bytes.count })
+        guard publishing || due <= .now else {
+            scheduleFullSave(at: due)
+            return
+        }
+        fullSave?.cancel()
+        fullSave = nil
 
         let saved: LibraryDocument
         do {
@@ -913,23 +933,37 @@ struct HandwritingEditor: View {
         let documents: [LibraryDocument] = try await client.call("list_documents", Empty())
         let known = Set(documents.map { DrawingDraftStore(directory: directory, moduleId: "handwriting:\($0.id)").url.lastPathComponent })
         let modules: [NoteModule] = try await client.call("modules", Empty())
-        for draft in drafts where !known.contains(draft.url.lastPathComponent) && !HandwritingModel.isEditing(draftAt: draft.url) {
-            guard let bytes = try await draft.load() else { continue }
-            let decoded = await Task.detached(priority: .utility) {
-                try? HandwritingArchive.decodeRecovery(bytes, imageFiles: draft.imageFiles)
-            }.value
-            // Leave a draft this version can't read for one that can.
-            guard let (archive, recovery) = decoded else { continue }
-            let name = recovery.name.isEmpty ? "Recovered handwriting.memink" : recovery.name
-            _ = try await archive.addDocument(named: name, in: modules.first { $0.id == recovery.moduleId }?.id, client: client)
-            try await draft.remove(through: .max)
-            await draft.removeUnusedImages()
+        var failure: (any Error)?
+        for draft in drafts where !known.contains(draft.url.lastPathComponent) {
+            // One draft that can't be stored must not hold back the others.
+            do { try await restore(draft, modules: modules, client: client) } catch { failure = error }
         }
+        if let failure { throw failure }
     }
 
-    /// Deleting the file on this device also discards its unsaved ink.
-    static func discardDraft(of document: LibraryDocument, in directory: URL) async throws {
+    private static func restore(_ draft: DrawingDraftStore, modules: [NoteModule], client: CoreClient) async throws {
+        guard !deleting.contains(draft.url), !HandwritingModel.isEditing(draftAt: draft.url),
+              let bytes = try await draft.load() else { return }
+        let decoded = await Task.detached(priority: .utility) {
+            try? HandwritingArchive.decodeRecovery(bytes, imageFiles: draft.imageFiles)
+        }.value
+        // Leave a draft this version can't read for one that can.
+        guard let (archive, recovery) = decoded else { return }
+        let name = recovery.name.isEmpty ? "Recovered handwriting.memink" : recovery.name
+        _ = try await archive.addDocument(named: name, in: modules.first { $0.id == recovery.moduleId }?.id, client: client)
+        try await draft.remove(through: .max)
+        await draft.removeUnusedImages()
+    }
+
+    private static var deleting: Set<URL> = []
+
+    /// Deleting the file on this device also discards its unsaved ink, once
+    /// the deletion has gone through.
+    static func deletingDraft(of document: LibraryDocument, in directory: URL, _ delete: () async throws -> Void) async throws {
         let draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(document.id)")
+        deleting.insert(draft.url)
+        defer { deleting.remove(draft.url) }
+        try await delete()
         try await draft.remove(through: .max)
         await draft.removeUnusedImages()
     }

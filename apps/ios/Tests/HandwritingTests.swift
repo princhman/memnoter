@@ -300,6 +300,7 @@ final class HandwritingTests: XCTestCase {
         XCTAssertNotNil(model.error)
         do {
             model.closed()
+            try await Task.sleep(for: .milliseconds(100))
             try await HandwritingRecovery.restore(in: root, client: client)
             XCTFail("The replacement cannot be stored yet")
         } catch {}

@@ -27,6 +27,9 @@ import UIKit
     private var unreadable: Set<UUID> = []
     private let display: (UUID, UIImage?) -> Void
     private(set) var sharpPixels = 0
+    /// Below 1 when the visible images alone would exceed the budget, as in a
+    /// pile of pasted photos.
+    private var detail: CGFloat = 1
 
     init(display: @escaping (UUID, UIImage?) -> Void) {
         self.display = display
@@ -38,16 +41,34 @@ import UIKit
 
     func update(_ requests: [Request]) {
         self.requests = requests.sorted { $0.distance < $1.distance }
+        detail = 1
+        while visiblePixels() > Self.pixelBudget { detail *= 0.7 }
         let ids = Set(requests.map(\.image.id))
         small = small.filter { ids.contains($0.key) }
         for id in Array(sharp.keys) where !ids.contains(id) { dropSharp(id) }
         decodeNext()
     }
 
-    private static func edge(for request: Request) -> Int {
+    private func edge(for request: Request) -> Int {
         let size = request.image.pixelSize
-        let pixels = min(request.pixels, max(size.width, size.height))
-        return edges.first { CGFloat($0) >= pixels } ?? edges[edges.count - 1]
+        let pixels = min(request.pixels, max(size.width, size.height)) * detail
+        return Self.edges.first { CGFloat($0) >= pixels } ?? Self.edges[Self.edges.count - 1]
+    }
+
+    private static func scale(_ image: DrawingImage, edge: Int) -> CGFloat {
+        min(1, CGFloat(edge) / max(image.pixelSize.width, image.pixelSize.height))
+    }
+
+    private static func pixels(_ image: DrawingImage, edge: Int) -> Int {
+        let scale = scale(image, edge: edge)
+        return Int(image.pixelSize.width * scale) * Int(image.pixelSize.height * scale)
+    }
+
+    private func visiblePixels() -> Int {
+        requests.prefix { $0.distance == 0 }.reduce(0) { total, request in
+            let edge = edge(for: request)
+            return edge > Self.smallEdge ? total + Self.pixels(request.image, edge: edge) : total
+        }
     }
 
     private static func pixels(_ image: UIImage) -> Int { image.cgImage.map { $0.width * $0.height } ?? 0 }
@@ -57,16 +78,19 @@ import UIKit
     private func nextWork() -> Work? {
         for request in requests where request.distance <= Self.preloadDistance {
             let id = request.image.id
-            let edge = Self.edge(for: request)
+            let edge = edge(for: request)
+            if edge <= Self.smallEdge, sharp[id] != nil, sharpPixels > Self.pixelBudget, small[id] != nil {
+                dropSharp(id)
+                display(id, small[id])
+            }
             guard edge > Self.smallEdge, !decoding.contains(id), !unreadable.contains(id) else { continue }
             let size = request.image.pixelSize
-            let scale = min(1, CGFloat(edge) / max(size.width, size.height))
-            let needed = Int(size.width * scale) * Int(size.height * scale)
+            let needed = Self.pixels(request.image, edge: edge)
             let work = Work(image: request.image, edge: edge)
             if let current = sharp[id] {
                 let side = Self.longestSide(current)
                 // Allow for the rounding in a decoded thumbnail's size.
-                let tooSmall = side + 1 < Int(max(size.width, size.height) * scale)
+                let tooSmall = side + 1 < Int(max(size.width, size.height) * Self.scale(request.image, edge: edge))
                 let tooLarge = sharpPixels > Self.pixelBudget && needed < Self.pixels(current)
                 if tooSmall || tooLarge { return work }
             } else if request.distance == 0 || sharpPixels + needed <= Self.pixelBudget {
@@ -111,7 +135,7 @@ import UIKit
         display(id, self.image(for: id))
     }
 
-    /// Visible images always stay sharp. The farthest ones go first.
+    /// Visible images keep the detail that fits. The farthest ones go first.
     private func trim(to budget: Int) {
         for request in requests.reversed() {
             guard sharpPixels > budget, request.distance > 0 else { return }
