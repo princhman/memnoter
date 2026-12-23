@@ -117,12 +117,14 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   // Files closes its preview, and the full-screen page offers the way beside the note.
   await pane.getByRole("button", { name: "All files" }).click();
   await pane.getByRole("link", { name: "Files", exact: true }).click();
+  await page.waitForURL(/\/files(\?|$)/);
   const preview = page.getByRole("complementary", { name: "File preview" });
-  await page.getByText("Lecture", { exact: true }).first().click();
+  const row = page.locator("[data-files-view] [data-file-browser]").getByText("Lecture", { exact: true });
+  await row.click();
   await preview.locator("[data-recording]").waitFor();
   await preview.getByRole("button", { name: "Close preview" }).click();
   await preview.waitFor({ state: "detached" });
-  await page.getByText("Lecture", { exact: true }).first().click();
+  await row.click();
   await preview.getByRole("button", { name: "Open full screen" }).click();
   await page.waitForURL(/\/files\/live/);
   await page.getByRole("button", { name: "Open beside note" }).click();

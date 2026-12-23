@@ -36,7 +36,8 @@ export function useLectureStatus() {
       void queryClient.invalidateQueries({ queryKey: statusKey });
       void queryClient.invalidateQueries({ queryKey: ["recording-transcript"] });
       void queryClient.invalidateQueries({ queryKey: ["recording-progress"] });
-    });
+    // Without events the polling below still catches up.
+    }).catch(() => () => {});
     return () => { void unlisten.then(stop => stop()); };
   }, [enabled]);
   return useQuery({
