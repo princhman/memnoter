@@ -191,7 +191,20 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     const message = chat.getByRole("textbox", { name: "Message" });
     await message.fill("Half a question");
     assert.deepEqual(await chat.getByRole("tab", { name: "Chat" }).boundingBox(), at, "tabs stay put");
-    await chat.getByRole("button", { name: "Past chats" }).waitFor();
+
+    // The chat's name sits where the note's does, and leads to past chats and back.
+    const title = chat.getByRole("button", { name: "Chat: New chat. Show past chats" });
+    const line = await title.boundingBox();
+    await title.click();
+    await chat.getByText("No past chats yet.").waitFor();
+    const back = chat.getByRole("button", { name: "Chat: New chat. Back to chat" });
+    assert.deepEqual(await back.boundingBox(), line);
+    await back.click();
+    await message.waitFor();
+    await chat.getByRole("tab", { name: "Note" }).click();
+    const note = await panelOf(page).getByRole("button", { name: /^Note: Algebra/ }).boundingBox();
+    assert.deepEqual([note.x, note.y, note.height], [line.x, line.y, line.height]);
+    await tab(page, "Chat").click();
 
     // Arrow keys move along the tabs, and focus follows into the other box.
     await chat.getByRole("tab", { name: "Note" }).click();
@@ -223,5 +236,25 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     await button(page, "Show side panel").click();
     await page.getByRole("button", { name: "Close side panel" }).click();
     await button(page, "Show side panel").waitFor();
+  });
+});
+
+test("a zoom chosen for a wider pane fits a narrower one and stays saved", async () => {
+  await reader(false, async page => {
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("pdf-view:other")));
+    const fits = () => panelOf(page).locator(".pdf-viewport").evaluate(element => element.querySelector(".pdf-page").getBoundingClientRect().width <= element.clientWidth + 1);
+    await page.evaluate(() => localStorage.setItem("pdf-view:other", JSON.stringify({ page: 1, zoom: 2.5, width: 1200 })));
+    await button(page, "Show side panel").click();
+    await tab(page, "Files").click();
+    await panelOf(page).getByText("Other", { exact: true }).click();
+    await panelOf(page).locator(".pdf-page canvas").first().waitFor();
+    await page.waitForTimeout(300);
+    assert.ok(await fits(), "the page fits the pane");
+    assert.deepEqual([(await stored()).zoom, (await stored()).width], [2.5, 1200]);
+
+    // A zoom picked here is this pane's own.
+    await panelOf(page).getByRole("button", { name: "Zoom in" }).click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("pdf-view:other")).width < 1200);
+    assert.ok((await stored()).zoom < 2.5);
   });
 });

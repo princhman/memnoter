@@ -19,7 +19,8 @@ const MAX_MESSAGES = 1500;
 
 export function titleFrom(message: string) {
   const line = message.trim().split("\n")[0];
-  return line.length > 60 ? `${line.slice(0, 60).trimEnd()}…` : line;
+  // The list and the title line shorten it to the space they have.
+  return line.length > 200 ? `${line.slice(0, 200).trimEnd()}…` : line;
 }
 
 export async function listChats(chats: Runtime["chats"]) {

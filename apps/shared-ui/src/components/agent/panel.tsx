@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { History, SquarePen } from "lucide-react";
+import { SquarePen } from "lucide-react";
 import { ResizablePdfPane } from "@/components/resizable-pdf-pane";
+import { PanelTitle, PanelTitleRow } from "@/components/panel-title";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { chat, newChat, restore, send, showChat, showHistory } from "@/lib/agent/chat";
@@ -29,12 +30,15 @@ function Empty() {
   </div>;
 }
 
-function Controls() {
+// The chat's name, which opens past chats and leads back from them.
+function Title() {
   const view = useSelector(chat, state => state.view);
-  return <>
-    <ToolButton label="Past chats" pressed={view === "history"} onClick={() => view === "history" ? showChat() : void showHistory()}><History /></ToolButton>
-    <ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>
-  </>;
+  const title = useSelector(chat, state => state.title) || "New chat";
+  const past = view === "history";
+  return <PanelTitleRow>
+    <PanelTitle aria-label={`Chat: ${title}. ${past ? "Back to chat" : "Show past chats"}`} aria-expanded={past}
+      className="aria-expanded:[&>svg]:rotate-180" onClick={() => past ? showChat() : void showHistory()}>{title}</PanelTitle>
+  </PanelTitleRow>;
 }
 
 // The page's floating outline sits at the window's edge and must clear the panel.
@@ -61,7 +65,8 @@ export default function AgentPanel({ visible }: { visible: boolean }) {
 
   return <ResizablePdfPane chat hidden={!visible} paneRef={visible ? clearOutline : undefined} width={width} onWidthChange={setPanelWidth} label="Agent chat" dividerLabel="Resize agent chat">
     <div className="flex min-h-0 flex-1 flex-col text-sm">
-      <SidePanelTabs tab="chat" controls={<Controls />} />
+      <SidePanelTabs tab="chat" controls={<ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>} />
+      <Title />
       {view === "history" ? <HistoryList /> : <>
         {empty ? <Empty /> : <Conversation />}
         {saveError && <p role="alert" className="px-4 text-destructive">{saveError}</p>}

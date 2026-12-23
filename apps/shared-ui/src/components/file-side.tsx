@@ -1,6 +1,6 @@
 // The note or another file beside a full-page file.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronLeft, NotebookText } from "lucide-react";
+import { ChevronLeft, NotebookText } from "lucide-react";
 import { useChatShowing } from "@/lib/agent/settings";
 import { registerCommand } from "@/lib/commands";
 import type { DocumentRecord } from "@/lib/documents";
@@ -14,6 +14,7 @@ import { SidePanelTabs, useSideTabbed } from "./side-panel-tabs";
 import { useDocuments } from "@/lib/use-documents";
 import { DocumentViewer } from "./document-viewer";
 import { FileBrowser } from "./file-browser";
+import { PanelTitle, PanelTitleRow } from "./panel-title";
 import { PdfFileList } from "./pdf-file-list";
 import { PdfQuoteControls } from "./pdf-quote-controls";
 import { ResizablePdfPane } from "./resizable-pdf-pane";
@@ -44,10 +45,10 @@ function SideNote({ doc, side }: { doc: DocumentRecord; side: FileSide }) {
   const takesQuotes = module.id === doc.moduleId;
   return <div data-pdf-note={module.id} className="relative flex min-h-0 flex-1 flex-col">
     {takesQuotes && <><PdfQuoteNavigation moduleId={module.id} /><PdfQuoteControls moduleId={module.id} /></>}
-    <div className="flex h-9 shrink-0 items-center bg-background px-1.5">
+    <PanelTitleRow>
       <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="min-w-0 shrink gap-1" aria-label={`Note: ${noteName(module.name)}. Show another note`} />}>
-          <span className="truncate">{noteName(module.name)}</span><ChevronDown className="text-muted-foreground" />
+        <DropdownMenuTrigger render={<PanelTitle aria-label={`Note: ${noteName(module.name)}. Show another note`} />}>
+          {noteName(module.name)}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-80 w-auto min-w-48 overflow-y-auto">
           <DropdownMenuRadioGroup value={module.id} onValueChange={value => choose(String(value))}>
@@ -55,7 +56,7 @@ function SideNote({ doc, side }: { doc: DocumentRecord; side: FileSide }) {
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
+    </PanelTitleRow>
     <div className="app-scroll-container min-h-0 flex-1 overflow-y-auto overscroll-contain py-4 pr-8 pl-4" aria-label={noteName(module.name)}>
       <Tiptap key={module.id} moduleId={module.id} beside />
     </div>
