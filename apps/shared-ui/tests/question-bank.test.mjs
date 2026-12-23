@@ -222,5 +222,17 @@ test('PDF crops create nested revisioned questions through the gated real core a
     const updated = await call('question_bank_get', { moduleId: module });
     const mixed = Object.values(updated.attempts).find(attempt => attempt.title === 'Mixed practice');
     assert.deepEqual(mixed.questions.map(pin => pin.questionId), [firstMotion, secondMotion, forcesQuestion]);
+
+    await page.getByRole('navigation', { name: 'breadcrumb' })
+      .getByRole('button', { name: 'Questions', exact: true }).click();
+    const worksheets = page.getByRole('region', { name: 'Worksheets', exact: true });
+    await worksheets.getByRole('button', { name: 'Actions for Motion', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Delete worksheet', exact: true }).click();
+    const confirm = page.getByRole('dialog', { name: 'Delete worksheet?', exact: true });
+    await confirm.getByRole('button', { name: 'Delete worksheet', exact: true }).click();
+    await worksheets.getByTitle('Motion', { exact: true }).waitFor({ state: 'detached' });
+    await worksheets.getByTitle('Mixed practice', { exact: true }).waitFor();
+    const remaining = Object.values((await call('question_bank_get', { moduleId: module })).attempts).filter(attempt => !attempt.deleted);
+    assert.deepEqual(remaining.map(attempt => attempt.title), ['Mixed practice']);
   } finally {await browser?.close();await server?.close();child.stdin.end();await new Promise(resolve=>child.on('exit',resolve));}
 });

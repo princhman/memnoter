@@ -164,6 +164,28 @@ pub fn finish(core: &Core, module: String, attempt_id: String) -> Result<SaveRec
     Ok(SaveReceipt { bank })
 }
 
+/// Remove a worksheet and its answers from every device. The attempt itself
+/// stays as a tombstone: older apps require its pins, and it hides answers
+/// another device was still writing offline.
+pub fn delete(core: &Core, module: String, attempt_id: String) -> Result<SaveReceipt, CoreError> {
+    let (bank, ()) = write(core, &module, None, |txn, root, bank| {
+        if !bank.attempts.contains_key(&attempt_id) {
+            return Err("This worksheet is unavailable".into());
+        }
+        let attempts = shared_map(txn, root, "attempts")?;
+        let attempt = shared_map(txn, &attempts, &attempt_id)?;
+        attempt.insert(txn, "deleted", true);
+        let answers = shared_map(txn, root, "answers")?;
+        for (key, answer) in &bank.answers {
+            if answer.attempt_id == attempt_id {
+                answers.remove(txn, key);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(SaveReceipt { bank })
+}
+
 fn editable(attempt: &Attempt) -> CommandResult<()> {
     if attempt.finished {
         return Err("Finished worksheet answers are read-only".into());

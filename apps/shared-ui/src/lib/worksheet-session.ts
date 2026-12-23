@@ -247,3 +247,29 @@ export function useCreateWorksheet(moduleId: string) {
     return receipt.attemptId;
   });
 }
+/** Removes the worksheet and its answers everywhere, with any local drafts. */
+export function useDeleteWorksheet(moduleId: string) {
+  return async (attemptId: string) => {
+    const session = sessionFor(moduleId, attemptId);
+    await flush(session);
+    await writeOperation(async permit => {
+      assertWritable(permit);
+      const receipt = await call<{ bank: Bank }>("worksheet_attempt_delete", { moduleId, attemptId });
+      queryClient.setQueryData<Bank | null>(bankKey(moduleId), current => current ? {
+        ...current,
+        attempts: { ...current.attempts, [attemptId]: receipt.bank.attempts[attemptId] },
+        answers: Object.fromEntries(Object.entries(current.answers).filter(([, answer]) => answer.attemptId !== attemptId)),
+      } : receipt.bank);
+    });
+    // A draft that could not be saved would otherwise block every later flush.
+    publish(session, { drafts: {}, values: {}, errors: {}, error: "" });
+    backup(session);
+    sessions.delete(storageKey(moduleId, attemptId));
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (/^worksheet-(inline-)?drawing:/.test(key) && key.includes(attemptId)) localStorage.removeItem(key);
+      }
+    } catch { /* Local drawing drafts are only a backup. */ }
+    void refreshBankIndex(moduleId);
+  };
+}

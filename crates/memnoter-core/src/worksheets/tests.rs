@@ -1293,6 +1293,67 @@ fn offline_answer_replacements_converge_without_losing_either_devices_text_or_im
 }
 
 #[test]
+fn a_deleted_worksheet_stays_deleted_when_another_device_answers_it_offline() {
+    let (_dir, core, module) = core();
+    let (_peer_dir, peer, _) = self::core();
+    let value = fixture();
+    let bank: Bank = serde_json::from_value(value.clone()).unwrap();
+    let owner = bank.answers.values().next().unwrap().clone();
+    assets(&core, &module, &bank);
+    content::add_update(&core.db, module.clone(), bytes(&document(&value))).unwrap();
+    sync::sync_enable(&core.db, "account".into()).unwrap();
+    sync::sync_enable(&peer.db, "account".into()).unwrap();
+    replicate(&core, &peer, &module, 1);
+    let question = owner_question(&bank, &owner);
+    let kept = attempts::create(&core, module.clone(), "Kept".into(), vec![question])
+        .unwrap()
+        .attempt_id;
+
+    attempts::delete(&core, module.clone(), owner.attempt_id.clone()).unwrap();
+    attempts::delete(&core, module.clone(), owner.attempt_id.clone()).unwrap(); // retry is harmless
+    let answer = |device: &Core| {
+        let loaded = attempts::load_answer_document(
+            device,
+            module.clone(),
+            owner.attempt_id.clone(),
+            owner.revision_id.clone(),
+            owner.leaf_part_id.clone(),
+        )?;
+        let expected = serde_json::to_value(loaded).unwrap()["expected"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        attempts::save_answer_document(
+            device,
+            module.clone(),
+            owner.attempt_id.clone(),
+            owner.revision_id.clone(),
+            owner.leaf_part_id.clone(),
+            answer_doc("Written offline", None, None),
+            expected,
+        )
+    };
+    assert!(answer(&core).is_err());
+    answer(&peer).unwrap();
+    replicate(&peer, &core, &module, 3);
+    replicate(&core, &peer, &module, 5);
+
+    let merged = bank::get(&core, module.clone()).unwrap().unwrap();
+    assert!(merged.attempts[&owner.attempt_id].deleted);
+    assert!(!merged.attempts[&kept].deleted);
+    assert!(merged
+        .answers
+        .values()
+        .all(|answer| answer.attempt_id != owner.attempt_id));
+    assert_eq!(merged.questions, bank.questions);
+    assert_eq!(bank::get(&peer, module).unwrap(), Some(merged));
+}
+
+fn owner_question(bank: &Bank, owner: &Answer) -> String {
+    bank.revisions[&owner.revision_id].question_id.clone()
+}
+
+#[test]
 fn first_bank_questions_created_offline_on_two_devices_both_survive_sync() {
     let (_dir, core, module) = core();
     let (_peer_dir, peer, _) = self::core();
