@@ -623,6 +623,9 @@ import SwiftUI
         fullSave = Task { [weak self] in
             do { try await Task.sleep(until: date, clock: .continuous) } catch { return }
             guard let self else { return }
+            // A checkpoint in flight may have found this save already scheduled.
+            while let write = self.write { try? await write.value }
+            guard !Task.isCancelled else { return }
             self.fullSave = nil
             if self.revision != self.savedRevision { await self.save(.checkpoint) }
         }
