@@ -96,6 +96,7 @@ private enum FolderNaming: Identifiable {
 
 struct FilesView: View {
     let client: CoreClient
+    let directory: URL
     let modules: [NoteModule]
     @Binding var moduleFilter: String?
     let busy: Bool
@@ -175,7 +176,7 @@ struct FilesView: View {
         .alert("Delete file?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete file", role: .destructive) {
                 guard let document = deleting else { return }
-                mutate("delete_document", LibraryDocumentArgs(id: document.id))
+                delete(document)
                 deleting = nil
             }
             Button("Cancel", role: .cancel) { deleting = nil }
@@ -417,6 +418,9 @@ struct FilesView: View {
     }
     private func reload() async {
         do {
+            var recoveryError: String?
+            do { try await HandwritingRecovery.restore(in: directory, client: client) }
+            catch { recoveryError = "Couldn't restore unsaved handwriting: \(error.localizedDescription)" }
             let result: [LibraryDocument] = try await client.call("list_documents", Empty())
             let folders: [FileFolderRecord] = try await client.call("file_folder_items", Empty())
             let ownership = (try? await client.call("document_ownership_moves_enabled", Empty(), as: Bool.self)) ?? false
@@ -425,16 +429,24 @@ struct FilesView: View {
             documents = result
             if let previewId { previewChanged?(result.first { $0.id == previewId }) }
             canChangeOwner = ownership
-            error = nil
+            error = recoveryError
         } catch is CancellationError { return }
         catch { self.error = error.localizedDescription }
         loading = false
     }
-    private func mutate<A: Encodable & Sendable>(_ command: String, _ args: A) {
+    private func delete(_ document: LibraryDocument) {
+        mutate("delete_document", LibraryDocumentArgs(id: document.id)) {
+            guard document.kind == "handwriting" else { return }
+            try await HandwritingRecovery.discardDraft(of: document, in: directory)
+        }
+    }
+    private func mutate<A: Encodable & Sendable>(_ command: String, _ args: A,
+                                                 preparing: @escaping () async throws -> Void = {}) {
         saving = true
         Task {
             defer { saving = false }
             do {
+                try await preparing()
                 try await client.write(command, args)
                 await reload()
             } catch { self.error = error.localizedDescription }

@@ -448,7 +448,8 @@ struct WorksheetToolPalette<Model: WorksheetToolPaletteModel>: View {
                 .frame(width: 36, height: 36)
                 .background(selected ? Color("BrandAccent").opacity(0.22) : .clear, in: selectionShape(compactRadius: 10))
                 .contentShape(Rectangle())
-                .transaction { $0.animation = nil }
+                // Limited to selection: docking must still move the icon with its button.
+                .animation(nil, value: selected)
         }
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])

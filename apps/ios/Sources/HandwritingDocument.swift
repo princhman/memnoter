@@ -1,3 +1,4 @@
+import MemnoterCore
 import PencilKit
 
 enum HandwritingLayout: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -10,8 +11,7 @@ enum HandwritingLayout: String, Codable, CaseIterable, Identifiable, Sendable {
     @MainActor func create(in moduleId: String, client: CoreClient) async throws -> LibraryDocument {
         let archive = HandwritingArchive(layout: self, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [])
         let name = "Untitled \(self == .continuous ? "handwriting" : "whiteboard").memink"
-        let document = try await HandwritingArchive.addDocument(archive.encoded(includePreview: false),
-                                                                 named: name, in: moduleId, client: client)
+        let document = try await archive.addDocument(named: name, in: moduleId, includePreview: false, client: client)
         NotificationCenter.default.post(name: .coreDidWrite, object: nil)
         return document
     }
@@ -23,13 +23,39 @@ struct HandwritingArchive: Sendable {
         let path, name: String
     }
 
-    static func addDocument(_ bytes: Data, named name: String, in moduleId: String?, client: CoreClient) async throws -> LibraryDocument {
+    private struct Save: Encodable, Sendable {
+        let id, path, expectedContentId: String
+        let resolveConflict: Bool
+    }
+
+    func addDocument(named name: String, in moduleId: String?, includePreview: Bool = true, ink: Data? = nil,
+                     client: CoreClient) async throws -> LibraryDocument {
+        try await withFile(includePreview: includePreview, ink: ink) { path in
+            try await client.call("add_document", Import(moduleId: moduleId, path: path, name: name))
+        }
+    }
+
+    func save(over document: LibraryDocument, basedOn base: String, ink: Data, client: CoreClient) async throws -> LibraryDocument {
+        try await withFile(includePreview: true, ink: ink) { path in
+            do {
+                return try await client.call("save_document_file", Save(id: document.id, path: path, expectedContentId: base, resolveConflict: false))
+            } catch MemnoterError.Storage(message: "STALE_DOCUMENT_CONTENT") {
+                return try await client.call("save_document_file", Save(id: document.id, path: path, expectedContentId: base, resolveConflict: true))
+            }
+        }
+    }
+
+    /// Hands core a file, so a board full of photos never sits in memory as text.
+    private func withFile<Result: Sendable>(includePreview: Bool, ink: Data?,
+                                            _ body: (String) async throws -> Result) async throws -> Result {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("Handwriting.memink")
-        try bytes.write(to: url)
-        return try await client.call("add_document", Import(moduleId: moduleId, path: url.path, name: name))
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try write(to: url, includePreview: includePreview, ink: ink)
+        }.value
+        return try await body(url.path)
     }
 
     // MNINK001 + two little-endian UInt32 section lengths, then the JSON
@@ -52,7 +78,13 @@ struct HandwritingArchive: Sendable {
         let originX: Double
         let originY: Double
         let viewport: HandwritingViewport?
-        let recoveryBase: String?
+        var recovery: Recovery? = nil
+    }
+
+    /// Only local drafts carry this. The base revision resolves a later sync
+    /// conflict. The name and module bring ink back if its document is gone.
+    struct Recovery: Codable, Sendable {
+        let base, name, moduleId: String
     }
 
     let layout: HandwritingLayout
@@ -63,45 +95,56 @@ struct HandwritingArchive: Sendable {
     let images: [DrawingImage]
 
     func encoded(includePreview: Bool = true, ink: Data? = nil) throws -> Data {
-        let native = ink ?? drawing.dataRepresentation()
+        try contentChunks(includePreview: includePreview, ink: ink).reduce(into: Data()) { $0.append($1) }
+    }
+
+    private func write(to url: URL, includePreview: Bool, ink: Data?) throws {
+        let chunks = try contentChunks(includePreview: includePreview, ink: ink)
+        try Data().write(to: url)
+        let file = try FileHandle(forWritingTo: url)
+        defer { try? file.close() }
+        for chunk in chunks { try file.write(contentsOf: chunk) }
+    }
+
+    private func contentChunks(includePreview: Bool, ink: Data?) throws -> [Data] {
+        let ink = ink ?? drawing.dataRepresentation()
         let preview = includePreview ? thumbnail() ?? Data() : Data()
-        return try container(ink: native, preview: preview, recoveryBase: nil)
-    }
-
-    // A recovery checkpoint has no sync size limit and needs no thumbnail.
-    // Its base revision allows the editor to resolve a later sync conflict.
-    func recoveryBytes(ink: Data, basedOn contentId: String) throws -> Data {
-        try container(ink: ink, preview: Data(), recoveryBase: contentId)
-    }
-
-    private func container(ink: Data, preview: Data, recoveryBase: String?) throws -> Data {
-        let version: Version = images.isEmpty ? .inkOnly : .images
-        let manifest = try JSONEncoder().encode(Manifest(version: version.rawValue, layout: layout, paper: paper,
-                                                         originX: origin.x, originY: origin.y, viewport: viewport,
-                                                         recoveryBase: recoveryBase))
         let imageSection = try DrawingImageSection.Encoded(images)
-        if recoveryBase == nil {
-            try Self.checkSize(ink: ink.count, manifest: manifest.count, preview: preview.count, imageSection: imageSection.byteCount)
-        }
-        var bytes = Self.magic
-        bytes.reserveCapacity(Self.headerBytes + manifest.count + preview.count + imageSection.byteCount + ink.count)
-        for length in [manifest.count, preview.count] {
-            var littleEndian = UInt32(length).littleEndian
-            withUnsafeBytes(of: &littleEndian) { bytes.append(contentsOf: $0) }
-        }
-        bytes.append(manifest)
-        bytes.append(preview)
-        imageSection.append(to: &bytes)
-        bytes.append(ink)
-        return bytes
+        let manifest = try manifest()
+        try Self.checkSize(ink: ink.count, manifest: manifest.count, preview: preview.count, imageSection: imageSection.byteCount)
+        return Self.header(manifest: manifest, preview: preview) + imageSection.chunks() + [ink]
     }
 
-    /// Reserve the manifest budget because the viewport can change while a
-    /// paste is loading. Measure the prospective ink, thumbnail and image bytes.
+    // A recovery checkpoint has no sync size limit and needs no thumbnail. Its
+    // images stay in their own files, which a later checkpoint doesn't rewrite.
+    func recoveryBytes(ink: Data, _ recovery: Recovery) throws -> Data {
+        var manifest = try manifest(recovery)
+        if manifest.count > Self.maxManifestBytes {
+            manifest = try self.manifest(Recovery(base: recovery.base, name: "", moduleId: recovery.moduleId))
+        }
+        let images = try DrawingImageSection.Encoded(images).chunks(includingImages: false)
+        return (Self.header(manifest: manifest, preview: Data()) + images + [ink]).reduce(into: Data()) { $0.append($1) }
+    }
+
+    private func manifest(_ recovery: Recovery? = nil) throws -> Data {
+        let version: Version = images.isEmpty ? .inkOnly : .images
+        return try JSONEncoder().encode(Manifest(version: version.rawValue, layout: layout, paper: paper,
+                                                 originX: origin.x, originY: origin.y, viewport: viewport, recovery: recovery))
+    }
+
+    private static func header(manifest: Data, preview: Data) -> [Data] {
+        let lengths = [manifest.count, preview.count].map { length in
+            withUnsafeBytes(of: UInt32(length).littleEndian) { Data($0) }
+        }
+        return [magic] + lengths + [manifest, preview]
+    }
+
+    /// Reserve the manifest and thumbnail budgets because the viewport and ink
+    /// can change while a paste is loading. Measure the ink and image bytes.
     func checkPasteSize() throws {
         let imageSection = try DrawingImageSection.Encoded(images)
         try Self.checkSize(ink: drawing.dataRepresentation().count, manifest: Self.maxManifestBytes,
-                           preview: thumbnail()?.count ?? 0, imageSection: imageSection.byteCount)
+                           preview: Self.maxPreviewBytes, imageSection: imageSection.byteCount)
     }
 
     static func checkSize(ink: Int, manifest: Int, preview: Int, imageSection: Int) throws {
@@ -111,17 +154,25 @@ struct HandwritingArchive: Sendable {
     static func decode(_ bytes: Data, maximumSupportedVersion: Version = .images) throws -> Self {
         guard bytes.count <= maxBytes else { throw Failure.tooLarge }
         let decoded = try decodeContainer(bytes, maximumSupportedVersion: maximumSupportedVersion)
-        guard decoded.recoveryBase == nil else { throw CocoaError(.fileReadCorruptFile) }
+        guard decoded.recovery == nil else { throw CocoaError(.fileReadCorruptFile) }
         return decoded.archive
     }
 
-    static func decodeRecovery(_ bytes: Data) throws -> (archive: Self, base: String) {
-        let decoded = try decodeContainer(bytes, maximumSupportedVersion: .images)
-        guard let base = decoded.recoveryBase, !base.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-        return (decoded.archive, base)
+    static func decodeRecovery(_ bytes: Data, imageFiles: URL) throws -> (archive: Self, recovery: Recovery) {
+        let decoded = try decodeContainer(bytes, maximumSupportedVersion: .images, imageFiles: imageFiles)
+        guard let recovery = decoded.recovery, !recovery.base.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        return (decoded.archive, recovery)
     }
 
-    private static func decodeContainer(_ bytes: Data, maximumSupportedVersion: Version) throws -> (archive: Self, recoveryBase: String?) {
+    /// Whether a local draft holds handwriting rather than a note's drawing.
+    static func isArchive(at url: URL) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        return (try? file.read(upToCount: magic.count)) == magic
+    }
+
+    private static func decodeContainer(_ bytes: Data, maximumSupportedVersion: Version,
+                                        imageFiles: URL? = nil) throws -> (archive: Self, recovery: Recovery?) {
         let sections = try sectionLengths(bytes.prefix(headerBytes))
         let start = headerBytes + sections.manifest + sections.preview
         guard start < bytes.count else { throw CocoaError(.fileReadCorruptFile) }
@@ -132,7 +183,8 @@ struct HandwritingArchive: Sendable {
               manifest.layout == .whiteboard || (manifest.originX == 0 && manifest.originY == 0) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let imageSection = try DrawingImageSection.read(in: bytes, at: start, expectingImages: version == .images)
+        let imageSection = try DrawingImageSection.read(in: bytes, at: start, expectingImages: version == .images,
+                                                       imageFiles: imageFiles)
         if manifest.layout == .continuous {
             guard imageSection.images.allSatisfy({ $0.frame.minX >= 0 && $0.frame.minY >= 0 }) else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -141,7 +193,7 @@ struct HandwritingArchive: Sendable {
         let drawing = try PKDrawing(data: bytes.subdata(in: imageSection.inkOffset..<bytes.count))
         return (Self(layout: manifest.layout, paper: manifest.paper,
                      origin: CGPoint(x: manifest.originX, y: manifest.originY), drawing: drawing,
-                     viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil }, images: imageSection.images), manifest.recoveryBase)
+                     viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil }, images: imageSection.images), manifest.recovery)
     }
 
     // The Files list only reads the prefix and thumbnail, even for a large board.
