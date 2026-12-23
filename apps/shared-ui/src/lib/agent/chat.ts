@@ -354,7 +354,11 @@ export async function openChat(id: string) {
     await writes;
     const stored = await readChat(runtime.chats, id);
     if (current !== generation) return;
-    if (!stored) { keepLast(undefined); return showHistory(); }
+    if (!stored) {
+      // Gone from disk: an empty chat at launch, a fresh list from history.
+      keepLast(undefined);
+      return chat.state.view === "history" ? showHistory() : undefined;
+    }
     meta = stored.meta;
     saved = stored.messages;
     serial = Math.max(serial, ...stored.messages.map(message => message.id));
