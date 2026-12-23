@@ -215,7 +215,7 @@ pub struct Step {
 
 /// One unit of background work. Failures are remembered in `failed` for this
 /// launch and leave the audio where it is.
-pub fn step(core: &Core, root: &Path, live: &Live, mut model: Option<&mut dyn Transcriber>, failed: &mut HashSet<String>) -> Result<Step, String> {
+pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transcriber>, failed: &mut HashSet<String>) -> Result<Step, String> {
     let mut done = Step::default();
     let mut ids: Vec<String> = match fs::read_dir(root) {
         Ok(entries) => entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
@@ -250,7 +250,7 @@ pub fn step(core: &Core, root: &Path, live: &Live, mut model: Option<&mut dyn Tr
             failed.insert(id);
         }
     }
-    let Some(model) = model.as_deref_mut() else { return Ok(done) };
+    let Some(model) = model else { return Ok(done) };
     let mut queue: Vec<String> = ids.into_iter().filter(|id| current.as_ref() != Some(id) && root.join(id).is_dir()).collect();
     queue.extend(current.clone());
     for id in queue.into_iter().filter(|id| !failed.contains(id)).collect::<Vec<_>>() {

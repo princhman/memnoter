@@ -87,11 +87,11 @@ impl Transcriber for Loaded {
 
     fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<TranscriptLine>, String> {
         let result = self.session.run(pcm, &self.options).map_err(|e| e.to_string())?;
-        let words: Vec<_> = result.words.iter().map(|w| (w.t0_ms as i64, w.t1_ms as i64, w.text.as_str())).collect();
+        let words: Vec<_> = result.words.iter().map(|w| (w.t0_ms, w.t1_ms, w.text.as_str())).collect();
         if !words.is_empty() {
             return Ok(lines(&words));
         }
-        let segments: Vec<_> = result.segments.iter().map(|s| (s.t0_ms as i64, s.t1_ms as i64, s.text.as_str())).collect();
+        let segments: Vec<_> = result.segments.iter().map(|s| (s.t0_ms, s.t1_ms, s.text.as_str())).collect();
         if !segments.is_empty() {
             return Ok(lines(&segments));
         }

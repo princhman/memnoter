@@ -34,7 +34,9 @@ export function useLectureStatus() {
   }, [enabled]);
   return useQuery({
     queryKey: statusKey,
-    queryFn: () => call<LectureStatus>("recording_status"),
+    // A host without the recorder answers with nothing usable.
+    queryFn: () => call<LectureStatus | null>("recording_status")
+      .then(status => Array.isArray(status?.models) ? status : null),
     enabled,
     // The window is often behind others during a lecture.
     refetchIntervalInBackground: true,
