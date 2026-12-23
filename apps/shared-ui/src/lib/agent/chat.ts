@@ -126,6 +126,33 @@ async function start(agent: AgentId, current: number) {
   patch({ model: session.model() });
 }
 
+let starting: { generation: number; agent: AgentId; promise: Promise<void> } | undefined;
+
+/** Starts the chosen agent if it is not running. It costs no model turn. */
+function ensureSession() {
+  const agent = agentSettings.state.agent;
+  if (session && sessionAgent === agent) return Promise.resolve();
+  if (starting?.generation !== generation || starting.agent !== agent) {
+    const current = generation;
+    const attempt = { generation: current, agent, promise: closeSession().then(() => start(agent, current)) };
+    starting = attempt;
+    void attempt.promise.catch(() => {}).then(() => {
+      if (starting === attempt) starting = undefined;
+      if (attempt.generation === generation) patch({ progress: undefined });
+    });
+  }
+  return starting.promise;
+}
+
+/** Called when the panel shows, so the model can be chosen before asking. */
+export function prepare() {
+  const current = generation, agent = agentSettings.state.agent;
+  void ensureSession().catch(error => {
+    // A message already waiting on it reports the failure itself.
+    if (current === generation && chat.state.status === "idle") push({ type: "error", text: errorMessage(agent, error) });
+  });
+}
+
 function contextBlock() {
   return `<context>What the user is looking at now (use get_context to refresh): ${JSON.stringify(host.context())}</context>`;
 }
@@ -137,8 +164,7 @@ export async function send(text: string) {
   push({ type: "user", text });
   patch({ status: "starting" });
   try {
-    if (session && sessionAgent !== agent) await closeSession();
-    if (!session) await start(agent, current);
+    await ensureSession();
     if (current !== generation || !session) return;
     turn = new AbortController();
     patch({ status: "running", progress: undefined });
@@ -191,6 +217,7 @@ export function chooseAgent(agent: AgentId) {
   if (agent === agentSettings.state.agent) return;
   newChat();
   setAgentSettings({ agent });
+  prepare();
 }
 
 export async function chooseModel(value: string) {

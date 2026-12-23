@@ -5,7 +5,7 @@ import { ResizablePdfPane } from "@/components/resizable-pdf-pane";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ToolButton } from "@/components/ui/tool-button";
-import { answer, chat, chooseAgent, chooseModel, denyPending, newChat, send, stop, type Message } from "@/lib/agent/chat";
+import { answer, chat, chooseAgent, chooseModel, denyPending, newChat, prepare, send, stop, type Message } from "@/lib/agent/chat";
 import { AGENT_NAMES, agentPanel, agentSettings, setAgentPanel, type AgentId } from "@/lib/agent/settings";
 import { useAgentHost } from "./host";
 import { ReplyMarkdown } from "./markdown";
@@ -57,7 +57,7 @@ function Conversation() {
         {messages.map(message => <Entry key={message.id} message={message} />)}
         {waiting && <p className="animate-pulse text-xs text-muted-foreground motion-reduce:animate-none">{progress ?? "Working"}</p>}
       </div>
-      : <p className="flex h-full items-center justify-center text-center text-muted-foreground">Ask about your notes, cards or files.</p>}
+      : <p className="flex h-full items-center justify-center text-center text-muted-foreground">{progress ?? "Ask about your notes, cards or files."}</p>}
   </div>;
 }
 
@@ -103,6 +103,7 @@ export default function AgentPanel() {
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   }, []);
+  useEffect(prepare, []);
   // Closing the panel denies whatever is waiting.
   useEffect(() => () => denyPending(), []);
 
@@ -111,7 +112,7 @@ export default function AgentPanel() {
       <Picker label="Agent" value={agent} options={AGENTS} onChange={value => chooseAgent(value as AgentId)} />
       {model && <Picker label="Model" value={model.current} options={model.options} onChange={value => void chooseModel(value)} />}
       <div className="ml-auto flex shrink-0 gap-1">
-        <ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>
+        <ToolButton label="New chat" onClick={() => { newChat(); prepare(); }}><SquarePen /></ToolButton>
         <ToolButton label="Close agent chat" onClick={() => setAgentPanel({ open: false })}><X /></ToolButton>
       </div>
     </div>
