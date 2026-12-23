@@ -6,6 +6,10 @@ import CryptoKit
 // Local recovery checkpoints; published drawing documents use managed assets.
 actor DrawingDraftStore {
     let url: URL
+    /// Images never change, so checkpoints share one file for each instead of
+    /// writing every photo again after each stroke.
+    let imageFiles: URL
+    private var writtenImages: Set<UUID> = []
     private var writtenRevision = -1
     private var publishedRevision = -1
 
@@ -14,12 +18,30 @@ actor DrawingDraftStore {
         let folder = directory.appendingPathComponent("drawing-prototypes", isDirectory: true)
         let digest = SHA256.hash(data: Data(moduleId.utf8)).map { String(format: "%02x", $0) }.joined()
         url = folder.appendingPathComponent("sha256-" + digest).appendingPathExtension("drawing")
+        imageFiles = Self.imageFiles(for: url)
         var keys = [moduleId]
         if moduleId.hasPrefix("worksheet:") { keys.append(digest) }
         legacyURLs = keys.compactMap { key in
             let name = Data(key.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
             return name.utf8.count <= 240 ? folder.appendingPathComponent(name).appendingPathExtension("drawing") : nil
         }
+    }
+
+    init(existing url: URL) {
+        self.url = url
+        imageFiles = Self.imageFiles(for: url)
+        legacyURLs = []
+    }
+
+    private static func imageFiles(for url: URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("images")
+    }
+
+    static func existing(in directory: URL) throws -> [DrawingDraftStore] {
+        let folder = directory.appendingPathComponent("drawing-prototypes", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "drawing" }.map(DrawingDraftStore.init(existing:))
     }
 
     func load() throws -> Data? {
@@ -38,6 +60,26 @@ actor DrawingDraftStore {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         writtenRevision = revision
+    }
+    func save(_ data: Data, images: [DrawingImage], revision: Int) throws {
+        guard revision >= writtenRevision, revision > publishedRevision else { return }
+        if !images.isEmpty { try FileManager.default.createDirectory(at: imageFiles, withIntermediateDirectories: true) }
+        for image in images where !writtenImages.contains(image.id) {
+            try image.bytes.write(to: DrawingImageSection.file(for: image.id, in: imageFiles), options: .atomic)
+            writtenImages.insert(image.id)
+        }
+        try save(data, revision: revision)
+        // Only now does no draft on disk need the images that were removed.
+        for id in writtenImages.subtracting(images.map(\.id)) {
+            try? FileManager.default.removeItem(at: DrawingImageSection.file(for: id, in: imageFiles))
+            writtenImages.remove(id)
+        }
+    }
+    /// The editor keeps these across saves and discards them when it closes.
+    func removeUnusedImages() {
+        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        try? FileManager.default.removeItem(at: imageFiles)
+        writtenImages = []
     }
     func remove(through revision: Int) throws {
         if writtenRevision <= revision, FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }

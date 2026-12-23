@@ -34,6 +34,9 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     private var hold: UILongPressGestureRecognizer!
     private var rightClick: UITapGestureRecognizer!
     private var views: [UUID: UIImageView] = [:]
+    private lazy var cache = DrawingImageCache { [weak self] id, image in self?.show(image, for: id) }
+    private var loadedBounds = CGRect.null
+    private var loadedZoom: CGFloat = 0
     private var zoom: CGFloat = 0
     private var selection: UUID?
     private struct ImageDrag {
@@ -119,11 +122,36 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         let extent = DrawingCanvas.whiteboardExtent
         let size = canvas.handwritingWhiteboard ? CGSize(width: extent, height: extent) : canvas.documentSize
         if content.bounds.size != size { content.bounds.size = size }
+        defer { loadVisibleImages() }
         let scale = canvas.zoomScale
         guard zoom != scale else { return }
         zoom = scale
         content.transform = CGAffineTransform(scaleX: scale, y: scale)
         layoutSelection()
+    }
+
+    private func show(_ image: UIImage?, for id: UUID) {
+        views[id]?.image = image
+        // Hold the image's place until its first copy is ready.
+        views[id]?.backgroundColor = image == nil ? .tertiarySystemFill : nil
+    }
+
+    private func loadVisibleImages(force: Bool = false) {
+        guard let canvas, zoom > 0, !canvas.bounds.isEmpty, force || !images.isEmpty else { return }
+        let bounds = canvas.bounds
+        // Scrolling calls this on every frame. Wait for a meaningful move.
+        let step = min(bounds.width, bounds.height) / 16
+        guard force || bounds.size != loadedBounds.size || abs(zoom / loadedZoom - 1) > 0.05
+                || abs(bounds.minX - loadedBounds.minX) > step || abs(bounds.minY - loadedBounds.minY) > step else { return }
+        loadedBounds = bounds
+        loadedZoom = zoom
+        let displayScale = max(1, canvas.traitCollection.displayScale)
+        cache.update(images.map { image in
+            let frame = localFrame(image).applying(CGAffineTransform(scaleX: zoom, y: zoom))
+            let dx = max(0, frame.minX - bounds.maxX, bounds.minX - frame.maxX) / bounds.width
+            let dy = max(0, frame.minY - bounds.maxY, bounds.minY - frame.maxY) / bounds.height
+            return .init(image: image, pixels: max(frame.width, frame.height) * displayScale, distance: max(dx, dy))
+        })
     }
 
     func restore(_ images: [DrawingImage]) {
@@ -137,8 +165,8 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
             views.removeValue(forKey: id)?.removeFromSuperview()
         }
         for image in images {
-            let view = views[image.id] ?? UIImageView(image: UIImage(cgImage: image.bitmap))
-            views[image.id] = view
+            let view = views[image.id] ?? UIImageView()
+            if views.updateValue(view, forKey: image.id) == nil { show(cache.image(for: image.id), for: image.id) }
             content.addSubview(view)
         }
         select(isSelecting ? selection : nil)
@@ -148,6 +176,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
     private func layoutImages() {
         for image in images { views[image.id]?.frame = localFrame(image) }
         layoutSelection()
+        loadVisibleImages(force: true)
     }
 
     private func localFrame(_ image: DrawingImage) -> CGRect {
@@ -288,10 +317,11 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         let visible = canvas.bounds.size
         let scale = max(canvas.zoomScale, 0.001)
         let deadline = ContinuousClock.now + acquisitionTimeout
+        let allowance = DrawingImage.Allowance(alongside: images)
         importing = Task { [weak self] in
             defer { self?.importing = nil }
             do {
-                let image = try await Self.loadImage(from: providers, deadline: deadline, clipboardData: clipboardData)
+                let image = try await Self.loadImage(from: providers, allowance: allowance, deadline: deadline, clipboardData: clipboardData)
                 try Task.checkCancellation()
                 try await self?.insert(image, at: centre, visibleSize: CGSize(width: visible.width / scale, height: visible.height / scale))
             } catch is CancellationError {
@@ -302,7 +332,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         }
     }
 
-    private static func loadImage(from providers: [NSItemProvider], deadline: ContinuousClock.Instant,
+    private static func loadImage(from providers: [NSItemProvider], allowance: DrawingImage.Allowance, deadline: ContinuousClock.Instant,
                                   clipboardData: (() -> Data?)?) async throws -> DrawingImage {
         for provider in providers {
             for type in provider.registeredContentTypes where type.conforms(to: .image) {
@@ -312,18 +342,18 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
                         complete(data)
                     }
                 }
-                if let image = await prepare(data) { return image }
+                if let image = await prepare(data, allowance) { return image }
                 let fileData = try await providerData(before: deadline) { complete in
                     provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
                         guard ContinuousClock.now < deadline else { return }
                         complete(url.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) })
                     }
                 }
-                if let image = await prepare(fileData) { return image }
+                if let image = await prepare(fileData, allowance) { return image }
             }
         }
         guard ContinuousClock.now < deadline else { throw DrawingImage.Failure.clipboardTimeout }
-        if let image = await prepare(clipboardData?()) { return image }
+        if let image = await prepare(clipboardData?(), allowance) { return image }
         throw DrawingImage.Failure.invalidImage
     }
 
@@ -359,14 +389,14 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
         }
     }
 
-    private static func prepare(_ data: Data?) async -> DrawingImage? {
+    private static func prepare(_ data: Data?, _ allowance: DrawingImage.Allowance) async -> DrawingImage? {
         guard let data else { return nil }
-        return await Task.detached(priority: .userInitiated) { try? DrawingImage.prepare(data) }.value
+        return await Task.detached(priority: .userInitiated) { try? DrawingImage.prepare(data, allowance: allowance) }.value
     }
 
     private func insert(_ image: DrawingImage, at centre: CGPoint, visibleSize: CGSize) async throws {
-        let pixelWidth = CGFloat(image.bitmap.width)
-        let pixelHeight = CGFloat(image.bitmap.height)
+        let pixelWidth = image.pixelSize.width
+        let pixelHeight = image.pixelSize.height
         let edge = max(pixelWidth, pixelHeight)
         let scale = min(max(1, 96 / edge), 600 / edge,
                         min(visibleSize.width * 0.65, pageWidth ?? .infinity) / pixelWidth,
@@ -379,8 +409,7 @@ final class DrawingImageLayer: NSObject, UIGestureRecognizerDelegate, @preconcur
             try Task.checkCancellation()
             let proposed = images + [placed]
             guard proposed.count <= DrawingImage.maximumCount,
-                  proposed.reduce(0, { $0 + $1.bytes.count }) <= DrawingImage.maximumBytes,
-                  proposed.reduce(0, { $0 + $1.pixelCount }) <= DrawingImage.maximumPixels else {
+                  proposed.reduce(0, { $0 + $1.bytes.count }) <= DrawingImage.maximumBytes else {
                 throw DrawingImage.Failure.imageLimit
             }
             let accepted = try await validatePaste(proposed) {

@@ -20,11 +20,12 @@ import SwiftUI
     private var pendingViewport: HandwritingViewport?
     private var idleSave: Task<Void, Never>?
     private var deadlineSave: Task<Void, Never>?
+    private var fullSave: Task<Void, Never>?
     private var write: Task<Void, any Error>?
     private var revision = 0
     private var savedRevision = 0
     private var checkpointRevision: Int?
-    private var draftIsReachable = false
+    private var lastFullSave = ContinuousClock.now
     private var checkpointSerial = 0
     private var needsPublish = false
     private var lastDrawing = PKDrawing()
@@ -42,10 +43,9 @@ import SwiftUI
 
     private struct DocumentId: Encodable, Sendable { let id: String }
     private struct Content: Decodable, Sendable {
-        let contentId, base64: String
+        let contentId, path: String
         let dirty: Bool
     }
-    private struct Save: Encodable, Sendable { let id, expectedContentId, bytesBase64: String }
     private struct Publish: Encodable, Sendable { let id, expectedContentId: String }
 
     private(set) var layout: HandwritingLayout?
@@ -80,8 +80,10 @@ import SwiftUI
     var usingTool: Bool { useStart != nil }
     var paletteEnabled: Bool { layout != nil }
     var paletteDrawingToolSelected: Bool { !navigating && !selectingImages }
+    /// Files restores a draft whose document is gone, so any complete
+    /// checkpoint can be left on disk.
     var canCloseWithRecovery: Bool {
-        draftIsReachable && checkpointRevision == revision && canvas.imageLayer?.isImporting != true
+        checkpointRevision == revision && canvas.imageLayer?.isImporting != true
     }
     private var processingStroke: Bool { strokeCompletion != nil }
 
@@ -153,21 +155,22 @@ import SwiftUI
     func load() async {
         guard loading else { return }
         do {
-            let content: Content = try await client.call("read_document_content", DocumentId(id: document.id))
+            Self.openEditors.add(self)
+            let (content, bytes) = try await readDocument()
             let recoveryBytes = try await draft.load()
+            let imageFiles = draft.imageFiles
             let (archive, recoveryBase) = try await Task.detached(priority: .userInitiated) {
-                guard let bytes = Data(base64Encoded: content.base64) else { throw CocoaError(.fileReadCorruptFile) }
                 // A local draft cannot grant an older editor access to an
                 // unsupported managed archive.
                 let saved = try HandwritingArchive.decode(bytes)
                 guard let recoveryBytes else { return (saved, nil as String?) }
-                let recovered = try HandwritingArchive.decodeRecovery(recoveryBytes)
+                let recovered = try HandwritingArchive.decodeRecovery(recoveryBytes, imageFiles: imageFiles)
                 guard recovered.archive.layout == saved.layout else { throw CocoaError(.fileReadCorruptFile) }
                 let ink = recovered.archive
                 if ink.origin == saved.origin, ink.paper == saved.paper, ink.drawing == saved.drawing, ink.images == saved.images {
                     return (saved, nil)
                 }
-                return (ink, recovered.base)
+                return (ink, recovered.recovery.base)
             }.value
             try Task.checkCancellation()
             contentId = recoveryBase ?? content.contentId
@@ -178,6 +181,8 @@ import SwiftUI
             } else if recoveryBytes != nil {
                 try? await draft.remove(through: 0)
             }
+            await draft.removeUnusedImages()
+            lastFullSave = .now
             origin = archive.origin
             paper = archive.paper
             let viewport = preferences.data(forKey: viewportKey).flatMap { try? JSONDecoder().decode(HandwritingViewport.self, from: $0) }
@@ -231,6 +236,37 @@ import SwiftUI
         }
         loading = false
         if layout != nil, revision != savedRevision { scheduleSave() }
+    }
+
+    /// Maps the file, so opening a large board reads only the pages it needs.
+    private func readDocument() async throws -> (Content, Data) {
+        func read() async throws -> (Content, Data) {
+            let content: Content = try await client.call("document_content_file", DocumentId(id: document.id))
+            return (content, try Data(contentsOf: URL(fileURLWithPath: content.path), options: .alwaysMapped))
+        }
+        do { return try await read() }
+        catch CocoaError.fileReadNoSuchFile {
+            // Sync replaced the revision between the two steps.
+            return try await read()
+        }
+    }
+
+    private static let openEditors = NSHashTable<HandwritingModel>.weakObjects()
+
+    static func isEditing(draftAt url: URL) -> Bool {
+        openEditors.allObjects.contains { $0.draft.url == url }
+    }
+
+    func closed() {
+        for pending in [idleSave, deadlineSave, fullSave] { pending?.cancel() }
+        Task {
+            // A save still in flight can be replacing a deleted document.
+            while let write { try? await write.value }
+            await draft.removeUnusedImages()
+            Self.openEditors.remove(self)
+            // Files can now restore a draft that has no document.
+            if checkpointRevision != nil { NotificationCenter.default.post(name: .coreDidWrite, object: nil) }
+        }
     }
 
     func placeInitialViewport() {
@@ -546,15 +582,6 @@ import SwiftUI
         }
     }
 
-    func canKeepDraftOnClose() async -> Bool {
-        guard canCloseWithRecovery else { return false }
-        draftIsReachable = (try? await documentExists()) ?? false
-        if !canCloseWithRecovery {
-            error = "The original file is unavailable. Keep the editor open and retry to save your ink."
-        }
-        return canCloseWithRecovery
-    }
-
     func keepEditingAfterSaveFailure() { failedSave = nil }
 
     func flush(publish: Bool = false) async throws {
@@ -567,22 +594,16 @@ import SwiftUI
             while let strokeCompletion { await strokeCompletion.value }
             if let write {
                 try await write.value
-                if !publish && savedRevision >= requestedRevision { return }
+                if !publish && max(savedRevision, checkpointRevision ?? -1) >= requestedRevision { return }
                 continue
             }
             guard revision != savedRevision || (publish && needsPublish) else { return }
             let work = Task {
                 defer { write = nil }
-                do {
-                    if revision != savedRevision {
-                        try await persistDraft()
-                    } else {
-                        try await publishRevision()
-                    }
-                } catch {
-                    let exists = checkpointRevision != nil ? (try? await documentExists()) : nil
-                    draftIsReachable = exists == true
-                    throw error
+                if revision != savedRevision {
+                    try await persistDraft(publishing: publish)
+                } else {
+                    try await publishRevision()
                 }
             }
             write = work
@@ -591,7 +612,26 @@ import SwiftUI
         }
     }
 
-    private func persistDraft() async throws {
+    /// The checkpoint already protects every edit. A full save writes all the
+    /// photos again, so it runs less often as they add up.
+    private func fullSaveDate(bytes: Int) -> ContinuousClock.Instant {
+        lastFullSave + .seconds(max(0, Double(bytes) / 1_048_576 - 4) * 4)
+    }
+
+    private func scheduleFullSave(at date: ContinuousClock.Instant) {
+        guard fullSave == nil else { return }
+        fullSave = Task { [weak self] in
+            do { try await Task.sleep(until: date, clock: .continuous) } catch { return }
+            guard let self else { return }
+            // A checkpoint in flight may have found this save already scheduled.
+            while let write = self.write { try? await write.value }
+            guard !Task.isCancelled else { return }
+            self.fullSave = nil
+            if self.revision != self.savedRevision { await self.save(.checkpoint) }
+        }
+    }
+
+    private func persistDraft(publishing: Bool) async throws {
         guard let layout else { return }
         idleSave?.cancel()
         idleSave = nil
@@ -602,33 +642,42 @@ import SwiftUI
         let serial = checkpointSerial
         let base = contentId
         let archive = snapshot(layout, images: canvas.imageLayer?.images ?? [])
+        let recovery = HandwritingArchive.Recovery(base: base, name: document.name, moduleId: document.moduleId)
         // The first encode serves both the crash checkpoint and the library
         // save. The checkpoint reaches disk before we try the size-limited save.
-        let ink = await Task.detached(priority: .utility) { archive.drawing.dataRepresentation() }.value
-        let recovery = try await Task.detached(priority: .utility) {
-            try archive.recoveryBytes(ink: ink, basedOn: base)
+        let (ink, checkpoint) = try await Task.detached(priority: .utility) {
+            let ink = archive.drawing.dataRepresentation()
+            return (ink, try archive.recoveryBytes(ink: ink, recovery))
         }.value
-        try await draft.save(recovery, revision: serial)
+        try await draft.save(checkpoint, images: archive.images, revision: serial)
         checkpointRevision = generation
-        draftIsReachable = false
+        let due = fullSaveDate(bytes: archive.images.reduce(ink.count) { $0 + $1.bytes.count })
+        guard publishing || due <= .now else {
+            scheduleFullSave(at: due)
+            return
+        }
+        fullSave?.cancel()
+        fullSave = nil
 
-        let bytes = try await Task.detached(priority: .utility) { try archive.encoded(ink: ink) }.value
         let saved: LibraryDocument
         do {
-            saved = try await saveManaged(bytes, basedOn: base)
+            saved = try await archive.save(over: document, basedOn: base, ink: ink, client: client)
         } catch {
             // A dirty revision can already have a core conflict copy. Let core
             // find it first, and recover here only once the original is gone.
             guard try await !documentExists() else { throw error }
-            draftIsReachable = false
             let modules: [NoteModule] = try await client.call("modules", Empty())
             let module = modules.first { $0.id == document.moduleId }
-            saved = try await HandwritingArchive.addDocument(bytes, named: document.name, in: module?.id, client: client)
+            saved = try await archive.addDocument(named: document.name, in: module?.id, ink: ink, client: client)
         }
         guard let revisionId = saved.contentId else { throw CocoaError(.coderReadCorrupt) }
-        let previousDraft = draft
         checkpointRevision = nil
+        lastFullSave = .now
+        // Remove the old draft while this editor still owns it. Files would
+        // otherwise restore it as a second copy.
+        try? await draft.remove(through: serial)
         if saved.id != document.id {
+            await draft.removeUnusedImages()
             document = saved
             draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(saved.id)")
             recoveredCopy = true
@@ -637,18 +686,7 @@ import SwiftUI
         contentId = revisionId
         savedRevision = generation
         needsPublish = true
-        try? await previousDraft.remove(through: serial)
         NotificationCenter.default.post(name: .coreDidWrite, object: nil)
-    }
-
-    private func saveManaged(_ bytes: Data, basedOn base: String) async throws -> LibraryDocument {
-        let base64 = await Task.detached(priority: .utility) { bytes.base64EncodedString() }.value
-        let args = Save(id: document.id, expectedContentId: base, bytesBase64: base64)
-        do {
-            return try await client.call("save_document_content", args)
-        } catch MemnoterError.Storage(message: "STALE_DOCUMENT_CONTENT") {
-            return try await client.call("resolve_document_conflict", args)
-        }
     }
 
     private func documentExists() async throws -> Bool {
@@ -808,6 +846,7 @@ struct HandwritingEditor: View {
         .tint(Color("BrandAccent"))
         .interactiveDismissDisabled()
         .task { await model.load() }
+        .onDisappear { model.closed() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .background, model.layout != nil else { return }
             saveInBackground()
@@ -818,9 +857,7 @@ struct HandwritingEditor: View {
                 Task { await Self.retryAfterSaveAlert(model: model, dismiss: { dismiss() }) }
             }
             if model.canCloseWithRecovery {
-                Button("Close and keep draft") {
-                    Task { if await model.canKeepDraftOnClose() { dismiss() } }
-                }
+                Button("Close and keep draft") { dismiss() }
             }
             Button("Keep editing", role: .cancel) { model.keepEditingAfterSaveFailure() }
         } message: { Text(model.error ?? "") }
@@ -872,5 +909,79 @@ struct HandwritingEditor: View {
         .accessibilityLabel("Handwriting options")
         .disabled(model.closing)
         .allowsHitTesting(!model.usingTool)
+    }
+}
+
+/// Brings back ink whose document was deleted on another device before the
+/// editor could save it. The draft on disk is then the only copy.
+@MainActor enum HandwritingRecovery {
+    private static var running: Task<Void, any Error>?
+
+    static func restore(in directory: URL, client: CoreClient) async throws {
+        if let running { return try await running.value }
+        let work = Task {
+            defer { running = nil }
+            try await restoreDrafts(in: directory, client: client)
+        }
+        running = work
+        try await work.value
+    }
+
+    private static func restoreDrafts(in directory: URL, client: CoreClient) async throws {
+        let drafts = try await Task.detached(priority: .utility) {
+            try DrawingDraftStore.existing(in: directory).filter { HandwritingArchive.isArchive(at: $0.url) }
+        }.value
+        guard !drafts.isEmpty else { return }
+        // List the documents after the drafts, so a new file never looks deleted.
+        let documents: [LibraryDocument] = try await client.call("list_documents", Empty())
+        let known = Set(documents.map { DrawingDraftStore(directory: directory, moduleId: "handwriting:\($0.id)").url.lastPathComponent })
+        let modules: [NoteModule] = try await client.call("modules", Empty())
+        var failure: (any Error)?
+        for draft in drafts where !known.contains(draft.url.lastPathComponent) {
+            // One draft that can't be stored must not hold back the others.
+            do { try await restore(draft, modules: modules, client: client) } catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
+    private static func restore(_ draft: DrawingDraftStore, modules: [NoteModule], client: CoreClient) async throws {
+        guard !deleting.contains(draft.url), !HandwritingModel.isEditing(draftAt: draft.url),
+              let bytes = try await draft.load() else { return }
+        let decoded = await Task.detached(priority: .utility) {
+            try? HandwritingArchive.decodeRecovery(bytes, imageFiles: draft.imageFiles)
+        }.value
+        // Leave a draft this version can't read for one that can.
+        guard let (archive, recovery) = decoded else { return }
+        let name = recovery.name.isEmpty ? "Recovered handwriting.memink" : recovery.name
+        let module = modules.first { $0.id == recovery.moduleId }?.id
+        do {
+            _ = try await archive.addDocument(named: name, in: module, client: client)
+        } catch HandwritingArchive.Failure.tooLarge {
+            // A draft can outgrow the file limit. Its ink and its photos each
+            // fit, and both copies keep their places on the board.
+            let ink = try await archive.withoutImages.addDocument(named: name, in: module, client: client)
+            do {
+                _ = try await archive.withoutInk.addDocument(named: "Images from \(name)", in: module, client: client)
+            } catch {
+                // The draft still holds everything, so the next try starts over.
+                try? await client.write("delete_document", LibraryDocumentArgs(id: ink.id))
+                throw error
+            }
+        }
+        try await draft.remove(through: .max)
+        await draft.removeUnusedImages()
+    }
+
+    private static var deleting: Set<URL> = []
+
+    /// Deleting the file on this device also discards its unsaved ink, once
+    /// the deletion has gone through.
+    static func deletingDraft(of document: LibraryDocument, in directory: URL, _ delete: () async throws -> Void) async throws {
+        let draft = DrawingDraftStore(directory: directory, moduleId: "handwriting:\(document.id)")
+        deleting.insert(draft.url)
+        defer { deleting.remove(draft.url) }
+        try await delete()
+        try await draft.remove(through: .max)
+        await draft.removeUnusedImages()
     }
 }
