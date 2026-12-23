@@ -147,6 +147,11 @@ test("a second file keeps its own zoom and annotations", async () => {
     const panel = panelOf(page);
     await panel.getByText("Other", { exact: true }).waitFor();
     assert.equal(await panel.getByText("Main", { exact: true }).count(), 0);
+    // The tab already says Files, and its actions share the tabs' row.
+    assert.equal(await panel.getByRole("link", { name: "Files", exact: true }).count(), 0);
+    const row = await panel.getByRole("tab", { name: "Files" }).boundingBox();
+    const add = await panel.getByRole("button", { name: "New folder" }).boundingBox();
+    assert.ok(Math.abs(add.y + add.height / 2 - row.y - row.height / 2) < 4);
     await panel.getByText("Other", { exact: true }).click();
     await panel.locator(".textLayer").getByText("Example equation").waitFor();
     await panel.getByRole("button", { name: "Open full screen" }).waitFor();
