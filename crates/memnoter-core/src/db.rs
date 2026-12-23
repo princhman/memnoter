@@ -331,8 +331,15 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     crate::todos::migrate, // 17
     migrate_card_state,    // 18
     crate::worksheets::marks::migrate,
+    migrate_references, // 20
 ];
 const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
+fn migrate_references(conn: &Connection) -> CommandResult<()> {
+    crate::references::migrate(conn)?;
+    // An older build may have cached synced references without projecting them.
+    crate::sync::project_cached_references(conn)
+}
 
 fn migrate_card_state(conn: &Connection) -> CommandResult<()> {
     crate::card_state::migrate(conn)?;

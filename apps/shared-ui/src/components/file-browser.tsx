@@ -14,6 +14,10 @@ import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions, FileRowActions } from "@/components/document-actions";
 import { FileCreateMenuItems } from "@/components/file-create-menu";
 import { MiddleTruncate } from "./middle-truncate";
+import { rowClass, rowFocus } from "./file-row";
+import { ReferencesPlace } from "./references-place";
+import { useSelector } from "@tanstack/react-store";
+import { appStore } from "@/lib/store";
 import { NameDialog } from "@/components/name-dialog";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -23,8 +27,6 @@ import { ToolButton } from "@/components/ui/tool-button";
 import { addFilesLabel, receiveDocumentDrop, pickPdfs } from "@/components/add-pdf";
 import { call, isNativeHost, isTauri } from "@/lib/backend";
 
-const rowClass = "@container/file-row flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm";
-const rowFocus = "focus-visible:outline-hidden focus-visible:inset-ring-2 focus-visible:inset-ring-ring";
 const rowInteraction = `hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground ${rowFocus}`;
 const fileFoldersKey = [...documentsKey, "folders"];
 const folderFoldPrefix = "file-folders-collapsed:";
@@ -250,12 +252,16 @@ type FileBrowserProps = {
   listClassName?: string;
   compact?: boolean;
   canCreate?: boolean;
+  /** Give each module its References row, when the setting is on. */
+  references?: boolean;
 };
 
 export function FileBrowser({
   moduleId, onOpen, onUnassigned, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
-  listClassName, compact = false, canCreate = true,
+  listClassName, compact = false, canCreate = true, references = false,
 }: FileBrowserProps) {
+  const referencesEnabled = useSelector(appStore, state => state.references);
+  const showReferences = references && referencesEnabled;
   const native = isNativeHost();
   const canChangeOwner = useDocumentOwnershipMoves();
   const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
@@ -297,6 +303,8 @@ export function FileBrowser({
       }
     }
   }
+  // Every module has a References row, so it is listed even without files.
+  if (showReferences && !moduleId) for (const module of modules) moduleScopes.add(module.id);
   const visibleScopes = modules.map(module => module.id).filter(id => moduleScopes.has(id));
   const orderedScopes: (string | null)[] = [
     ...(moduleScopes.has(null) ? [null] : []),
@@ -878,6 +886,7 @@ export function FileBrowser({
           </div>}
           <div className="relative">
             {moduleId ? <div className="relative">
+              {showReferences && <ReferencesPlace moduleId={moduleId} moduleName={modules.find(module => module.id === moduleId)?.name || "Untitled module"} />}
               <ul aria-label="Files">{itemRows(null, 0, moduleId)}
                 <FileRootIndicator scope={moduleId} position="last-pdf" indent={folders.length ? 20 : 0} />
               </ul>
@@ -891,6 +900,7 @@ export function FileBrowser({
                       || <span className="block truncate px-2 py-1.5" title={title}>{title}</span>}
                     <FileRootDropTarget scope={scope} position="header" enabled={canDropAtRoot(scope)} />
                   </h2>}
+                  {showReferences && scope !== null && <ReferencesPlace moduleId={scope} moduleName={title} />}
                   <ul>{itemRows(null, 0, scope)}
                     <FileRootIndicator scope={scope} position="last-pdf" indent={scope === null ? 0 : folders.length ? 20 : 0} />
                   </ul>

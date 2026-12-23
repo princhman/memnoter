@@ -6,6 +6,7 @@ mod import_folder;
 mod import_anki;
 mod export_cards;
 mod pdf_picker;
+mod save_bibtex;
 mod local_backup;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -218,6 +219,7 @@ pub fn run() {
             confirm_exit,
             confirm_restart,
             core,
+            save_bibtex::save_bibtex,
             local_backup::pick_local_backup_folder,
             import_folder::pick_import_folder,
             import_folder::pick_import_image_folder,

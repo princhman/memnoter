@@ -22,6 +22,8 @@ export const settingsCopy = {
     "List each foldable block's title under its heading when you hover the outline."),
   swipe: setting("swipe", "Swipe to navigate",
     "Swipe horizontally on the trackpad to go back or forward."),
+  references: setting("references", "References",
+    "Keep each module’s sources in Files, and import and export them as BibTeX.", "citations bibliography bibtex doi apa"),
   images: setting("images", "Automatically adapt images to background",
     "Blend compatible images into the note background when you paste or drop them."),
   adaptExistingImages: setting("adapt-existing-images", "Adapt existing images",
