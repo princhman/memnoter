@@ -251,6 +251,8 @@ pub fn announce(
         "question_bank_edit"
         | "worksheet_attempt_create"
         | "worksheet_attempt_finish"
+        | "worksheet_attempt_delete"
+        | "worksheet_mark"
         | "worksheet_answer_document_save"
         | "worksheet_answer_save"
         | "worksheet_canvas_save" => ("desktop-worksheet-changed", module.clone()),

@@ -9,6 +9,7 @@ use yrs::{types::ToJson, updates::decoder::Decode, Doc, Map, Out, ReadTxn, Trans
 
 pub mod attempts;
 pub mod bank;
+pub mod marks;
 
 pub const ROOT: &str = "worksheets";
 pub(crate) const SECTION_ORDER_ROOT: &str = "sectionOrder";

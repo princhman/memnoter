@@ -10,6 +10,7 @@ import { saveQueue } from "@/lib/saves";
 import { syncedFileArrived } from "./file-requests";
 import { documentsKey } from "@/lib/use-documents";
 import { refreshTodos } from "@/lib/todos";
+import { refreshMarks } from "@/lib/worksheet-marks";
 import { bankKey, refreshBankIndex } from "@/lib/question-bank";
 // Dispatched on window with the module id when another device deleted it.
 export const MODULE_DELETED_REMOTELY_EVENT = "memnoter:module-deleted-remotely";
@@ -84,8 +85,9 @@ export function applyRemoteChanges(result: ApplyResult, reindex: boolean) {
     // Card schedules are under the due counts' key too.
     void queryClient.invalidateQueries({ queryKey: dueCountsKey });
   }
-  // Todo changes and PDF metadata both arrive in the vault.
+  // Todo changes, worksheet marks and PDF metadata all arrive in the vault.
   void refreshTodos();
+  void refreshMarks();
   void queryClient.invalidateQueries({ queryKey: documentsKey });
 }
 

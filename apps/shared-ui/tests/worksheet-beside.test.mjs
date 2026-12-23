@@ -100,7 +100,7 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${setup.toString()})(${JSON.stringify({ state: noteState(), bank: algebraBank() })});`);
     await page.route("**/example.pdf", route => route.fulfill({ contentType: "application/pdf", body: samplePdf() }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/algebra`);
-    await page.getByRole("button", { name: /Algebra practice/ }).click();
+    await page.getByRole("button", { name: /^Resume Algebra practice/ }).click();
     const answer = page.locator(".worksheet-answer-input[contenteditable=true]");
     await answer.waitFor();
     // The side pane button sits to the right of Finish in the header.
