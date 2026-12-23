@@ -2433,6 +2433,7 @@ version = "0.2.1"
 dependencies = [
  "block2",
  "keyring",
+ "libc",
  "memnoter-core",
  "memnoter-latex",
  "objc2",
