@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
-import { inlineMathPdfBytes, textPdfBytes, twoColumnPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
+import { formulaPage, inlineMathPdfBytes, mathPdfBytes, textPdfBytes, twoColumnPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
 
 test('PDF text selections quote only on demand, with per-page sources and reader lifecycle guards', async () => {
   const { createServer } = browserHarness(import.meta.url);
@@ -310,5 +310,45 @@ test('quoted lines with inline maths keep their words in order', async () => {
     await page.getByRole('button', { name: 'Quote text', exact: true }).click();
     const draft = JSON.parse(await page.locator('#text-draft').textContent());
     assert.equal(draft.parts[0].text, 'A candidate vertical gutter between [m] splits a region whenever its width exceeds max and both parts are wide.');
+  } finally { await browser?.close(); await server.close(); }
+});
+
+for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) test(`selected formulas are quoted and copied as TeX (${name})`, async () => {
+  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await engine.launch();
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    await page.addInitScript(() => localStorage.setItem('pdf-view:text-pdf', JSON.stringify({ zoom: 2 })));
+    await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      if (command === 'document_path') return '/formula.pdf';
+      throw new Error(command);
+    } } });`);
+    await page.route('**/formula.pdf', route => route.fulfill({ contentType: 'application/pdf', body: mathPdfBytes(formulaPage) }));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-selection.html`);
+    const first = page.locator('#viewer .textLayer span').filter({ hasText: 'We divide' });
+    await first.waitFor();
+    await first.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    const quote = page.getByRole('button', { name: 'Quote text', exact: true });
+    await quote.waitFor();
+    const copy = () => page.evaluate(() => {
+      const event = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+      document.activeElement.dispatchEvent(event);
+      return event.clipboardData.getData('text/plain');
+    });
+    let copied = '';
+    for (let tries = 0; tries < 50 && !copied.includes('$'); tries++) { copied = await copy(); await page.waitForTimeout(50); }
+    assert.equal(copied, 'We divide every score in the table by the root of $d_{k}$ as follows:\n\n$$\ns=\\frac{QK^{T}}{\\sqrt{d_{k}}}\n$$\n\nThe rest of this paragraph is set in ordinary words again.');
+    await quote.click();
+    await page.waitForFunction(() => document.querySelector('#text-draft').textContent !== 'null');
+    const draft = JSON.parse(await page.locator('#text-draft').textContent());
+    assert.deepEqual(draft.parts[0].content, [
+      ['We divide every score in the table by the root of ', { tex: 'd_{k}', display: false }, ' as follows:'],
+      [{ tex: 's=\\frac{QK^{T}}{\\sqrt{d_{k}}}', display: true }],
+      ['The rest of this paragraph is set in ordinary words again.'],
+    ]);
   } finally { await browser?.close(); await server.close(); }
 });

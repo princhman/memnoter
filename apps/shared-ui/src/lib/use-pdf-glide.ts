@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { buildPageLayoutFromTextContent, createPdfSelection, type PdfSelectionController } from "textglide";
 import "textglide/styles.css";
+import { PdfMathReader } from "./pdf-math-reader";
 import { PDF_SELECTION_EVENT, setPdfGlide } from "./pdf-text-selection";
 
 /**
@@ -32,8 +33,13 @@ export function usePdfGlide({ pdf, root, viewport, enabled, ignores }: {
       },
       shouldIgnoreTarget: target => latestIgnores.current() ||
         target instanceof Element && !!target.closest(".pdf-floating-menu"),
-      onChange: () => reader.dispatchEvent(new Event(PDF_SELECTION_EVENT)),
+      onChange: selection => {
+        math.prepare(selection);
+        reader.dispatchEvent(new Event(PDF_SELECTION_EVENT));
+      },
+      copyText: selection => math.copyText(selection),
     });
+    const math = new PdfMathReader(pdf, controller);
     // Selecting elsewhere, or clearing the browser's selection, ends this one too.
     const follow = () => {
       const selection = controller.getSelection();
@@ -42,12 +48,13 @@ export function usePdfGlide({ pdf, root, viewport, enabled, ignores }: {
       if (!anchor || !scroller.contains(anchor)) controller.clear();
     };
     document.addEventListener("selectionchange", follow);
-    setPdfGlide(reader, controller);
+    setPdfGlide(reader, { controller, math });
     setGlide(controller);
     return () => {
       document.removeEventListener("selectionchange", follow);
       setPdfGlide(reader, null);
       setGlide(null);
+      math.close();
       controller.destroy();
     };
   }, [pdf, enabled, root, viewport]);

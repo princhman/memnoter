@@ -1,7 +1,9 @@
 import { createStore } from "@tanstack/react-store";
+import type { PdfQuoteSegment } from "./pdf-math";
 import type { PdfSource } from "./pdf-quote";
 
-export type PdfTextQuotePart = { text: string; source: PdfSource };
+/** `content` holds the paragraphs of `text` with their formulas as TeX, when the text has any. */
+export type PdfTextQuotePart = { text: string; content?: PdfQuoteSegment[][]; source: PdfSource };
 export type QuoteDraft = {
   id: string;
   moduleId: string;

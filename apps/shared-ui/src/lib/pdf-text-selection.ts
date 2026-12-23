@@ -1,25 +1,34 @@
 import type { PdfAnnotationAnchor } from "./pdf-annotations";
+import type { PdfMathReader } from "./pdf-math-reader";
 import type { PdfTextQuotePart } from "./pending-pdf-quote";
 import type { DocumentSelection, PdfSelectionController } from "textglide";
 
 /** Sent to the `.pdf-viewer` element while its text selection changes, including mid-drag. */
 export const PDF_SELECTION_EVENT = "pdfselectionchange";
-const glides = new WeakMap<Element, PdfSelectionController>();
+type PdfGlide = { controller: PdfSelectionController; math: PdfMathReader };
+const glides = new WeakMap<Element, PdfGlide>();
 
-export function setPdfGlide(reader: HTMLElement, glide: PdfSelectionController | null) {
+export function setPdfGlide(reader: HTMLElement, glide: PdfGlide | null) {
   if (glide) glides.set(reader, glide); else glides.delete(reader);
+}
+
+/** Resolves once the selection's formulas are read, or null when they already are. */
+export function pdfMathPending(reader: HTMLElement): Promise<void> | null {
+  const viewer = reader.closest(".pdf-viewer");
+  return viewer && glides.get(viewer)?.math.pending() || null;
 }
 
 type PdfTextSource = { id: string; name: string };
 
 /** The quote and highlight cover exactly the outline the reader drew. */
-function readGlideSelection(reader: HTMLElement, source: PdfTextSource, selection: DocumentSelection) {
+function readGlideSelection(reader: HTMLElement, source: PdfTextSource, selection: DocumentSelection, math: PdfMathReader) {
   // Pages that were never on screen are still loading their text.
   if (selection.incompletePages.length) return null;
   const parts: PdfTextQuotePart[] = [];
   const anchors: PdfAnnotationAnchor[] = [];
   let anchor: DOMRect | undefined;
-  for (const { page, text, rects } of selection.pages) {
+  for (const slice of selection.pages) {
+    const { page, text, rects } = slice;
     // A quote makes one paragraph per line, so blank lines would add empty ones.
     const quote = text.replace(/\n+/g, "\n");
     const regions = rects.flatMap(rect => {
@@ -29,7 +38,8 @@ function readGlideSelection(reader: HTMLElement, source: PdfTextSource, selectio
     });
     if (!quote || !regions.length) continue;
     const x = Math.min(...regions.map(region => region.x)), y = Math.min(...regions.map(region => region.y));
-    parts.push({ text: quote, source: { documentId: source.id, name: source.name, page, region: { x, y,
+    const content = math.read(slice);
+    parts.push({ text: quote, ...content && { content }, source: { documentId: source.id, name: source.name, page, region: { x, y,
       width: Math.min(1 - x, Math.max(...regions.map(region => region.x + region.width)) - x),
       height: Math.min(1 - y, Math.max(...regions.map(region => region.y + region.height)) - y) } } });
     anchors.push({ page, regions });
@@ -47,8 +57,8 @@ export function readPdfTextSelection(reader: HTMLElement, source: PdfTextSource)
   const viewer = reader.closest(".pdf-viewer");
   const glide = viewer && glides.get(viewer);
   if (glide) {
-    const selection = glide.getSelection();
-    return selection && readGlideSelection(reader, source, selection);
+    const selection = glide.controller.getSelection();
+    return selection && readGlideSelection(reader, source, selection, glide.math);
   }
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;

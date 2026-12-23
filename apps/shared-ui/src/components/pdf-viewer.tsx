@@ -43,7 +43,7 @@ import { registerCommand } from "@/lib/commands";
 import { ToolButton } from "./ui/tool-button";
 import { PdfRegionSelection } from "./pdf-region-selection";
 import { cropPdfCanvas, type PdfRegion } from "@/lib/pdf-quote";
-import { PDF_SELECTION_EVENT, readPdfTextSelection } from "@/lib/pdf-text-selection";
+import { pdfMathPending, PDF_SELECTION_EVENT, readPdfTextSelection } from "@/lib/pdf-text-selection";
 import { usePdfGlide } from "@/lib/use-pdf-glide";
 import type { PdfSelectionController } from "textglide";
 import { pdfReaderControls, type PdfReaderActions } from "@/lib/pdf-reader-controls";
@@ -961,8 +961,12 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     try { annotations.create({ kind: "highlight", anchors: annotationEditor.anchors, color }); setAnnotationEditor(null); setShowHighlightColors(false); }
     catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); }
   };
-  const quoteText = () => {
+  const quoteText = async () => {
     if (!quoteModuleId || selecting || cropping || pinching || pendingPdfQuote.state || !content.current) return;
+    // Formulas are read while the text is being selected, so this rarely waits.
+    const maths = pdfMathPending(content.current);
+    if (maths) await maths;
+    if (!content.current || pendingPdfQuote.state) return;
     const selected = readPdfTextSelection(content.current, doc) ?? (nativeSelectionMenu ? savedTextSelection.current : null);
     if (!selected) { setTextAction(null); return; }
     pendingPdfQuote.setState(previous => previous ?? ({ id: crypto.randomUUID(), kind: "text", moduleId: quoteModuleId, status: "draft", parts: selected.parts }));

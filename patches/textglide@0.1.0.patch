@@ -18,3 +18,29 @@ index 5ef262cfd0a34995ca6260e0cecf74435adfd7ec..35856096283c39ab8201ba8ae0b77399
                  const logicalRect = clientRectToLogical(box, bounds, mainRotation);
                  if (logicalRect) {
                      const raw = {
+diff --git a/dist/selection.js b/dist/selection.js
+index 2714e8179175a14027d574a29420d9d963abafd8..f43e3304c20b1499625e3b864474e95d8c1242b2 100644
+--- a/dist/selection.js
++++ b/dist/selection.js
+@@ -775,7 +775,7 @@ export function createPdfSelection(options) {
+         event.preventDefault();
+         // PDF.js's TextLayerBuilder has its own copy handler that would overwrite this
+         event.stopPropagation();
+-        event.clipboardData?.setData("text/plain", current.text);
++        event.clipboardData?.setData("text/plain", options.copyText?.(current) ?? current.text);
+     };
+     const keyboardContext = {
+         isMac: isMacPlatform(doc),
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index a5ab009e9524cb52197c74335d229e06efc0d2da..556dd525ede518388bb032fbc859e3a832ec927e 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -240,6 +240,8 @@ export type PdfSelectionOptions = {
+     maxCachedPages?: number;
+     /** Rejoin hyphenated line-wrapped words in clean copied text (default: true). */
+     dehyphenate?: boolean;
++    /** Text to put on the clipboard instead of the selection's own. */
++    copyText?: (selection: DocumentSelection) => string | null;
+     /** Normalize ligatures (ﬁ -> fi) and split accents in clean text (default: true). */
+     normalizeUnicode?: boolean;
+     /** Show left margin bars on multi-line prose highlights (default: false). */
