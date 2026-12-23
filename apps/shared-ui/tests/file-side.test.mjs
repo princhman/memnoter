@@ -1,0 +1,190 @@
+// The note or another file beside a full-page file.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as Y from "yjs";
+import { chromium, webkit } from "playwright";
+import { browserHarness, installTestBridge } from "./support/browser.mjs";
+
+function noteState() {
+  const doc = new Y.Doc();
+  const paragraph = new Y.XmlElement("paragraph");
+  const text = new Y.XmlText();
+  text.insert(0, "Symmetric matrices.");
+  paragraph.insert(0, [text]);
+  doc.getXmlFragment("default").insert(0, [paragraph]);
+  const state = Array.from(Y.encodeStateAsUpdate(doc));
+  doc.destroy();
+  return state;
+}
+
+function samplePdf() {
+  const stream = "BT /F1 18 Tf 20 180 Td (Example equation) Tj ET\n";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  return `${pdf}xref\n0 6\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
+}
+
+// The mocked database keeps what was saved across a reload.
+const setup = ({ state, agent }) => {
+  Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
+  localStorage.setItem("agent-settings", JSON.stringify({ enabled: agent, agent: "claude", approval: "delete" }));
+  const saved = key => JSON.parse(sessionStorage.getItem(key) ?? "[]");
+  const save = (key, value) => sessionStorage.setItem(key, JSON.stringify([...saved(key), value]));
+  window.saved = saved;
+  const file = (id, name) => ({ kind: "pdf", contentId: `${id}-content`, id, moduleId: "algebra", moduleName: "Algebra", name, size: 600, pageCount: 1, createdAt: 0, available: true });
+  window.installTestBridge({ tauri: { invoke: async (command, args) => {
+    if (command === "plugin:window|is_fullscreen") return false;
+    if (command.startsWith("plugin:")) return 1;
+    if (command === "modules") return [{ id: "algebra", name: "Algebra" }, { id: "cells", name: "Cells" }];
+    if (command === "list_documents") return [file("main", "Main.pdf"), file("other", "Other.pdf")].filter(doc => !args?.moduleId || doc.moduleId === args.moduleId);
+    if (command === "document_path") return `/${args.documentId ?? "example"}.pdf`;
+    if (command === "get_content") return args.moduleId === "algebra"
+      ? { state, updates: saved("notes").map((bytes, index) => ({ id: index + 1, bytes })), files: [] }
+      : { state: [], updates: [], files: [] };
+    if (command === "add_update") {
+      if (args.moduleId !== "algebra") throw new Error("Wrong note persisted");
+      save("notes", args.bytes);
+      return { id: saved("notes").length, bytes: args.bytes };
+    }
+    if (command === "load_annotations") return { state: null, revision: 0, generation: "g" };
+    if (command === "save_annotation_update") {
+      save("annotated", args.documentId);
+      return { state: args.bytes, revision: saved("annotated").length, generation: "g" };
+    }
+    if (command === "sync_status") return { enabled: false, account: null };
+    return [];
+  } } });
+};
+
+async function reader(agent, run) {
+  const { createServer } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await (process.env.BROWSER === "webkit" ? webkit : chromium).launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(10000);
+    const errors = [], requests = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("request", request => requests.push(request.url()));
+    await page.route("**/repos/princhman/memnoter/releases/latest", route => route.fulfill({ status: 404, json: {} }));
+    await page.route("**/*.pdf", route => route.fulfill({ contentType: "application/pdf", body: samplePdf() }));
+    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${setup.toString()})(${JSON.stringify({ state: noteState(), agent })});`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/main`);
+    await page.locator(".textLayer").getByText("Example equation").waitFor();
+    await run(page, requests);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+}
+
+const panelOf = page => page.getByRole("complementary", { name: "Beside the file" });
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+// The main viewer's tools are in the header; a side viewer keeps its own.
+const zoom = scope => scope.getByLabel("Zoom level").innerText();
+
+// Draws in the middle of what a viewer shows.
+async function draw(page, tool, viewport) {
+  await tool.click();
+  const box = await viewport.boundingBox();
+  const x = box.x + box.width / 2 - 40, y = box.y + 150;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 80, y + 30, { steps: 8 });
+  await page.mouse.up();
+  await tool.click();
+}
+
+test("the note beside a file saves, undoes only itself and comes back after a reload", async () => {
+  await reader(false, async (page, requests) => {
+    assert.equal(await button(page, "Agent chat").count(), 0);
+    await button(page, "Show note").click();
+    const note = panelOf(page).locator(".tiptap[contenteditable=true]");
+    await note.getByText("Symmetric matrices.").waitFor();
+    await draw(page, page.locator("#pdf-toolbar").getByRole("button", { name: "Draw on PDF" }), page.locator(".pdf-viewport").first());
+    await page.waitForFunction(() => window.saved("annotated").length === 1);
+
+    await note.getByText("Symmetric matrices.").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" They diagonalise.");
+    await page.waitForFunction(() => window.saved("notes").length > 0);
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction(() => document.querySelector('[aria-label="Beside the file"] .tiptap').textContent === "Symmetric matrices.");
+    assert.deepEqual(await page.evaluate(() => window.saved("annotated")), ["main"]);
+    await page.keyboard.press("Control+Shift+z");
+    await note.getByText("They diagonalise.").waitFor();
+    const count = await page.evaluate(() => window.saved("notes").length);
+    await page.waitForFunction(count => window.saved("notes").length >= count, count);
+    await page.waitForTimeout(600);
+
+    await page.reload();
+    await panelOf(page).getByText("Symmetric matrices. They diagonalise.").waitFor();
+    await button(page, "Hide note").click();
+    await panelOf(page).waitFor({ state: "detached" });
+    assert.equal(requests.some(url => /components\/agent\/(panel|host|conversation|composer)|lib\/agent\/(chat|session|mcp|tools)/.test(url)), false, "no agent code with the feature off");
+  });
+});
+
+test("a second file keeps its own zoom and annotations", async () => {
+  await reader(false, async page => {
+    await button(page, "Show files").click();
+    const panel = panelOf(page);
+    await panel.getByText("Other", { exact: true }).waitFor();
+    assert.equal(await panel.getByText("Main", { exact: true }).count(), 0);
+    await panel.getByText("Other", { exact: true }).click();
+    await panel.locator(".textLayer").getByText("Example equation").waitFor();
+    await panel.getByRole("button", { name: "Open full screen" }).waitFor();
+    const main = page.locator("#pdf-toolbar");
+    const before = await zoom(main), beside = await zoom(panel);
+    await panel.getByRole("button", { name: "Zoom in" }).click();
+    assert.notEqual(await zoom(panel), beside);
+    assert.equal(await zoom(main), before);
+
+    // The zoom shortcut goes to whichever viewer has focus.
+    const zoomed = await zoom(panel);
+    await page.locator(".pdf-viewport").first().click({ position: { x: 200, y: 300 } });
+    await page.keyboard.press("Control+Alt+ArrowDown");
+    await page.waitForFunction(before => document.querySelector('#pdf-toolbar [aria-label="Zoom level"]').textContent !== before, before);
+    assert.equal(await zoom(panel), zoomed);
+
+    await draw(page, panel.getByRole("button", { name: "Draw on PDF" }), panel.locator(".pdf-viewport"));
+    await page.waitForFunction(() => window.saved("annotated").length === 1);
+    await draw(page, main.getByRole("button", { name: "Draw on PDF" }), page.locator(".pdf-viewport").first());
+    await page.waitForFunction(() => window.saved("annotated").length === 2);
+    assert.deepEqual(await page.evaluate(() => window.saved("annotated")), ["other", "main"]);
+
+    await button(page, "Show note").click();
+    await panel.locator(".tiptap").waitFor();
+    await button(page, "Show files").click();
+    assert.equal(await zoom(panel), zoomed);
+  });
+});
+
+test("switching between Note and Chat keeps the draft and the note", async () => {
+  await reader(true, async page => {
+    await button(page, "Agent chat").click();
+    const message = page.getByRole("textbox", { name: "Message" });
+    await message.fill("Half a question");
+    await button(page, "Show note").click();
+    await panelOf(page).locator(".tiptap[contenteditable=true]").getByText("Symmetric matrices.").waitFor();
+    await message.waitFor({ state: "hidden" });
+    await button(page, "Agent chat").click();
+    assert.equal(await message.inputValue(), "Half a question");
+    await button(page, "Hide agent chat").click();
+    await panelOf(page).waitFor({ state: "detached" });
+  });
+});

@@ -514,11 +514,16 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         setVisibleWidth(element.clientWidth);
         return;
       }
-      if (followPane.current && pages.length && element.clientWidth && !pinchActive.current) {
+      // On the full page, a file that filled the width keeps filling it when the
+      // side panel opens or closes. A zoom of the user's own stays.
+      const wasFit = fullscreen && !IS_IOS && !!lastWidth.current && element.clientWidth !== lastWidth.current &&
+        Math.abs(zoomValue.current - clampZoom(lastWidth.current / base.width, zoomFloor.current)) < .005;
+      if ((followPane.current || wasFit) && pages.length && element.clientWidth && !pinchActive.current) {
         const fit = clampZoom(element.clientWidth / base.width, zoomFloor.current);
         if (fit !== zoomValue.current) {
           const anchor = anchorAt();
           zoomAnchor.current = anchor && { ...anchor, x: .5 };
+          lastWidth.current = element.clientWidth;
           setZoom(fit);
           return;
         }

@@ -245,6 +245,8 @@ type FileBrowserProps = {
   onUnassigned?: () => void;
   alternateOpen?: { label: string; run: OpenFile };
   activeDocumentId?: string;
+  /** A file that is already on screen. */
+  excludeDocumentId?: string;
   renderModuleHeading?: (moduleId: string, title: string, className: string) => ReactNode;
   renderActions?: (newFolderButton: ReactNode) => ReactNode;
   listClassName?: string;
@@ -254,13 +256,13 @@ type FileBrowserProps = {
 
 export function FileBrowser({
   moduleId, onOpen, onUnassigned, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
-  listClassName, compact = false, canCreate = true,
+  listClassName, compact = false, canCreate = true, excludeDocumentId,
 }: FileBrowserProps) {
   const native = isNativeHost();
   const canChangeOwner = useDocumentOwnershipMoves();
   const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
   const { data: modules = [] } = useModules();
-  const docs = moduleId ? allDocs.filter(doc => doc.moduleId === moduleId) : allDocs;
+  const docs = allDocs.filter(doc => (!moduleId || doc.moduleId === moduleId) && doc.id !== excludeDocumentId);
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
   });

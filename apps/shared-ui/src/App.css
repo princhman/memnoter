@@ -183,6 +183,11 @@ body {
     min-width: min(100%, calc(var(--navigation-space) + 9rem));
 }
 
+/* A file's tools take their own row rather than squeeze its path. */
+.app-header-path:has([data-slot="breadcrumb-separator"]):has(~ * #pdf-toolbar:not(.hidden):not([data-pdf-ios])) {
+    min-width: min(100%, calc(var(--navigation-space) + 20rem));
+}
+
 .app-scroll-container {
     scrollbar-gutter: stable;
 }

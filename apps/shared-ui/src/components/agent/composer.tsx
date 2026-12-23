@@ -37,9 +37,11 @@ function Context() {
   const { data: documents = [] } = useDocuments();
   const module = modules.find(module => module.id === where.moduleId);
   const file = documents.find(document => document.id === where.documentId);
+  const other = documents.find(document => document.id === where.otherDocumentId);
   const chips = [
     module && { key: `module:${module.id}`, name: module.name, Icon: NotebookText },
     file && { key: `file:${file.id}`, name: documentName(file.name), Icon: FileText },
+    other && { key: `file:${other.id}`, name: documentName(other.name), Icon: FileText },
   ].filter(chip => !!chip).filter(chip => !excluded.includes(chip.key));
   if (!chips.length) return null;
   return <InputGroupAddon align="block-start" aria-label="Context">

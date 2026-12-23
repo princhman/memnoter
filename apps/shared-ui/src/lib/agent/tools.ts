@@ -21,6 +21,8 @@ export type AgentContext = {
   selection?: string;
   documentId?: string;
   pdfPage?: number;
+  /** The file beside the one on the full page. */
+  otherDocumentId?: string;
   questionId?: string;
 };
 

@@ -13,12 +13,13 @@ type PdfFileListProps = {
   canCreate?: boolean;
   originPane?: PdfPaneOrigin;
   onOpen?: (doc: DocumentRecord) => void;
+  excludeDocumentId?: string;
 };
 
-export function PdfFileList({ moduleId, hideHeader = false, headerActions, canCreate = true, originPane, onOpen }: PdfFileListProps) {
+export function PdfFileList({ moduleId, hideHeader = false, headerActions, canCreate = true, originPane, onOpen, excludeDocumentId }: PdfFileListProps) {
   const navigate = useNavigate();
   const open = onOpen ?? ((doc: DocumentRecord) => openPdfPane(moduleId, doc.id));
-  return <FileBrowser key={moduleId} moduleId={moduleId} compact canCreate={canCreate}
+  return <FileBrowser key={moduleId} moduleId={moduleId} compact canCreate={canCreate} excludeDocumentId={excludeDocumentId}
     onOpen={open}
     alternateOpen={{ label: "Open full screen", run: doc =>
       void navigate({ to: "/files/$documentId", params: { documentId: doc.id }, search: { originPane } }) }}

@@ -6,6 +6,7 @@ import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { useChatShowing } from "@/lib/agent/settings";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { FileCreateMenu } from "./file-create-menu";
+import { FileSideButtons } from "./file-side";
 import { ToolButton } from "./ui/tool-button";
 
 export const FILES_ACTIONS_ID = "files-actions";
@@ -35,6 +36,7 @@ export function FilesPanelButton() {
   const moduleId = page?.routeId === "/questions"
     ? (page.search as { module?: string }).module
     : (page?.params as { moduleId?: string } | undefined)?.moduleId;
+  if (page?.routeId === "/files/$documentId") return <FileSideButtons />;
   return moduleId ? <PanelToggle moduleId={moduleId} /> : null;
 }
 
