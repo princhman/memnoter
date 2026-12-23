@@ -1,0 +1,10 @@
+The Memnoter browser extension (apps/browser-extension) bundles:
+
+@mozilla/readability (Apache License 2.0)
+Copyright (c) 2010 Arc90 Inc
+https://github.com/mozilla/readability
+
+Inter and DM Sans fonts (SIL Open Font License 1.1)
+Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)
+
