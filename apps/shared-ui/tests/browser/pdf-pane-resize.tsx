@@ -12,7 +12,7 @@ import { useSelector } from "@tanstack/react-store";
 import { ActiveEditorProvider, useActiveEditor } from "@/lib/active-editor-context";
 import { NoteWithPdfs } from "@/components/note-with-pdfs";
 import { queryClient } from "@/lib/query-client";
-import { FilesPanelButton } from "@/components/pdf-header-actions";
+import { SidePanelButton } from "@/components/side-panel-tabs";
 import { updatePdfPane } from "@/lib/pdf-pane";
 import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
 
@@ -34,7 +34,7 @@ function Fixture() {
   return <ActiveEditorProvider>
     <button onClick={() => setMounted(value => !value)}>Toggle pane mount</button>
     <button onClick={() => updatePdfPane("resize-module", { open: true })}>Open pane</button>
-    <ActiveFind editor={editor} /><FilesPanelButton /><output id="pending">{pending ? "quote" : "none"}</output>
+    <ActiveFind editor={editor} /><SidePanelButton /><output id="pending">{pending ? "quote" : "none"}</output>
     <div style={{ height: 700 }}>{mounted && <NoteWithPdfs moduleId="resize-module"><EditorContent editor={editor} /></NoteWithPdfs>}</div>
     <p id="outside">Text remains selectable after resize cleanup.</p>
   </ActiveEditorProvider>;

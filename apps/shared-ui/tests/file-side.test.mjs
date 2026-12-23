@@ -1,4 +1,4 @@
-// The note or another file beside a full-page file.
+// The side panel: the note or another file beside a full-page file, and its tabs.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
@@ -95,6 +95,7 @@ async function reader(agent, run) {
 const panelOf = page => page.getByRole("complementary", { name: "Beside the file" });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 // The main viewer's tools are in the header; a side viewer keeps its own.
+const tab = (page, name) => panelOf(page).getByRole("tab", { name });
 const zoom = scope => scope.getByLabel("Zoom level").innerText();
 
 // Draws in the middle of what a viewer shows.
@@ -111,8 +112,8 @@ async function draw(page, tool, viewport) {
 
 test("the note beside a file saves, undoes only itself and comes back after a reload", async () => {
   await reader(false, async (page, requests) => {
-    assert.equal(await button(page, "Agent chat").count(), 0);
-    await button(page, "Show note").click();
+    await button(page, "Show side panel").click();
+    assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["Note", "Files"]);
     const note = panelOf(page).locator(".tiptap[contenteditable=true]");
     await note.getByText("Symmetric matrices.").waitFor();
     await draw(page, page.locator("#pdf-toolbar").getByRole("button", { name: "Draw on PDF" }), page.locator(".pdf-viewport").first());
@@ -133,7 +134,7 @@ test("the note beside a file saves, undoes only itself and comes back after a re
 
     await page.reload();
     await panelOf(page).getByText("Symmetric matrices. They diagonalise.").waitFor();
-    await button(page, "Hide note").click();
+    await button(page, "Hide side panel").click();
     await panelOf(page).waitFor({ state: "detached" });
     assert.equal(requests.some(url => /components\/agent\/(panel|host|conversation|composer)|lib\/agent\/(chat|session|mcp|tools)/.test(url)), false, "no agent code with the feature off");
   });
@@ -141,7 +142,8 @@ test("the note beside a file saves, undoes only itself and comes back after a re
 
 test("a second file keeps its own zoom and annotations", async () => {
   await reader(false, async page => {
-    await button(page, "Show files").click();
+    await button(page, "Show side panel").click();
+    await tab(page, "Files").click();
     const panel = panelOf(page);
     await panel.getByText("Other", { exact: true }).waitFor();
     assert.equal(await panel.getByText("Main", { exact: true }).count(), 0);
@@ -167,24 +169,54 @@ test("a second file keeps its own zoom and annotations", async () => {
     await page.waitForFunction(() => window.saved("annotated").length === 2);
     assert.deepEqual(await page.evaluate(() => window.saved("annotated")), ["other", "main"]);
 
-    await button(page, "Show note").click();
+    await tab(page, "Note").click();
     await panel.locator(".tiptap").waitFor();
-    await button(page, "Show files").click();
+    await tab(page, "Files").click();
     assert.equal(await zoom(panel), zoomed);
   });
 });
 
-test("switching between Note and Chat keeps the draft and the note", async () => {
+test("one button, with tabs that keep the draft, the note and the last choice", async () => {
   await reader(true, async page => {
-    await button(page, "Agent chat").click();
-    const message = page.getByRole("textbox", { name: "Message" });
-    await message.fill("Half a question");
-    await button(page, "Show note").click();
+    await button(page, "Show side panel").click();
     await panelOf(page).locator(".tiptap[contenteditable=true]").getByText("Symmetric matrices.").waitFor();
+    const at = await tab(page, "Chat").boundingBox();
+    await tab(page, "Chat").click();
+    const chat = page.getByRole("complementary", { name: "Agent chat" });
+    const message = chat.getByRole("textbox", { name: "Message" });
+    await message.fill("Half a question");
+    assert.deepEqual(await chat.getByRole("tab", { name: "Chat" }).boundingBox(), at, "tabs stay put");
+    await chat.getByRole("button", { name: "Past chats" }).waitFor();
+
+    // Arrow keys move along the tabs, and focus follows into the other box.
+    await chat.getByRole("tab", { name: "Note" }).click();
     await message.waitFor({ state: "hidden" });
-    await button(page, "Agent chat").click();
+    await tab(page, "Note").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => document.activeElement?.textContent === "Chat" && document.activeElement.closest('[aria-label="Agent chat"]'));
     assert.equal(await message.inputValue(), "Half a question");
-    await button(page, "Hide agent chat").click();
+
+    // Closed from Chat, it reopens on Chat.
+    await button(page, "Hide side panel").click();
     await panelOf(page).waitFor({ state: "detached" });
+    await message.waitFor({ state: "hidden" });
+    await button(page, "Show side panel").click();
+    await message.waitFor();
+
+    // Each shortcut shows its tab, and closes the panel when it already shows.
+    await page.keyboard.press("Control+Shift+d");
+    await message.waitFor({ state: "hidden" });
+    assert.equal(await tab(page, "Files").getAttribute("aria-selected"), "true");
+    await page.keyboard.press("Control+j");
+    await message.waitFor();
+    await page.keyboard.press("Control+j");
+    await message.waitFor({ state: "hidden" });
+    await button(page, "Show side panel").waitFor();
+
+    await page.setViewportSize({ width: 900, height: 700 });
+    await button(page, "Show side panel").click();
+    await page.getByRole("button", { name: "Close side panel" }).click();
+    await button(page, "Show side panel").waitFor();
   });
 });

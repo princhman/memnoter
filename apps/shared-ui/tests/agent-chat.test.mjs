@@ -22,7 +22,8 @@ globalThis.window = {
 };
 
 const { answer, chat, newChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
-const { agentPanel, closeChat, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
+const { agentPanel, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
+const { closePanel } = await import("../src/lib/side-panel.ts");
 
 /** The app data folder's chat files, which outlive the app. */
 function chatFiles() {
@@ -150,7 +151,7 @@ test("a new chat and turning the feature off end the agent process", async () =>
   assert.equal(chat.state.messages.length, 0);
 });
 
-test("switching to Files keeps a reply and its approval waiting; closing denies it", async () => {
+test("switching tabs or closing the panel keeps a reply and its approval waiting", async () => {
   newChat();
   commands.length = 0;
   setAgentSettings({ enabled: true, approval: "all" });
@@ -167,7 +168,11 @@ test("switching to Files keeps a reply and its approval waiting; closing denies 
   answer(pending().id, true);
   await until(() => pending());
   assert.equal(agentPanel.state.activity, "waiting");
-  closeChat();
+  closePanel();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(agentPanel.state.open, false);
+  assert.ok(pending(), "still waiting with the panel closed");
+  stop();
   await turn;
   assert.deepEqual(commands.filter(command => command === "create_module" || command === "rename_module"), ["rename_module"]);
   assert.equal(agentPanel.state.activity, undefined);

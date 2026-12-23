@@ -114,8 +114,8 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
     const pause = () => proof ? page.waitForTimeout(900) : Promise.resolve();
     await pause();
     await page.keyboard.press("Meta+k");
-    await page.getByRole("combobox").fill("Toggle files panel");
-    await page.getByRole("option", { name: /Toggle files panel/ }).click();
+    await page.getByRole("combobox").fill("Show or hide files");
+    await page.getByRole("option", { name: /Show or hide files/ }).click();
     const example = aside.getByRole("button").filter({ has: page.getByText("Example", { exact: true }) });
     await example.waitFor();
     assert.equal(await aside.getByText("Other", { exact: true }).count(), 0);
