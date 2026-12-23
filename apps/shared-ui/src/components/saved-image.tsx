@@ -1,4 +1,5 @@
 import { AudioControl } from "./audio-control";
+import { NoteRecording } from "./recording-block";
 import { audioLabel, backMediaAlt, isBackMedia, mediaAlt } from "@/lib/card-audio";
 import { MENU_PANEL_OVERLAP } from "./ui/surface";
 import { TAP_DURATION_MS, TAP_MOVEMENT_PX, DOUBLE_TAP_MS, DOUBLE_TAP_DISTANCE_PX } from "@/lib/pointer-gestures";
@@ -793,8 +794,9 @@ function InlineMediaView(props: NodeViewProps) {
   const { fileId, alt } = props.node.attrs;
   const audio = audioLabel(alt);
   if (!audio || !fileId) return <SavedImageView {...props} />;
+  const clip = <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />;
   return <NodeViewWrapper as="span" contentEditable={false}>
-    <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />
+    {isTauri() ? <NoteRecording fileId={fileId} clip={clip} /> : clip}
   </NodeViewWrapper>;
 }
 

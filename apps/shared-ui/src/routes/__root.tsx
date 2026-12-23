@@ -36,6 +36,7 @@ import { useAnyWorksheetOpen, WORKSHEET_ACTIONS_SLOT } from "@/lib/pdf-pane";
 import { ModuleReviewButton } from "@/components/module-review-button";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { UndoRedo } from "@/components/undo-redo";
+import { LectureButton } from "@/components/lecture-button";
 import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -184,6 +185,7 @@ const NormalRootLayout = () => {
   const sessionPage = visiblePath === "/review" && inReviewSession(search as ReviewSearch);
   const reviewSubview = sessionPage || visiblePath === "/cards" || visiblePath === "/statistics";
   const reviewFromNote = useRouterState({ select: state => state.location.state.reviewFromNote }) && sessionPage;
+  const matchedNote = useRouterState({ select: state => state.matches[state.matches.length - 1]?.routeId === "/$moduleId/" });
   const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
   const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
   const backToReview = useBackToReview();
@@ -309,6 +311,7 @@ const NormalRootLayout = () => {
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
                 <ModuleReviewAction />
+                <LectureButton notePage={matchedNote} />
                 {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
                 <FilesPanelButton />
               </div>

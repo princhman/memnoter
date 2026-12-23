@@ -71,6 +71,13 @@ pub struct Status {
     model: String,
     models: Vec<ModelStatus>,
     active: Option<Active>,
+    pending: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct Started {
+    id: String,
+    name: String,
 }
 
 impl Recorder {
@@ -104,7 +111,12 @@ impl Recorder {
             seconds: recording.meter.samples.load(Ordering::SeqCst) / store::RATE as u64,
             silent: recording.meter.silent.load(Ordering::SeqCst),
         });
-        Status { enabled: settings.enabled, model: settings.model, models, active }
+        let pending = std::fs::read_dir(self.root())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        Status { enabled: settings.enabled, model: settings.model, models, active, pending }
     }
 
     fn download(self: &Arc<Self>, app: &tauri::AppHandle, id: &str) -> Result<(), String> {
@@ -159,7 +171,7 @@ impl Recorder {
         download.model = None;
     }
 
-    fn start(&self, module_id: String) -> Result<String, String> {
+    fn start(&self, module_id: String) -> Result<Started, String> {
         if !self.settings.lock().unwrap().enabled {
             return Err("Lecture recording is off".into());
         }
@@ -169,7 +181,7 @@ impl Recorder {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let name = chrono::Local::now().format("Lecture %-d %b").to_string();
-        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id), name, store::PART_SAMPLES)?;
+        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id), name.clone(), store::PART_SAMPLES)?;
         let meter = Arc::new(capture::Meter::default());
         let (started, result) = std::sync::mpsc::channel();
         let thread = {
@@ -183,7 +195,7 @@ impl Recorder {
             return Err(error);
         }
         *recording = Some(Recording { id: id.clone(), meter, thread });
-        Ok(id)
+        Ok(Started { id, name })
     }
 
     /// Returns once the audio is safely on disk. The worker does the rest.
@@ -239,6 +251,13 @@ impl Recorder {
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
+    }
+}
+
+/// Quitting closes the audio file cleanly; the next launch files it.
+pub fn shutdown(app: &tauri::AppHandle) {
+    if let Some(recorder) = app.try_state::<Arc<Recorder>>() {
+        recorder.stop();
     }
 }
 
@@ -309,10 +328,10 @@ pub fn recording_delete_model(recorder: tauri::State<'_, Arc<Recorder>>, model: 
 }
 
 #[tauri::command]
-pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String) -> Result<String, String> {
-    let id = recorder.start(module_id)?;
+pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String) -> Result<Started, String> {
+    let started = recorder.start(module_id)?;
     let _ = app.emit("recording-changed", ());
-    Ok(id)
+    Ok(started)
 }
 
 #[tauri::command]

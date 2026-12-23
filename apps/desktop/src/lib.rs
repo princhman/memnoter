@@ -42,6 +42,8 @@ fn confirm_restart(window: tauri::WebviewWindow) -> Result<(), String> {
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
     app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+    #[cfg(target_os = "macos")]
+    recording::shutdown(app);
     app.restart();
 }
 
@@ -277,6 +279,8 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+                #[cfg(target_os = "macos")]
+                recording::shutdown(app);
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
