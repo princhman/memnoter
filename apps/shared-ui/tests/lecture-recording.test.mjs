@@ -32,6 +32,11 @@ test("a lecture is followed live, saved beside its note and reports its transcri
       if (command === "resolve_card_image") return "data:audio/mp4;base64,AAAA";
       return [];
     } } });
+    // Like the app, data commands reach only the core: the recorder's own are not among them.
+    const route = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args, options) =>
+      command === "core" && args.command.startsWith("recording_") && args.command !== "recording_transcript"
+        ? null : route(command, args, options);
   });
   const origin = `http://localhost:${server.httpServer.address().port}`;
   await page.goto(`${origin}/m2`);
