@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
-import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
+import { appStore, setAutoCorrectPastedImages, setReferences, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
-import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
+import { capabilities, isNativeHost, isSecondaryWindow, isTauri, call } from "@/lib/backend";
 import { IS_MAC } from "@/lib/platform";
 import { toast } from "sonner";
 import SyncSection from "@/components/settings/sync-section";
@@ -38,6 +38,8 @@ type SettingsSection = (typeof settingsSections)[number]["id"];
 
 const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCopy.foldable];
 const hasSwipeSetting = IS_MAC && isTauri();
+// The Files view, where references live, is not part of the iPhone and iPad hosts.
+const hasReferencesSetting = !isNativeHost();
 const cardTransfers = [
   ...(capabilities.folderImport ? [{ setting: settingsCopy.importCards, button: "Import…", run: () => requestApp(IMPORT_ANKI_EVENT) }] : []),
   ...(isTauri() ? [{ setting: settingsCopy.exportCards, button: "Export…", run: () => requestCardExport() }] : []),
@@ -51,7 +53,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
-    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
+    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(hasReferencesSetting ? [copy.references] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
@@ -106,6 +108,7 @@ function Settings() {
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
+  const references = useSelector(appStore, state => state.references);
   const secondary = isSecondaryWindow();
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
@@ -187,6 +190,8 @@ function Settings() {
             {(visitedSections.has("navigation") || (searching && showSection("navigation"))) && <div className="flex flex-col gap-8">
               {hasSwipeSetting && showSetting(settingsCopy.swipe) && <SettingSwitch setting={settingsCopy.swipe} checked={swipeToNavigate}
                 onCheckedChange={setSwipeToNavigate} />}
+              {hasReferencesSetting && showSetting(settingsCopy.references) && <SettingSwitch setting={settingsCopy.references} checked={references}
+                onCheckedChange={setReferences} />}
               {showSetting(...moduleSettings) && <ModulePicker />}
             </div>}
           </section>

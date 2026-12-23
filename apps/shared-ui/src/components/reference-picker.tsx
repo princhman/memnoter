@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { formatCitation, issuedYear, listReferences, type ModuleReference } from "@/lib/reference-adapter";
+import { citationLabel, formatCitation, listReferences, type ModuleReference } from "@/lib/reference-adapter";
 
 /** Picks one or more of a module's references for a citation. */
 export function ReferencePicker({ moduleId, onClose, onInsert }: { moduleId: string; onClose: () => void; onInsert: (picked: ModuleReference[]) => void }) {
@@ -34,7 +34,7 @@ export function ReferencePicker({ moduleId, onClose, onInsert }: { moduleId: str
               <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">{on && <Check className="size-4" />}</span>
               <span className="min-w-0">
                 <span className="block truncate text-sm">{reference.csl.title ?? reference.citationKey}</span>
-                <span className="block truncate text-xs text-muted-foreground">{formatCitation([reference.csl]).slice(1, -1).replace(/, [^,]*$/, "")}, {issuedYear(reference.csl)}</span>
+                <span className="block truncate text-xs text-muted-foreground">{citationLabel(reference.csl)}</span>
               </span>
             </button>;
           })}

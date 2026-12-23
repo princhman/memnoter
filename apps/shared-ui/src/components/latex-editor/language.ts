@@ -5,8 +5,8 @@ import { snippet, type CompletionContext, type Completion } from "@codemirror/au
 import { searchLatex } from "@/lib/latex-symbols";
 import { projectKeys } from "@/lib/latex/source";
 import type { LatexProject } from "@/lib/latex/project";
-import { bibKey, projectReferences } from "@/lib/latex/module-references";
-import { formatCitation } from "@/lib/reference-adapter";
+import { projectReferences } from "@/lib/latex/module-references";
+import { citationLabel } from "@/lib/reference-adapter";
 const environments = ["document", "equation", "align", "figure", "table", "tabular", "itemize", "enumerate", "abstract", "tikzpicture", "theorem", "proof", "verbatim"];
 const commands = ["section", "subsection", "subsubsection", "chapter", "textbf", "textit", "emph", "label", "ref", "eqref", "cite", "input", "includegraphics", "caption", "begin", "end", "item", "footnote", "href", "title", "author"];
 export function latexCompletions(project: LatexProject) {
@@ -20,7 +20,7 @@ export function latexCompletions(project: LatexProject) {
         // \cite{a,b}: complete the key after the last comma, from the .bib files and the module.
         const comma = argument.text.lastIndexOf(",");
         const from = argument.from + (comma > split ? comma + 1 : split + 1);
-        const module = projectReferences(project).map(reference => ({ label: bibKey(reference.citationKey), type: "text", detail: formatCitation([reference.csl]).slice(1, -1) }));
+        const module = projectReferences(project).map(reference => ({ label: reference.citationKey, type: "text", detail: citationLabel(reference.csl) }));
         const options = [...module, ...values.filter(key => !module.some(option => option.label === key)).map(label => ({ label, type: "text", detail: "Citation" }))];
         return { from, options, validFor: /^[\w:./-]*$/ };
       }

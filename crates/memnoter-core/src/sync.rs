@@ -1490,6 +1490,89 @@ pub(crate) fn record_file_folder_item(
     push_outbox(conn, VAULT_DOC, &update)
 }
 
+const REFERENCES_MAP: &str = "references";
+const REFERENCE_GROUPS_MAP: &str = "reference_groups";
+
+pub(crate) fn record_reference(
+    conn: &Connection,
+    reference: &crate::references::Reference,
+) -> CommandResult<()> {
+    record_vault_entry(conn, REFERENCES_MAP, &reference.id, reference)
+}
+
+pub(crate) fn record_reference_group(
+    conn: &Connection,
+    group: &crate::references::ReferenceGroup,
+) -> CommandResult<()> {
+    record_vault_entry(conn, REFERENCE_GROUPS_MAP, &group.id, group)
+}
+
+fn record_vault_entry(
+    conn: &Connection,
+    map_name: &str,
+    id: &str,
+    value: &impl serde::Serialize,
+) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(map_name);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(
+            &mut txn,
+            id,
+            serde_json::to_string(value).map_err(db_err)?,
+        );
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn reconcile_references(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
+    let modules = vault_modules(doc);
+    // A deleted module takes its references with it, even if an entry is newer.
+    let live = |module_id: &str| !modules.get(module_id).is_some_and(|module| module.deleted);
+    let entries = |name: &str| -> Vec<(String, String)> {
+        let map = doc.get_or_insert_map(name);
+        let txn = doc.transact();
+        map.iter(&txn)
+            .filter_map(|(id, value)| match value {
+                Out::Any(Any::String(json)) => Some((id.to_owned(), json.to_string())),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut changed = false;
+    for (id, json) in entries(REFERENCE_GROUPS_MAP) {
+        let group: crate::references::ReferenceGroup =
+            serde_json::from_str(&json).map_err(db_err)?;
+        if group.id != id {
+            return Err("Invalid reference group entry".into());
+        }
+        if live(&group.module_id) {
+            changed |= crate::references::store_group(conn, &group)?;
+        }
+    }
+    for (id, json) in entries(REFERENCES_MAP) {
+        let reference: crate::references::Reference =
+            serde_json::from_str(&json).map_err(db_err)?;
+        if reference.id != id {
+            return Err("Invalid reference entry".into());
+        }
+        if live(&reference.module_id) {
+            changed |= crate::references::store_reference(conn, &reference)?;
+        }
+    }
+    Ok(changed)
+}
+
+pub(crate) fn project_cached_references(conn: &Connection) -> CommandResult<()> {
+    reconcile_references(conn, &load_vault(conn)?).map(drop)
+}
+
 const TODOS_MAP: &str = "todos";
 
 // Each key encodes [id, field, seeded]. Seed values provide defaults until
@@ -1743,6 +1826,7 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             }
         }
     }
+    changed |= reconcile_references(tx, doc)?;
     changed |= reconcile_todos(tx, doc)?;
     reconcile_marks(tx, doc)?;
     let order = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
@@ -1805,6 +1889,25 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
                 &mut txn,
                 item.id(),
                 serde_json::to_string(&item).map_err(db_err)?,
+            );
+        }
+    }
+    {
+        let groups = doc.get_or_insert_map(REFERENCE_GROUPS_MAP);
+        let references = doc.get_or_insert_map(REFERENCES_MAP);
+        let mut txn = doc.transact_mut();
+        for group in crate::references::read_groups(conn, None)? {
+            groups.insert(
+                &mut txn,
+                group.id.as_str(),
+                serde_json::to_string(&group).map_err(db_err)?,
+            );
+        }
+        for reference in crate::references::read_references(conn, None)? {
+            references.insert(
+                &mut txn,
+                reference.id.as_str(),
+                serde_json::to_string(&reference).map_err(db_err)?,
             );
         }
     }
@@ -3642,6 +3745,93 @@ mod tests {
             *seq,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn references_sync_and_go_with_their_module() {
+        let (a_dir, a) = todo_device();
+        let (b_dir, b) = todo_device();
+        let call = |core: &crate::Core, command: &str, args: serde_json::Value| {
+            serde_json::from_str::<serde_json::Value>(
+                &crate::dispatch(core, command, &args.to_string()).unwrap(),
+            )
+            .unwrap()
+        };
+        let library = |core: &crate::Core, module: &serde_json::Value| {
+            call(core, "references", serde_json::json!({ "moduleId": module }))
+        };
+        let module = call(&a, "create_module", serde_json::json!({ "name": "M" }));
+        // Added before sync is on, so it travels in the seed.
+        let group = call(
+            &a,
+            "create_reference_group",
+            serde_json::json!({ "moduleId": module, "name": "Week 1" }),
+        );
+        call(
+            &a,
+            "create_references",
+            serde_json::json!({ "moduleId": module, "groupId": group["id"],
+                "entries": [{ "csl": { "title": "Seeded" }, "citationKey": "same" }] }),
+        );
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let mut seq = 0;
+        let mut merge = |from: &crate::Core, to: &crate::Core| {
+            transfer(&from.db.lock().unwrap(), &mut to.db.lock().unwrap(), &mut seq)
+        };
+        merge(&a, &b);
+        assert_eq!(library(&b, &module), library(&a, &module));
+
+        // Both take the same key while apart.
+        let mine = call(
+            &a,
+            "create_references",
+            serde_json::json!({ "moduleId": module,
+                "entries": [{ "csl": { "title": "A" }, "citationKey": "clash" }] }),
+        );
+        call(
+            &b,
+            "create_references",
+            serde_json::json!({ "moduleId": module,
+                "entries": [{ "csl": { "title": "B" }, "citationKey": "clash" }] }),
+        );
+        call(&b, "delete_reference_group", serde_json::json!({ "id": group["id"] }));
+        merge(&a, &b);
+        merge(&b, &a);
+        let merged = library(&a, &module);
+        assert_eq!(merged, library(&b, &module));
+        let mut keys: Vec<&str> = merged["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|reference| reference["citation_key"].as_str().unwrap())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, ["clash", "clasha", "same"]);
+        assert_eq!(merged["groups"], serde_json::json!([]));
+
+        call(&a, "delete_reference", serde_json::json!({ "id": mine[0]["id"] }));
+        merge(&a, &b);
+        assert_eq!(library(&b, &module)["references"].as_array().unwrap().len(), 2);
+
+        // A late edit can't bring back a deleted module's references.
+        call(
+            &b,
+            "create_references",
+            serde_json::json!({ "moduleId": module, "entries": [{ "csl": { "title": "Late" } }] }),
+        );
+        crate::delete_module(&a_dir, &a.db, module.as_str().unwrap().to_owned()).unwrap();
+        merge(&b, &a);
+        merge(&a, &b);
+        for core in [&a, &b] {
+            let conn = core.db.lock().unwrap();
+            assert!(crate::references::read_references(&conn, None).unwrap().is_empty());
+            assert!(crate::references::read_groups(&conn, None).unwrap().is_empty());
+        }
+        for dir in [a_dir, b_dir] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     fn todo_device() -> (std::path::PathBuf, crate::Core) {

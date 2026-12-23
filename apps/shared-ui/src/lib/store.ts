@@ -40,6 +40,8 @@ type appState = {
   moduleNavigation: ModuleNavigationOverrides;
   autoCorrectPastedImages: boolean;
   swipeToNavigate: boolean;
+  // The References feature: nothing about it shows while this is off.
+  references: boolean;
 };
 
 declare global {
@@ -51,7 +53,7 @@ const RECENT_LIMIT = 20;
 const STORAGE_KEY = "app-state";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "references"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -70,6 +72,7 @@ const defaultState: appState = {
   moduleNavigation: {},
   autoCorrectPastedImages: false,
   swipeToNavigate: true,
+  references: false,
 };
 
 function normalizeState(value: Partial<appState> | null): appState {
@@ -244,6 +247,10 @@ export function setModuleNavigationPreference(moduleId: string, name: ModuleNavi
 
 export function setSwipeToNavigate(enabled: boolean) {
   setPreference("swipeToNavigate", enabled);
+}
+
+export function setReferences(enabled: boolean) {
+  setPreference("references", enabled);
 }
 
 export function setAutoCorrectPastedImages(autoCorrectPastedImages: boolean) {

@@ -4,7 +4,7 @@ import { BookMarked, Quote } from "lucide-react";
 import { toast } from "sonner";
 import { ToolButton } from "@/components/ui/tool-button";
 import { ReferencePicker } from "@/components/reference-picker";
-import { formatBibliography, formatCitation, listReferences, useReferencesEnabled } from "@/lib/reference-adapter";
+import { citationLabel, formatBibliography, formatCitation, listReferences, useReferencesEnabled } from "@/lib/reference-adapter";
 
 const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -35,7 +35,7 @@ export function PresentationCitationTools({ editor, citations, disabled, close }
   const referencesSlide = async () => {
     close?.();
     const references = await listReferences(moduleId);
-    const cited = references.filter(reference => editor.find.matches(formatCitation([reference.csl]).slice(1, -1), { matchCase: true, wholeWord: false }).length);
+    const cited = references.filter(reference => editor.find.matches(citationLabel(reference.csl), { matchCase: true, wholeWord: false }).length);
     if (!cited.length) { toast.message("Cite a reference on a slide first"); return; }
     // A blank slide at the end, holding one text box over most of it.
     const before = editor.snapshot();

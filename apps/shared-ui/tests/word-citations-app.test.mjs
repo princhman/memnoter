@@ -20,12 +20,13 @@ test('Word citations insert through the app and save as Word fields with sources
   page.setDefaultTimeout(20_000);
   const base64 = Buffer.from(await citationDocx()).toString('base64');
   await page.addInitScript(({ base64, references }) => {
-    localStorage.setItem('memnoter.references.enabled', 'on');
-    localStorage.setItem('memnoter.references.dev', JSON.stringify({ module: references }));
+    localStorage.setItem('app-preference:references', 'true');
+    window.moduleReferences = { groups: [], references: references.map(({ id, citationKey, csl }) => ({ id, module_id: 'module', group_id: null, citation_key: citationKey, csl, saved_page_file_id: null, created_at: 0, updated_at: 0 })) };
     const record = { id: 'word', moduleId: 'module', moduleName: 'Psychology', name: 'Essay.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
     window.wordSave = { base64, saves: 0 };
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command.startsWith('plugin:')) return 1;
+      if (command === 'references') return window.moduleReferences;
       if (command === 'modules') return [{ id: 'module', name: 'Psychology' }];
       if (command === 'list_documents') return [{ ...record }];
       if (command === 'read_document_content') return { contentId: record.contentId, base64: wordSave.base64 };

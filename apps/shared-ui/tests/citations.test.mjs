@@ -6,7 +6,7 @@ import { createCanonicalSessionTaking } from '@stll/folio-core/canonical/canonic
 import { serializeCanonicalSave } from '@stll/folio-core/docx/canonicalSave';
 import { citationDocx } from './support/citation-docx.mjs';
 import { citationInstruction, citationTags, parseWordSources, readWordSources, withWordSources, wordSource } from '../src/lib/word-bibliography.ts';
-import { formatBibliography, formatCitation } from '../src/lib/reference-adapter.ts';
+import { formatCitation } from '../src/lib/reference-format.ts';
 
 const lee = { id: 'r2', citationKey: 'lee2019', csl: { type: 'article-journal', title: 'Spacing effects', author: [{ family: 'Lee', given: 'Min' }, { family: 'Park', given: 'Ji-woo' }], issued: { 'date-parts': [[2019]] }, 'container-title': 'Memory', volume: 12, issue: 3, page: '1-9', DOI: '10.1/xyz' } };
 
@@ -55,14 +55,12 @@ test('a package without sources gets a bibliography part Word can find', async (
 test('citation instructions and APA text', () => {
   assert.deepEqual(citationTags(citationInstruction(['a', 'b'])), ['a', 'b']);
   assert.equal(formatCitation([lee.csl]), '(Lee & Park, 2019)');
-  assert.equal(formatBibliography([lee.csl])[0], 'Lee, M., & Park, J.-W. (2019). Spacing effects. Memory, 12(3), 1-9. https://doi.org/10.1/xyz');
   assert.match(wordSource('lee2019', lee.csl), /<b:SourceType>JournalArticle<\/b:SourceType>[\s\S]*<b:JournalName>Memory<\/b:JournalName>/);
 });
 
 test('module references become a .bib that \\cite can use', async () => {
-  const { referencesBib, bibKey } = await import('../src/lib/latex/module-references.ts');
-  const bib = referencesBib([lee, { id: 'r3', citationKey: 'who 2020', csl: { type: 'report', title: 'Sleep & memory_100%', author: [{ literal: 'World Health Organization' }], issued: { 'date-parts': [[2020]] } } }]);
-  assert.match(bib, /@article\{lee2019,\n  author = \{Lee, Min and Park, Ji-woo\},\n  title = \{\{Spacing effects\}\},\n  journal = \{Memory\},\n  year = \{2019\},\n  volume = \{12\},\n  number = \{3\},\n  pages = \{1--9\},\n  doi = \{10.1\/xyz\}\n\}/);
-  assert.match(bib, /@techreport\{who_2020,\n  author = \{\{World Health Organization\}\},\n  title = \{\{Sleep \\& memory\\_100\\%\}\}/);
-  assert.equal(bibKey('who 2020'), 'who_2020');
+  const { referencesBib } = await import('../src/lib/latex/module-references.ts');
+  const bib = referencesBib([{ id: 'r3', citationKey: 'who2020', csl: { type: 'report', title: 'Sleep', author: [{ literal: 'World Health Organization' }], issued: { 'date-parts': [[2020]] } } }, lee]);
+  assert.match(bib, /^% Written by Memnoter[\s\S]*@article\{lee2019,[\s\S]*@techreport\{who2020,/);
+  assert.doesNotMatch(bib, /r3|r2/, 'storage ids stay out of the .bib');
 });

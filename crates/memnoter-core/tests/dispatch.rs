@@ -1275,3 +1275,67 @@ fn native_editors_read_and_save_document_files_by_path() {
     assert_eq!(stored(&copy["id"]).1, ink("third"));
     assert_eq!(stored(&doc["id"]).1, ink("second"));
 }
+
+#[test]
+fn references_get_unique_keys_and_leave_deleted_groups() {
+    let f = Fixture::new();
+    let module = f.call("create_module", json!({"name":"Papers"}));
+    let paper = json!({"type":"article-journal","title":"Deep learning",
+        "author":[{"family":"Müller","given":"A"}],"issued":{"date-parts":[[2024]]}});
+    let added = f.call(
+        "create_references",
+        json!({"moduleId":module,"entries":[
+            {"csl":paper},
+            {"csl":paper},
+            {"csl":{"title":"On a thing"},"citationKey":"my key"},
+        ]}),
+    );
+    assert_eq!(added[0]["citation_key"], "muller2024");
+    assert_eq!(added[1]["citation_key"], "muller2024a");
+    assert_eq!(added[2]["citation_key"], "mykey");
+    assert_eq!(added[0]["csl"]["id"], added[0]["id"]);
+
+    let group = f.call(
+        "create_reference_group",
+        json!({"moduleId":module,"name":" Week 1 "}),
+    );
+    assert_eq!(group["name"], "Week 1");
+    f.call(
+        "move_reference",
+        json!({"id":added[0]["id"],"groupId":group["id"]}),
+    );
+    let taken = dispatch(
+        &f.core,
+        "update_reference",
+        &json!({"id":added[0]["id"],"csl":paper,"citationKey":"MYKEY"}).to_string(),
+    );
+    assert!(taken.unwrap_err().to_string().contains("already used"));
+    f.call(
+        "update_reference",
+        json!({"id":added[0]["id"],"csl":{"title":"Renamed"}}),
+    );
+    f.call(
+        "rename_reference_group",
+        json!({"id":group["id"],"name":"Week 2"}),
+    );
+    let library = f.call("references", json!({"moduleId":module}));
+    assert_eq!(library["groups"][0]["name"], "Week 2");
+    assert_eq!(library["references"][0]["group_id"], group["id"]);
+    assert_eq!(library["references"][0]["citation_key"], "muller2024");
+    assert_eq!(library["references"][0]["csl"]["title"], "Renamed");
+
+    let other = f.call("create_module", json!({"name":"Other"}));
+    assert!(dispatch(
+        &f.core,
+        "create_references",
+        &json!({"moduleId":other,"groupId":group["id"],"entries":[{"csl":{}}]}).to_string(),
+    )
+    .is_err());
+
+    f.call("delete_reference_group", json!({"id":group["id"]}));
+    f.call("delete_reference", json!({"id":added[1]["id"]}));
+    let library = f.call("references", json!({"moduleId":module}));
+    assert_eq!(library["groups"], json!([]));
+    assert_eq!(library["references"].as_array().unwrap().len(), 2);
+    assert_eq!(library["references"][0]["group_id"], Value::Null);
+}

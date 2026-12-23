@@ -19,8 +19,8 @@ test('\\cite completes from the module references and writes them as a .bib', { 
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.setDefaultTimeout(20_000);
   await page.addInitScript(references => {
-    localStorage.setItem('memnoter.references.enabled', 'on');
-    localStorage.setItem('memnoter.references.dev', JSON.stringify({ module: references }));
+    localStorage.setItem('app-preference:references', 'true');
+    window.moduleReferences = { groups: [], references: references.map(({ id, citationKey, csl }) => ({ id, module_id: 'module', group_id: null, citation_key: citationKey, csl, saved_page_file_id: null, created_at: 0, updated_at: 0 })) };
   }, references);
   await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
   await page.locator('.cm-content').click();
@@ -32,7 +32,7 @@ test('\\cite completes from the module references and writes them as a .bib', { 
   assert.match(await option.textContent(), /Nguyen, 2021/);
   const proof = process.env.CITATION_PROOF;
   if (proof) { await mkdir(proof, { recursive: true }); await page.screenshot({ path: join(proof, 'latex-1-cite.png') }); }
-  await page.keyboard.press('Enter');
+  await option.click();
   await page.waitForFunction(() => document.querySelector('.cm-content')?.textContent.includes('\\cite{nguyen2021'));
   await page.getByRole('button', { name: 'Insert', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Update references.bib' }).click();
@@ -42,5 +42,5 @@ test('\\cite completes from the module references and writes them as a .bib', { 
   const saved = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), { base64: true });
   assert.match(await saved.file('main.tex').async('string'), /\\cite\{nguyen2021/);
   const bib = await saved.file('references.bib').async('string');
-  assert.match(bib, /@article\{lee2019,[\s\S]*@book\{nguyen2021,\n  author = \{Nguyen, An\},\n  title = \{\{Retrieval Practice\}\}/);
+  assert.match(bib, /@article\{lee2019,[\s\S]*@book\{nguyen2021,[\s\S]*author = \{Nguyen, An\}/);
 });

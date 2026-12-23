@@ -19,12 +19,13 @@ test('slides take an in-text citation and a references slide that PowerPoint kee
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.setDefaultTimeout(20_000);
   await page.addInitScript(({ base64, references }) => {
-    localStorage.setItem('memnoter.references.enabled', 'on');
-    localStorage.setItem('memnoter.references.dev', JSON.stringify({ module: references }));
+    localStorage.setItem('app-preference:references', 'true');
+    window.moduleReferences = { groups: [], references: references.map(({ id, citationKey, csl }) => ({ id, module_id: 'module', group_id: null, citation_key: citationKey, csl, saved_page_file_id: null, created_at: 0, updated_at: 0 })) };
     const record = { id: 'deck', moduleId: 'module', moduleName: 'Psychology', name: 'Lecture.pptx', kind: 'pptx', size: 39083, pageCount: null, createdAt: 0, available: true, contentId: 'v1' };
     window.deck = { base64, saves: 0 };
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command.startsWith('plugin:')) return 1;
+      if (command === 'references') return window.moduleReferences;
       if (command === 'modules') return [{ id: 'module', name: 'Psychology' }];
       if (command === 'get_content') return { state: [], updates: [], files: [] };
       if (command === 'list_documents') return [{ ...record }];
@@ -61,6 +62,6 @@ test('slides take an in-text citation and a references slide that PowerPoint kee
   assert.ok(slides.some(([, xml]) => /Title of the first slide[\s\S]*\(Lee &amp; Park, 2019\)/.test(xml)), 'the citation follows the title text');
   const list = slides.find(([, xml]) => xml.includes('Spacing effects in long-term retention'));
   assert.ok(list, 'a slide lists the reference');
-  assert.match(list[1], /<a:t>References<\/a:t>[\s\S]*<a:t>Lee, M., &amp; Park, J.-W. \(2019\)\. Spacing effects in long-term retention\. Memory, 12\(3\), 1-9\.<\/a:t>/);
+  assert.match(list[1], /<a:t>References<\/a:t>[\s\S]*<a:t>Lee, M., &amp; Park, J.-W. \(2019\)\. Spacing effects in long-term retention\. Memory, 12\(3\), 1–9\.<\/a:t>/);
   assert.ok(!list[1].includes('Nguyen'), 'only cited works are listed');
 });

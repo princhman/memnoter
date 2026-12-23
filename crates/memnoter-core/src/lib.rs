@@ -13,6 +13,7 @@ mod card_state;
 mod cards;
 mod file_folders;
 pub mod markdown_backup;
+mod references;
 mod todos;
 pub mod sidebar;
 mod study;
