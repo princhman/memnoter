@@ -58,3 +58,11 @@ test('citation instructions and APA text', () => {
   assert.equal(formatBibliography([lee.csl])[0], 'Lee, M., & Park, J.-W. (2019). Spacing effects. Memory, 12(3), 1-9. https://doi.org/10.1/xyz');
   assert.match(wordSource('lee2019', lee.csl), /<b:SourceType>JournalArticle<\/b:SourceType>[\s\S]*<b:JournalName>Memory<\/b:JournalName>/);
 });
+
+test('module references become a .bib that \\cite can use', async () => {
+  const { referencesBib, bibKey } = await import('../src/lib/latex/module-references.ts');
+  const bib = referencesBib([lee, { id: 'r3', citationKey: 'who 2020', csl: { type: 'report', title: 'Sleep & memory_100%', author: [{ literal: 'World Health Organization' }], issued: { 'date-parts': [[2020]] } } }]);
+  assert.match(bib, /@article\{lee2019,\n  author = \{Lee, Min and Park, Ji-woo\},\n  title = \{\{Spacing effects\}\},\n  journal = \{Memory\},\n  year = \{2019\},\n  volume = \{12\},\n  number = \{3\},\n  pages = \{1--9\},\n  doi = \{10.1\/xyz\}\n\}/);
+  assert.match(bib, /@techreport\{who_2020,\n  author = \{\{World Health Organization\}\},\n  title = \{\{Sleep \\& memory\\_100\\%\}\}/);
+  assert.equal(bibKey('who 2020'), 'who_2020');
+});

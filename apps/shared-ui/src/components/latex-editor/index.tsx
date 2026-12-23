@@ -12,7 +12,7 @@ import { EditorView } from "@codemirror/view";
 import { undo, redo, undoDepth, redoDepth, toggleLineComment } from "@codemirror/commands";
 import { setDiagnostics } from "@codemirror/lint";
 import { HistoryButtons } from "@/components/undo-redo";
-import { Heading, Heading1, Heading2, Heading3, Table, Link, Quote, BookMarked, RefreshCw, MoveHorizontal, Scan, ZoomIn, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, FolderOpen, ArrowLeft, Columns2, Code, FileText, ImageIcon, FilePlus2, Upload, Pencil, Star, Trash2, Download, FileArchive, LocateFixed } from "lucide-react";
+import { Heading, Heading1, Heading2, Heading3, Table, Link, Quote, BookMarked, RefreshCw, MoveHorizontal, Scan, ZoomIn, Bold, Italic, Sigma, List, Plus, MoreHorizontal, PanelRightOpen, FileCode2, Search, FolderOpen, ArrowLeft, Columns2, Code, FileText, ImageIcon, FilePlus2, Upload, Pencil, Star, Trash2, Download, FileArchive, LocateFixed, Library } from "lucide-react";
 import { Menu, WordFocus } from "@/components/word-editor/toolbar/shared";
 import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
@@ -20,6 +20,8 @@ import { PdfViewer } from "@/components/latex-pdf-viewer";
 import type { DocumentRecord } from "@/lib/documents";
 import { packProject, validateProject, validPath, markerName } from "@/lib/latex/archive";
 import { toast } from "sonner";
+import { listReferences, useReferencesEnabled, type ModuleReference } from "@/lib/reference-adapter";
+import { BIB_FILE, referencesBib, setProjectReferences } from "@/lib/latex/module-references";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -52,7 +54,7 @@ type Layout = "source" | "both" | "pdf";
 function download(name: string, content: BlobPart) {
   const url = URL.createObjectURL(new Blob([content])); const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export default function LatexEditor({ project, documentId, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside }: { project: LatexProject; documentId?: string; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
+export default function LatexEditor({ project, documentId, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside, moduleId = null }: { moduleId?: string | null; project: LatexProject; documentId?: string; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
@@ -223,6 +225,21 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
     trackImport?.(work);
     try { await work; } catch (error) { toast.error(String(error)); }
   }
+  const referencesOn = useReferencesEnabled();
+  const [moduleReferences, setModuleReferences] = useState<ModuleReference[]>([]);
+  useEffect(() => {
+    if (!referencesOn || !moduleId) { setProjectReferences(project, []); setModuleReferences([]); return; }
+    let live = true;
+    void listReferences(moduleId).then(list => { if (!live) return; setProjectReferences(project, list); setModuleReferences(list); });
+    return () => { live = false; };
+  }, [referencesOn, moduleId, project]);
+  const writeBib = () => {
+    if (!isWriteAdmitted() || readOnly) return;
+    project.write(BIB_FILE, referencesBib(moduleReferences));
+    refreshFiles(value => value + 1); changed();
+    const sources = [...project.files.keys()].map(file => project.read(file)).filter((value): value is string => typeof value === "string");
+    toast.message(sources.some(text => /\\(?:bibliography|addbibresource)\{[^}]*references/.test(text)) ? `${BIB_FILE} updated` : `${BIB_FILE} updated. Add \\bibliography{references} where the list goes.`);
+  };
   const inserts = [
     ["Image", "\\includegraphics[width=\\linewidth]{}", ImageIcon],
     ["Table", "\\begin{tabular}{ll}\n  Heading & Value \\\\\n  A & B\n\\end{tabular}", Table],
@@ -423,6 +440,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
         <ToolButton disabled={!canFormat} label="Bullet list" hint={hint("list.bullet")} onClick={() => insert(list)}><List /></ToolButton>
         <Menu disabled={!canFormat} label="Insert" chevron={!compact} icon={<Plus />}>
           {inserts.map(([label, value, Icon]) => <DropdownMenuItem key={label} onClick={() => insert(value)}><Icon />{label}</DropdownMenuItem>)}
+          {referencesOn && moduleId && <DropdownMenuItem disabled={readOnly || !moduleReferences.length} onClick={writeBib}><Library />Update {BIB_FILE}</DropdownMenuItem>}
         </Menu>
       </div>
     </div>}

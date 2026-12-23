@@ -5,6 +5,8 @@ import { snippet, type CompletionContext, type Completion } from "@codemirror/au
 import { searchLatex } from "@/lib/latex-symbols";
 import { projectKeys } from "@/lib/latex/source";
 import type { LatexProject } from "@/lib/latex/project";
+import { bibKey, projectReferences } from "@/lib/latex/module-references";
+import { formatCitation } from "@/lib/reference-adapter";
 const environments = ["document", "equation", "align", "figure", "table", "tabular", "itemize", "enumerate", "abstract", "tikzpicture", "theorem", "proof", "verbatim"];
 const commands = ["section", "subsection", "subsubsection", "chapter", "textbf", "textit", "emph", "label", "ref", "eqref", "cite", "input", "includegraphics", "caption", "begin", "end", "item", "footnote", "href", "title", "author"];
 export function latexCompletions(project: LatexProject) {
@@ -14,6 +16,14 @@ export function latexCompletions(project: LatexProject) {
       const split = argument.text.indexOf("{");
       const command = argument.text.slice(1, split);
       const values = command === "begin" || command === "end" ? environments : command === "cite" ? projectKeys(project, "cite") : ["ref", "eqref", "label"].includes(command) ? projectKeys(project, "label") : [...project.files.keys()];
+      if (command === "cite") {
+        // \cite{a,b}: complete the key after the last comma, from the .bib files and the module.
+        const comma = argument.text.lastIndexOf(",");
+        const from = argument.from + (comma > split ? comma + 1 : split + 1);
+        const module = projectReferences(project).map(reference => ({ label: bibKey(reference.citationKey), type: "text", detail: formatCitation([reference.csl]).slice(1, -1) }));
+        const options = [...module, ...values.filter(key => !module.some(option => option.label === key)).map(label => ({ label, type: "text", detail: "Citation" }))];
+        return { from, options, validFor: /^[\w:./-]*$/ };
+      }
       return { from: argument.from + split + 1, options: values.map(label => ({ label, type: "text", detail: command === "begin" || command === "end" ? "Environment" : command === "cite" ? "Citation" : ["ref", "eqref", "label"].includes(command) ? "Label" : "File" })), validFor: /^[\w:./-]*$/ };
     }
     const command = context.matchBefore(/\\[a-zA-Z]*$/);
