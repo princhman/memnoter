@@ -1257,7 +1257,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     </div>}
     {moduleId && bankEnabled && questionDraft && <QuestionCropDialog moduleId={moduleId} draft={questionDraft} onClose={() => setQuestionDraft(null)} onSaved={() => { setQuestionCropping(true); setAnnotationArea(false); setSelecting(true); }} />}
     {!nativeTools && <ReaderTools fullscreen={fullscreen} leading={leading} trailing={trailing ??
-      (!IS_MAC && destinations.fullscreen && <PdfViewDestination fullscreen={destinations.fullscreen} />)}>
+      (IS_IOS && destinations.fullscreen && <PdfViewDestination fullscreen={destinations.fullscreen} />)}>
       <PdfToolGroup>
         {(!IS_IPAD || pageCount > 1) && <div className="pdf-page-picker flex shrink-0 items-center gap-1 text-xs tabular-nums"><IconTooltip label="Go to page" hint={IS_IOS ? pdfShortcutHint("pdf.go-to-page") : ["pdf.go-to-page", "pdf.page.previous", "pdf.page.next"].map(pdfShortcutHint).join(" / ")}><input ref={pageInput} aria-label="Page number" inputMode={IS_IOS ? "numeric" : undefined} disabled={!pages.length} className="rounded bg-transparent px-1 text-center focus:bg-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" style={{ width: `calc(${Math.max(2, String(pageCount).length)}ch + 0.5rem)` }} value={input} onInput={event => setInput(event.currentTarget.value)} onBlur={() => setInput(String(current))} onKeyDown={event => {
           if (event.key !== "Enter") return;
@@ -1289,7 +1289,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         </>}
         {find.button}
       </PdfToolGroup>
-      {IS_MAC ? <PdfToolGroup divided><PdfViewDestination split besideWorksheet={!!worksheetId} besideQuestions={besideQuestions} {...destinations} /></PdfToolGroup>
+      {!IS_IOS ? <PdfToolGroup divided><PdfViewDestination split besideWorksheet={!!worksheetId} besideQuestions={besideQuestions} {...destinations} /></PdfToolGroup>
         : showOpenBeside && <PdfViewDestination beside={destinations.beside ?? false} />}
     </ReaderTools>}
     {nativeTools && <div className="native-pdf-find-launcher flex justify-end">{find.button}</div>}
