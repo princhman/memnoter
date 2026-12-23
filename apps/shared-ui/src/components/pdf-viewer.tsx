@@ -521,7 +521,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       if ((followPane.current || wasFit) && pages.length && element.clientWidth && !pinchActive.current) {
         const fit = clampZoom(element.clientWidth / base.width, zoomFloor.current);
         if (fit !== zoomValue.current) {
-          const anchor = anchorAt();
+          // A refit to the panel keeps the line being read at the top in place.
+          const anchor = anchorAt(undefined, wasFit ? element.getBoundingClientRect().top + 24 : undefined);
           zoomAnchor.current = anchor && { ...anchor, x: .5 };
           lastWidth.current = element.clientWidth;
           setZoom(fit);

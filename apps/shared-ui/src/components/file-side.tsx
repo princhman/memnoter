@@ -80,7 +80,7 @@ function SideFiles({ doc, side }: { doc: DocumentRecord; side: FileSide }) {
 
 /** Hidden views stay laid out, so their scroll and tools are as they were. */
 function View({ shown, children }: { shown: boolean; children: ReactNode }) {
-  return <div inert={!shown} className={shown ? "flex min-h-0 flex-1 flex-col" : "pointer-events-none invisible absolute inset-0 flex flex-col"}>{children}</div>;
+  return <div inert={!shown} className={shown ? "flex min-h-0 flex-1 flex-col" : "pointer-events-none invisible absolute inset-0 flex flex-col **:transition-none!"}>{children}</div>;
 }
 
 function Panel({ doc, side }: { doc: DocumentRecord; side: FileSide }) {

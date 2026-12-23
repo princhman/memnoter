@@ -25,10 +25,10 @@ export function ResizablePdfPane({ width, onWidthChange, label, dividerLabel, pa
   // Kept at its size and mounted, so scroll positions and open files stay.
   const concealed = hidden || covered;
   const overlay = useOverlayPanel() && panel;
-  if (overlay) return <aside ref={paneRef} aria-label={label} data-side-panel className={cn("fixed inset-y-0 right-0 z-[60] flex w-[min(400px,100%)] flex-col bg-background pt-1 shadow-2xl", concealed && "pointer-events-none invisible")}>{children}</aside>;
+  if (overlay) return <aside ref={paneRef} aria-label={label} data-side-panel className={cn("fixed inset-y-0 right-0 z-[60] flex w-[min(400px,100%)] flex-col bg-background pt-1 shadow-2xl", concealed && "pointer-events-none invisible **:transition-none!")}>{children}</aside>;
   return <>
     {!concealed && <PdfPaneDivider label={dividerLabel} width={width} onWidthChange={onWidthChange} />}
-    <aside ref={paneRef} aria-label={label} data-side-panel={panel || undefined} className={cn("flex min-h-0 shrink-0 flex-col bg-background", concealed && "pointer-events-none invisible absolute inset-y-0 right-0 -z-10 opacity-0")} style={{ width: paneWidth(width) }}>
+    <aside ref={paneRef} aria-label={label} data-side-panel={panel || undefined} className={cn("flex min-h-0 shrink-0 flex-col bg-background", concealed && "pointer-events-none invisible absolute inset-y-0 right-0 -z-10 opacity-0 **:transition-none!")} style={{ width: paneWidth(width) }}>
       {children}
     </aside>
   </>;
