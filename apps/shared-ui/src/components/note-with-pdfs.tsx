@@ -9,6 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 
 import { ChevronLeft } from "lucide-react";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
+import { useUnfiledRecording } from "@/lib/lecture";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { acceptsPdfShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { registerCommand } from "@/lib/commands";
@@ -35,7 +36,8 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const root = useRef<HTMLDivElement>(null);
   const setPaneWidth = useCallback((width: number) => updatePdfPane(moduleId, { width }), [moduleId]);
   // A remembered file that was since deleted falls back to the list.
-  const active = docs.find(doc => doc.id === pane.active);
+  const unfiled = useUnfiledRecording(pane.active, docs);
+  const active = docs.find(doc => doc.id === pane.active) ?? unfiled;
   const open = pane.open;
   // The pane's width depends on its container (paneWidth uses %), so publish
   // the measured width for page-level overlays positioned beside it.

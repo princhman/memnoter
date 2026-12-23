@@ -1,17 +1,19 @@
 import { useEffect } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { AudioLines, Square } from "lucide-react";
 import { toast } from "sonner";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { useActiveEditor } from "@/lib/active-editor-context";
-import { canRecordLectures, clock, lectureCommand, useLectureStatus } from "@/lib/lecture";
+import { canRecordLectures, clock, lectureCommand, openRecording, useLectureStatus } from "@/lib/lecture";
 
 const fail = (error: unknown) => toast.error("Lecture recording", { description: String(error instanceof Error ? error.message : error) });
 
 export function LectureButton({ notePage }: { notePage: boolean }) {
   const status = useLectureStatus();
   const { activeEditor } = useActiveEditor();
+  const navigate = useNavigate();
   const silent = status?.active?.silent ?? false;
   useEffect(() => {
     if (silent) toast.warning("No sound from the microphone", { id: "lecture-silent", description: "Check System Settings, Privacy & Security, Microphone." });
@@ -19,14 +21,19 @@ export function LectureButton({ notePage }: { notePage: boolean }) {
   }, [silent]);
   if (!canRecordLectures() || !status) return null;
 
-  if (status.active) return (
-    <IconTooltip label="Stop recording" side="bottom">
-      <Button type="button" variant="ghost" size="sm" aria-label="Stop recording" className="shrink-0 gap-1.5 tabular-nums"
-        onClick={() => void lectureCommand("recording_stop").catch(fail)}>
+  const { active } = status;
+  if (active) return (
+    <div className="flex shrink-0 items-center">
+      <ToolButton label="Stop recording" side="bottom" onClick={() => void lectureCommand("recording_stop").catch(fail)}>
         <Square aria-hidden className="size-3.5 fill-destructive text-destructive" />
-        {clock(status.active.seconds)}
-      </Button>
-    </IconTooltip>
+      </ToolButton>
+      <IconTooltip label="Show live transcript" side="bottom">
+        <Button type="button" variant="ghost" size="sm" aria-label="Show live transcript" className="px-1.5 tabular-nums"
+          onClick={() => void openRecording(navigate, active.id, active.moduleId).catch(fail)}>
+          {clock(active.seconds)}
+        </Button>
+      </IconTooltip>
+    </div>
   );
 
   if (!status.enabled || !notePage) return null;

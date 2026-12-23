@@ -1,8 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
+import type { NavigateFn } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { audioInline } from "./card-audio";
 import { documentDisplayName } from "./document-kinds";
+import { listDocuments, type DocumentRecord } from "./documents";
+import { openPdfDestination } from "./pdf-destinations";
 import { call, isTauri, listen } from "./backend";
 import { IS_MAC } from "./platform";
 import { queryClient } from "./query-client";
@@ -18,7 +21,7 @@ export type LectureStatus = {
   enabled: boolean;
   model: string;
   models: LectureModel[];
-  active: { id: string; seconds: number; silent: boolean } | null;
+  active: { id: string; moduleId: string; seconds: number; silent: boolean } | null;
   /** Recordings whose audio is still being filed or transcribed. */
   pending: string[];
 };
@@ -32,6 +35,7 @@ export function useLectureStatus() {
     const unlisten = listen("recording-changed", () => {
       void queryClient.invalidateQueries({ queryKey: statusKey });
       void queryClient.invalidateQueries({ queryKey: ["recording-transcript"] });
+      void queryClient.invalidateQueries({ queryKey: ["recording-progress"] });
     });
     return () => { void unlisten.then(stop => stop()); };
   }, [enabled]);
@@ -46,6 +50,46 @@ export function useLectureStatus() {
     refetchInterval: ({ state: { data } }) =>
       data && (data.active || data.pending.length || data.models.some(model => model.downloading)) ? 1000 : false,
   }).data;
+}
+
+/** A recording whose transcript is not finished. Its lines stay on this computer. */
+export type RecordingProgress = {
+  name: string; moduleId: string | null;
+  state: "recording" | "transcribing" | "queued" | "failed";
+  percent: number;
+  lines: { t: number; text: string }[];
+};
+
+export function useRecordingProgress(documentId: string | null, wanted: boolean) {
+  return useQuery({
+    queryKey: ["recording-progress", documentId],
+    queryFn: () => call<RecordingProgress | null>("recording_progress", { documentId })
+      .then(progress => Array.isArray(progress?.lines) ? progress : null),
+    enabled: canRecordLectures() && !!documentId && wanted,
+    refetchInterval: 1000,
+    refetchIntervalInBackground: true,
+  }).data;
+}
+
+/** A lecture still being recorded or saved, shown as the file it is about to be. */
+export function useUnfiledRecording(id: string | null, docs: DocumentRecord[] | undefined) {
+  const status = useLectureStatus();
+  const filed = !!docs?.some(doc => doc.id === id);
+  const pending = !!id && !filed && !!status?.pending.includes(id);
+  const progress = useRecordingProgress(id, pending);
+  // Kept while Files catches up with a recording that has just been saved.
+  const last = useRef<DocumentRecord | undefined>(undefined);
+  if (filed || last.current?.id !== id) last.current = undefined;
+  if (pending && progress?.name) last.current = {
+    id: id!, contentId: id!, kind: "recording", name: progress.name, moduleId: progress.moduleId,
+    moduleName: null, size: 0, pageCount: null, createdAt: 0, available: true,
+  };
+  return last.current;
+}
+
+/** Beside its module's note, or full screen when it has no module. */
+export function openRecording(navigate: NavigateFn, id: string, moduleId: string | null) {
+  return openPdfDestination(navigate, moduleId ? "beside" : "fullscreen", { id, moduleId });
 }
 
 export async function lectureCommand<T>(command: string, args?: object) {
@@ -81,13 +125,19 @@ export function copyRecording(doc: { id: string; name: string }) {
 }
 
 /** Says where a finished or recovered recording went. */
-export function useSavedRecordingToasts(open: (documentId: string) => void) {
+export function useSavedRecordingToasts(navigate: NavigateFn) {
   useEffect(() => {
     if (!canRecordLectures()) return;
-    const take = () => void call<{ id: string; name: string }[]>("recording_take_saved").then(saved => {
+    const open = async (id: string, moduleId: string | null) => {
+      // It may have been moved since it was saved.
+      const doc = (await listDocuments()).find(doc => doc.id === id);
+      await openRecording(navigate, id, doc ? doc.moduleId : moduleId);
+    };
+    const take = () => void call<{ id: string; name: string; moduleId: string | null }[]>("recording_take_saved").then(saved => {
       if (!Array.isArray(saved)) return;
-      for (const { id, name } of saved) {
-        toast(`${documentDisplayName(name)} saved to Files`, { id: `recording-${id}`, duration: 8000, action: { label: "Open", onClick: () => open(id) } });
+      for (const { id, name, moduleId } of saved) {
+        toast(`${documentDisplayName(name)} saved to Files`, { id: `recording-${id}`, duration: 8000, action: { label: "Open",
+          onClick: () => void open(id, moduleId).catch(() => toast.error("The recording could not be opened")) } });
       }
     }).catch(() => {});
     const unlisten = listen("recording-changed", take);
@@ -97,7 +147,7 @@ export function useSavedRecordingToasts(open: (documentId: string) => void) {
       window.removeEventListener("focus", take);
       void unlisten.then(stop => stop());
     };
-  }, [open]);
+  }, [navigate]);
 }
 
 export function clock(seconds: number) {

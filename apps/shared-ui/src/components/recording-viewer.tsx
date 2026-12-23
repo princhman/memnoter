@@ -1,14 +1,34 @@
-import type { ComponentProps } from "react";
+import { useEffect, useRef, type ComponentProps } from "react";
 import type { PdfViewer } from "./pdf-viewer";
 import { Recording } from "./recording-block";
+import { useLectureStatus } from "@/lib/lecture";
 
-export function RecordingViewer({ doc, trailing }: ComponentProps<typeof PdfViewer>) {
+export function RecordingViewer({ doc, leading, trailing }: ComponentProps<typeof PdfViewer>) {
+  const recording = useLectureStatus()?.active?.id === doc.id;
+  // A transcript watched live keeps following its last words after the stop.
+  const live = useRef(recording);
+  if (recording) live.current = true;
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  useEffect(() => {
+    const observer = new ResizeObserver(() => {
+      if (live.current && atBottom.current) scroller.current!.scrollTop = scroller.current!.scrollHeight;
+    });
+    observer.observe(content.current!);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {trailing && <div className="flex justify-end gap-2 px-3">{trailing}</div>}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-2xl p-4">
-          <Recording key={doc.id} doc={doc} open />
+    <div className="flex h-full min-h-0 flex-1 flex-col">
+      {(leading || trailing) && <div className="flex h-9 shrink-0 items-center gap-1 px-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1">{leading}</div>
+        {trailing}
+      </div>}
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: at }) => {
+        atBottom.current = at.scrollHeight - at.scrollTop - at.clientHeight < 40;
+      }}>
+        <div ref={content} className="mx-auto w-full max-w-2xl p-4">
+          <Recording key={doc.id} doc={doc} open named={!leading} />
         </div>
       </div>
     </div>

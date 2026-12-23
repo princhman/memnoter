@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { browserHarness } from "./support/browser.mjs";
+
+const { createServer, webkit } = browserHarness(import.meta.url);
+
+test("a lecture is followed live, saved beside its note and reports its transcript", async () => {
+  const server = await createServer({ logLevel: "silent" });
+  await server.listen();
+  const browser = await webkit.launch();
+  const page = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+    const line = (n, text = `Sentence ${n}.`) => ({ t: n * 1000, text });
+    const state = window.state = {
+      lines: Array.from({ length: 30 }, (_, n) => line(n)), line,
+      active: true, pending: ["live"], documents: [], transcript: null, saved: [],
+      progress: "recording", percent: 0, retried: [],
+    };
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command.startsWith("plugin:")) return 1;
+      if (command === "modules") return [{ id: "m1", name: "History", heading_numbering: false }, { id: "m2", name: "Algebra", heading_numbering: false }];
+      if (command === "get_content") return { state: [], updates: [], files: [] };
+      if (command === "add_update") return { id: 1, bytes: args.bytes };
+      if (command === "list_documents") return state.documents;
+      if (command === "recording_status") return { enabled: true, model: "a", models: [{ id: "a", downloaded: true }],
+        active: state.active ? { id: "live", moduleId: "m1", seconds: 42, silent: false } : null, pending: state.pending };
+      if (command === "recording_progress") return state.progress && { name: "Lecture", moduleId: "m1", state: state.progress, percent: state.percent, lines: state.lines };
+      if (command === "recording_transcript") return state.transcript;
+      if (command === "recording_take_saved") return state.saved.splice(0);
+      if (command === "recording_retry") { state.retried.push(args.documentId); state.progress = "transcribing"; return null; }
+      if (command === "resolve_card_image") return "data:audio/mp4;base64,AAAA";
+      return [];
+    } } });
+  });
+  const origin = `http://localhost:${server.httpServer.address().port}`;
+  await page.goto(`${origin}/m2`);
+  await page.locator(".tiptap[contenteditable=true]").waitFor();
+
+  // While recording, the running time opens the transcript beside the lecture's note.
+  await page.getByRole("button", { name: "Show live transcript" }).click();
+  await page.waitForURL(`${origin}/m1`);
+  const pane = page.getByRole("complementary", { name: "Files" });
+  await pane.getByText("Sentence 29.").waitFor();
+  await pane.getByRole("button", { name: "All files" }).waitFor();
+  assert.equal(await pane.getByText("Lecture", { exact: true }).count(), 1);
+  const gap = () => pane.locator("[data-recording]").evaluate(node => {
+    const scroller = node.closest(".overflow-y-auto");
+    return Math.round(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight);
+  });
+  await page.evaluate(() => state.lines = [...state.lines, state.line(30)]);
+  await pane.getByText("Sentence 30.").waitFor();
+  await page.waitForFunction(() => {
+    const scroller = document.querySelector("[data-recording]").closest(".overflow-y-auto");
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
+  });
+  // Scrolled up, the reader is left where they are.
+  await pane.locator("[data-recording]").evaluate(node => { node.closest(".overflow-y-auto").scrollTop = 0; });
+  await page.waitForTimeout(100);
+  await page.evaluate(() => state.lines = [...state.lines, state.line(31)]);
+  await pane.getByText("Sentence 31.").waitFor({ state: "attached" });
+  assert.ok(await gap() > 100);
+
+  // Stopped and saved, the same pane becomes the recording.
+  await pane.locator("[data-recording]").evaluate(node => { window.watched = node; });
+  await page.evaluate(() => {
+    Object.assign(state, { active: false, progress: "transcribing", percent: 40,
+      documents: [{ id: "live", contentId: "live", kind: "recording", name: "Lecture", moduleId: "m1", moduleName: "History", size: 1, pageCount: null, createdAt: 1, available: true }],
+      saved: [{ id: "live", name: "Lecture", moduleId: "m1" }] });
+    window.dispatchEvent(new Event("focus"));
+  });
+  await pane.getByText("Transcribing 40%").waitFor();
+  await page.evaluate(() => state.progress = "queued");
+  await pane.getByText("Waiting for another recording").waitFor();
+  await page.evaluate(() => state.progress = "failed");
+  await pane.getByText("Transcription failed").waitFor();
+  await pane.getByRole("button", { name: "Try again" }).click();
+  await pane.getByText("Transcribing 40%").waitFor();
+  assert.deepEqual(await page.evaluate(() => state.retried), ["live"]);
+  assert.equal(await pane.locator("[data-recording]").evaluate(node => node === window.watched), true);
+
+  // The toast's Open brings it up beside its note from anywhere.
+  await pane.getByRole("button", { name: "All files" }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.waitForURL(`${origin}/m1`);
+  await pane.getByText("Transcribing 40%").waitFor();
+
+  await page.evaluate(() => {
+    state.transcript = { lines: [state.line(0, "The finished text.")] };
+    state.progress = null;
+    state.pending = [];
+  });
+  await pane.getByRole("button", { name: "All files" }).click();
+  await pane.getByText("Lecture", { exact: true }).click();
+  await pane.getByText("The finished text.").waitFor();
+
+  // Pasted into a note, writing carries on under the player.
+  const editor = page.locator(".tiptap[contenteditable=true]");
+  await editor.click();
+  await editor.evaluate(node => {
+    const data = new DataTransfer();
+    data.setData("text/html", '<span data-memnoter-recording="" data-file-id="live" alt="memnoter-audio:mp4:Lecture">Lecture</span>⁣');
+    data.setData("text/plain", "Lecture");
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await editor.locator("[data-recording]").waitFor();
+  await page.keyboard.type("Under it");
+  assert.deepEqual(await editor.locator("p").evaluateAll(nodes => nodes.map(node => [!!node.querySelector("[data-recording]"), node.textContent.includes("Under it")])),
+    [[true, false], [false, true]]);
+
+  // Files closes its preview, and the full-screen page offers the way beside the note.
+  await pane.getByRole("button", { name: "All files" }).click();
+  await pane.getByRole("link", { name: "Files", exact: true }).click();
+  const preview = page.getByRole("complementary", { name: "File preview" });
+  await page.getByText("Lecture", { exact: true }).first().click();
+  await preview.locator("[data-recording]").waitFor();
+  await preview.getByRole("button", { name: "Close preview" }).click();
+  await preview.waitFor({ state: "detached" });
+  await page.getByText("Lecture", { exact: true }).first().click();
+  await preview.getByRole("button", { name: "Open full screen" }).click();
+  await page.waitForURL(/\/files\/live/);
+  await page.getByRole("button", { name: "Open beside note" }).click();
+  await page.waitForURL(`${origin}/m1`);
+  await pane.getByText("The finished text.").waitFor();
+  await page.close();
+});

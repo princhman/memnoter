@@ -196,7 +196,7 @@ const NormalRootLayout = () => {
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();
-  useSavedRecordingToasts(useCallback((documentId: string) => void navigate({ to: "/files/$documentId", params: { documentId } }), [navigate]));
+  useSavedRecordingToasts(navigate);
   const sectionScope = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
   useCommand({ ...action("navigation.review"), icon: Layers, keywords: ["flashcards"],
