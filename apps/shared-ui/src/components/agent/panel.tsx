@@ -88,6 +88,15 @@ function Composer() {
 
 const AGENTS = (Object.keys(AGENT_NAMES) as AgentId[]).map(value => ({ value, name: AGENT_NAMES[value] }));
 
+// The page's floating outline sits at the window's edge and must clear the panel.
+function clearOutline(pane: HTMLElement | null) {
+  if (!pane) return;
+  const root = document.documentElement;
+  const observer = new ResizeObserver(() => root.style.setProperty("--agent-pane-width", `${pane.getBoundingClientRect().width + 4}px`));
+  observer.observe(pane);
+  return () => { observer.disconnect(); root.style.removeProperty("--agent-pane-width"); };
+}
+
 // Narrower than this, the panel lies over the page instead of squeezing it.
 const NARROW = "(max-width: 1000px)";
 
@@ -120,5 +129,5 @@ export default function AgentPanel() {
     <Composer />
   </>;
   if (narrow) return <aside aria-label="Agent chat" className="absolute inset-y-0 right-0 z-[60] flex w-[min(400px,100%)] flex-col bg-background pt-1 shadow-2xl">{content}</aside>;
-  return <ResizablePdfPane width={width} onWidthChange={value => setAgentPanel({ width: value })} label="Agent chat" dividerLabel="Resize agent chat">{content}</ResizablePdfPane>;
+  return <ResizablePdfPane paneRef={clearOutline} width={width} onWidthChange={value => setAgentPanel({ width: value })} label="Agent chat" dividerLabel="Resize agent chat">{content}</ResizablePdfPane>;
 }

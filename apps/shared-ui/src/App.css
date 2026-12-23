@@ -1329,7 +1329,7 @@ body {
 
 @container note-pane (width < 840px) {
     .note-with-pdfs .toc {
-        right: calc(1rem + var(--pdf-pane-width, 0px));
+        right: calc(1rem + var(--pdf-pane-width, 0px) + var(--agent-pane-width, 0px));
     }
     .toc .toc-rail, .toc .toc-dash { padding-left: 0; }
     .toc .toc-dash > span { max-width: 1rem; }
@@ -1340,7 +1340,7 @@ body {
     position: fixed;
     z-index: var(--z-sticky);
     top: 50%;
-    right: calc(1.25rem + var(--pdf-pane-width, 0px));
+    right: calc(1.25rem + var(--pdf-pane-width, 0px) + var(--agent-pane-width, 0px));
     transform: translateY(-50%);
 }
 
