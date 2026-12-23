@@ -1563,6 +1563,52 @@ fn reconcile_todos(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
     Ok(changed)
 }
 
+const MARKS_MAP: &str = "worksheet-marks";
+
+// Each key encodes [mark, seeded], with the same seed rule as todos.
+fn mark_key(key: &str, seeded: bool) -> String {
+    serde_json::json!([key, seeded]).to_string()
+}
+
+pub(crate) fn record_mark(conn: &Connection, key: &str, data: &str) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(MARKS_MAP);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, mark_key(key, false), data);
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn reconcile_marks(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let map = doc.get_or_insert_map(MARKS_MAP);
+    let txn = doc.transact();
+    let mut marks = BTreeMap::<String, (bool, String)>::new();
+    for (key, value) in map.iter(&txn) {
+        let (Ok((key, seeded)), Out::Any(Any::String(data))) =
+            (serde_json::from_str::<(String, bool)>(key), value)
+        else {
+            continue;
+        };
+        if !seeded || !marks.contains_key(&key) {
+            marks.insert(key, (seeded, data.to_string()));
+        }
+    }
+    for (key, (_, data)) in marks {
+        crate::worksheets::marks::store(conn, &key, &data)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn project_cached_marks(conn: &Connection) -> CommandResult<()> {
+    reconcile_marks(conn, &load_vault(conn)?)
+}
+
 // The full order is one value so concurrent moves converge without mixed ranks.
 // Keep it separate from document records that older builds replace on rename.
 const DOCUMENT_ORDER_MAP: &str = "document-order";
@@ -1698,6 +1744,7 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
         }
     }
     changed |= reconcile_todos(tx, doc)?;
+    reconcile_marks(tx, doc)?;
     let order = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
     if let Some(Out::Any(Any::String(data))) = order.get(&doc.transact(), DOCUMENT_ORDER_KEY) {
         match serde_json::from_str::<Vec<String>>(&data) {
@@ -1772,6 +1819,17 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
                 {
                     todos.insert(&mut txn, key, value.to_string());
                 }
+            }
+        }
+    }
+    {
+        let marks = doc.get_or_insert_map(MARKS_MAP);
+        let mut txn = doc.transact_mut();
+        for (key, data) in crate::worksheets::marks::rows(conn)? {
+            let seed = mark_key(&key, true);
+            if !marks.contains_key(&txn, &seed) && !marks.contains_key(&txn, &mark_key(&key, false))
+            {
+                marks.insert(&mut txn, seed, data);
             }
         }
     }

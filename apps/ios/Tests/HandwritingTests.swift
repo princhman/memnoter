@@ -146,9 +146,10 @@ final class HandwritingTests: XCTestCase {
             XCTAssertEqual(erased.strokes.count, 1)
             XCTAssertEqual(erased.strokes.first?.renderBounds, before.strokes.last?.renderBounds)
             model.undo()
-            XCTAssertEqual(canvas.drawing, before, "One undo restores the erased ink and removes the scratch")
+            XCTAssertEqual(canvas.drawing.strokes.map(\.renderBounds), before.strokes.map(\.renderBounds),
+                           "One undo restores the erased ink and removes the scratch")
             model.redo()
-            XCTAssertEqual(canvas.drawing, erased)
+            XCTAssertEqual(canvas.drawing.strokes.map(\.renderBounds), erased.strokes.map(\.renderBounds))
             try await model.flush()
         }
     }

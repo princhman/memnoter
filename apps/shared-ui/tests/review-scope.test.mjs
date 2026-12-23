@@ -932,13 +932,15 @@ test("the empty Review home offers importing while an idle collection offers pra
   });
   try {
     await page.goto(`${url}/review`);
+    const header = page.locator("header.app-header");
     await page.getByText("No cards yet", { exact: true }).waitFor();
+    await header.getByRole("button", { name: "Cards", exact: true }).waitFor();
     await page.getByRole("button", { name: "Import cards", exact: true }).click();
     await page.getByRole("dialog", { name: "Import cards" }).waitFor();
     assert.equal(await page.getByRole("region", { name: "Activity" }).count(), 0);
     await page.goto(`${url}/review?module=a`);
-    await page.getByText("No cards due", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Study more", exact: true }).click();
+    await header.getByText("No cards due", { exact: true }).waitFor();
+    await header.getByRole("button", { name: "Study more", exact: true }).click();
     await page.getByRole("dialog", { name: "Study more" }).waitFor();
   } finally { await page.close(); }
 });

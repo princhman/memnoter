@@ -1162,6 +1162,8 @@ struct WorksheetChrome: Decodable, Equatable {
     let status: String
     let index, count: Int
     var finished: Bool?
+    /// A finished worksheet's marks, such as 31/40, or how many parts are left to mark.
+    var score: String?
     /// The bank's question names (A1, B4…); older web bundles send none.
     var labels: [String]?
     func label(_ index: Int) -> String { labels?.indices.contains(index) == true ? labels![index] : "\(index + 1)" }

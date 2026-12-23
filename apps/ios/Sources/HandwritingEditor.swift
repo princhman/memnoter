@@ -449,7 +449,7 @@ import SwiftUI
                 target.registerUndo(InkState(drawing: target.canvas.drawing, origin: target.origin))
                 let translation = CGAffineTransform(translationX: state.origin.x - target.origin.x, y: state.origin.y - target.origin.y)
                 target.placing = true
-                target.setDrawing(state.origin == target.origin ? state.drawing : state.drawing.transformed(using: translation))
+                target.setDrawing((state.origin == target.origin ? state.drawing : state.drawing.transformed(using: translation)).detached)
                 target.placing = false
                 target.changed()
             }

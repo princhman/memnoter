@@ -13,6 +13,8 @@ import { Button } from "./ui/button";
 import { IconTooltip } from "./ui/icon-tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { WorksheetAnswerEditor } from "./worksheet-answer-editor";
+import { WorksheetMark } from "./worksheet-mark";
+import { useMarks, useSetMark, worksheetScore } from "@/lib/worksheet-marks";
 import { ownPartLabel, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { cn } from "@/lib/utils";
 import { WORKSHEET_ACTIONS_SLOT, WORKSHEET_CRUMB_SLOT, worksheetView } from "@/lib/pdf-pane";
@@ -63,6 +65,8 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   view.index = index;
   view.folded = folded;
   const attempt = bank.attempts[attemptId];
+  const marks = useMarks(moduleId);
+  const marking = useSetMark(moduleId, attemptId);
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [replacement, setReplacement] = useState<{ revisionId: string; partId: string; expected: string } | null>(null);
   const retryAnswer = async (revisionId: string, partId: string, confirmedBase?: string) => {
@@ -93,12 +97,15 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
         if ((key.startsWith("worksheet-inline-drawing:") || key.startsWith("worksheet-drawing:")) && key.includes(attemptId)) throw new Error("Save or discard your unsaved drawing before finishing.");
       }
       await answers.finish();
-      onBack();
+      // Marking starts at the first question.
+      setConfirmFinish(false);
+      goToQuestion(0);
     } catch (cause) { setFinishError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setFinishing(false); }
   };
   const close = () => { void answers.flush(); onBack(); };
   const progress = worksheetProgress(bank, attemptId, answers.values);
+  const score = finished ? worksheetScore(bank, marks, attemptId).label : "";
   const pending = Object.keys(answers.drafts).length > 0;
   const nativeStatus = answers.error ? "Save failed" : "";
   const questionCount = attempt?.questions.length ?? 0;
@@ -189,8 +196,8 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
     };
   }, [nativeToolbar]);
   useEffect(() => {
-    if (isNativeHost() && nativeToolbar) postNativeEvent("worksheetState", { title: attempt?.title || "Worksheet", answered: progress.answered, total: progress.total, status: nativeStatus, finished, index: currentIndex, count: questionCount, labels: questionLabels });
-  }, [nativeToolbar, attempt?.title, progress.answered, progress.total, nativeStatus, finished, currentIndex, questionCount, labelsKey]);
+    if (isNativeHost() && nativeToolbar) postNativeEvent("worksheetState", { title: attempt?.title || "Worksheet", answered: progress.answered, total: progress.total, status: nativeStatus, finished, score, index: currentIndex, count: questionCount, labels: questionLabels });
+  }, [nativeToolbar, attempt?.title, progress.answered, progress.total, nativeStatus, finished, score, currentIndex, questionCount, labelsKey]);
   if (!attempt || attempt.deleted) return <section className="space-y-3"><Button variant="ghost" onClick={close}>Back to questions</Button><p role="alert" className="text-sm text-destructive">This worksheet is unavailable.</p></section>;
   const pin = attempt.questions[currentIndex];
   const revision = pin && bank.revisions[pin.revisionId];
@@ -209,7 +216,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   return <WorksheetBeside moduleId={moduleId} attemptId={attemptId} toolbar={slots.actions}><QuestionSheet ref={page} moduleId={moduleId} aria-label={attempt.title || "Worksheet"} className={cn(questionReadingWidth, "question-bank-page space-y-5")}>
     <Dialog open={confirmFinish} onOpenChange={open => { if (!finishing) setConfirmFinish(open); }}>
       <DialogContent><DialogTitle>Finish worksheet?</DialogTitle>
-        <p className="text-sm text-muted-foreground">Answers become read-only.</p>
+        <p className="text-sm text-muted-foreground">Answers become read-only, ready for you to mark.</p>
         {finishError && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{finishError}</p>}
         <div className="flex flex-wrap justify-end gap-2"><Button variant="ghost" disabled={finishing} onClick={() => setConfirmFinish(false)}>Cancel</Button><Button disabled={finishing} onClick={() => void finish()}>{finishing ? "Finishing…" : "Finish"}</Button></div>
       </DialogContent>
@@ -249,6 +256,7 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
         {questionCount > 1 && <IconTooltip label="Next question"><Button size="icon-xs" variant="ghost" aria-label="Next question" disabled={currentIndex + 1 >= questionCount} onClick={() => goToQuestion(currentIndex + 1)}><ChevronRight /></Button></IconTooltip>}
       </nav>}
       {!finished && <Button size="xs" className="ml-1 rounded-full px-3" disabled={finishing} onClick={requestFinish}>Finish</Button>}
+      {score && <span className="ml-1 shrink-0 px-1 text-sm font-medium tabular-nums">{score}</span>}
     </div>, slots.actions)}
     <header className="space-y-2 empty:hidden">
       {answers.error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{answers.error} Your draft is retained.</p>}
@@ -299,6 +307,8 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
           </div>
           {part.leaf && <div hidden={collapsed} className="question-sheet-answer">
             {answerEditor(part.id, part.label)}
+            {finished && <WorksheetMark label={part.label} score={marks.scores[key]} maximum={marks.maximums[part.id]} error={marking.errors[key]}
+              onChange={(outOf, given) => void marking.set(pin.revisionId, part.id, outOf, given)} />}
             {answers.errors[key] && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">Couldn't save: {answers.errors[key]} <Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => void retryAnswer(pin.revisionId, part.id)}>Retry</Button><Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => answers.discardAnswer(pin.revisionId, part.id)}>Discard</Button></p>}
           </div>}
         </section>;

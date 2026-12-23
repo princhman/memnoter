@@ -196,7 +196,15 @@ test("every number matches the fixture", async () => {
 test("the Review home opens Statistics and resumes today’s revealed card", async () => {
   const { page, errors, region, figures, rows } = await open("/review?module=B");
   const active = () => page.locator('[data-sidebar="menu-button"][data-active]').allTextContents();
-  await page.getByRole("button", { name: "Review today’s cards" }).waitFor();
+  const header = page.locator("header.app-header");
+  const start = header.getByRole("button", { name: "Review today’s cards", exact: true });
+  await start.waitFor();
+  assert.deepEqual(await header.locator("#page-actions-slot button").evaluateAll(buttons =>
+    buttons.map(button => button.getAttribute("aria-label"))), ["Cards", "Review today’s cards"]);
+  assert.match(await start.innerText(), /^Review today’s\s*\d/);
+  const counts = start.locator("span[title]");
+  assert.match(await counts.getAttribute("title"), /learn.*due.*new/);
+  assert.equal(await start.getAttribute("aria-describedby"), await counts.getAttribute("id"));
   await page.keyboard.press("Space");
   const breadcrumb = page.getByRole("navigation", { name: "breadcrumb" });
   await breadcrumb.getByText("Today", { exact: true }).waitFor();
@@ -224,7 +232,9 @@ test("the Review home opens Statistics and resumes today’s revealed card", asy
   await region("Future due").getByRole("button", { name: "90 days" }).click();
   await page.getByRole("button", { name: /^Back(?: to Review)?$/ }).click();
   await page.waitForURL(/review\?module=B$/);
-  await page.getByRole("button", { name: "Resume today’s review" }).waitFor();
+  const resume = header.getByRole("button", { name: "Resume today’s review", exact: true });
+  await resume.waitFor();
+  assert.match(await resume.innerText(), /^Resume today’s\s*\d/);
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: /^Good/ }).waitFor();
 

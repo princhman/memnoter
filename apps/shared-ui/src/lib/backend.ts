@@ -73,7 +73,7 @@ export async function call<T>(command: string, args?: object): Promise<T> {
     return await openPortableDrawing(request) as T;
   }
   const result = await dispatchCall<T>(command, args);
-  if (["question_bank_edit", "worksheet_attempt_create", "worksheet_attempt_finish", "worksheet_answer_document_save", "worksheet_answer_save", "worksheet_canvas_save"].includes(command) && args && "moduleId" in args) {
+  if (["question_bank_edit", "worksheet_attempt_create", "worksheet_attempt_finish", "worksheet_attempt_delete", "worksheet_answer_document_save", "worksheet_answer_save", "worksheet_canvas_save"].includes(command) && args && "moduleId" in args) {
     void queryClient.invalidateQueries({ queryKey: ["content", args.moduleId] });
   }
   return result;

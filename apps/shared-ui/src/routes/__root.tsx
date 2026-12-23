@@ -7,8 +7,6 @@ import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
 import { FilesPanelButton, PdfHeaderActions } from "@/components/pdf-header-actions";
 import { action, formatKeys } from "@/lib/shortcuts";
-import { CardCounts } from "@/components/card-counts";
-import { reviewActionsStore } from "@/lib/review-actions";
 import { inReviewSession, REVIEW_SECTION_EVENT, type ReviewSearch } from "@/lib/review-resume";
 import { useBackToReview, useOpenStatistics, useStatisticsShortcut } from "@/hooks/use-statistics";
 import { BackupEditsDialog, notifyOfBackupEdits } from "@/components/settings/backup-edits-dialog";
@@ -169,17 +167,11 @@ function SectionShortcuts() {
   return null;
 }
 
-function ReviewActions() {
-  const { pathname, search } = useRouterState({ select: state => state.matches[state.matches.length - 1] ?? state.location });
-  const review = useSelector(reviewActionsStore, state => state);
+function ModuleReviewAction() {
+  const pathname = useRouterState({ select: state => (state.matches[state.matches.length - 1] ?? state.location).pathname });
   const worksheetOpen = useAnyWorksheetOpen() !== null;
-  if (pathname === "/cards" || pathname === "/statistics") return null;
-  if (pathname !== "/review") return !worksheetOpen && <ModuleReviewButton />;
-  if (!inReviewSession(search as ReviewSearch)) return null;
-  if (review?.selectionRemaining) return <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-    {review.selectionRemaining.toLocaleString()} left
-  </span>;
-  return review?.counts && <CardCounts className="shrink-0 text-sm" counts={review.counts} current={review.current} />;
+  if (pathname === "/cards" || pathname === "/statistics" || pathname === "/review") return null;
+  return !worksheetOpen && <ModuleReviewButton />;
 }
 
 const NormalRootLayout = () => {
@@ -316,7 +308,7 @@ const NormalRootLayout = () => {
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
-                <ReviewActions />
+                <ModuleReviewAction />
                 {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
                 <FilesPanelButton />
               </div>

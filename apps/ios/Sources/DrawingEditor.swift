@@ -660,7 +660,7 @@ final class DrawingCanvas: PKCanvasView {
         history.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
                 target.registerDrawingUndo(target.canvas.drawing)
-                target.displayDrawing(drawing)
+                target.displayDrawing(drawing.detached)
                 target.drawingChanged()
             }
         }
@@ -1008,6 +1008,13 @@ struct DrawingEditor: View {
             catch { model.error = error.localizedDescription }
         }
     }
+}
+
+extension PKDrawing {
+    /// The same ink without its editing history. PencilKit merges an earlier
+    /// version of the drawing on its canvas, so the strokes that version lacks
+    /// come back with the next stroke.
+    var detached: PKDrawing { PKDrawing(strokes: strokes) }
 }
 
 /// A fast series of back-and-forth passes over existing ink.

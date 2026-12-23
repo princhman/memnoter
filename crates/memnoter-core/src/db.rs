@@ -330,6 +330,7 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     documents::migrate_word_recovery,
     crate::todos::migrate, // 17
     migrate_card_state,    // 18
+    crate::worksheets::marks::migrate,
 ];
 const SCHEMA_VERSION: usize = MIGRATIONS.len();
 
@@ -500,11 +501,11 @@ mod tests {
     use super::*;
     use yrs::{updates::decoder::Decode, GetString, ReadTxn, Text, Transact, Update};
 
-    fn schema_at_18(conn: &Connection) -> Vec<(String, String, String)> {
+    fn current_schema(conn: &Connection) -> Vec<(String, String, String)> {
         assert_eq!(
             conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
                 .unwrap(),
-            18
+            SCHEMA_VERSION as i64
         );
         assert!(conn
             .prepare("pragma foreign_key_check")
@@ -523,10 +524,10 @@ mod tests {
     }
 
     #[test]
-    fn v16_and_main_v17_upgrade_to_the_fresh_v18_schema_without_losing_data() {
+    fn v16_and_main_v17_upgrade_to_the_fresh_schema_without_losing_data() {
         let fresh = tempfile::tempdir().unwrap();
         let fresh_db = open_db(fresh.path()).unwrap();
-        let fresh_schema = schema_at_18(&fresh_db.lock().unwrap());
+        let fresh_schema = current_schema(&fresh_db.lock().unwrap());
         let note = yrs::Doc::new();
         note.get_or_insert_text("note")
             .push(&mut note.transact_mut(), "Keep my note");
@@ -570,7 +571,7 @@ mod tests {
 
             let db = open_db(dir.path()).unwrap();
             let conn = db.lock().unwrap();
-            assert_eq!(schema_at_18(&conn), fresh_schema, "upgrade from v{version}");
+            assert_eq!(current_schema(&conn), fresh_schema, "upgrade from v{version}");
             let (name, saved): (String, Vec<u8>) = conn
                 .query_row(
                     "select name, state from modules join contents on module_id=id where id='m'",

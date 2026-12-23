@@ -75,7 +75,7 @@ export function useModuleSectionNavigation() {
   }, [navigate, router, openModuleId, bankEnabled]);
 }
 
-const sectionLabels = { notes: "Notes", files: "Files", questions: "Questions", review: "Review", todo: "Todo" };
+const sectionLabels = { notes: "Notes", review: "Review", questions: "Questions", files: "Files", todo: "Todo" };
 type MenuSection = keyof typeof sectionLabels;
 
 export function SectionTooltip({ section, children, allModules = false }: { section: MenuSection; children: ReactElement; allModules?: boolean }) {
@@ -113,9 +113,9 @@ export function ModuleSectionMenu({ page, moduleId, onNotes, onReview, onSection
     <DropdownMenuContent align="start">
       <DropdownMenuRadioGroup value={page} onValueChange={value => { void navigateSection(value as MenuSection, moduleId); }}>
         <SectionTooltip section="notes"><DropdownMenuRadioItem value="notes" closeOnClick onClick={() => { if (page === "notes") onNotes?.(); }}><FileText aria-hidden="true" />Notes</DropdownMenuRadioItem></SectionTooltip>
-        <SectionTooltip section="files"><DropdownMenuRadioItem value="files" closeOnClick onClick={() => { if (page === "files") void navigateSection("files", moduleId); }}><Files aria-hidden="true" />Files</DropdownMenuRadioItem></SectionTooltip>
-        {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}
         <SectionTooltip section="review"><DropdownMenuRadioItem value="review" closeOnClick onClick={() => { if (page === "review") onReview?.(); }}><Layers aria-hidden="true" />Review</DropdownMenuRadioItem></SectionTooltip>
+        {bankEnabled && <SectionTooltip section="questions"><DropdownMenuRadioItem value="questions" closeOnClick><CircleHelp aria-hidden="true" />Questions</DropdownMenuRadioItem></SectionTooltip>}
+        <SectionTooltip section="files"><DropdownMenuRadioItem value="files" closeOnClick onClick={() => { if (page === "files") void navigateSection("files", moduleId); }}><Files aria-hidden="true" />Files</DropdownMenuRadioItem></SectionTooltip>
         <SectionTooltip section="todo"><DropdownMenuRadioItem value="todo" closeOnClick><ListTodo aria-hidden="true" />Todo</DropdownMenuRadioItem></SectionTooltip>
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
