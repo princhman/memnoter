@@ -75,7 +75,8 @@ final class HandwritingArchiveTests: XCTestCase {
         let doc: LibraryDocument = try await client.call("add_document", DocumentPathArgs(moduleId: module, path: url.path))
         let draft = DrawingDraftStore(directory: root, moduleId: "handwriting:\(doc.id)")
         let contentId = try XCTUnwrap(doc.contentId)
-        try await draft.save(archive.recoveryBytes(ink: archive.drawing.dataRepresentation(), basedOn: contentId), revision: 1)
+        try await draft.save(archive.recoveryBytes(ink: archive.drawing.dataRepresentation(),
+                                                   .init(base: contentId, name: doc.name, moduleId: module)), revision: 1)
 
         let model = HandwritingModel(document: doc, client: client, directory: root, preferences: .standard)
         await model.load()

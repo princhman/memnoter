@@ -100,6 +100,8 @@ commands! { core;
     save_document_content(id: String, bytes_base64: String, expected_content_id: String) => crate::save_document_content(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
     resolve_document_conflict(id: String, bytes_base64: String, expected_content_id: String) => crate::resolve_document_conflict(core.data_dir(), &core.db, id, bytes_base64, expected_content_id);
     read_document_content(id: String) => crate::read_document_content(core.data_dir(), &core.db, id);
+    document_content_file(id: String) => crate::documents::document_content_file(core.data_dir(), &core.db, id);
+    save_document_file(id: String, path: String, expected_content_id: String, resolve_conflict: bool) => crate::documents::save_document_file(core.data_dir(), &core.db, id, path, expected_content_id, resolve_conflict);
     publish_document(id: String, expected_content_id: Option<String>) => crate::publish_document(core.data_dir(), &core.db, id, expected_content_id);
     publish_dirty_documents() => crate::publish_dirty_documents(&core.db);
     move_document(id: String, target_id: String, after: bool) => crate::documents::move_document(&core.db, id, target_id, after);

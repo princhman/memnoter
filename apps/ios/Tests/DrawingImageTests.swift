@@ -12,7 +12,7 @@ final class DrawingImageTests: XCTestCase {
         first.frame = CGRect(x: -350, y: 9_000, width: 200, height: 100)
         var second = try DrawingImage.prepare(samplePNG())
         second.frame = CGRect(x: 100, y: -25, width: 100, height: 50)
-        try DrawingImageSection.Encoded([first, second]).append(to: &bytes)
+        for chunk in try DrawingImageSection.Encoded([first, second]).chunks() { bytes.append(chunk) }
         bytes.append(native)
 
         let decoded = try DrawingImageSection.read(in: bytes, at: sectionStart, expectingImages: true)
@@ -24,10 +24,8 @@ final class DrawingImageTests: XCTestCase {
 
     func testInkOnlyBytesKeepOriginalFormatAndTruncatedImagesFailClosed() throws {
         let native = PKDrawing().dataRepresentation()
-        var bytes = Data()
-        try DrawingImageSection.Encoded([]).append(to: &bytes)
-        bytes.append(native)
-        XCTAssertEqual(bytes, native)
+        XCTAssertTrue(try DrawingImageSection.Encoded([]).chunks().isEmpty)
+        let bytes = native
         let decoded = try DrawingImageSection.read(in: bytes, at: 0, expectingImages: false)
         XCTAssertTrue(decoded.images.isEmpty)
         XCTAssertEqual(decoded.inkOffset, 0)
@@ -38,7 +36,7 @@ final class DrawingImageTests: XCTestCase {
         let template = try DrawingImage.prepare(samplePNG())
         for index in 0..<128 {
             let image = DrawingImage(id: UUID(), frame: CGRect(x: index * 31, y: index * index, width: 180, height: 90),
-                                     bytes: template.bytes, bitmap: template.bitmap)
+                                     bytes: template.bytes, pixelSize: template.pixelSize)
             let file = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [image])
             var bytes = try file.encoded(includePreview: false)
             XCTAssertThrowsError(try HandwritingArchive.decode(bytes, maximumSupportedVersion: .inkOnly)) { error in
@@ -57,8 +55,7 @@ final class DrawingImageTests: XCTestCase {
         var image = try DrawingImage.prepare(samplePNG())
         image.frame = CGRect(x: 12, y: 15, width: 100, height: 50)
         let encoded = try DrawingImageSection.Encoded([image])
-        var section = Data()
-        encoded.append(to: &section)
+        let section = encoded.chunks().reduce(into: Data()) { $0.append($1) }
         let limit = HandwritingArchive.maxBytes
         let ink = limit - 16 - 128 - 10 - section.count
         XCTAssertEqual(encoded.byteCount, section.count)
@@ -69,9 +66,92 @@ final class DrawingImageTests: XCTestCase {
 
     func testLargeImageUsesBoundedBitmapAndKeepsTransparency() throws {
         let image = try DrawingImage.prepare(samplePNG())
-        XCTAssertEqual(image.bitmap.width, 1600)
-        XCTAssertEqual(image.bitmap.height, 800)
+        XCTAssertEqual(image.pixelSize, CGSize(width: 1600, height: 800))
         XCTAssertTrue(image.bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    func testABoardHoldsMoreThanAHundredDetailedPhotos() throws {
+        let photo = noisePhoto()
+        var images: [DrawingImage] = []
+        for _ in 0..<120 {
+            var image = try autoreleasepool { try DrawingImage.prepare(photo, allowance: .init(alongside: images)) }
+            image.frame = CGRect(x: 0, y: 0, width: 600, height: 450)
+            images.append(image)
+        }
+        XCTAssertEqual(images.first?.pixelSize.width, 1600)
+        let section = try DrawingImageSection.Encoded(images)
+        XCTAssertNoThrow(try HandwritingArchive.checkSize(ink: 8 * 1024 * 1024, manifest: 4096, preview: 0,
+                                                          imageSection: section.byteCount))
+    }
+
+    func testAnUnusedAlphaChannelDoesNotForceALargePNG() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 200), format: format).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        }
+        XCTAssertTrue(try DrawingImage.prepare(png).bytes.starts(with: [0xFF, 0xD8]))
+    }
+
+    /// Blocky colour noise compresses about as badly as a detailed photo.
+    private func noisePhoto() -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 1200), format: format).jpegData(withCompressionQuality: 0.95) { context in
+            for _ in 0..<2500 {
+                UIColor(hue: .random(in: 0...1), saturation: 0.6, brightness: .random(in: 0.2...1), alpha: 0.6).setFill()
+                let side = CGFloat.random(in: 6...90)
+                context.cgContext.fillEllipse(in: CGRect(x: .random(in: 0...1600), y: .random(in: 0...1200), width: side, height: side))
+            }
+        }
+    }
+
+    @MainActor func testImagesDecodeForTheScreenAndDistantOnesAreReleased() async throws {
+        let canvas = DrawingCanvas(frame: CGRect(x: 0, y: 0, width: 1000, height: 700))
+        canvas.handwritingWhiteboard = true
+        let layer = canvas.installImages(history: UndoManager(), validatePaste: { _, _ in true }, changed: {}, reportError: { _ in })
+        canvas.layoutIfNeeded()
+        let photo = try DrawingImage.prepare(noisePhoto())
+        let images = (0..<60).map { index in
+            DrawingImage(id: UUID(), frame: CGRect(x: 4000, y: 100 + index * 130, width: 1200, height: 900),
+                         bytes: photo.bytes, pixelSize: photo.pixelSize)
+        }
+        layer.restore(images)
+        func shown(_ index: Int) -> CGFloat { (layer.content.subviews[index] as? UIImageView)?.image?.size.width ?? 0 }
+        func settle(until done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !done(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(done())
+        }
+        // Everything has a small copy, and only what is nearby is sharp.
+        canvas.contentOffset = CGPoint(x: 4000, y: 100)
+        canvas.layoutIfNeeded()
+        try await settle { shown(0) == 1600 && (0..<60).allSatisfy { shown($0) > 0 } }
+        XCTAssertEqual(shown(59), 160)
+        canvas.contentOffset = CGPoint(x: 4000, y: 7400)
+        canvas.layoutIfNeeded()
+        try await settle { shown(59) == 1600 }
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertEqual(shown(0), 160)
+        XCTAssertEqual(shown(59), 1600)
+    }
+
+    @MainActor func testAPileOfVisiblePhotosStaysWithinTheMemoryBudget() async throws {
+        var shown: [UUID: UIImage] = [:]
+        let cache = DrawingImageCache { shown[$0] = $1 }
+        let photo = try DrawingImage.prepare(noisePhoto())
+        let pile = (0..<100).map { _ in
+            DrawingImage(id: UUID(), frame: CGRect(x: 0, y: 0, width: 800, height: 600), bytes: photo.bytes, pixelSize: photo.pixelSize)
+        }
+        cache.update(pile.map { .init(image: $0, pixels: 1600, distance: 0) })
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !pile.allSatisfy({ (shown[$0.id]?.size.width ?? 0) > 160 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(pile.allSatisfy { (shown[$0.id]?.size.width ?? 0) > 160 })
+        XCTAssertLessThanOrEqual(cache.sharpPixels, DrawingImageCache.pixelBudget)
     }
 
     private func samplePNG() -> Data {
@@ -110,7 +190,7 @@ extension DrawingImageTests {
         XCTAssertEqual(provider.registeredContentTypes.first, .tiff)
         layer.importImage(from: [provider], at: CGPoint(x: 200, y: 200))
         try await layer.finishImport()
-        XCTAssertEqual(layer.images.first?.bitmap.width, 1600)
+        XCTAssertEqual(layer.images.first?.pixelSize.width, 1600)
         XCTAssertTrue(history.canUndo)
     }
 
@@ -183,7 +263,9 @@ extension DrawingImageTests {
         let draftArchive = HandwritingArchive(layout: .whiteboard, paper: .blank, origin: .zero, drawing: PKDrawing(),
                                               viewport: HandwritingViewport(x: 0, y: 0, zoom: 1), images: [image])
         let draft = DrawingDraftStore(directory: root, moduleId: "handwriting:\(file.id)")
-        try await draft.save(draftArchive.recoveryBytes(ink: draftArchive.drawing.dataRepresentation(), basedOn: base), revision: 1)
+        let checkpoint = try draftArchive.recoveryBytes(ink: draftArchive.drawing.dataRepresentation(),
+                                                        .init(base: base, name: file.name, moduleId: module))
+        try await draft.save(checkpoint, images: draftArchive.images, revision: 1)
         let suite = "handwriting.images.\(UUID())"
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }

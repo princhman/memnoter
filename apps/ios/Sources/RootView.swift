@@ -1736,7 +1736,7 @@ struct RootView: View {
         }
     }
     private func library(_ client: CoreClient) -> some View {
-        let list = FilesView(client: client, modules: store.modules, moduleFilter: $filesModuleFilter,
+        let list = FilesView(client: client, directory: store.directory, modules: store.modules, moduleFilter: $filesModuleFilter,
                              busy: busy, open: openLibraryDocument, addFiles: beginPdfImport,
                              create: createLibraryDocument, createHandwriting: createLibraryHandwriting,
                              previewId: previewFile?.id,
