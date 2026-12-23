@@ -193,9 +193,9 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
           <PanelsTopLeft aria-hidden="true" />
         </ToolButton>
         {canStart && <IconTooltip label={buttonLabel} hint={formatKeys(action("review.today").keys)} side="bottom">
-          <Button size="xs" className="gap-2" aria-label={buttonLabel} aria-describedby={countsId} onClick={startToday}>
-            {buttonLabel}
-            <CardCounts id={countsId} counts={counts} monochrome className="font-normal" />
+          <Button size="xs" variant="secondary" className="gap-2" aria-label={buttonLabel} aria-describedby={countsId} onClick={startToday}>
+            {resume ? "Resume today’s" : "Review today’s"}
+            <CardCounts id={countsId} counts={counts} className="font-normal" />
           </Button>
         </IconTooltip>}
         {needsStudyMore && <Button size="xs" variant="secondary" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>}

@@ -9,8 +9,8 @@ export { cardCountKind, type CardCountKind } from "@/lib/card-count-kind";
 // Counts are learn / due / new. Learn and due carry a superscript +n
 // for cards due later today.
 // `current`, during a review, marks the count the card on screen belongs to.
-export function CardCounts({ counts, current, className, id, monochrome = false }: {
-  counts: Counts; current?: CardCountKind | null; className?: string; id?: string; monochrome?: boolean;
+export function CardCounts({ counts, current, className, id }: {
+  counts: Counts; current?: CardCountKind | null; className?: string; id?: string;
 }) {
   const later = (key: CardCountKind) => counts.laterToday?.[key] ?? 0;
   const label = reviewCountsLabel(counts, current);
@@ -20,7 +20,7 @@ export function CardCounts({ counts, current, className, id, monochrome = false 
         <span
           key={key}
           aria-hidden
-          className={monochrome ? undefined : className}
+          className={className}
         >
           <span className={cn(key === current && "font-bold underline underline-offset-2")}>{counts[key]}</span>
           {key !== "new" && later(key) > 0 && <sup className="ml-px text-[0.65em]">+{later(key)}</sup>}
