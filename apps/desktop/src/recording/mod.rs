@@ -1,0 +1,323 @@
+//! Lecture recording (macOS): commands for the interface and the worker that
+//! files recordings and transcribes them in the background.
+mod capture;
+mod model;
+mod store;
+
+use memnoter_core::Core;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Settings {
+    enabled: bool,
+    model: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { enabled: false, model: model::MODELS[0].id.into() }
+    }
+}
+
+struct Recording {
+    id: String,
+    meter: Arc<capture::Meter>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Download {
+    model: Option<&'static str>,
+    child: Option<std::process::Child>,
+    error: Option<(&'static str, String)>,
+}
+
+pub struct Recorder {
+    core: Arc<Core>,
+    settings: Mutex<Settings>,
+    recording: Mutex<Option<Recording>>,
+    live: store::Live,
+    download: Mutex<Download>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelStatus {
+    id: &'static str,
+    name: &'static str,
+    size: u64,
+    downloaded: bool,
+    downloading: bool,
+    received: u64,
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Active {
+    id: String,
+    seconds: u64,
+    silent: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct Status {
+    enabled: bool,
+    model: String,
+    models: Vec<ModelStatus>,
+    active: Option<Active>,
+}
+
+impl Recorder {
+    fn root(&self) -> PathBuf {
+        self.core.data_dir().join("recordings")
+    }
+
+    fn models(&self) -> PathBuf {
+        self.core.data_dir().join("models")
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.core.data_dir().join("recording.json")
+    }
+
+    fn status(&self) -> Status {
+        let settings = self.settings.lock().unwrap().clone();
+        let download = self.download.lock().unwrap();
+        let dir = self.models();
+        let models = model::MODELS.iter().map(|spec| ModelStatus {
+            id: spec.id,
+            name: spec.name,
+            size: spec.size,
+            downloaded: spec.downloaded(&dir),
+            downloading: download.model == Some(spec.id),
+            received: std::fs::metadata(spec.partial(&dir)).map_or(0, |m| m.len()),
+            error: download.error.as_ref().filter(|(id, _)| *id == spec.id).map(|(_, error)| error.clone()),
+        }).collect();
+        let active = self.recording.lock().unwrap().as_ref().map(|recording| Active {
+            id: recording.id.clone(),
+            seconds: recording.meter.samples.load(Ordering::SeqCst) / store::RATE as u64,
+            silent: recording.meter.silent.load(Ordering::SeqCst),
+        });
+        Status { enabled: settings.enabled, model: settings.model, models, active }
+    }
+
+    fn download(self: &Arc<Self>, app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+        let spec = model::spec(id)?;
+        let dir = self.models();
+        let mut download = self.download.lock().unwrap();
+        if spec.downloaded(&dir) || download.model == Some(spec.id) {
+            return Ok(());
+        }
+        if let Some(mut child) = download.child.take() {
+            let _ = child.kill();
+        }
+        // A partial file of the full size only needs checking.
+        let complete = std::fs::metadata(spec.partial(&dir)).is_ok_and(|m| m.len() == spec.size);
+        let child = if complete { None } else { Some(spec.fetch(&dir)?) };
+        *download = Download { model: Some(spec.id), child, error: None };
+        drop(download);
+        let (recorder, app) = (self.clone(), app.clone());
+        std::thread::spawn(move || {
+            let result = loop {
+                let mut download = recorder.download.lock().unwrap();
+                if download.model != Some(spec.id) {
+                    return;
+                }
+                let Some(child) = download.child.as_mut() else { break Ok(()) };
+                match child.try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(status)) if status.success() => break Ok(()),
+                    Ok(Some(_)) => break Err("The download stopped. Check the connection and try again.".into()),
+                    Err(error) => break Err(error.to_string()),
+                }
+                drop(download);
+                std::thread::sleep(Duration::from_millis(300));
+            };
+            let result = result.and_then(|()| spec.verify(&recorder.models()));
+            let mut download = recorder.download.lock().unwrap();
+            if download.model == Some(spec.id) {
+                *download = Download { error: result.err().map(|error| (spec.id, error)), ..Default::default() };
+            }
+            drop(download);
+            let _ = app.emit("recording-changed", ());
+        });
+        Ok(())
+    }
+
+    fn cancel_download(&self) {
+        let mut download = self.download.lock().unwrap();
+        if let Some(mut child) = download.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        download.model = None;
+    }
+
+    fn start(&self, module_id: String) -> Result<String, String> {
+        if !self.settings.lock().unwrap().enabled {
+            return Err("Lecture recording is off".into());
+        }
+        let mut recording = self.recording.lock().unwrap();
+        if recording.is_some() {
+            return Err("A lecture is already being recorded".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let name = chrono::Local::now().format("Lecture %-d %b").to_string();
+        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id), name, store::PART_SAMPLES)?;
+        let meter = Arc::new(capture::Meter::default());
+        let (started, result) = std::sync::mpsc::channel();
+        let thread = {
+            let meter = meter.clone();
+            std::thread::spawn(move || capture::run(writer, meter, started))
+        };
+        if let Err(error) = result.recv().unwrap_or_else(|_| Err("Recording could not start".into())) {
+            let _ = thread.join();
+            // Nothing was captured.
+            let _ = std::fs::remove_dir_all(self.root().join(&id));
+            return Err(error);
+        }
+        *recording = Some(Recording { id: id.clone(), meter, thread });
+        Ok(id)
+    }
+
+    /// Returns once the audio is safely on disk. The worker does the rest.
+    pub fn stop(&self) {
+        if let Some(recording) = self.recording.lock().unwrap().take() {
+            recording.meter.stop.store(true, Ordering::SeqCst);
+            let _ = recording.thread.join();
+        }
+    }
+
+    fn work(&self, app: &tauri::AppHandle) {
+        let mut loaded: Option<model::Loaded> = None;
+        let mut failed = HashSet::new();
+        let mut busy = Instant::now();
+        store::discard_partial_decodes(&self.root());
+        loop {
+            let settings = self.settings.lock().unwrap().clone();
+            let wanted = model::spec(&settings.model).ok().filter(|spec| settings.enabled && spec.downloaded(&self.models()));
+            if loaded.as_ref().map(|l| l.id) != wanted.map(|s| s.id) {
+                loaded = None;
+            }
+            // Loading takes memory, so only do it when something needs a transcript.
+            let needed = self.live.lock().unwrap().is_some()
+                || std::fs::read_dir(self.root()).is_ok_and(|mut dirs| dirs.next().is_some())
+                || memnoter_core::untranscribed_recordings(self.core.data_dir(), &self.core.db)
+                    .is_ok_and(|pending| pending.iter().any(|(id, _)| !failed.contains(id)));
+            if needed && loaded.is_none() {
+                if let Some(spec) = wanted {
+                    match model::Loaded::open(spec, &self.models()) {
+                        Ok(model) => loaded = Some(model),
+                        Err(error) => {
+                            eprintln!("Loading {}: {error}", spec.id);
+                            std::thread::sleep(Duration::from_secs(30));
+                        }
+                    }
+                }
+            }
+            let model = loaded.as_mut().map(|l| l as &mut dyn store::Transcriber);
+            let step = store::step(&self.core, &self.root(), &self.live, model, &mut failed).unwrap_or_else(|error| {
+                eprintln!("Recording worker: {error}");
+                store::Step::default()
+            });
+            if step.changed {
+                let _ = app.emit("desktop-documents-changed", ());
+                let _ = app.emit("recording-changed", ());
+            }
+            if step.worked || self.live.lock().unwrap().is_some() {
+                busy = Instant::now();
+            } else if busy.elapsed() > Duration::from_secs(60) {
+                loaded = None;
+            }
+            if !step.worked {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+pub fn start(app: &tauri::AppHandle, core: Arc<Core>) {
+    let recorder = Arc::new(Recorder {
+        settings: Mutex::default(),
+        recording: Mutex::default(),
+        live: Default::default(),
+        download: Mutex::default(),
+        core,
+    });
+    if let Some(settings) = std::fs::read(recorder.settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        *recorder.settings.lock().unwrap() = settings;
+    }
+    app.manage(recorder.clone());
+    let app = app.clone();
+    std::thread::spawn(move || recorder.work(&app));
+}
+
+#[tauri::command]
+pub fn recording_status(recorder: tauri::State<'_, Arc<Recorder>>) -> Status {
+    recorder.status()
+}
+
+#[tauri::command]
+pub fn recording_configure(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, enabled: bool, model: String) -> Result<Status, String> {
+    model::spec(&model)?;
+    let changed = {
+        let mut settings = recorder.settings.lock().unwrap();
+        let changed = (enabled && !settings.enabled) || model != settings.model;
+        *settings = Settings { enabled, model: model.clone() };
+        let bytes = serde_json::to_vec(&*settings).map_err(|e| e.to_string())?;
+        std::fs::write(recorder.settings_path(), bytes).map_err(|e| e.to_string())?;
+        changed
+    };
+    if !enabled {
+        recorder.stop();
+        recorder.cancel_download();
+    } else if changed {
+        recorder.download(&app, &model)?;
+    }
+    let _ = app.emit("recording-changed", ());
+    Ok(recorder.status())
+}
+
+#[tauri::command]
+pub fn recording_download(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, model: String) -> Result<Status, String> {
+    recorder.download(&app, &model)?;
+    Ok(recorder.status())
+}
+
+#[tauri::command]
+pub fn recording_cancel_download(recorder: tauri::State<'_, Arc<Recorder>>) -> Status {
+    recorder.cancel_download();
+    recorder.status()
+}
+
+#[tauri::command]
+pub fn recording_delete_model(recorder: tauri::State<'_, Arc<Recorder>>, model: String) -> Result<Status, String> {
+    let spec = model::spec(&model)?;
+    for path in [spec.path(&recorder.models()), spec.partial(&recorder.models())] {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
+            _ => {}
+        }
+    }
+    Ok(recorder.status())
+}
+
+#[tauri::command]
+pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String) -> Result<String, String> {
+    let id = recorder.start(module_id)?;
+    let _ = app.emit("recording-changed", ());
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn recording_stop(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>) -> Result<(), String> {
+    recorder.stop();
+    let _ = app.emit("recording-changed", ());
+    Ok(())
+}

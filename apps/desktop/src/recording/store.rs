@@ -1,0 +1,409 @@
+//! Audio on disk while recording, and the steps that turn it into a recording
+//! document with a transcript. Every step can be repeated after a crash.
+use memnoter_core::{Core, TranscriptLine};
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+pub const RATE: usize = 16_000;
+/// Three hours of 32 kbps audio is about 44 MB, under the 50 MB file limit.
+pub const PART_SAMPLES: u64 = (3 * 3600 * RATE) as u64;
+const CHUNK: usize = 30 * RATE;
+
+pub type Live = Arc<Mutex<Option<String>>>;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meta {
+    pub module_id: Option<String>,
+    pub name: String,
+    /// The document exists (or did, if the user has since deleted it).
+    pub added: bool,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Progress {
+    offset: usize,
+    lines: Vec<TranscriptLine>,
+}
+
+pub trait Transcriber {
+    fn name(&self) -> String;
+    /// Line times are relative to the start of `pcm`.
+    fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<TranscriptLine>, String>;
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), String> {
+    let partial = path.with_extension("partial");
+    fs::write(&partial, serde_json::to_vec(value).map_err(text)?).map_err(text)?;
+    fs::rename(partial, path).map_err(text)
+}
+
+/// The id of a later part of a long recording. The note stores only the first
+/// id; the interface derives the others the same way.
+pub fn part_id(first: &str, part: u16) -> String {
+    let (head, tail) = first.split_at(first.len() - 4);
+    let tail = u16::from_str_radix(tail, 16).unwrap_or(0).wrapping_add(part - 1);
+    format!("{head}{tail:04x}")
+}
+
+pub struct Writer {
+    root: PathBuf,
+    live: Live,
+    first: String,
+    module_id: Option<String>,
+    name: String,
+    part: u16,
+    part_samples: u64,
+    written: u64,
+    unsynced: usize,
+    file: File,
+}
+
+impl Writer {
+    pub fn create(root: &Path, live: Live, first: String, module_id: Option<String>, name: String, part_samples: u64) -> Result<Self, String> {
+        let file = Self::open(root, &live, &first, &Meta { module_id: module_id.clone(), name: name.clone(), added: false })?;
+        Ok(Self { root: root.into(), live, first, module_id, name, part: 1, part_samples, written: 0, unsynced: 0, file })
+    }
+
+    fn open(root: &Path, live: &Live, id: &str, meta: &Meta) -> Result<File, String> {
+        // Marked live before the directory exists, so the worker never files it early.
+        *live.lock().unwrap() = Some(id.to_owned());
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).map_err(text)?;
+        write_json(&dir.join("meta.json"), meta)?;
+        OpenOptions::new().create(true).append(true).open(dir.join("audio.pcm")).map_err(text)
+    }
+
+    pub fn write(&mut self, mut samples: &[i16]) -> Result<(), String> {
+        while !samples.is_empty() {
+            if self.written == self.part_samples {
+                self.file.sync_data().map_err(text)?;
+                self.part += 1;
+                let meta = Meta { module_id: self.module_id.clone(), name: format!("{} (part {})", self.name, self.part), added: false };
+                self.file = Self::open(&self.root, &self.live, &part_id(&self.first, self.part), &meta)?;
+                self.written = 0;
+            }
+            let take = samples.len().min((self.part_samples - self.written) as usize);
+            let bytes: Vec<u8> = samples[..take].iter().flat_map(|s| s.to_le_bytes()).collect();
+            self.file.write_all(&bytes).map_err(text)?;
+            self.written += take as u64;
+            self.unsynced += take;
+            samples = &samples[take..];
+        }
+        if self.unsynced >= 5 * RATE {
+            self.file.sync_data().map_err(text)?;
+            self.unsynced = 0;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.file.sync_data();
+        *self.live.lock().unwrap() = None;
+    }
+}
+
+fn afconvert(args: &[&str], input: &Path, output: &Path) -> Result<(), String> {
+    let result = Command::new("/usr/bin/afconvert").args(args).arg(input).arg(output).output().map_err(text)?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(format!("Audio conversion failed: {}", String::from_utf8_lossy(&result.stderr)))
+    }
+}
+
+fn read_wav_samples(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = fs::read(path).map_err(text)?;
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        if &bytes[at..at + 4] == b"data" {
+            return Ok(bytes[at + 8..(at + 8 + size).min(bytes.len())].to_vec());
+        }
+        at += 8 + size + size % 2;
+    }
+    Err("The audio could not be decoded".into())
+}
+
+fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+    let mut pcm = fs::read(dir.join("audio.pcm")).map_err(text)?;
+    // A crash can cut a sample in half; an empty file cannot be encoded.
+    pcm.truncate(pcm.len() & !1);
+    pcm.resize(pcm.len().max(RATE), 0);
+    let wav = dir.join("audio.wav");
+    let size = pcm.len() as u32;
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(36 + size).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    for value in [16u32, 0x0001_0001, RATE as u32, 2 * RATE as u32, 0x0010_0002] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&size.to_le_bytes());
+    let mut file = File::create(&wav).map_err(text)?;
+    file.write_all(&header).and_then(|()| file.write_all(&pcm)).map_err(text)?;
+    let m4a = dir.join("audio.m4a");
+    afconvert(&["-f", "m4af", "-d", "aac", "-b", "32000", "-s", "0"], &wav, &m4a)?;
+    fs::remove_file(wav).map_err(text)?;
+    fs::read(m4a).map_err(text)
+}
+
+/// Where to cut the next chunk: the quietest moment in its last third.
+fn cut(pcm: &[f32]) -> usize {
+    let window = 3 * RATE / 10;
+    (2 * CHUNK / 3..CHUNK - window)
+        .step_by(RATE / 10)
+        .min_by(|&a, &b| energy(&pcm[a..a + window]).total_cmp(&energy(&pcm[b..b + window])))
+        .map_or(CHUNK, |at| at + window / 2)
+}
+
+fn energy(pcm: &[f32]) -> f32 {
+    pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len().max(1) as f32
+}
+
+/// Transcribes the next chunk, if there is one. Returns whether it did work,
+/// and saves the transcript once a finished recording has been read to the end.
+fn advance(core: &Core, dir: &Path, id: &str, live: bool, model: &mut dyn Transcriber) -> Result<bool, String> {
+    let state = dir.join("lines.json");
+    let mut progress: Progress = fs::read(&state).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let mut file = File::open(dir.join("audio.pcm")).map_err(text)?;
+    let total = file.metadata().map_err(text)?.len() as usize / 2;
+    let left = total.saturating_sub(progress.offset);
+    if live && left < CHUNK {
+        return Ok(false);
+    }
+    if left > 0 {
+        file.seek(SeekFrom::Start(progress.offset as u64 * 2)).map_err(text)?;
+        let mut bytes = Vec::new();
+        file.take(CHUNK as u64 * 2).read_to_end(&mut bytes).map_err(text)?;
+        let pcm: Vec<f32> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        let end = if pcm.len() == CHUNK && (live || left > CHUNK) { cut(&pcm) } else { pcm.len() };
+        // Models invent words for silence.
+        if energy(&pcm[..end]) > 1e-7 {
+            let start = (progress.offset * 1000 / RATE) as i64;
+            let lines = model.transcribe(&pcm[..end])?;
+            progress.lines.extend(lines.into_iter().map(|line| TranscriptLine { t: line.t + start, ..line }));
+        }
+        progress.offset += end;
+        write_json(&state, &progress)?;
+    }
+    if !live && progress.offset >= total {
+        let transcript = memnoter_core::Transcript { lines: progress.lines, model: model.name() };
+        memnoter_core::save_recording_transcript(&core.db, id, &transcript)?;
+        fs::remove_dir_all(dir).map_err(text)?;
+    }
+    Ok(true)
+}
+
+#[derive(Default)]
+pub struct Step {
+    pub worked: bool,
+    /// Documents or transcripts changed, so open windows should reload them.
+    pub changed: bool,
+}
+
+/// One unit of background work. Failures are remembered in `failed` for this
+/// launch and leave the audio where it is.
+pub fn step(core: &Core, root: &Path, live: &Live, mut model: Option<&mut dyn Transcriber>, failed: &mut HashSet<String>) -> Result<Step, String> {
+    let mut done = Step::default();
+    let mut ids: Vec<String> = match fs::read_dir(root) {
+        Ok(entries) => entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(text(error)),
+    };
+    ids.sort();
+    // Read after listing: a recording started meanwhile is not in the list.
+    let current = live.lock().unwrap().clone();
+    for id in ids.iter().filter(|id| !failed.contains(*id) && current.as_ref() != Some(id)).cloned().collect::<Vec<_>>() {
+        let dir = root.join(&id);
+        let result = (|| -> Result<(), String> {
+            let Ok(bytes) = fs::read(dir.join("meta.json")) else { return Ok(()) };
+            let mut meta: Meta = serde_json::from_slice(&bytes).map_err(text)?;
+            if !meta.added {
+                memnoter_core::add_recording(core.data_dir(), &core.db, id.clone(), meta.module_id.clone(), meta.name.clone(), encode(&dir)?)?;
+                meta.added = true;
+                write_json(&dir.join("meta.json"), &meta)?;
+                fs::remove_file(dir.join("audio.m4a")).map_err(text)?;
+                done.changed = true;
+            }
+            let finished = !memnoter_core::recording_exists(&core.db, &id)?
+                || memnoter_core::recording_transcript(&core.db, id.clone())?.is_some();
+            // Without a model the stored audio is enough; decode it again later.
+            if finished || model.is_none() {
+                fs::remove_dir_all(&dir).map_err(text)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("Recording {id}: {error}");
+            failed.insert(id);
+        }
+    }
+    let Some(model) = model.as_deref_mut() else { return Ok(done) };
+    let mut queue: Vec<String> = ids.into_iter().filter(|id| current.as_ref() != Some(id) && root.join(id).is_dir()).collect();
+    queue.extend(current.clone());
+    for id in queue.into_iter().filter(|id| !failed.contains(id)).collect::<Vec<_>>() {
+        let is_live = current.as_ref() == Some(&id);
+        match advance(core, &root.join(&id), &id, is_live, model) {
+            Ok(false) => {}
+            Ok(true) => {
+                done.worked = true;
+                done.changed |= !root.join(&id).exists();
+                return Ok(done);
+            }
+            Err(error) => {
+                eprintln!("Transcribing {id}: {error}");
+                failed.insert(id);
+            }
+        }
+    }
+    // Recordings from another computer, or made before the model was downloaded.
+    for (id, path) in memnoter_core::untranscribed_recordings(core.data_dir(), &core.db)? {
+        if failed.contains(&id) || current.as_ref() == Some(&id) || root.join(&id).exists() {
+            continue;
+        }
+        let dir = root.join(&id);
+        let result = (|| -> Result<(), String> {
+            fs::create_dir_all(&dir).map_err(text)?;
+            let wav = dir.join("decoded.wav");
+            // afconvert picks the decoder from the extension; assets have none.
+            let source = dir.join("decoded.m4a");
+            fs::copy(&path, &source).map_err(text)?;
+            afconvert(&["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"], &source, &wav)?;
+            fs::write(dir.join("audio.pcm"), read_wav_samples(&wav)?).map_err(text)?;
+            fs::remove_file(wav).and_then(|()| fs::remove_file(source)).map_err(text)?;
+            // Written last: a half-decoded directory has no metadata and is redone.
+            write_json(&dir.join("meta.json"), &Meta { module_id: None, name: String::new(), added: true })
+        })();
+        match result {
+            Ok(()) => done.worked = true,
+            Err(error) => {
+                eprintln!("Decoding {id}: {error}");
+                let _ = fs::remove_dir_all(&dir);
+                failed.insert(id);
+            }
+        }
+        return Ok(done);
+    }
+    Ok(done)
+}
+
+/// Removes directories left half-decoded by a crash. They never held the only
+/// copy of anything: recordings being captured write their metadata first.
+pub fn discard_partial_decodes(root: &Path) {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = entry.path();
+        if !dir.join("meta.json").exists() && dir.join("decoded.m4a").exists() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake(Vec<usize>);
+    impl Transcriber for Fake {
+        fn name(&self) -> String { "fake".into() }
+        fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<TranscriptLine>, String> {
+            self.0.push(pcm.len());
+            Ok(vec![TranscriptLine { t: 0, text: "words".into() }])
+        }
+    }
+
+    fn setup() -> (Core, PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("memnoter-rec-{}", uuid::Uuid::new_v4()));
+        let core = Core::open(dir.to_string_lossy().into_owned()).unwrap();
+        (core, dir.join("recordings"), uuid::Uuid::new_v4().to_string())
+    }
+
+    fn tone(seconds: usize) -> Vec<i16> {
+        (0..seconds * RATE).map(|i| ((i % 40) as i16 - 20) * 500).collect()
+    }
+
+    fn drain(core: &Core, root: &Path, live: &Live, model: &mut Fake) {
+        let mut failed = HashSet::new();
+        while step(core, root, live, Some(model), &mut failed).unwrap().worked {}
+        assert!(failed.is_empty());
+    }
+
+    fn documents(core: &Core) -> Vec<memnoter_core::DocumentRecord> {
+        memnoter_core::list_documents(core.data_dir(), &core.db, None).unwrap()
+    }
+
+    #[test]
+    fn a_long_recording_continues_in_a_second_part_without_losing_audio() {
+        let (_, root, first) = setup();
+        let live = Live::default();
+        let input = tone(5);
+        let mut writer = Writer::create(&root, live.clone(), first.clone(), None, "Lecture".into(), 3 * RATE as u64).unwrap();
+        for block in input.chunks(7000) {
+            writer.write(block).unwrap();
+        }
+        let second = part_id(&first, 2);
+        assert_eq!(live.lock().unwrap().clone(), Some(second.clone()));
+        drop(writer);
+        assert_eq!(live.lock().unwrap().clone(), None);
+        let mut stored = fs::read(root.join(&first).join("audio.pcm")).unwrap();
+        stored.extend(fs::read(root.join(second).join("audio.pcm")).unwrap());
+        assert_eq!(stored, input.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_recording_cut_off_by_a_crash_is_filed_and_transcribed_at_next_launch() {
+        let (core, root, id) = setup();
+        let live = Live::default();
+        let mut writer = Writer::create(&root, live.clone(), id.clone(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        writer.write(&tone(70)).unwrap();
+        // Nothing runs after a crash: no drop, and half a sample on disk.
+        std::mem::forget(writer);
+        OpenOptions::new().append(true).open(root.join(&id).join("audio.pcm")).unwrap().write_all(&[7]).unwrap();
+
+        let mut model = Fake(Vec::new());
+        drain(&core, &root, &Live::default(), &mut model);
+        assert_eq!(documents(&core)[0].id, id);
+        assert!(documents(&core)[0].size > 100_000);
+        let transcript = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
+        assert!(transcript.lines.len() >= 3 && transcript.lines[1].t >= 20_000);
+        assert_eq!(model.0.iter().sum::<usize>(), 70 * RATE);
+        assert!(!root.join(&id).exists());
+    }
+
+    #[test]
+    fn audio_waits_for_the_model_and_a_deleted_recording_stays_deleted() {
+        let (core, root, id) = setup();
+        let live = Live::default();
+        let mut writer = Writer::create(&root, live.clone(), id.clone(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        writer.write(&tone(40)).unwrap();
+        // Only whole chunks are read while the recording is still going.
+        let mut model = Fake(Vec::new());
+        drain(&core, &root, &live, &mut model);
+        assert_eq!(model.0.len(), 1);
+        assert!(documents(&core).is_empty());
+        drop(writer);
+        fs::remove_file(root.join(&id).join("lines.json")).unwrap();
+        step(&core, &root, &live, None, &mut HashSet::new()).unwrap();
+        assert_eq!(documents(&core).len(), 1);
+        assert!(!root.join(&id).exists());
+        drain(&core, &root, &live, &mut model);
+        assert!(memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().is_some());
+
+        memnoter_core::delete_document(core.data_dir(), &core.db, id.clone()).unwrap();
+        fs::create_dir_all(root.join(&id)).unwrap();
+        write_json(&root.join(&id).join("meta.json"), &Meta { module_id: None, name: "Lecture".into(), added: true }).unwrap();
+        drain(&core, &root, &live, &mut model);
+        assert!(documents(&core).is_empty());
+    }
+}

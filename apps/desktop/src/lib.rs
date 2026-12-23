@@ -20,6 +20,8 @@ mod sync_credentials;
 mod development_data;
 #[cfg(target_os = "macos")]
 mod drawing;
+#[cfg(target_os = "macos")]
+mod recording;
 #[derive(Default)]
 struct ExitGate(AtomicBool);
 #[tauri::command]
@@ -198,6 +200,8 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(3600));
                 }
             });
+            #[cfg(target_os = "macos")]
+            recording::start(app.handle(), core.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -207,6 +211,20 @@ pub fn run() {
             drawing::drawing_committed,
             #[cfg(target_os = "macos")]
             menu::set_editor_history,
+            #[cfg(target_os = "macos")]
+            recording::recording_status,
+            #[cfg(target_os = "macos")]
+            recording::recording_configure,
+            #[cfg(target_os = "macos")]
+            recording::recording_download,
+            #[cfg(target_os = "macos")]
+            recording::recording_cancel_download,
+            #[cfg(target_os = "macos")]
+            recording::recording_delete_model,
+            #[cfg(target_os = "macos")]
+            recording::recording_start,
+            #[cfg(target_os = "macos")]
+            recording::recording_stop,
             windows::open_window,
             windows::show_main_settings,
             windows::request_desktop_file,

@@ -1,1 +1,1 @@
-{"bundle":{"macOS":{"minimumSystemVersion":"14.0","frameworks":["native/libMemnoterDrawing.dylib"]}}}
+{"bundle":{"macOS":{"minimumSystemVersion":"14.0","frameworks":["native/libMemnoterDrawing.dylib"],"entitlements":"Entitlements.plist"}}}

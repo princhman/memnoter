@@ -1,3 +1,7 @@
 [workspace]
 members = ["apps/desktop", "crates/memnoter-core", "crates/memnoter-ffi", "crates/memnoter-latex"]
 resolver = "2"
+
+# A debug build of the speech engine is too slow to transcribe with.
+[profile.dev.package.transcribe-cpp-sys]
+opt-level = 3
