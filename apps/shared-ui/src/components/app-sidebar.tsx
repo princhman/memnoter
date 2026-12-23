@@ -228,9 +228,9 @@ const AppSidebar = () => {
   const moduleId = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
   const sections = [
-    { id: "files" as const, label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
-    ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
     { id: "review" as const, label: "Review", icon: Layers, active: !!(matchRoute({ to: "/review" }) || matchRoute({ to: "/cards" }) || matchRoute({ to: "/statistics" })) },
+    ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
+    { id: "files" as const, label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     { id: "todo" as const, label: "Todo", icon: ListTodo, active: !moduleId && !!matchRoute({ to: "/todo" }) },
   ];
 
