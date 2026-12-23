@@ -14,7 +14,7 @@ const fail = (error: unknown) => toast.error("Lecture recording", { description:
 
 // The recording takes its own paragraph below the block being written, and
 // typing carries on underneath it.
-export function insertRecording(editor: Editor, id: string, name: string) {
+function insertRecording(editor: Editor, id: string, name: string) {
   const { state } = editor;
   const { $from } = state.selection;
   const depth = $from.depth ? 1 : 0;

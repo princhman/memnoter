@@ -180,7 +180,7 @@ impl Recorder {
             return Err("A lecture is already being recorded".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let name = chrono::Local::now().format("Lecture %-d %b").to_string();
+        let name = self.next_name(chrono::Local::now().format("Lecture %-d %b").to_string())?;
         let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id), name.clone(), store::PART_SAMPLES)?;
         let meter = Arc::new(capture::Meter::default());
         let (started, result) = std::sync::mpsc::channel();
@@ -196,6 +196,17 @@ impl Recorder {
         }
         *recording = Some(Recording { id: id.clone(), meter, thread });
         Ok(Started { id, name })
+    }
+
+    /// Two lectures on one day stay tellable apart in Files.
+    fn next_name(&self, base: String) -> Result<String, String> {
+        let taken: HashSet<String> = memnoter_core::list_documents(self.core.data_dir(), &self.core.db, None)?
+            .into_iter()
+            .map(|document| document.name)
+            .collect();
+        Ok((1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") })
+            .find(|name| !taken.contains(name))
+            .unwrap_or(base))
     }
 
     /// Returns once the audio is safely on disk. The worker does the rest.
@@ -258,6 +269,8 @@ impl Recorder {
 pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(recorder) = app.try_state::<Arc<Recorder>>() {
         recorder.stop();
+        // Otherwise curl outlives the app and a retry writes the same file.
+        recorder.cancel_download();
     }
 }
 

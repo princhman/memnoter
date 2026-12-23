@@ -36,6 +36,8 @@ export function useLectureStatus() {
     queryKey: statusKey,
     queryFn: () => call<LectureStatus>("recording_status"),
     enabled,
+    // The window is often behind others during a lecture.
+    refetchIntervalInBackground: true,
     refetchInterval: ({ state: { data } }) =>
       data && (data.active || data.pending.length || data.models.some(model => model.downloading)) ? 1000 : false,
   }).data;

@@ -95,10 +95,14 @@ fn play_file(path: std::path::PathBuf, writer: &mut Writer, meter: &Meter) -> Re
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let samples: Vec<i16> = bytes.get(44..).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
     let mut blocks = samples.chunks(RATE / 10).cycle();
+    let begun = std::time::Instant::now();
     while !meter.stop.load(Ordering::SeqCst) {
-        let block = blocks.next().ok_or("The test audio is empty")?;
-        writer.write(block)?;
-        meter.samples.fetch_add(block.len() as u64, Ordering::SeqCst);
+        // Paced by the clock: sleeps stretch when the app is in the background.
+        while meter.samples.load(Ordering::SeqCst) < (begun.elapsed().as_secs_f64() * RATE as f64) as u64 {
+            let block = blocks.next().ok_or("The test audio is empty")?;
+            writer.write(block)?;
+            meter.samples.fetch_add(block.len() as u64, Ordering::SeqCst);
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     Ok(())
