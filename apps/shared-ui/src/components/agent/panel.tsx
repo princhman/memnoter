@@ -29,7 +29,8 @@ function Empty() {
   </div>;
 }
 
-function Header() {
+/** The header button that opened the panel closes it; only an overlay, which covers it, needs its own. */
+function Header({ closable }: { closable: boolean }) {
   const title = useSelector(chat, state => state.title);
   const view = useSelector(chat, state => state.view);
   return <div className="flex h-8 shrink-0 items-center gap-1 px-2">
@@ -40,7 +41,7 @@ function Header() {
       </Button>}
     <div className="ml-auto flex shrink-0 gap-1">
       <ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>
-      <ToolButton label="Close agent chat" onClick={closeChat}><X /></ToolButton>
+      {closable && <ToolButton label="Close agent chat" onClick={closeChat}><X /></ToolButton>}
     </div>
   </div>;
 }
@@ -78,7 +79,7 @@ export default function AgentPanel({ visible }: { visible: boolean }) {
   useEffect(() => { if (!visible) document.documentElement.style.removeProperty("--agent-pane-width"); }, [visible]);
 
   const content = <div className="flex min-h-0 flex-1 flex-col text-sm">
-    <Header />
+    <Header closable={narrow} />
     {view === "history" ? <HistoryList /> : <>
       {empty ? <Empty /> : <Conversation />}
       {saveError && <p role="alert" className="px-4 text-destructive">{saveError}</p>}

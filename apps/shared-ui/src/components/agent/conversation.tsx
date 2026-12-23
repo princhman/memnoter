@@ -20,6 +20,10 @@ const DOING: Record<string, string> = {
 };
 export const doing = (label: string) => label.replace(/^\w+/, word => DOING[word] ?? word);
 
+// Our error messages mark commands with backticks.
+const withCode = (text: string) => text.split(/`([^`\n]+)`/).map((part, index) =>
+  index % 2 ? <code key={index} className="rounded bg-muted px-1 font-mono text-[0.9em]">{part}</code> : part);
+
 /** What the agent is doing this instant. */
 function Live({ label }: { label: string }) {
   return <Trace><TraceLine status="running" role="status"><TraceTitle>{label}</TraceTitle></TraceLine></Trace>;
@@ -111,7 +115,7 @@ function Reply({ entries, live, waiting }: { entries: Entry[]; live: boolean; wa
             return <Change key={entry.id} step={entry} />;
           case "approval": return <Confirmation key={entry.id} entry={entry} />;
           case "error": return <p key={entry.id} role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
-            <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{entry.text}</span>
+            <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{withCode(entry.text)}</span>
           </p>;
           case "notice": return <p key={entry.id} className="text-muted-foreground">{entry.text}</p>;
           default: return null;
