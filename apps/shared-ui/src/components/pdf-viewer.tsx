@@ -434,6 +434,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const latestHeights = useRef(heights);
   latestHeights.current = heights;
 
+  const lastWidth = useRef(0);
   // Reads the scroll position at most once a frame, and only sets state when
   // the render window or the page number actually changes.
   const measure = useCallback(() => {
@@ -532,6 +533,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
           }
         }
       }
+      // A zoomed page stays centred on the same spot when its pane resizes.
+      if (!IS_IOS && lastWidth.current && element.clientWidth) element.scrollLeft += (lastWidth.current - element.clientWidth) / 2;
+      lastWidth.current = element.clientWidth;
       scheduleMeasure();
     });
     observer.observe(element);

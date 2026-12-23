@@ -35,7 +35,7 @@ function Header() {
   return <div className="flex h-8 shrink-0 items-center gap-1 px-2">
     {view === "history"
       ? <Button variant="ghost" size="sm" className="min-w-0 gap-1.5" onClick={showChat}><ArrowLeft /><span className="truncate">Chats</span></Button>
-      : <Button variant="ghost" size="sm" className="min-w-0 gap-1" aria-label={`${title || "New chat"}, show past chats`} onClick={() => void showHistory()}>
+      : <Button variant="ghost" size="sm" className="min-w-0 shrink gap-1" aria-label={`${title || "New chat"}, show past chats`} onClick={() => void showHistory()}>
         <span className="truncate">{title || "New chat"}</span><ChevronDown className="text-muted-foreground" />
       </Button>}
     <div className="ml-auto flex shrink-0 gap-1">
