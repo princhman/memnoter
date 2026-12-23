@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { schema } from '@stll/folio-core/prosemirror/schema';
 import { toFlowBlocks } from '@stll/folio-core/layout-bridge/convert/toFlowBlocks';
 import { layoutDocument } from '@stll/folio-core/layout-engine';
-import { reusePagination } from '@stll/folio-core/paged-layout/reusePagination';
+import { resolveEffectiveParagraphSpacingTree } from '@stll/folio-core/layout-engine/paragraphSpacing';
+import { tryBuildIncrementalMeasures } from '@stll/folio-core/paged-layout/incrementalMeasure';
 
 // Independent full pagination is the oracle, including split paragraph positions.
 const options = { pageSize: { w: 240, h: 120 }, margins: { left: 20, right: 20, top: 20, bottom: 20 } };
@@ -25,9 +26,17 @@ function artifacts(texts) {
   });
   return { doc, blocks, measures };
 }
-function reuse(before, after, index, layout) {
-  return reusePagination({ layout, beforeDoc: before.doc, doc: after.doc, previousBlocks: before.blocks,
-    previousMeasures: before.measures, blocks: after.blocks, measures: after.measures, measuredBlockIndexes: [index] });
+function remeasure(before, after, index, width = 200) {
+  const pos = after.blocks[index].pmStart + 1;
+  return tryBuildIncrementalMeasures({
+    previousBlocks: resolveEffectiveParagraphSpacingTree(before.blocks),
+    previousMeasures: before.measures,
+    previousBlockWidths: before.blocks.map(() => 200),
+    nextBlocks: resolveEffectiveParagraphSpacingTree(after.blocks),
+    nextBlockWidths: after.blocks.map(() => width),
+    dirtyRange: { from: pos, to: pos },
+    measureBlock: (_block, _width, changed) => after.measures[changed],
+  });
 }
 test('unchanged line advances retain full-layout pagination after repeated edits before and across pages', () => {
   const texts = Array.from({ length: 19 }, (_, index) => `Paragraph ${index} has a pair of measured lines.`);
@@ -36,23 +45,29 @@ test('unchanged line advances retain full-layout pagination after repeated edits
     const old = JSON.stringify(layout);
     texts[index] = inserted + texts[index];
     const after = artifacts(texts), full = layoutDocument(after.blocks, after.measures, options);
-    const next = reuse(before, after, index, layout);
-    assert.ok(next, 'a text edit with unchanged measured advances reuses pagination');
+    const result = remeasure(before, after, index);
+    assert.deepEqual(result.measuredBlockIndexes, [index]);
+    assert.ok(result.measures.every((measure, i) => measure === (i === index ? after : before).measures[i]));
+    const next = layoutDocument(after.blocks, result.measures, options);
     assert.deepEqual(JSON.parse(JSON.stringify(next)), JSON.parse(JSON.stringify(full)), 'every page, fragment and position equals a fresh full layout');
     assert.equal(JSON.stringify(layout), old, 'translation never mutates the previously published layout');
     before = after; layout = next;
   }
 });
-test('pagination reuse refuses wrap, line-metric and paragraph-format changes', () => {
+test('layout refreshes dirty line metrics and refuses stale column widths', () => {
   const texts = ['First paragraph', 'Second paragraph', 'Third paragraph'];
-  const before = artifacts(texts), layout = layoutDocument(before.blocks, before.measures, options);
+  const before = artifacts(texts);
   for (const change of ['line count', 'line height', 'cached break', 'paragraph format']) {
     const after = artifacts(['Inserted ' + texts[0], ...texts.slice(1)]);
     if (change === 'line count') after.measures[0].lines.pop();
     if (change === 'line height') after.measures[0].lines[0].lineHeight++;
     if (change === 'cached break') after.measures[0].lines[0].renderedPageBreakBefore = true;
-    if (change === 'paragraph format') after.doc = schema.node('doc', null, [schema.node('paragraph', { alignment: 'center' }, [schema.text('Inserted ' + texts[0])]), ...after.doc.content.content.slice(1)]);
-    assert.equal(reuse(before, after, 0, layout), null, change);
+    if (change === 'paragraph format') after.blocks[0].attrs.alignment = 'center';
+    const result = remeasure(before, after, 0);
+    assert.deepEqual(result.measuredBlockIndexes, [0], change);
+    assert.equal(result.measures[0], after.measures[0], change);
+    assert.deepEqual(layoutDocument(after.blocks, result.measures, options), layoutDocument(after.blocks, after.measures, options), change);
+    assert.equal(remeasure(before, after, 0, 180), null, 'a changed width invalidates all prior measurements');
   }
 });
 
@@ -77,11 +92,19 @@ test('table text edits retain full-layout row splits and shifted document positi
   let before = make('Left first row'), layout = layoutDocument(before.blocks, before.measures, options);
   for (const text of ['Inserted left first row', 'Short', 'Another edit to the first row']) {
     const after = make(text), full = layoutDocument(after.blocks, after.measures, options);
-    const next = reuse(before, after, 1, layout);
-    assert.ok(next);
-    assert.deepEqual(JSON.parse(JSON.stringify(next)), JSON.parse(JSON.stringify(full)));
-    before = after; layout = next;
+    assert.equal(remeasure(before, after, 1), null, 'table rows require full measurement');
+    const fragments = pages => pages.flatMap(page => page.fragments);
+    const previous = fragments(layout.pages);
+    const current = fragments(full.pages);
+    const delta = after.doc.content.size - before.doc.content.size;
+    assert.equal(current.at(-1).pmStart, previous.at(-1).pmStart + delta);
+    assert.equal(current.at(-1).pmEnd, previous.at(-1).pmEnd + delta);
+    assert.equal(current[0].pmStart, previous[0].pmStart);
+    const splits = pages => pages.map(page => page.fragments.filter(f => f.kind === 'table').map(f => [f.fromRow, f.toRow, f.y, f.height]));
+    assert.ok(splits(layout.pages).filter(page => page.length).length >= 2);
+    assert.deepEqual(splits(full.pages), splits(layout.pages));
+    before = after; layout = full;
   }
   const taller = make('Changed row height'); taller.measures[1].rows[0].height++;
-  assert.equal(reuse(before, taller, 1, layout), null, 'a changed row height requires full pagination');
+  assert.equal(remeasure(before, taller, 1), null, 'a changed row height requires full pagination');
 });

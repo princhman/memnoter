@@ -9,27 +9,22 @@ import { PAINTED_RANGE_SELECTOR, readPaintedStart, readPaintedEnd } from "@stll/
 import { surfaceClass } from "@/components/ui/surface";
 import type { WordControlsProps } from "./toolbar/shared";
 
-export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pick<WordControlsProps, "editor" | "selection"> & { editing: boolean; setEditing: (value: boolean) => void; run: (command: Command) => void }) {
+export function WordLinkMenu({ editor, linkAction, editing, setEditing, run }: Pick<WordControlsProps, "editor" | "linkAction"> & { editing: boolean; setEditing: (value: boolean) => void; run: (command: Command) => void }) {
   const [link, setLink] = useState<{ href: string; anchor: HTMLElement } | null>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const close = () => { setEditing(false); setLink(null); editor.current?.focus(); };
   useEffect(() => {
-    const host = editor.current?.getScrollRoot()?.closest(".word-editor");
-    if (!host) return;
-    const click = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const data: unknown = event.detail;
-      if (!data || typeof data !== "object" || !("href" in data) || typeof data.href !== "string" || !("anchorEl" in data) || !(data.anchorEl instanceof HTMLElement)) return;
+    linkAction.current = data => {
       const span = data.anchorEl.closest<HTMLElement>(PAINTED_RANGE_SELECTOR);
       const view = editor.current?.getEditorRef()?.getActiveView();
       const from = span ? readPaintedStart(span) : undefined, to = span ? readPaintedEnd(span) : undefined;
       if (view && from !== undefined && to !== undefined) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Math.min(from + 1, to))));
       setEditing(false); setLink({ href: data.href, anchor: data.anchorEl });
+      return "handled";
     };
-    host.addEventListener("word-link-menu", click);
-    return () => host.removeEventListener("word-link-menu", click);
-  }, [editor, selection, setEditing]);
+    return () => { linkAction.current = undefined; };
+  }, [editor, linkAction, setEditing]);
   useEffect(() => {
     if (!link && !editing) { setPosition(null); return; }
     let frame = 0;

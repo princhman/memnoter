@@ -34,8 +34,8 @@
     "@lezer/highlight": "1.2.5",
     "@pptx-editor.dev/core": "0.9.1",
     "@siglum/engine": "0.2.2",
-    "@stll/folio-core": "0.94.0",
-    "@stll/folio-react": "0.45.0",
+    "@stll/folio-core": "0.101.0",
+    "@stll/folio-react": "0.51.0",
     "@tailwindcss/vite": "^4.3.2",
     "@tanstack/react-query": "^5.101.2",
     "@tanstack/react-router": "^1.170.17",
@@ -89,13 +89,13 @@
     "use-intl": "4.16.1",
     "xzwasm": "0.1.2",
     "y-protocols": "^1.0.7",
-    "yjs": "^13.6.31"
+    "yjs": "13.6.33"
   },
   "devDependencies": {
     "@tanstack/eslint-plugin-query": "^5.101.2",
     "@tanstack/router-plugin": "^1.168.19",
-    "@types/react": "^19.1.8",
-    "@types/react-dom": "^19.1.6",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "^4.6.0",
     "playwright": "^1.64.1",
     "typescript": "~5.8.3",

@@ -73,7 +73,18 @@ test('Word shows a sealed first page before the complete layout without changing
       window.openingRecord = record;
       window.openingLines = () => [...document.querySelectorAll('.layout-page:first-child .layout-line')].map(line => line.textContent);
       window.firstPageReceipts = [];
-      document.addEventListener('painter:first-page', () => { window.firstPageReceipts.push({ pages: document.querySelectorAll('.layout-page').length, lines: window.openingLines(), pointerEvents: getComputedStyle(document.querySelector('.word-engine')).pointerEvents, inert: document.querySelector('.word-engine').inert }); });
+      const seen = new WeakSet();
+      new MutationObserver(() => {
+        const preview = document.querySelector('.word-loading-page > [inert]');
+        if (!preview || seen.has(preview)) return;
+        seen.add(preview);
+        window.firstPageReceipts.push({
+          pages: document.querySelectorAll('.layout-page').length,
+          lines: window.openingLines(),
+          pointerEvents: getComputedStyle(preview).pointerEvents,
+          inert: preview.inert && document.querySelector('.word-engine').inert,
+        });
+      }).observe(document, { childList: true, subtree: true });
       window.installTestBridge({ tauri: { invoke: async command => {
         if (command.startsWith('plugin:')) return 1;
         if (command === 'modules') return [{ id: 'module', name: 'Notes' }];

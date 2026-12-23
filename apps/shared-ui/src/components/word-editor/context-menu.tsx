@@ -32,7 +32,7 @@ type ContextRow = { group: string; icon: ReactNode } & (
   { kind: "submenu"; label: string; children: { label: string; icon: ReactNode; action: () => void }[] }
 );
 
-export function WordContextMenu({ applyStyle, editor, selection, disabled, run, onImage, onLink, onComment, onCaption, onImageSize, onImageProperties, onReplaceImage }: Pick<WordControlsProps, "editor" | "selection" | "disabled" | "onComment"> & {
+export function WordContextMenu({ applyStyle, editor, contextAction, disabled, run, onImage, onLink, onComment, onCaption, onImageSize, onImageProperties, onReplaceImage }: Pick<WordControlsProps, "editor" | "contextAction" | "disabled" | "onComment"> & {
   applyStyle: (level: number) => void;
   onCaption: (tablePos?: number) => void;
   run: (command: Command) => void; onImage: () => void; onLink: () => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
@@ -44,22 +44,17 @@ export function WordContextMenu({ applyStyle, editor, selection, disabled, run, 
   const generation = useRef(0);
   const close = () => { generation.current++; setPosition(null); editor.current?.focus(); };
   useEffect(() => {
-    const host = editor.current?.getScrollRoot()?.closest(".word-editor");
-    if (!host) return;
-    const open = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const data: unknown = event.detail;
-      if (!data || typeof data !== "object" || !("x" in data) || !("y" in data) || typeof data.x !== "number" || typeof data.y !== "number") return;
+    contextAction.current = data => {
       const opening = ++generation.current;
       setQuery(""); setSpelling(null); setPosition({ x: data.x, y: data.y });
       const state = editor.current?.getEditorRef()?.getActiveView()?.state;
       if (state) void findMisspelling(state, state.selection.from).then(result => { if (opening === generation.current) setSpelling(result); });
+      return "handled";
     };
     const dismiss = (event: Event) => { if (event.target instanceof Element && !event.target.closest('[data-editor-context-menu], [data-slot="dropdown-menu-content"]')) { generation.current++; setPosition(null); } };
-    host.addEventListener("word-context-menu", open);
     document.addEventListener("pointerdown", dismiss);
-    return () => { host.removeEventListener("word-context-menu", open); document.removeEventListener("pointerdown", dismiss); };
-  }, [editor, selection]);
+    return () => { contextAction.current = undefined; document.removeEventListener("pointerdown", dismiss); };
+  }, [editor, contextAction]);
   if (!position) return null;
   const view = editor.current?.getEditorRef()?.getActiveView();
   const state = view?.state;

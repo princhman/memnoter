@@ -20,6 +20,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 export type WordControlsProps = {
+  contextAction: RefObject<DocxEditorProps["onContextMenuRequest"]>;
+  linkAction: RefObject<DocxEditorProps["onExternalLink"]>;
   filename: string;
   ready: boolean;
   findNavigation: { hasMatches: boolean; next: () => void; previous: () => void };

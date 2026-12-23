@@ -7,7 +7,8 @@ import { queryClient } from "./query-client";
 
 type Snapshot = { bytes: Uint8Array | null; revision: number; downloading: boolean; pending: boolean; error: string | null };
 type SaveMode = "background" | "immediate";
-type Serializer = (mode: SaveMode) => Promise<ArrayBuffer | null>;
+type SerializedDocument = ArrayBuffer | { bytes: ArrayBuffer; acknowledge: () => boolean };
+type Serializer = (mode: SaveMode) => Promise<SerializedDocument | null>;
 const sessions = new Map<string, WordDocumentSession>();
 export const wordDocumentSaveStatusStore = createStore<{ pending: number; failing: boolean; lastError: string | null; attemptStartedAt: number | null }>({ pending: 0, failing: false, lastError: null, attemptStartedAt: null });
 function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null, attemptStartedAt: [...sessions.values()].reduce<number | null>((first, session) => session.attemptStartedAt === null ? first : first === null ? session.attemptStartedAt : Math.min(first, session.attemptStartedAt), null) })); }
@@ -28,7 +29,7 @@ class WordDocumentSession {
   serializer: Serializer | null = null;
   hasPendingChanges: (() => boolean) | null = null;
   isComposing: (() => boolean) | null = null;
-  detachedCapture: { generation: number; promise: Promise<ArrayBuffer | null> } | null = null;
+  detachedCapture: { generation: number; promise: ReturnType<Serializer> } | null = null;
   private retryCapture: Serializer | null = null;
   private lastSavedId: string | null = null;
   generation = 0;
@@ -226,12 +227,15 @@ class WordDocumentSession {
     this.attemptStartedAt = Date.now(); status();
     this.saving = (async () => {
       try {
+        let acknowledge: (() => boolean) | undefined;
         const captured = detached?.promise ?? (generation > this.savedGeneration && capture ? this.serialize(capture, mode) : null);
         if (captured) {
-          const bytes = await captured;
+          const result = await captured;
           if (epoch !== this.epoch) return true;
-          if (!bytes) throw new Error("Document serialization failed. Keep the document open and retry.");
+          if (!result) throw new Error("Document serialization failed. Keep the document open and retry.");
           if (generation === this.generation) this.retryCapture = null;
+          const bytes = "bytes" in result ? result.bytes : result;
+          if ("bytes" in result) acknowledge = result.acknowledge;
           this.serialized = { generation, bytes };
           this.update({ bytes: new Uint8Array(bytes), ...(!this.serializer ? { revision: this.snapshot.revision + 1 } : {}) });
         }
@@ -251,6 +255,7 @@ class WordDocumentSession {
             // Publishing may wait on the network; keep only binary bytes for retry.
             bytesBase64 = "";
           }
+          if (epoch !== this.epoch) return true;
           if (saved.id !== this.record.id) this.conflict = saved;
           else {
             if (saved.contentId !== this.record.contentId) this.supersededContentIds.add(this.record.contentId);
@@ -258,6 +263,9 @@ class WordDocumentSession {
           }
           this.lastSavedId = saved.id;
           this.savedGeneration = local.generation;
+          // Serialization is not a storage receipt. Folio also checks the
+          // session identity, composition state and revision before clearing.
+          if (local.generation === this.generation && capture === this.serializer) acknowledge?.();
           this.unpublished = true;
           this.update({ bytes: new Uint8Array(local.bytes), ...(!this.serializer ? { revision: this.snapshot.revision + 1 } : {}) });
         }

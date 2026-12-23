@@ -48,7 +48,7 @@ import { formatKeys } from "@/lib/shortcuts";
 import { useWordShortcuts, wordKeys, wordStyleKeys } from "../shortcuts";
 import { isWriteAdmitted } from "@/lib/write-lifecycle";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { Menu, MenuItem, useWordModel, SubMenu, WordFocus, type WordControlsProps } from "./shared";
+import { Menu, MenuItem, SubMenu, WordFocus, type WordControlsProps } from "./shared";
 import { ColourPicker, TablePicker } from "./pickers";
 import { InlineCaption, captionAction, captionTarget, useWordCaptions } from "../caption";
 import { WordContextMenu } from "../context-menu";
@@ -58,7 +58,7 @@ import { insertImageFiles } from "../insert-image";
 import { captureSymbolTarget } from "../story-edit";
 import { ImageDescriptionDialog } from "./image-description";
 import { ImageSizeDialog } from "./image-size";
-import { caretSectionIndex } from "./section";
+import type { captureSection } from "./section";
 import { PageSetupDialog } from "./page-setup";
 import { InsertLayoutMenus, insertWordNote } from "./insert-layout";
 import { checklist, ListPresets } from "./list-presets";
@@ -66,7 +66,7 @@ import { StyleFontControls } from "./style-font";
 
 export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; setZoomInMenu: (value: boolean) => void }) {
   const { editor, selection, mode, disabled, onComment, ready, findNavigation, canUndo, canRedo } = props;
-  const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
+  const [dialog, setDialog] = useState<"link" | "symbol" | "image" | "image-size" | ReturnType<typeof captureSection>>(null);
   const symbolTarget = useRef<ReturnType<typeof captureSymbolTarget>>(null);
   const [sectionScope, setSectionScope] = useState<"all" | "section">("all");
   const imageInput = useRef<HTMLInputElement>(null);
@@ -183,10 +183,6 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
     view.focus();
   };
   const size = (selection?.textFormatting.fontSize ?? 24) / 2;
-  const model = useWordModel(editor);
-  const sectionIndex = caretSectionIndex(editor);
-  const section =
-    model?.package.document.sections?.[sectionIndex]?.properties ?? model?.package.document.finalSectionProperties;
   const tool = (label: string, icon: ReactNode, command: Command, active?: boolean, hint?: string) => (
     <ToolButton
       key={label}
@@ -437,8 +433,8 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
             <Keyboard size={20} />
             <ChevronDown size={14} />
           </button>}
-          <WordContextMenu applyStyle={applyStyle} onCaption={openCaption} editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
-          <WordLinkMenu editor={editor} selection={selection} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
+          <WordContextMenu contextAction={props.contextAction} applyStyle={applyStyle} onCaption={openCaption} editor={editor} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
+          <WordLinkMenu editor={editor} linkAction={props.linkAction} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
           <ContextTools
             onCaption={openCaption}
             editor={editor}
@@ -499,18 +495,18 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
                 }}
               />
             )}
-            {dialog === "page" && (
+            {dialog && typeof dialog === "object" && (
               <PageSetupDialog
-                currentProps={section}
-                multiSection={(model?.package.document.sections?.length ?? 0) > 1}
+                currentProps={dialog.properties}
+                multiSection={dialog.multiSection}
                 scope={sectionScope}
                 onScopeChange={setSectionScope}
                 isOpen
                 onClose={() => setDialog(null)}
                 onApply={(value) => {
-                  editor.current?.getEditor()?.applyCanonicalSectionProperties(value, sectionScope === "all" ? "all" : sectionIndex);
+                  const applied = dialog.apply(sectionScope, value);
                   setDialog(null);
-                  requestAnimationFrame(() => editor.current?.focus());
+                  if (applied) requestAnimationFrame(() => editor.current?.focus());
                 }}
               />
             )}

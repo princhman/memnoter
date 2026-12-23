@@ -750,3 +750,115 @@ test('hiding a failed load keeps the read error until a successful retry', async
   assert.equal(session.snapshot.error, null);
   assert.ok(session.snapshot.bytes);
 });
+
+test('background acknowledgement follows a successful write of the same generation', async t => {
+  const started = deferred(), release = deferred();
+  let first = true;
+  const { session, record, writes } = setup(t, async command => {
+    if (command === 'save_document_content' && first) {
+      first = false;
+      started.resolve();
+      await release.promise;
+    }
+  });
+  await session.refresh(record);
+  const acknowledged = [];
+  let value = 'old';
+  session.attach(async () => {
+    const captured = value;
+    return {
+      bytes: bytes(captured),
+      acknowledge() {
+        acknowledged.push([captured, writes.length]);
+        return true;
+      },
+    };
+  });
+  session.change();
+  const saving = session.flush(false, 'background');
+  await started.promise;
+  assert.deepEqual(acknowledged, []);
+  value = 'new';
+  session.change();
+  release.resolve();
+  assert.equal(await saving, true);
+  assert.deepEqual(acknowledged, []);
+  assert.equal(await session.flush(false, 'background'), true);
+  assert.deepEqual(acknowledged, [['new', 2]]);
+  assert.equal(atob(writes[1].bytesBase64), 'new');
+});
+
+test('a failed background write never acknowledges the snapshot', async t => {
+  let acknowledgements = 0;
+  const { session, record } = setup(t, async command => {
+    if (command === 'save_document_content') throw new Error('disk full');
+  });
+  await session.refresh(record);
+  session.attach(async () => ({
+    bytes: bytes('essay'),
+    acknowledge() { acknowledgements++; return true; },
+  }));
+  session.change();
+  assert.equal(await session.flush(false, 'background'), false);
+  assert.equal(acknowledgements, 0);
+  assert.equal(session.getSnapshot().pending, true);
+});
+
+test('background mirror binds the schema, snapshot and receipt to the observing session', async t => {
+  const { backgroundWordSave } = await import('../src/lib/word-background-save.ts');
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'Worker', previous);
+    else delete globalThis.Worker;
+  });
+  const messages = [];
+  let wrongVersion = false;
+  globalThis.Worker = class {
+    postMessage(message) {
+      messages.push(message);
+      if (message.type === 'save') {
+        const version = wrongVersion ? message.version + 1 : message.version;
+        this.onmessage({ data: { type: 'saved', id: message.id, version, bytes: bytes('saved') } });
+      }
+    }
+    terminate() {}
+  };
+  let mirror, current = 1, active = false;
+  const receipts = [];
+  const instance = {
+    observeCanonicalSaves(listener) {
+      mirror = listener;
+      active = true;
+      return {
+        snapshot: { version: current },
+        schema: 42,
+        isCurrent: version => active && version === current,
+        dispose() { active = false; },
+        acknowledge(version) {
+          if (!active || version !== current) return false;
+          receipts.push(version);
+          return true;
+        },
+      };
+    },
+  };
+  const source = new Uint8Array([0]);
+  assert.equal(backgroundWordSave(instance, source), null, 'cannot skip edits preceding subscription');
+  assert.equal(active, false);
+  current = 0;
+  const save = backgroundWordSave(instance, source);
+  assert.ok(save);
+  t.after(() => save.dispose());
+  mirror.onCommit({ version: ++current, opId: 'edit', ops: [] });
+  const receipt = await save.save();
+  assert.deepEqual(messages.map(message => message.type), ['source', 'open', 'commit', 'save']);
+  assert.equal(messages[2].batch.schema, 42);
+  assert.deepEqual(receipts, []);
+  mirror.onCommit({ version: ++current, opId: 'later', ops: [] });
+  assert.equal(receipt.acknowledge(), false);
+  assert.equal((await save.save()).acknowledge(), true);
+  wrongVersion = true;
+  await assert.rejects(save.save(), /unexpected revision/);
+  assert.equal(active, false);
+  assert.deepEqual(receipts, [2]);
+});

@@ -79,7 +79,8 @@ export function updateTableOfContents(instance: DocxEditorRef | null, position?:
       if (block.type === "paragraph") {
         if (block.paraId) { usedIds.add(block.paraId.toUpperCase()); if (main) paragraphs.set(block.paraId, block); }
         visitInlineContentSlots(block, ({ item }) => {
-          if (item.type === "bookmarkStart") { bookmarkIds.add(item.id); bookmarkNames.add(item.name); }
+          if (item.type === "bookmarkStart" || item.type === "bookmarkEnd") bookmarkIds.add(item.id);
+          if (item.type === "bookmarkStart") bookmarkNames.add(item.name);
         });
       } else if (block.type === "blockSdt" || block.type === "blockCustomXml") gather(block.content, main);
       else if (block.type === "table") for (const row of block.rows) for (const cell of row.cells) gather(cell.content, main);
@@ -98,6 +99,8 @@ export function updateTableOfContents(instance: DocxEditorRef | null, position?:
   const updated: Paragraph[] = [{ type: "paragraph", paraId: freshId(), ...(titleStyle ? { formatting: { styleId: titleStyle } } : {}), content: [{ type: "run", formatting: { bold: true }, content: [{ type: "text", text: toc.title }] }] }];
   const section = model.package.document.finalSectionProperties;
   const tabPosition = (section?.pageWidth ?? 12240) - (section?.marginLeft ?? 1440) - (section?.marginRight ?? 1440);
+  let nextBookmarkId = 1;
+  let nextBookmarkSuffix = 1;
   for (const heading of headings) {
     const paragraph = paragraphs.get(heading.id);
     if (!paragraph?.paraId) continue;
@@ -106,9 +109,10 @@ export function updateTableOfContents(instance: DocxEditorRef | null, position?:
     visitInlineContentSlots(paragraph, ({ item }) => { if (item.type === "bookmarkEnd") ends.add(item.id); });
     visitInlineContentSlots(paragraph, ({ item }) => { if (item.type === "bookmarkStart" && item.name.startsWith("_Toc") && ends.has(item.id)) name ??= item.name; });
     if (!name) {
-      let id = 1; while (bookmarkIds.has(id)) id++;
-      let suffix = 1; while (bookmarkNames.has(`_TocMemnoter${suffix}`)) suffix++;
-      name = `_TocMemnoter${suffix}`; bookmarkIds.add(id); bookmarkNames.add(name);
+      while (bookmarkIds.has(nextBookmarkId)) nextBookmarkId++;
+      while (bookmarkNames.has(`_TocMemnoter${nextBookmarkSuffix}`)) nextBookmarkSuffix++;
+      const id = nextBookmarkId++;
+      name = `_TocMemnoter${nextBookmarkSuffix++}`;
       operations.push({ type: "replaceInline", story: "main", blockId: paragraph.paraId, expected: paragraph.content, content: [{ type: "bookmarkStart", id, name }, ...paragraph.content, { type: "bookmarkEnd", id }] });
     }
     const page = engine.getPositionPage({ story: "main", blockId: paragraph.paraId, offset: 0 }) ?? 1;

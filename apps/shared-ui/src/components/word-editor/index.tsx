@@ -17,7 +17,6 @@ import "@stll/folio-react/editor.css";
 import "@stll/folio-react/standalone.css";
 import "./word-editor.css";
 import "./header-footer.css";
-import { trackHeaderFooterCaret } from "./header-footer-caret";
 import { createPortal, flushSync } from "react-dom";
 import { DocumentOpenState } from "./document-open-state";
 import { Button } from "@/components/ui/button";
@@ -99,10 +98,6 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   const state = useSyncExternalStore(session.subscribe, readDisplayState);
   const editor = useRef<DocxEditorRef>(null);
   const viewport = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const host = viewport.current;
-    if (host) return trackHeaderFooterCaret(host, () => editor.current);
-  }, []);
   const store = useMemo(selectionStore, [session]);
   const historyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshHistory = useCallback(() => {
@@ -115,12 +110,9 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   const [fitWidth, setFitWidth] = useState(initialZoom === null);
   const fit = useRef(initialZoom === null);
   const [ready, setReady] = useState(false);
-  const [firstPage, setFirstPage] = useState(false);
-  useEffect(() => {
-    const host = viewport.current;
-    const painted = () => setFirstPage(true);
-    host?.addEventListener("painter:first-page", painted);
-    return () => host?.removeEventListener("painter:first-page", painted);
+  const openingSlot = useRef<HTMLDivElement>(null);
+  const showOpening = useCallback((page: HTMLDivElement) => {
+    openingSlot.current?.replaceChildren(page);
   }, []);
   const readyRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -131,14 +123,21 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   const [owned, setOwned] = useState(true);
   const backgroundSave = useRef<ReturnType<typeof backgroundWordSave>>(null);
   const initialLayoutReadyOff = useRef<(() => void) | null>(null);
-  const backgroundView = useRef<Parameters<NonNullable<DocxEditorProps["onEditorViewReady"]>>[0]>(null);
+  type EditingView = Parameters<NonNullable<DocxEditorProps["onEditorViewReady"]>>[0];
+  const backgroundView = useRef<EditingView>(null);
+  const openingView = useRef<EditingView>(null);
   const serializer = useCallback(async (mode: "background" | "immediate") => {
     const view = editor.current?.getEditorRef()?.getActiveView();
     // Blur lets Folio commit the native composition before a closing capture.
     if (view?.composing) view.dom.blur();
-    if (mode === "background" && backgroundSave.current) {
-      try { return await backgroundSave.current.save(); }
-      catch { /* The canonical editor remains the lossless fallback. */ }
+    const background = backgroundSave.current;
+    if (mode === "background" && background) {
+      try { return await background.save(); }
+      catch (error) {
+        // A replacement view belongs to a different capture. Detach owns
+        // its retryable snapshot if this one has already closed.
+        if (backgroundSave.current !== background || openingView.current !== backgroundView.current) throw error;
+      }
     }
     return editor.current?.save() ?? null;
   }, []);
@@ -152,7 +151,10 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     const host = instance?.getScrollRoot();
     if (!host || !instance) return;
     if (fit.current) {
-      const pageWidth = Math.max(0, ...Array.from(host.querySelectorAll<HTMLElement>(".layout-page"), page => page.offsetWidth));
+      let pageWidth = 0;
+      for (const page of instance.getEditor()?.getLayout()?.pages ?? []) {
+        pageWidth = Math.max(pageWidth, page.size.w);
+      }
       if (pageWidth && host.clientWidth > 32) {
         // Leave room for a side column when comments fit beside a full-size
         // page. A phone drawer overlays the page and should not resize it.
@@ -171,9 +173,9 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   useLayoutEffect(() => {
     readyRef.current = false;
     setReady(false);
-    setFirstPage(false);
     setLoadError(null);
     initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
+    return () => { openingView.current = null; };
   }, [buffer, password]);
   const loadedBytes = useRef<Uint8Array | null>(null);
   const claim = useCallback(() => {
@@ -190,8 +192,9 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     if (!ready) return;
     const host = editor.current?.getScrollRoot(); if (!host) return;
     const observer = new ResizeObserver(fitPages); observer.observe(host);
+    const stop = editor.current?.getEditor()?.on("layoutComplete", fitPages);
     fitPages();
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); stop?.(); };
   }, [fitPages, ready, comments]);
   useLayoutEffect(() => {
     if (!ready) return;
@@ -209,10 +212,13 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   }, [session, serializer, refreshHistory]);
   const commentsChanged = useCallback(() => { if (editor.current?.hasPendingChanges()) changed(); }, [changed]);
   const viewReady = useCallback<NonNullable<DocxEditorProps["onEditorViewReady"]>>(view => {
+    openingView.current = view;
     if (!view || !viewport.current?.isConnected) return;
+    // Fonts, layout and the next paint may complete after a new source mounts.
+    const current = () => openingView.current === view && !view.isDestroyed && viewport.current?.isConnected;
     connectImageTransactions(view, () => editor.current);
     void document.fonts.ready.then(() => requestAnimationFrame(() => {
-      if (view.isDestroyed) return;
+      if (!current()) return;
       if (backgroundView.current !== view) {
         const instance = editor.current;
         backgroundSave.current?.dispose();
@@ -222,7 +228,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
       const show = () => {
         fitPages();
         requestAnimationFrame(() => {
-          if (view.isDestroyed) return;
+          if (!current()) return;
           const root = editor.current?.getScrollRoot();
           if (root) root.scrollTop = scroll.current;
           readyRef.current = true;
@@ -234,18 +240,12 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
       initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
       if (folio?.getLayout()) show();
       else if (folio) initialLayoutReadyOff.current = folio.on("layoutComplete", () => {
+        if (!current()) return;
         initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
-        if (!view.isDestroyed) show();
+        show();
       });
     }));
   }, [fitPages, buffer, password, refreshHistory]);
-  useEffect(() => {
-    const host = viewport.current; if (!host) return;
-    let visible = false;
-    const scan = () => { const next = !!host.querySelector('[data-testid="folio-comments"]'); if (next !== visible) { visible = next; setComments(next); } };
-    const observer = new MutationObserver(scan); observer.observe(host, {childList:true, subtree:true});
-    return () => observer.disconnect();
-  }, []);
   useEffect(() => { const root = viewport.current; if (root) return previewMetafiles(root); }, []);
   const [outline, setOutline] = useState(false);
   const [ruler, setRuler] = useState(false);
@@ -297,13 +297,16 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     initialLayoutReadyOff.current?.(); initialLayoutReadyOff.current = null;
     backgroundSave.current?.dispose(); backgroundSave.current = null; backgroundView.current = null;
   }, [session, serializer]);
+  const contextAction = useRef<DocxEditorProps["onContextMenuRequest"]>(undefined);
+  const linkAction = useRef<DocxEditorProps["onExternalLink"]>(undefined);
   const controls: ChromeControls = {
+    contextAction, linkAction,
     filename: doc.name, ready, findNavigation, editor, mode, setMode, disabled: blocked || !owned || state.downloading,
     outline, setOutline, ruler, setRuler, comments,
-    setComments: value => { setComments(value); editor.current?.setCommentsOpen(value); }, zoom, fitWidth,
+    setComments: value => editor.current?.setCommentsPanelOpen(value), zoom, fitWidth,
     onZoom: value => { saveDocumentZoom(doc.id, value); fit.current = false; setFitWidth(false); editor.current?.setZoom(value); setZoom(Math.round(value * 100)); },
     onFitWidth: () => { saveDocumentZoom(doc.id, null); fit.current = true; setFitWidth(true); fitPages(); },
-    onComment: () => { editor.current?.addComment(); setComments(true); },
+    onComment: () => editor.current?.openCommentComposer(),
     onDownload: async () => { await downloadDocument({ id: await session.flushForDownload() }); },
     onPrint: () => { void printPages(editor.current); },
   };
@@ -346,9 +349,9 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
       });
     }} className="word-viewport relative flex min-h-0 min-w-0 flex-1">
       {ready && comments && <ReviewTools editor={editor} source={session} author={wordAuthor} onChange={changed} disabled={blocked || !owned || state.downloading || mode === "viewing"} />}
-      {!ready && !firstPage && !loadError && !readError && !waiting && placeholder}
+      {!ready && !loadError && !readError && !waiting && <div className="word-loading" role="status" aria-label="Opening document"><div className="word-loading-page" ref={openingSlot} /></div>}
       {findBar}
-      {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready && !firstPage ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
+      {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlinePresentation="pinned" onOpeningPreview={showOpening} outlineDepth="all" showRuler={ruler} onShowRulerChange={setRuler} onCommentsPanelOpenChange={setComments} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onContextMenuRequest={data => contextAction.current?.(data) ?? "default"} onExternalLink={data => linkAction.current?.(data) ?? "default"} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
     </div>
   </div></IntlProvider>;

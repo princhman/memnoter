@@ -1,6 +1,6 @@
 import { createDocumentSaveReceiver } from "./document-save-receiver";
 import { EditorState } from "@tiptap/pm/state";
-import { DOCUMENT_OP_SCHEMA_VERSION, createCanonicalSessionTaking, publishCanonicalProjection } from "@stll/folio-core/canonical/canonicalSession";
+import { createCanonicalSessionTaking, publishCanonicalProjection } from "@stll/folio-core/canonical/canonicalSession";
 import { CANONICAL_DOCX_PARSE_OPTIONS, openOwnedCanonicalDocx } from "@stll/folio-core/docx/canonicalSessionInput";
 import { parseDocx } from "@stll/folio-core/docx/parser";
 import { serializeCanonicalSave } from "@stll/folio-core/docx/canonicalSave";
@@ -22,7 +22,7 @@ export function createWordSaveReceiver(send: (message: WordSaveResponse, transfe
       const { session, state } = mirror;
       if (batch.version !== session.version + 1) throw new Error("The background document missed an edit.");
       const prepared = session.prepareRemote(state, { type: "rebased", batch: {
-        schema: DOCUMENT_OP_SCHEMA_VERSION, actor: "autosave", baseRev: session.version, revision: batch.version,
+        schema: batch.schema, actor: "autosave", baseRev: session.version, revision: batch.version,
         opId: batch.opId, ops: batch.ops,
       } });
       if (prepared.isErr()) throw prepared.error;

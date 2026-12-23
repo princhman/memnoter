@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { captionAction } from "../caption";
 import { wordKeys } from "../shortcuts";
 import {
@@ -10,7 +11,7 @@ import { TableGrid } from "./pickers";
 import type { ParagraphContent } from "@stll/folio-core/types/document";
 import type { DeepReadonly } from "@stll/folio-core/types/documentModel";
 import { updateTableOfContents } from "../table-of-contents";
-import { caretSectionIndex } from "./section";
+import { captureSection } from "./section";
 import { insertHorizontalLine } from "./horizontal-line";
 import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
@@ -47,20 +48,20 @@ export function InsertLayoutMenus({
   onCaption: () => void;
   scope: "all" | "section";
   setScope: (scope: "all" | "section") => void;
-  openDialog: (dialog: "symbol" | "page") => void;
+  openDialog: (dialog: "symbol" | NonNullable<ReturnType<typeof captureSection>>) => void;
 }) {
   const item = (label: string, icon: LucideIcon, action: () => void, hint?: string) => (
     <MenuItem key={label} label={label} icon={icon} action={action} hint={hint} disabled={disabled} />
   );
-  const engine = editor.current?.getEditor();
-  const sectionIndex = caretSectionIndex(editor);
-  const apply = (patch: Parameters<NonNullable<typeof engine>["applyCanonicalSectionProperties"]>[0]) => {
-    engine?.applyCanonicalSectionProperties(patch, scope === "all" ? "all" : sectionIndex);
-    editor.current?.focus();
+  const model = useWordModel(editor);
+  const section = captureSection(editor, model);
+  const properties = section?.properties;
+  const multiSection = section?.multiSection ?? false;
+  const apply = (patch: Parameters<NonNullable<typeof section>["apply"]>[1]) => {
+    if (!section) { toast.error("Page setup is unavailable."); return; }
+    if (section.apply(scope, patch)) editor.current?.focus();
   };
   const orient = (orientation: "portrait" | "landscape") => {
-    const engine = editor.current?.getEditor();
-    const properties = engine?.getDocument()?.package.document.sections?.[sectionIndex]?.properties ?? engine?.getDocument()?.package.document.finalSectionProperties;
     const width = properties?.pageWidth ?? 11906;
     const height = properties?.pageHeight ?? 16838;
     apply({
@@ -69,9 +70,20 @@ export function InsertLayoutMenus({
       orientation,
     });
   };
-  const model = useWordModel(editor);
-  const properties = model?.package.document.sections?.[sectionIndex]?.properties ?? model?.package.document.finalSectionProperties;
-  const multiSection = (model?.package.document.sections?.length ?? 0) > 1;
+  const openPart = (position: "header" | "footer") => {
+    const instance = editor.current;
+    if (!instance?.openHeaderFooter(position, instance.getCurrentPage())) {
+      toast.error("This page has no editable " + position + ".");
+    }
+  };
+  const insertField = (field: { instruction: string; displayText: string }) => {
+    const instance = editor.current;
+    if (!instance?.insertField(field, { target: "active" })) {
+      toast.error("Could not insert a field here.");
+      return;
+    }
+    instance.getEditorRef()?.getActiveView()?.focus();
+  };
   const margins = [{name:"Normal", value:1440, icon: Scan}, {name:"Narrow",value:720, icon: Maximize2}, {name:"Wide",value:2880, icon: Minimize2}];
   const sizes = [{name:"A4",width:11906,height:16838}, {name:"Letter",width:12240,height:15840}, {name:"Legal",width:12240,height:20160}];
   const marginName = margins.find(p => [properties?.marginTop,properties?.marginBottom,properties?.marginLeft,properties?.marginRight].every(value => typeof value === "number" && Math.abs(value - p.value) <= 1))?.name ?? "Custom";
@@ -115,7 +127,10 @@ export function InsertLayoutMenus({
           })}
         </SubMenu>
         <DropdownMenuSeparator />
-        {item("Page setup…", Settings2, () => openDialog("page"))}
+        {item("Page setup…", Settings2, () => {
+          if (section) openDialog(section);
+          else toast.error("Page setup is unavailable.");
+        })}
       </>;
   return (
     <>
@@ -136,11 +151,10 @@ export function InsertLayoutMenus({
         </SubMenu>
         {item("Horizontal line", Minus, () => run(insertHorizontalLine))}
         <DropdownMenuSeparator />
-        {item("Header", PanelTop, () => editor.current?.editHeaderFooter("header", editor.current?.getCurrentPage()))}
-        {item("Footer", PanelBottom, () => editor.current?.editHeaderFooter("footer", editor.current?.getCurrentPage()))}
+        {item("Header", PanelTop, () => openPart("header"))}
+        {item("Footer", PanelBottom, () => openPart("footer"))}
         {item("Page number", Hash, () => {
-          editor.current?.insertField({instruction:"PAGE",displayText:String(editor.current?.getCurrentPage() ?? 1)});
-          editor.current?.focus();
+          insertField({instruction:"PAGE",displayText:String(editor.current?.getCurrentPage() ?? 1)});
         })}
         <DropdownMenuSeparator />
         {item("Footnote", ArrowDownToLine, () => insertWordNote(editor, run, "footnote"), wordKeys.footnote)}
@@ -151,8 +165,7 @@ export function InsertLayoutMenus({
         <DropdownMenuSeparator />
         {item("Comment", MessageSquare, onComment, wordKeys.comment)}
         {item("Date", CalendarDays, () => {
-          editor.current?.insertField({instruction:'DATE \\@ "dd MMMM yyyy"',displayText:new Intl.DateTimeFormat(undefined,{dateStyle:"long"}).format(new Date())});
-          editor.current?.focus();
+          insertField({instruction:'DATE \\@ "dd MMMM yyyy"',displayText:new Intl.DateTimeFormat(undefined,{dateStyle:"long"}).format(new Date())});
         })}
         {item("Symbol", Omega, () => openDialog("symbol"))}
       </Menu>

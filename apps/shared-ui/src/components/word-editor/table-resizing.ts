@@ -1,11 +1,13 @@
+import { toast } from "sonner";
 import { IS_IOS } from "@/lib/platform";
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
 import type { EditorView } from "@tiptap/pm/view";
 import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditorCommand";
-import { readPaintedStart, readPaintedTableStart } from "@stll/folio-core/utils/paintedPositions";
+import { readTableResizeHandle } from "@stll/folio-core/layout-painter/renderTable";
+import { readPaintedStart } from "@stll/folio-core/utils/paintedPositions";
 import {
   MIN_CELL_WIDTH_TWIPS, MIN_ROW_HEIGHT_TWIPS, TWIPS_PER_PIXEL,
-  rightEdgeResizeCommand, rowResizeCommand,
+  rightEdgeResizeCommand, rowResizeCommand, tableGridResizeCommand,
 } from "@stll/folio-core/prosemirror/tableResize";
 
 // Word paints absolutely positioned cells. Move their edges, including both
@@ -162,14 +164,15 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
     const top = edge === "top";
     const left = edge === "left";
     const leading = top || left;
-    const row = top || handle.matches(".layout-table-row-resize-handle, .layout-table-edge-handle-bottom");
-    if (!row && !left && !handle.matches(".layout-table-resize-handle, .layout-table-edge-handle-right")) return;
-    const pmStart = leading ? readPaintedStart(table) : readPaintedTableStart(handle);
+    const geometry = leading ? null : readTableResizeHandle(handle);
+    if (!leading && !geometry) return;
+    const row = top || geometry?.axis === "row";
+    const pmStart = leading ? readPaintedStart(table) : geometry?.pmStart;
     const doc = view.state.doc;
     if (pmStart === undefined) return;
     const node = doc.nodeAt(pmStart);
     if (node?.type.name !== "table") return;
-    const index = leading ? 0 : Number(row ? handle.dataset.rowIndex : handle.dataset.columnIndex);
+    const index = geometry?.index ?? 0;
     const grip = handle.getBoundingClientRect();
     if (!(zoom > 0)) return;
     const units = TWIPS_PER_PIXEL / zoom;
@@ -187,7 +190,8 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
     const sizes: number[] = row ? Array.from({ length: node.childCount }, (_, i) => {
       const painted = rows?.get(i);
       const stored = node.child(i).attrs.height;
-      const measured = painted ? Math.round(painted.getBoundingClientRect().height * units) : stored || 360;
+      const measured = geometry ? Math.round(geometry.rowHeights[i] * TWIPS_PER_PIXEL)
+        : painted ? Math.round(painted.getBoundingClientRect().height * units) : stored || 360;
       let padding = 0;
       for (const cell of painted?.querySelectorAll<HTMLElement>(":scope > .layout-table-cell") ?? []) {
         const style = getComputedStyle(cell);
@@ -197,7 +201,7 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
       const limit = Math.ceil(padding * TWIPS_PER_PIXEL);
       insets[i] = stored && measured >= stored && measured - stored <= limit + 1 ? measured - stored : limit;
       return measured;
-    }) : node.attrs.columnWidths;
+    }) : geometry ? geometry.columnWidths.map(width => Math.round(width * TWIPS_PER_PIXEL)) : node.attrs.columnWidths;
     if (!sizes?.[index] || !sizes.every(value => Number.isFinite(value) && value > 0)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -215,7 +219,10 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
       : alignment === "center" ? 2 * Math.min(rect.left - content.left, content.right - rect.right)
       : content.right - rect.right;
     const room = row ? Infinity : Math.max(0, Math.floor(space * units));
-    const minRatio = Math.min(1, minimum / Math.min(...sizes));
+    // Grid commands validate stored row minima, excluding the painted insets.
+    // A click without movement must not enlarge an imported undersized grid.
+    const minRatio = sizes.reduce((ratio, size, i) =>
+      Math.max(ratio, Math.min(1, (minimum + (row ? insets[i] : 0)) / size)), 0);
     const live = row ? rowPreview(table, sizes, leading) : columnPreview(table, sizes, leading);
     const guide = document.createElement("div");
     guide.className = "table-column-resize-handle";
@@ -278,9 +285,16 @@ export function connectTableResizing(host: Element, view: EditorView, schedulePl
       cleanup();
       if (view.isDestroyed || view.state.doc !== doc || preview.every((size, i) => size === sizes[i])) return;
       const heights = row ? preview.map((value, i) => Math.max(1, value - insets[i])) : [];
+      if (scale) {
+        const grid = row ? { pmStart, rowHeights: heights } : { pmStart, columnWidths: preview };
+        if (!executeEditorCommand(view, tableGridResizeCommand(grid))) {
+          toast.error("Could not scale the whole table. Try resizing one row or column.");
+        }
+        return;
+      }
       executeEditorCommand(view, row
-        ? rowResizeCommand({ pmStart, rowIdx: index, newHeight: heights[index], heights: scale ? heights : undefined })
-        : rightEdgeResizeCommand({ pmStart, colIdx: index, newWidth: preview[index], widths: scale ? preview : undefined }));
+        ? rowResizeCommand({ pmStart, rowIdx: index, newHeight: heights[index] })
+        : rightEdgeResizeCommand({ pmStart, colIdx: index, newWidth: preview[index] }));
     };
     cancelDrag = cleanup;
     window.addEventListener("scroll", refresh, true);
