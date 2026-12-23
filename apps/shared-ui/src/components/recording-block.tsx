@@ -1,17 +1,18 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Pause, Play } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { TranscriptLines } from "@/components/recording-transcript";
+import { canFilter, showEverything, skippedRanges, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
 import { call, fileUrl } from "@/lib/backend";
 import { documentDisplayName } from "@/lib/document-kinds";
 import { queryClient } from "@/lib/query-client";
 import { useDocuments } from "@/lib/use-documents";
-import { clock, lectureCommand, useLectureStatus, useRecordingProgress } from "@/lib/lecture";
+import { canRecordLectures, clock, lectureCommand, useLectureStatus, useRecordingProgress } from "@/lib/lecture";
 import type { DocumentRecord } from "@/lib/documents";
 import { cn } from "@/lib/utils";
-
-type Transcript = { lines: { t: number; text: string }[] };
 
 async function readRecording(contentId: string) {
   const path = await call<string>("resolve_card_image", { fileId: contentId });
@@ -36,15 +37,44 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
   const transcript = useQuery({
     queryKey: ["recording-transcript", doc.id],
     queryFn: () => call<Transcript | null>("recording_transcript", { documentId: doc.id }),
-    // It arrives from the background worker here, or by sync from elsewhere.
-    refetchInterval: ({ state }) => state.data ? false : 3000,
+    // It arrives from the background worker here, or by sync from elsewhere,
+    // which can also add voices or take deleted parts out.
+    refetchInterval: ({ state }) => state.data ? 10_000 : 3000,
   }).data;
+
+  const viewKey = ["recording-view", doc.id];
+  const view = useQuery({
+    queryKey: viewKey,
+    queryFn: () => call<TranscriptView | null>("recording_view", { documentId: doc.id })
+      .then(view => Array.isArray(view?.hidden) ? view : showEverything),
+    refetchInterval: 10_000,
+  }).data ?? showEverything;
+  const setView = (next: TranscriptView) => {
+    queryClient.setQueryData(viewKey, next);
+    void call("recording_set_view", { documentId: doc.id, view: next })
+      .catch(() => queryClient.invalidateQueries({ queryKey: viewKey }));
+  };
+  const [openChats, setOpenChats] = useState<ReadonlySet<number>>(new Set());
 
   const progress = useRecordingProgress(doc.id, transcript === null);
   // The last lines stay up while the finished transcript is read.
   const partial = useRef<Transcript["lines"]>(undefined);
   if (progress?.lines.length) partial.current = progress.lines;
   const lines = transcript?.lines ?? partial.current ?? [];
+  const skipped = useMemo(() => transcript ? skippedRanges(transcript, view, openChats) : [], [transcript, view, openChats]);
+  const skip = () => {
+    const element = audio.current;
+    if (!element || element.paused) return;
+    const at = element.currentTime * 1000;
+    const range = skipped.find(([start, end]) => at >= start && at < end - 20);
+    if (range) element.currentTime = range[1] / 1000;
+  };
+  // Time updates alone would let a quarter of a second of a hidden part through.
+  useEffect(() => {
+    if (!playing || !skipped.length) return;
+    const timer = window.setInterval(skip, 50);
+    return () => window.clearInterval(timer);
+  });
 
   useEffect(() => {
     if (!doc.available || !filed) return;
@@ -70,6 +100,8 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
     element.currentTime = ms / 1000;
     void element.play();
   };
+  // Cutting waits until nothing is still reading the recording.
+  const canDelete = canRecordLectures() && !!status && !recording && !status.pending.includes(doc.id) && doc.available;
 
   return (
     <div data-recording={doc.id} className="my-1 flex flex-col items-start gap-1 text-base">
@@ -79,7 +111,7 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
         : <div className="flex w-full max-w-md items-center gap-2">
             <audio ref={audio} preload="metadata" src={url}
               onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
-              onTimeUpdate={event => setAt(event.currentTarget.currentTime)}
+              onTimeUpdate={event => { skip(); setAt(event.currentTarget.currentTime); }}
               onDurationChange={event => setLength(event.currentTarget.duration || 0)} />
             <ToolButton type="button" label={playing ? "Pause" : "Play"} disabled={!url} onClick={() => {
               const element = audio.current!;
@@ -106,17 +138,21 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
         {state === "failed" && <Button type="button" variant="secondary" size="sm" className="h-6"
           onClick={() => void lectureCommand("recording_retry", { documentId: doc.id })
             .then(() => queryClient.invalidateQueries({ queryKey: ["recording-progress", doc.id] }))}>Try again</Button>}
+        {transcript && canFilter(transcript) && <label className="flex cursor-pointer items-center gap-1.5">
+          <Switch checked={view.lecturerOnly} onCheckedChange={lecturerOnly => { setOpenChats(new Set()); setView({ ...view, lecturerOnly }); }} />
+          Lecturer only
+        </label>}
+        {view.hidden.length > 0 && <Button type="button" variant="secondary" size="sm" className="h-6"
+          onClick={() => setView(showEverything)}>Show everything</Button>}
       </div>
       {open && (lines.length
-          ? <div className="flex w-full flex-col">
-              {lines.map((line, index) => (
-                  <button key={index} type="button" onClick={() => play(line.t)}
-                    className="flex w-full cursor-pointer gap-3 rounded px-1 py-0.5 text-left text-sm hover:bg-accent hover:text-accent-foreground">
-                    <span className="w-14 shrink-0 tabular-nums text-muted-foreground">{clock(line.t / 1000)}</span>
-                    <span className="min-w-0 flex-1">{line.text}</span>
-                  </button>
-              ))}
-            </div>
+          ? <TranscriptLines documentId={doc.id} transcript={transcript ?? { lines }} view={view} onView={setView}
+              open={openChats} onPlay={play} canDelete={canDelete && !!transcript}
+              onToggle={chat => setOpenChats(chats => {
+                const next = new Set(chats);
+                if (!next.delete(chat)) next.add(chat);
+                return next;
+              })} />
           : <span className="text-sm text-muted-foreground">{transcript ? "No speech was found." : state === "failed" ? null : waiting}</span>)}
     </div>
   );

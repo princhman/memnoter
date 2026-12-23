@@ -3,6 +3,7 @@
 mod capture;
 mod model;
 mod store;
+mod voices;
 
 use memnoter_core::Core;
 use std::collections::HashSet;
@@ -79,6 +80,7 @@ pub struct Status {
     enabled: bool,
     model: String,
     models: Vec<ModelStatus>,
+    voices: ModelStatus,
     active: Option<Active>,
     pending: Vec<String>,
 }
@@ -100,7 +102,7 @@ impl Recorder {
         let settings = self.settings.lock().unwrap().clone();
         let download = self.download.lock().unwrap();
         let dir = self.models();
-        let models = model::MODELS.iter().map(|spec| ModelStatus {
+        let state = |spec: &'static model::Spec| ModelStatus {
             id: spec.id,
             name: spec.name,
             size: spec.size,
@@ -108,7 +110,9 @@ impl Recorder {
             downloading: download.model == Some(spec.id),
             received: std::fs::metadata(spec.partial(&dir)).map_or(0, |m| m.len()),
             error: download.error.as_ref().filter(|(id, _)| *id == spec.id).map(|(_, error)| error.clone()),
-        }).collect();
+        };
+        let models = model::MODELS.iter().map(state).collect();
+        let voices = state(&model::VOICES);
         let active = self.recording.lock().unwrap().as_ref().map(|recording| Active {
             // A long recording moves on to a new file every three hours.
             id: self.live.lock().unwrap().clone().unwrap_or_else(|| recording.id.clone()),
@@ -121,11 +125,31 @@ impl Recorder {
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
-        Status { enabled: settings.enabled, model: settings.model, models, active, pending }
+        Status { enabled: settings.enabled, model: settings.model, models, voices, active, pending }
     }
 
     fn download(self: &Arc<Self>, app: &tauri::AppHandle, id: &str) -> Result<(), String> {
-        let spec = model::spec(id)?;
+        self.fetch(app, model::spec(id)?)
+    }
+
+    /// The speaker model follows the speech model, without being chosen.
+    fn fetch_voices(self: &Arc<Self>, app: &tauri::AppHandle) {
+        let wanted = {
+            let settings = self.settings.lock().unwrap();
+            let download = self.download.lock().unwrap();
+            settings.enabled && download.model.is_none() && download.error.is_none()
+                && model::spec(&settings.model).is_ok_and(|spec| spec.downloaded(&self.models()))
+                && !model::VOICES.downloaded(&self.models())
+        };
+        if wanted {
+            if let Err(error) = self.fetch(app, &model::VOICES) {
+                eprintln!("Downloading the speaker model: {error}");
+                self.download.lock().unwrap().error = Some((model::VOICES.id, error));
+            }
+        }
+    }
+
+    fn fetch(self: &Arc<Self>, app: &tauri::AppHandle, spec: &'static model::Spec) -> Result<(), String> {
         let dir = self.models();
         let mut download = self.download.lock().unwrap();
         if spec.downloaded(&dir) || download.model == Some(spec.id) {
@@ -162,6 +186,7 @@ impl Recorder {
                 *download = Download { error: result.err().map(|error| (spec.id, error)), ..Default::default() };
             }
             drop(download);
+            recorder.fetch_voices(&app);
             let _ = app.emit("recording-changed", ());
         });
         Ok(())
@@ -222,10 +247,27 @@ impl Recorder {
         }
     }
 
-    fn work(&self, app: &tauri::AppHandle) {
+    fn cut(&self, id: &str, ranges: &[[i64; 2]], cuts: &[[i64; 2]]) -> Result<(), String> {
+        if self.live.lock().unwrap().as_deref() == Some(id) {
+            return Err("This recording is still being recorded".into());
+        }
+        let shown = memnoter_core::recording_transcript(&self.core.db, id.into())?.ok_or("The transcript is not ready")?;
+        let audio = memnoter_core::recording_audio(self.core.data_dir(), &self.core.db, id)?.ok_or("The audio is not on this computer yet")?;
+        // The times chosen on screen have to be the times in this audio.
+        if shown.cuts != cuts || !audio.missing.is_empty() {
+            return Err("The recording changed. Try again.".into());
+        }
+        let _awake = Awake::new("Deleting part of a lecture");
+        store::cut_recording(&self.core, &self.root(), id, ranges)
+    }
+
+    fn work(self: &Arc<Self>, app: &tauri::AppHandle) {
         let mut loaded: Option<model::Loaded> = None;
         let mut busy = Instant::now();
         store::discard_partial_decodes(&self.root());
+        // Keeps a hidden window's work at full speed. The display may sleep.
+        let mut awake = None;
+        self.fetch_voices(app);
         loop {
             let settings = self.settings.lock().unwrap().clone();
             let wanted = model::spec(&settings.model).ok().filter(|spec| settings.enabled && spec.downloaded(&self.models()));
@@ -249,15 +291,22 @@ impl Recorder {
                     *self.broken.lock().unwrap() = loaded.is_none().then(Instant::now);
                 }
             }
+            if needed {
+                awake.get_or_insert_with(|| Awake::new("Transcribing a lecture"));
+            }
             let model = loaded.as_mut().map(|l| l as &mut dyn store::Transcriber);
             let step = store::step(&self.core, &self.root(), &self.live, model, &mut failed).unwrap_or_else(|error| {
                 eprintln!("Recording worker: {error}");
                 store::Step::default()
             });
             self.saved.lock().unwrap().extend(step.saved);
+            let cut = !step.worked && store::apply_cuts(&self.core, &self.root(), &self.live, &mut failed).unwrap_or_else(|error| {
+                eprintln!("Recording worker: {error}");
+                false
+            });
             // Only the new ones: a retry may have cleared others meanwhile.
             let new_failures: Vec<String> = failed.difference(&before).cloned().collect();
-            let changed = step.changed || !new_failures.is_empty();
+            let changed = step.changed || cut || !new_failures.is_empty();
             self.failed.lock().unwrap().extend(new_failures);
             if changed {
                 let _ = app.emit("desktop-documents-changed", ());
@@ -269,10 +318,31 @@ impl Recorder {
             } else if busy.elapsed() > Duration::from_secs(60) {
                 loaded = None;
             }
+            if !step.worked && !live {
+                awake = None;
+            }
             if !step.worked {
                 std::thread::sleep(Duration::from_millis(if live { 500 } else { 2000 }));
             }
         }
+    }
+}
+
+/// Holds off App Nap and idle system sleep until dropped.
+pub(crate) struct Awake(objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>);
+
+impl Awake {
+    fn new(reason: &str) -> Self {
+        Self(objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            objc2_foundation::NSActivityOptions::UserInitiated,
+            &objc2_foundation::NSString::from_str(reason),
+        ))
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0) };
     }
 }
 
@@ -345,7 +415,13 @@ pub fn recording_cancel_download(recorder: tauri::State<'_, Arc<Recorder>>) -> S
 #[tauri::command]
 pub fn recording_delete_model(recorder: tauri::State<'_, Arc<Recorder>>, model: String) -> Result<Status, String> {
     let spec = model::spec(&model)?;
-    for path in [spec.path(&recorder.models()), spec.partial(&recorder.models())] {
+    let dir = recorder.models();
+    let mut paths = vec![spec.path(&dir), spec.partial(&dir)];
+    // The speaker model is only of use beside a speech model.
+    if model::MODELS.iter().all(|other| other.id == spec.id || !other.downloaded(&dir)) {
+        paths.extend([model::VOICES.path(&dir), model::VOICES.partial(&dir)]);
+    }
+    for path in paths {
         match std::fs::remove_file(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
             _ => {}
@@ -382,6 +458,17 @@ pub fn recording_retry(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Rec
     recorder.failed.lock().unwrap().remove(&document_id);
     *recorder.broken.lock().unwrap() = None;
     let _ = app.emit("recording-changed", ());
+}
+
+#[tauri::command]
+pub async fn recording_cut(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, document_id: String, ranges: Vec<[i64; 2]>, cuts: Vec<[i64; 2]>) -> Result<(), String> {
+    let recorder = recorder.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || recorder.cut(&document_id, &ranges, &cuts))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("desktop-documents-changed", ());
+    let _ = app.emit("recording-changed", ());
+    Ok(())
 }
 
 #[tauri::command]

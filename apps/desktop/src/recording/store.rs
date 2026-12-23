@@ -1,6 +1,7 @@
 //! Audio on disk while recording, and the steps that turn it into a recording
 //! document with a transcript. Every step can be repeated after a crash.
-use memnoter_core::{Core, TranscriptLine};
+use super::voices::{self, Turn};
+use memnoter_core::{Core, Transcript, TranscriptLine};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -25,6 +26,9 @@ pub struct Meta {
     pub name: String,
     /// The document exists (or did, if the user has since deleted it).
     pub added: bool,
+    /// Already deleted from audio decoded from a stored recording.
+    #[serde(default)]
+    pub cuts: Vec<[i64; 2]>,
 }
 
 /// A word or phrase from the model, with its place in the audio in milliseconds.
@@ -33,12 +37,21 @@ pub struct Word {
     pub t: i64,
     pub end: i64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<u8>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Progress {
     offset: usize,
     words: Vec<Word>,
+    /// Set once the transcript by this model is saved and only the voices are
+    /// left to tell apart.
+    #[serde(default)]
+    saved: Option<String>,
+    /// Set before the speaker model runs, so a crash in it is not repeated.
+    #[serde(default)]
+    separating: bool,
 }
 
 const LINE_LIMIT: usize = 220;
@@ -52,13 +65,13 @@ const ABBREVIATIONS: [&str; 9] = ["mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "
 fn lines(words: &[Word]) -> Vec<TranscriptLine> {
     fn join(words: &[Word]) -> TranscriptLine {
         let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-        TranscriptLine { t: words[0].t, text: text.join(" ") }
+        TranscriptLine { t: words[0].t, end: words[words.len() - 1].end, text: text.join(" "), voice: words[0].voice }
     }
     let length = |words: &[Word]| words.iter().map(|w| w.text.chars().count() + 1).sum::<usize>();
     let mut lines = Vec::new();
     let mut start = 0;
     for (i, word) in words.iter().enumerate() {
-        if i > start && word.t - words[i - 1].end >= PAUSE_MS {
+        if i > start && (word.t - words[i - 1].end >= PAUSE_MS || word.voice != words[i - 1].voice) {
             lines.push(join(&words[start..i]));
             start = i;
         }
@@ -84,6 +97,13 @@ pub trait Transcriber {
     fn name(&self) -> String;
     /// Times are relative to the start of `pcm`.
     fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Word>, String>;
+    /// Whether `turns` can tell speakers apart.
+    fn separates(&self) -> bool {
+        false
+    }
+    fn turns(&mut self, _pcm: &[i16]) -> Result<Vec<Turn>, String> {
+        Ok(Vec::new())
+    }
 }
 
 fn text(error: impl std::fmt::Display) -> String {
@@ -110,7 +130,7 @@ pub struct Writer {
 
 impl Writer {
     pub fn create(root: &Path, live: Live, first: String, module_id: Option<String>, name: String, part_samples: u64) -> Result<Self, String> {
-        let file = Self::open(root, &live, &first, &Meta { module_id: module_id.clone(), name: name.clone(), added: false })?;
+        let file = Self::open(root, &live, &first, &Meta { module_id: module_id.clone(), name: name.clone(), added: false, cuts: Vec::new() })?;
         Ok(Self { root: root.into(), live, module_id, name, part: 1, part_samples, written: 0, unsynced: 0, file })
     }
 
@@ -128,7 +148,7 @@ impl Writer {
             if self.written == self.part_samples {
                 self.file.sync_data().map_err(text)?;
                 self.part += 1;
-                let meta = Meta { module_id: self.module_id.clone(), name: format!("{} (part {})", self.name, self.part), added: false };
+                let meta = Meta { module_id: self.module_id.clone(), name: format!("{} (part {})", self.name, self.part), added: false, cuts: Vec::new() };
                 self.file = Self::open(&self.root, &self.live, &uuid::Uuid::new_v4().to_string(), &meta)?;
                 self.written = 0;
             }
@@ -200,6 +220,59 @@ fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     fs::read(m4a).map_err(text)
 }
 
+/// Decodes stored audio to 16 kHz mono samples, using `dir` as scratch space.
+fn decode(path: &Path, dir: &Path) -> Result<Vec<u8>, String> {
+    fs::create_dir_all(dir).map_err(text)?;
+    let wav = dir.join("decoded.wav");
+    // afconvert picks the decoder from the extension; assets have none.
+    let source = dir.join("decoded.m4a");
+    fs::copy(path, &source).map_err(text)?;
+    afconvert(&["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"], &source, &wav)?;
+    let pcm = read_wav_samples(&wav)?;
+    fs::remove_file(wav).and_then(|()| fs::remove_file(source)).map_err(text)?;
+    Ok(pcm)
+}
+
+fn work_dir(root: &Path) -> PathBuf {
+    root.with_file_name("recording-work")
+}
+
+/// Removes `ranges`, in the audio's own time, from a finished recording and its
+/// transcript. The new file is checked before it replaces the old one.
+pub fn cut_recording(core: &Core, root: &Path, id: &str, ranges: &[[i64; 2]]) -> Result<(), String> {
+    if root.join(id).exists() {
+        return Err("This recording is still being transcribed".into());
+    }
+    let audio = memnoter_core::recording_audio(core.data_dir(), &core.db, id)?.ok_or("The audio is not on this computer yet")?;
+    let ranges = memnoter_core::merge_ranges(ranges.to_vec());
+    if ranges.is_empty() {
+        return Ok(());
+    }
+    let dir = work_dir(root).join(uuid::Uuid::new_v4().to_string());
+    let result = (|| {
+        let pcm = decode(&audio.path, &dir)?;
+        let per_ms = 2 * RATE / 1000;
+        let mut kept = Vec::with_capacity(pcm.len());
+        let mut from = 0;
+        for range in &ranges {
+            let start = (range[0].max(0) as usize * per_ms).min(pcm.len());
+            kept.extend_from_slice(&pcm[from..start.max(from)]);
+            from = (range[1].max(0) as usize * per_ms).clamp(from, pcm.len());
+        }
+        kept.extend_from_slice(&pcm[from..]);
+        fs::write(dir.join("audio.pcm"), &kept).map_err(text)?;
+        let bytes = encode(&dir)?;
+        let written = decode(&dir.join("audio.m4a"), &dir)?.len();
+        // An empty recording is stored as half a second of silence.
+        if written.abs_diff(kept.len().max(RATE)) > per_ms * 200 {
+            return Err("The new audio could not be checked, so nothing was deleted".into());
+        }
+        memnoter_core::replace_recording_audio(core.data_dir(), &core.db, id, &audio.content_id, bytes, &ranges)
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
 /// Where to cut a chunk of this size: the quietest moment in its last third.
 fn cut(pcm: &[f32], size: usize) -> usize {
     let window = 3 * RATE / 10;
@@ -240,11 +313,48 @@ fn advance(core: &Core, dir: &Path, id: &str, live: bool, model: &mut dyn Transc
         write_json(&dir.join("lines.json"), &progress)?;
     }
     if !live && progress.offset >= total {
-        let transcript = memnoter_core::Transcript { lines: lines(&progress.words), model: model.name() };
+        let transcript = Transcript { lines: lines(&progress.words), model: model.name(), cuts: read_meta(dir).map_or_else(Vec::new, |meta| meta.cuts), ..Default::default() };
         memnoter_core::save_recording_transcript(&core.db, id, &transcript)?;
-        fs::remove_dir_all(dir).map_err(text)?;
+        if model.separates() && !progress.words.is_empty() {
+            progress.saved = Some(transcript.model);
+            write_json(&dir.join("lines.json"), &progress)?;
+        } else {
+            fs::remove_dir_all(dir).map_err(text)?;
+        }
     }
     Ok(true)
+}
+
+/// Tells the speakers apart in a saved transcript. Failing costs only the
+/// voice filters.
+fn separate(core: &Core, dir: &Path, id: &str, model: &mut dyn Transcriber) -> Result<(), String> {
+    let mut progress = read_progress(dir);
+    let Some(name) = progress.saved.clone() else { return Ok(()) };
+    if !progress.separating {
+        progress.separating = true;
+        write_json(&dir.join("lines.json"), &progress)?;
+        let result = (|| -> Result<(), String> {
+            let bytes = fs::read(dir.join("audio.pcm")).map_err(text)?;
+            let samples: Vec<i16> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            drop(bytes);
+            let turns = model.turns(&samples)?;
+            let Some(voices) = voices::analyse(&progress.words, &turns, &samples) else { return Ok(()) };
+            for (word, voice) in progress.words.iter_mut().zip(voices.words) {
+                word.voice = Some(voice);
+            }
+            let cuts = read_meta(dir).map_or_else(Vec::new, |meta| meta.cuts);
+            let labelled = Transcript { lines: lines(&progress.words), model: name, chats: voices.chats, cuts };
+            memnoter_core::label_recording_transcript(&core.db, id, &labelled)
+        })();
+        if let Err(error) = result {
+            eprintln!("Telling voices apart in {id}: {error}");
+        }
+    }
+    fs::remove_dir_all(dir).map_err(text)
+}
+
+fn read_meta(dir: &Path) -> Option<Meta> {
+    fs::read(dir.join("meta.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
 fn read_progress(dir: &Path) -> Progress {
@@ -278,7 +388,7 @@ pub struct View {
 
 pub fn view(core: &Core, root: &Path, live: Option<&str>, failed: &HashSet<String>, broken: bool, id: &str) -> Result<Option<View>, String> {
     let dir = root.join(id);
-    let meta: Option<Meta> = fs::read(dir.join("meta.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let meta = read_meta(&dir);
     let untranscribed = || memnoter_core::untranscribed_recordings(core.data_dir(), &core.db);
     let waiting = untranscribed()?;
     let added = meta.as_ref().is_none_or(|meta| meta.added);
@@ -345,7 +455,7 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
                 done.saved.push(Saved { id: id.clone(), name: meta.name.clone(), module_id: meta.module_id.clone() });
             }
             let finished = !memnoter_core::recording_exists(&core.db, &id)?
-                || memnoter_core::recording_transcript(&core.db, id.clone())?.is_some();
+                || (read_progress(&dir).saved.is_none() && memnoter_core::recording_transcript(&core.db, id.clone())?.is_some());
             // Without a model the stored audio is enough; decode it again later.
             if finished || model.is_none() {
                 fs::remove_dir_all(&dir).map_err(text)?;
@@ -360,14 +470,15 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
     let Some(model) = model else { return Ok(done) };
     // The lecture being recorded goes first, so a backlog never delays its text.
     let mut queue: Vec<String> = current.iter().cloned().collect();
-    queue.extend(ids.into_iter().filter(|id| current.as_ref() != Some(id) && root.join(id).is_dir()));
+    let waiting_for_voices: Vec<String> = ids.iter().filter(|id| current.as_ref() != Some(id) && read_progress(&root.join(id)).saved.is_some()).cloned().collect();
+    queue.extend(ids.into_iter().filter(|id| current.as_ref() != Some(id) && !waiting_for_voices.contains(id) && root.join(id).is_dir()));
     for id in queue.into_iter().filter(|id| !failed.contains(id)).collect::<Vec<_>>() {
         let is_live = current.as_ref() == Some(&id);
         match advance(core, &root.join(&id), &id, is_live, model) {
             Ok(false) => {}
             Ok(true) => {
                 done.worked = true;
-                done.changed |= !root.join(&id).exists();
+                done.changed |= !root.join(&id).exists() || read_progress(&root.join(&id)).saved.is_some();
                 return Ok(done);
             }
             Err(error) => {
@@ -383,16 +494,11 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
         }
         let dir = root.join(&id);
         let result = (|| -> Result<(), String> {
-            fs::create_dir_all(&dir).map_err(text)?;
-            let wav = dir.join("decoded.wav");
-            // afconvert picks the decoder from the extension; assets have none.
-            let source = dir.join("decoded.m4a");
-            fs::copy(&path, &source).map_err(text)?;
-            afconvert(&["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"], &source, &wav)?;
-            fs::write(dir.join("audio.pcm"), read_wav_samples(&wav)?).map_err(text)?;
-            fs::remove_file(wav).and_then(|()| fs::remove_file(source)).map_err(text)?;
+            let cuts = memnoter_core::recording_audio(core.data_dir(), &core.db, &id)?.map_or_else(Vec::new, |audio| audio.applied);
+            let pcm = decode(&path, &dir)?;
+            fs::write(dir.join("audio.pcm"), pcm).map_err(text)?;
             // Written last: a half-decoded directory has no metadata and is redone.
-            write_json(&dir.join("meta.json"), &Meta { module_id: None, name: String::new(), added: true })
+            write_json(&dir.join("meta.json"), &Meta { module_id: None, name: String::new(), added: true, cuts })
         })();
         match result {
             Ok(()) => done.worked = true,
@@ -404,12 +510,40 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
         }
         return Ok(done);
     }
+    // Voices wait for every transcript.
+    if let Some(id) = waiting_for_voices.iter().find(|id| !failed.contains(*id) && root.join(id).is_dir()) {
+        if let Err(error) = separate(core, &root.join(id), id, model) {
+            eprintln!("Recording {id}: {error}");
+            failed.insert(id.clone());
+        }
+        (done.worked, done.changed) = (true, true);
+    }
     Ok(done)
+}
+
+/// Trims audio that had parts deleted on another computer.
+pub fn apply_cuts(core: &Core, root: &Path, live: &Live, failed: &mut HashSet<String>) -> Result<bool, String> {
+    memnoter_core::sweep_recording_audio(core.data_dir(), &core.db)?;
+    let current = live.lock().unwrap().clone();
+    for id in memnoter_core::recordings_to_cut(core.data_dir(), &core.db)? {
+        if failed.contains(&id) || current.as_ref() == Some(&id) || root.join(&id).exists() {
+            continue;
+        }
+        let Some(audio) = memnoter_core::recording_audio(core.data_dir(), &core.db, &id)? else { continue };
+        if let Err(error) = cut_recording(core, root, &id, &audio.missing) {
+            eprintln!("Deleting from {id}: {error}");
+            failed.insert(id);
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Removes directories left half-decoded by a crash. They never held the only
 /// copy of anything: recordings being captured write their metadata first.
 pub fn discard_partial_decodes(root: &Path) {
+    // Holds whole copies of recordings while a part is being deleted.
+    let _ = fs::remove_dir_all(work_dir(root));
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         let dir = entry.path();
         if !dir.join("meta.json").exists() && dir.join("decoded.m4a").exists() {
@@ -423,7 +557,7 @@ mod tests {
     use super::*;
 
     fn word(t: i64, end: i64, text: &str) -> Word {
-        Word { t, end, text: text.into() }
+        Word { t, end, text: text.into(), voice: None }
     }
 
     /// Says one scripted batch of words for each chunk.
@@ -612,8 +746,81 @@ mod tests {
 
         memnoter_core::delete_document(core.data_dir(), &core.db, id.clone()).unwrap();
         fs::create_dir_all(root.join(&id)).unwrap();
-        write_json(&root.join(&id).join("meta.json"), &Meta { module_id: None, name: "Lecture".into(), added: true }).unwrap();
+        write_json(&root.join(&id).join("meta.json"), &Meta { module_id: None, name: "Lecture".into(), added: true, cuts: Vec::new() }).unwrap();
         drain(&core, &root, &live, &mut model);
         assert!(documents(&core).is_empty());
+    }
+
+    /// Two speakers: the second takes the last stretch.
+    struct Separating(Fake);
+    impl Transcriber for Separating {
+        fn name(&self) -> String { "fake".into() }
+        fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Word>, String> { self.0.transcribe(pcm) }
+        fn separates(&self) -> bool { true }
+        fn turns(&mut self, _: &[i16]) -> Result<Vec<Turn>, String> {
+            Ok(vec![Turn { t: 0, end: 15_000, speaker: 3 }, Turn { t: 19_000, end: 31_000, speaker: 5 }, Turn { t: 39_000, end: 41_000, speaker: 3 }])
+        }
+    }
+
+    #[test]
+    fn voices_are_added_after_the_transcript_is_saved_and_their_failure_keeps_it() {
+        let (core, root, id) = setup();
+        drop(record(&root, &Live::default(), &id, 70));
+        let mut model = Separating(Fake(Vec::new()));
+        let mut failed = HashSet::new();
+        let transcript = || memnoter_core::recording_transcript(&core.db, id.clone()).unwrap();
+        while transcript().is_none() {
+            assert!(step(&core, &root, &Live::default(), Some(&mut model), &mut failed).unwrap().worked);
+        }
+        assert!(transcript().unwrap().lines.iter().all(|line| line.voice.is_none()));
+        while step(&core, &root, &Live::default(), Some(&mut model), &mut failed).unwrap().worked {}
+        let voices: Vec<_> = transcript().unwrap().lines.iter().map(|line| line.voice).collect();
+        assert_eq!(&voices[..2], &[Some(0), Some(1)]);
+        assert!(!root.join(&id).exists());
+
+        struct Failing;
+        impl Transcriber for Failing {
+            fn name(&self) -> String { "failing".into() }
+            fn transcribe(&mut self, _: &[f32]) -> Result<Vec<Word>, String> { Ok(vec![word(0, 200, "words.")]) }
+            fn separates(&self) -> bool { true }
+            fn turns(&mut self, _: &[i16]) -> Result<Vec<Turn>, String> { Err("no".into()) }
+        }
+        let other = uuid::Uuid::new_v4().to_string();
+        drop(record(&root, &Live::default(), &other, 20));
+        while step(&core, &root, &Live::default(), Some(&mut Failing), &mut failed).unwrap().worked {}
+        assert!(failed.is_empty() && !root.join(&other).exists());
+        assert!(memnoter_core::recording_transcript(&core.db, other).unwrap().is_some());
+    }
+
+    #[test]
+    fn deleting_a_part_shortens_the_audio_and_it_stays_deleted() {
+        let (core, root, id) = setup();
+        drop(record(&root, &Live::default(), &id, 40));
+        drain(&core, &root, &Live::default(), &mut Fake(Vec::new()));
+        let audio = || memnoter_core::recording_audio(core.data_dir(), &core.db, &id).unwrap().unwrap();
+        let samples = |dir: &str| decode(&audio().path, &root.with_file_name(dir)).unwrap().len() / 2;
+        let before = audio();
+        assert!(samples("before").abs_diff(40 * RATE) < RATE / 10);
+        let old = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
+        // Busy recordings are refused and keep their audio.
+        fs::create_dir_all(root.join(&id)).unwrap();
+        assert!(cut_recording(&core, &root, &id, &[[0, 10_000]]).is_err());
+        fs::remove_dir(root.join(&id)).unwrap();
+
+        cut_recording(&core, &root, &id, &[[0, 10_000]]).unwrap();
+        assert!(samples("after").abs_diff(30 * RATE) < RATE / 10);
+        assert!(!before.path.exists());
+        assert!(fs::read_dir(work_dir(&root)).unwrap().next().is_none());
+        let transcript = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
+        assert_eq!(transcript.lines.len(), old.lines.len() - 1);
+        assert_eq!(transcript.lines[0].t, old.lines[1].t - 10_000);
+        // Transcribing again reads only what is left, and stays in step.
+        core.db.lock().unwrap().execute("delete from recording_transcripts", []).unwrap();
+        let mut model = Fake(Vec::new());
+        drain(&core, &root, &Live::default(), &mut model);
+        assert!(model.0.iter().sum::<usize>().abs_diff(30 * RATE) < RATE / 10);
+        let again = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
+        assert_eq!(again.cuts, [[0, 10_000]]);
+        assert_eq!(again.lines[0].t, 0);
     }
 }

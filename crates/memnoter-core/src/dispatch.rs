@@ -77,6 +77,8 @@ commands! { core;
     worksheet_answer_document_save(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String, document: Vec<u8>, expected: String) => crate::worksheets::attempts::save_answer_document(core,module_id,attempt_id,revision_id,leaf_part_id,document,expected);
     worksheet_answer_save(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String, text: String) => crate::worksheets::attempts::save_answer(core,module_id,attempt_id,revision_id,leaf_part_id,text);
     recording_transcript(document_id: String) => crate::recordings::recording_transcript(&core.db, document_id);
+    recording_view(document_id: String) => crate::recordings::recording_view(&core.db, document_id);
+    recording_set_view(document_id: String, view: crate::recordings::RecordingView) => crate::recordings::set_recording_view(&core.db, document_id, view);
     load_annotations(document_id: String) => crate::pdf_annotations::load_annotations(&core.db, document_id);
     save_annotation_update(document_id: String, bytes: Vec<u8>, generation: String) => crate::pdf_annotations::save_annotation_update(&core.db, document_id, bytes, generation);
     set_module_numbering(module_id: String, enabled: bool) => crate::set_module_numbering(&core.db, module_id, enabled);

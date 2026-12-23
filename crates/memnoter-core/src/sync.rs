@@ -649,10 +649,12 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
     };
     let map = doc.get_or_insert_map(map_name);
     let transcripts = doc.get_or_insert_map(TRANSCRIPTS_MAP);
+    let views = doc.get_or_insert_map(VIEWS_MAP);
     let update = {
         let mut txn = doc.transact_mut();
         if deleted {
             transcripts.remove(&mut txn, id);
+            views.remove(&mut txn, id);
         }
         map.insert(&mut txn, id, record);
         txn.encode_update_v1()
@@ -662,6 +664,106 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
 }
 
 const TRANSCRIPTS_MAP: &str = "recordingTranscripts";
+const VIEWS_MAP: &str = "recordingViews";
+// Only ever added to, so parts deleted on two computers are all deleted.
+const CUTS_MAP: &str = "recordingCuts";
+// Which cuts each version of the audio already has.
+const AUDIO_MAP: &str = "recordingAudio";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CutRecord {
+    id: String,
+    cuts: Vec<[i64; 2]>,
+}
+
+fn record_entry(conn: &Connection, map: &str, key: &str, value: String) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(map);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, key, value);
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn cut_entry(id: &str, range: [i64; 2]) -> CommandResult<(String, String)> {
+    let record = CutRecord { id: id.into(), cuts: vec![range] };
+    Ok((format!("{id}.{}.{}", range[0], range[1]), serde_json::to_string(&record).map_err(db_err)?))
+}
+
+pub(crate) fn record_cut(conn: &Connection, id: &str, range: [i64; 2]) -> CommandResult<()> {
+    let (key, value) = cut_entry(id, range)?;
+    record_entry(conn, CUTS_MAP, &key, value)
+}
+
+pub(crate) fn record_audio(conn: &Connection, content_id: &str) -> CommandResult<()> {
+    let (id, cuts): (String, String) = conn
+        .query_row("select document_id,cuts from recording_audio where content_id=?1", [content_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db_err)?;
+    let record = CutRecord { id, cuts: serde_json::from_str(&cuts).map_err(db_err)? };
+    record_entry(conn, AUDIO_MAP, content_id, serde_json::to_string(&record).map_err(db_err)?)
+}
+
+pub(crate) fn record_view(conn: &Connection, id: &str) -> CommandResult<()> {
+    let state = conn
+        .query_row("select state from recording_views where document_id=?1", [id], |r| r.get(0))
+        .map_err(db_err)?;
+    record_entry(conn, VIEWS_MAP, id, state)
+}
+
+fn reconcile_recordings(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let gone = deleted_documents(doc);
+    let mut cut = std::collections::BTreeSet::new();
+    for (_, value) in string_entries(doc, CUTS_MAP) {
+        let Ok(record) = serde_json::from_str::<CutRecord>(&value) else { continue };
+        if gone.contains(&record.id) {
+            continue;
+        }
+        for range in record.cuts {
+            let added = conn
+                .execute(
+                    "insert or ignore into recording_cuts(document_id,start_ms,end_ms) values (?1,?2,?3)",
+                    params![record.id, range[0], range[1]],
+                )
+                .map_err(db_err)?;
+            if added > 0 {
+                cut.insert(record.id.clone());
+            }
+        }
+    }
+    for (content, value) in string_entries(doc, AUDIO_MAP) {
+        let Ok(record) = serde_json::from_str::<CutRecord>(&value) else { continue };
+        if gone.contains(&record.id) {
+            continue;
+        }
+        conn.execute(
+            "insert or ignore into recording_audio(content_id,document_id,cuts) values (?1,?2,?3)",
+            params![content, record.id, serde_json::to_string(&record.cuts).map_err(db_err)?],
+        )
+        .map_err(db_err)?;
+    }
+    for (id, state) in string_entries(doc, VIEWS_MAP) {
+        if gone.contains(&id) || serde_json::from_str::<crate::recordings::RecordingView>(&state).is_err() {
+            continue;
+        }
+        conn.execute(
+            "insert into recording_views(document_id,state) values (?1,?2)
+             on conflict(document_id) do update set state=excluded.state",
+            params![id, state],
+        )
+        .map_err(db_err)?;
+    }
+    reconcile_transcripts(conn, doc)?;
+    for id in cut {
+        crate::recordings::trim_transcript(conn, &id)?;
+    }
+    Ok(())
+}
 
 // One register per recording, so two computers that transcribed the same audio
 // settle on one transcript. Released builds relay the map without reading it.
@@ -686,15 +788,28 @@ pub(crate) fn record_transcript(conn: &Connection, id: &str) -> CommandResult<()
 fn reconcile_transcripts(conn: &Connection, doc: &Doc) -> CommandResult<()> {
     let gone = deleted_documents(doc);
     for (id, state) in string_entries(doc, TRANSCRIPTS_MAP) {
-        if gone.contains(&id) || serde_json::from_str::<crate::recordings::Transcript>(&state).is_err() {
+        if gone.contains(&id) {
             continue;
         }
+        let Ok(mut transcript) = serde_json::from_str::<crate::recordings::Transcript>(&state) else { continue };
+        // A transcript made from the old audio must not bring deleted words back.
+        let cuts = crate::recordings::cuts(conn, &id)?;
+        let stale = !crate::recordings::missing_cuts(&transcript.cuts, &cuts).is_empty();
+        let state = if stale {
+            transcript.apply_cuts(&cuts);
+            serde_json::to_string(&transcript).map_err(db_err)?
+        } else {
+            state
+        };
         conn.execute(
             "insert into recording_transcripts(document_id,state) values (?1,?2)
              on conflict(document_id) do update set state=excluded.state",
             params![id, state],
         )
         .map_err(db_err)?;
+        if stale {
+            record_transcript(conn, &id)?;
+        }
     }
     Ok(())
 }
@@ -1003,6 +1118,7 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
             .optional()
             .map_err(db_err)?;
             let mut preserved = None;
+            let mut replaced = None;
             if let Some((content, base, dirty, minted, history)) = &local {
                 // An ownership move is independent of revision ordering. Apply
                 // it even if this device already has a more recent edit.
@@ -1024,7 +1140,12 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
                 let fast_forward = base
                     .as_ref()
                     .is_some_and(|base| record.history.contains(base));
-                if *dirty || (*minted && !fast_forward) {
+                // Audio is never edited, only trimmed, and every trim is applied
+                // again to whichever version wins. A conflicted copy would
+                // keep deleted speech.
+                if editable.kind == "recording" {
+                    replaced = Some(content.clone());
+                } else if *dirty || (*minted && !fast_forward) {
                     let copy = preserve_word_conflict(conn, &id, content)?;
                     crate::documents::publish(conn, &copy)?;
                     let replacement: String = conn
@@ -1047,6 +1168,11 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
             .map_err(db_err)?;
             if let Some((losing, replacement)) = preserved {
                 retire_word_asset(conn, &losing, &replacement)?;
+            }
+            if let Some(old) = replaced {
+                conn.execute("update documents set fallback_id=null where id=?1", [&id])
+                    .map_err(db_err)?;
+                queue_file_delete(conn, &old)?;
             }
             crate::documents::track_asset(conn, &id, asset)?;
             conn.execute(
@@ -1795,7 +1921,7 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
         }
     }
     reconcile_documents(tx, doc)?;
-    reconcile_transcripts(tx, doc)?;
+    reconcile_recordings(tx, doc)?;
     Ok((changed, deleted))
 }
 
@@ -1941,6 +2067,43 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
             if !known.contains_key(&id) {
                 map.insert(&mut doc.transact_mut(), id, state);
             }
+        }
+    }
+    {
+        let cuts: Vec<(String, i64, i64)> = conn
+            .prepare("select document_id,start_ms,end_ms from recording_cuts")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(CUTS_MAP);
+        for (id, start, end) in cuts {
+            let (key, value) = cut_entry(&id, [start, end])?;
+            map.insert(&mut doc.transact_mut(), key, value);
+        }
+        let audio: Vec<(String, String, String)> = conn
+            .prepare("select content_id,document_id,cuts from recording_audio")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(AUDIO_MAP);
+        for (content, id, cuts) in audio {
+            let record = CutRecord { id, cuts: serde_json::from_str(&cuts).map_err(db_err)? };
+            map.insert(&mut doc.transact_mut(), content, serde_json::to_string(&record).map_err(db_err)?);
+        }
+        let views: Vec<(String, String)> = conn
+            .prepare("select document_id,state from recording_views")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(VIEWS_MAP);
+        for (id, state) in views {
+            map.insert(&mut doc.transact_mut(), id, state);
         }
     }
     conn.execute("delete from sync_file_uploads", [])
@@ -3753,7 +3916,7 @@ mod tests {
         std::fs::write(b_dir.join("files").join(&id), b"audio").unwrap();
         assert_eq!(crate::untranscribed_recordings(&b_dir, &b.db).unwrap().len(), 1);
 
-        let text = |text: &str| Transcript { lines: vec![TranscriptLine { t: 0, text: text.into() }], model: "test".into() };
+        let text = |text: &str| Transcript { lines: vec![TranscriptLine { t: 0, end: 1, text: text.into(), voice: None }], model: "test".into(), ..Default::default() };
         crate::save_recording_transcript(&a.db, &id, &text("from a")).unwrap();
         crate::save_recording_transcript(&b.db, &id, &text("from b")).unwrap();
         transfer_todos(&a, &b, &mut seq);
@@ -3774,6 +3937,71 @@ mod tests {
         transfer_todos(&a, &b, &mut seq);
         assert!(crate::list_documents(&b_dir, &b.db, None).unwrap().is_empty());
         assert!(string_entries(&load_vault(&b.db.lock().unwrap()).unwrap(), TRANSCRIPTS_MAP).is_empty());
+    }
+
+    #[test]
+    fn a_recording_trimmed_on_two_computers_loses_both_parts_everywhere() {
+        use crate::recordings::{Transcript, TranscriptLine};
+        let (a_dir, a) = todo_device();
+        let (b_dir, b) = todo_device();
+        let id = uuid::Uuid::new_v4().to_string();
+        enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+        enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        crate::add_recording(&a_dir, &a.db, id.clone(), None, "Lecture".into(), b"original".to_vec()).unwrap();
+        let line = |t: i64, text: &str| TranscriptLine { t, end: t + 500, text: text.into(), voice: None };
+        let old = Transcript { lines: vec![line(0, "keep"), line(1000, "mine"), line(2000, "yours"), line(3000, "end")], model: "test".into(), ..Default::default() };
+        crate::save_recording_transcript(&a.db, &id, &old).unwrap();
+        let mut seq = 0;
+        transfer_todos(&a, &b, &mut seq);
+        // Downloads, as the sync client would store them.
+        let receive = |core: &crate::Core, dir: &std::path::Path, content: &str, bytes: &[u8]| {
+            std::fs::create_dir_all(dir.join("files")).unwrap();
+            std::fs::write(dir.join("files").join(content), bytes).unwrap();
+            core.db.lock().unwrap().execute("insert or ignore into files(id,module_id,path,file_type) values (?1,'','','audio')", [content]).unwrap();
+        };
+        receive(&b, &b_dir, &id, b"original");
+        let cut = |core: &crate::Core, dir: &std::path::Path, range: [i64; 2], bytes: &[u8]| {
+            let audio = crate::recording_audio(dir, &core.db, &id).unwrap().unwrap();
+            crate::replace_recording_audio(dir, &core.db, &id, &audio.content_id, bytes.to_vec(), &[range]).unwrap();
+        };
+        // Both delete a different part before hearing from each other.
+        cut(&a, &a_dir, [900, 1600], b"without mine");
+        cut(&b, &b_dir, [1900, 2600], b"without yours");
+        transfer_todos(&a, &b, &mut seq);
+        transfer_todos(&b, &a, &mut seq);
+        transfer_todos(&a, &b, &mut seq);
+        let words = |core: &crate::Core| crate::recording_transcript(&core.db, id.clone()).unwrap().unwrap()
+            .lines.into_iter().map(|line| line.text).collect::<Vec<_>>();
+        assert_eq!(words(&a), ["keep", "end"]);
+        assert_eq!(words(&b), ["keep", "end"]);
+        let content = |core: &crate::Core, dir: &std::path::Path| crate::list_documents(dir, &core.db, None).unwrap()[0].content_id.clone();
+        assert_eq!(content(&a, &a_dir), content(&b, &b_dir));
+        assert_eq!(crate::list_documents(&a_dir, &a.db, None).unwrap().len(), 1, "no conflicted copy");
+        // Whichever audio won still holds the other part, and is trimmed again.
+        let winner = content(&a, &a_dir);
+        for (core, dir) in [(&a, &a_dir), (&b, &b_dir)] {
+            if !dir.join("files").join(&winner).exists() {
+                receive(core, dir, &winner, b"one part");
+            }
+        }
+        assert_eq!(crate::recordings_to_cut(&a_dir, &a.db).unwrap(), std::slice::from_ref(&id));
+        let missing = crate::recording_audio(&a_dir, &a.db, &id).unwrap().unwrap().missing;
+        assert_eq!(missing.len(), 1);
+        cut(&a, &a_dir, missing[0], b"neither");
+        transfer_todos(&a, &b, &mut seq);
+        assert!(crate::recordings_to_cut(&a_dir, &a.db).unwrap().is_empty());
+        // A transcript of the original audio arriving late is trimmed too.
+        record_entry(&a.db.lock().unwrap(), TRANSCRIPTS_MAP, &id, serde_json::to_string(&old).unwrap()).unwrap();
+        transfer_todos(&a, &b, &mut seq);
+        assert_eq!(words(&b), ["keep", "end"]);
+        // No replaced audio stays on either computer.
+        crate::sweep_recording_audio(&b_dir, &b.db).unwrap();
+        for dir in [&a_dir, &b_dir] {
+            for file in std::fs::read_dir(dir.join("files")).unwrap() {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                assert!(bytes == b"neither", "{}", String::from_utf8_lossy(&bytes));
+            }
+        }
     }
 
     fn todo_pair() -> (crate::Core, crate::Core) {

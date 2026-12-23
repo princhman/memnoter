@@ -49,6 +49,10 @@ export default function LectureSection() {
         <fieldset className="flex flex-col gap-3">
           <legend className="mb-2 text-sm font-medium">Speech model</legend>
           {status.models.map(model => <ModelRow key={model.id} model={model} selected={model.id === status.model} />)}
+          {status.voices && <p className="text-sm text-muted-foreground">Telling speakers apart adds {megabytes(status.voices.size)}, downloaded with the speech model. By NVIDIA, OpenMDW 1.1.
+            {status.voices.downloading && <span role="status" className="tabular-nums"> Downloading, {Math.min(99, Math.floor(100 * status.voices.received / status.voices.size))}%</span>}
+            {status.voices.error && <span role="alert" className="text-destructive"> Its download failed and will be tried again at the next launch.</span>}
+          </p>}
         </fieldset>
       )}
     </div>

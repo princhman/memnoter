@@ -1,6 +1,7 @@
 //! The speech models, downloaded on request into app data. They are never
 //! synced or backed up.
 use super::store::{Transcriber, Word};
+use super::voices::Turn;
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -21,6 +22,9 @@ pub const MODELS: [Spec; 3] = [
     Spec { id: "parakeet-unified", name: "Parakeet Unified", size: 477_274_496, repo: "parakeet-unified-en-0.6b-gguf", revision: "843b1b175ace04f5a89d379c79e2518c0d065b25", file: "parakeet-unified-en-0.6b-Q4_K_M.gguf", sha256: "a8bf3de2b393bd14ead5a858c3748d5e3b07a20fdeabdd3b498fba4f463fa929" },
     Spec { id: "whisper-turbo", name: "Whisper Turbo", size: 536_069_696, repo: "whisper-large-v3-turbo-gguf", revision: "18ada752005f5fddef499256f9a458d0b37a203a", file: "whisper-large-v3-turbo-Q4_K_M.gguf", sha256: "c6e172d0074f0fa9440b88247854b50643cd4bb58b8515c797bbed16d858c7df" },
 ];
+
+/// Tells speakers apart. It comes with whichever speech model is chosen.
+pub const VOICES: Spec = Spec { id: "voices", name: "Speaker separation", size: 108_664_384, repo: "Nemotron-3-Diarization-gguf", revision: "dfb4385f5adcd8a108821404b787dbf3835b4590", file: "Nemotron-3-Diarization-Q8_0.gguf", sha256: "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028" };
 
 pub fn spec(id: &str) -> Result<&'static Spec, String> {
     MODELS.iter().find(|spec| spec.id == id).ok_or_else(|| "Unknown model".into())
@@ -68,6 +72,7 @@ pub struct Loaded {
     pub id: &'static str,
     session: Session,
     options: RunOptions,
+    voices: PathBuf,
 }
 
 impl Loaded {
@@ -75,13 +80,34 @@ impl Loaded {
         let model = transcribe_cpp::Model::load(spec.path(dir)).map_err(|e| e.to_string())?;
         let timestamps = model.capabilities().map_err(|e| e.to_string())?.max_timestamp_kind;
         let session = model.session().map_err(|e| e.to_string())?;
-        Ok(Self { id: spec.id, session, options: RunOptions { timestamps, ..Default::default() } })
+        Ok(Self { id: spec.id, session, options: RunOptions { timestamps, ..Default::default() }, voices: VOICES.path(dir) })
     }
 }
 
 impl Transcriber for Loaded {
     fn name(&self) -> String {
         self.id.into()
+    }
+
+    fn separates(&self) -> bool {
+        self.voices.is_file()
+    }
+
+    /// Loaded for each recording: it runs once, and the memory is better free.
+    fn turns(&mut self, pcm: &[i16]) -> Result<Vec<Turn>, String> {
+        let began = std::time::Instant::now();
+        let model = transcribe_cpp::Model::load(&self.voices).map_err(|e| e.to_string())?;
+        let mut session = model.diarize_session().map_err(|e| e.to_string())?;
+        // Fed in pieces, which finds the same turns without holding the whole
+        // recording's working memory at once.
+        let mut stream = session.stream(&Default::default()).map_err(|e| e.to_string())?;
+        for piece in pcm.chunks(60 * super::store::RATE) {
+            let piece: Vec<f32> = piece.iter().map(|&s| s as f32 / 32768.0).collect();
+            stream.feed(&piece).map_err(|e| e.to_string())?;
+        }
+        let segments = stream.flush().map_err(|e| e.to_string())?.segments;
+        eprintln!("Told voices apart in {:.1} s of {} s", began.elapsed().as_secs_f64(), pcm.len() / super::store::RATE);
+        Ok(segments.into_iter().map(|s| Turn { t: s.t0_ms, end: s.t1_ms, speaker: s.speaker_id }).collect())
     }
 
     fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Word>, String> {
@@ -106,7 +132,7 @@ fn spread(t: i64, end: i64, text: &str) -> Vec<Word> {
         let at = |letters: usize| t + (end - t) * letters as i64 / total as i64;
         let start = at(before);
         before += word.chars().count();
-        Word { t: start, end: at(before), text: word.into() }
+        Word { t: start, end: at(before), text: word.into(), voice: None }
     }).collect()
 }
 

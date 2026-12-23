@@ -13,3 +13,8 @@ from https://huggingface.co/handy-computer as GGUF conversions of:
   https://huggingface.co/nvidia/parakeet-unified-en-0.6b
 - Whisper large-v3-turbo by OpenAI, MIT licence.
   https://huggingface.co/openai/whisper-large-v3-turbo
+
+The speaker separation model, downloaded with them as a GGUF conversion:
+
+- Nemotron 3 Diarization by NVIDIA, OpenMDW License Agreement 1.1.
+  https://huggingface.co/nvidia/Nemotron-3-Diarization

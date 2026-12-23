@@ -228,6 +228,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             recording::recording_stop,
             #[cfg(target_os = "macos")]
+            recording::recording_cut,
+            #[cfg(target_os = "macos")]
             recording::recording_take_saved,
             #[cfg(target_os = "macos")]
             recording::recording_progress,
