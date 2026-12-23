@@ -147,8 +147,21 @@ fn add_document_bytes_named(
     validate_size(bytes.len() as u64)?;
     let kind = detect_kind(&bytes, source_name)?;
     let name = name.as_deref().unwrap_or(source_name);
-    let file_type = mime(kind);
     let id = Uuid::new_v4().to_string();
+    insert_document(data_dir, db, id, kind, module_id, name, bytes)
+}
+
+pub(crate) fn insert_document(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    kind: &str,
+    module_id: Option<String>,
+    name: &str,
+    bytes: Vec<u8>,
+) -> CommandResult<DocumentRecord> {
+    validate_size(bytes.len() as u64)?;
+    let file_type = mime(kind);
     let conn = db.lock()?;
     if let Some(module_id) = &module_id {
         conn.query_row("select id from modules where id = ?1", [module_id], |_| {
@@ -640,6 +653,8 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
 
 pub(crate) fn remove_rows(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<bool> {
     crate::pdf_annotations::retire(conn, id)?;
+    conn.execute("delete from recording_transcripts where document_id=?1", [id])
+        .map_err(db_err)?;
     conn.execute("delete from files where id in (select content_id from document_assets where document_id=?1) and not exists(select 1 from document_assets a where a.content_id=files.id and a.document_id<>?1)",[id]).map_err(db_err)?;
     conn.execute("delete from sync_file_uploads where file_id in (select content_id from document_assets where document_id=?1)",[id]).map_err(db_err)?;
     let removed = conn
@@ -737,6 +752,15 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         zip_entry: Some("ppt/presentation.xml"),
     },
     EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: Some("memnoter-latex.json") },
+    // Audio never changes after it is added; only its transcript arrives later
+    // (see recordings.rs). Its own vault map keeps released builds from seeing it.
+    EditableKind {
+        kind: "recording",
+        mime: "audio/x-memnoter-recording+mp4",
+        extension: "m4a",
+        vault_map: "recordingDocuments",
+        zip_entry: None,
+    },
     EditableKind {
         kind: "handwriting",
         mime: "application/vnd.memnoter.handwriting",

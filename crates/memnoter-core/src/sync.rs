@@ -648,13 +648,55 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
             .map_or(DOCUMENTS_MAP, |entry| entry.vault_map),
     };
     let map = doc.get_or_insert_map(map_name);
+    let transcripts = doc.get_or_insert_map(TRANSCRIPTS_MAP);
     let update = {
         let mut txn = doc.transact_mut();
+        if deleted {
+            transcripts.remove(&mut txn, id);
+        }
         map.insert(&mut txn, id, record);
         txn.encode_update_v1()
     };
     save_vault(conn, &doc)?;
     push_outbox(conn, VAULT_DOC, &update)
+}
+
+const TRANSCRIPTS_MAP: &str = "recordingTranscripts";
+
+// One register per recording, so two computers that transcribed the same audio
+// settle on one transcript. Released builds relay the map without reading it.
+pub(crate) fn record_transcript(conn: &Connection, id: &str) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let state: String = conn
+        .query_row("select state from recording_transcripts where document_id=?1", [id], |r| r.get(0))
+        .map_err(db_err)?;
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(TRANSCRIPTS_MAP);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, id, state);
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn reconcile_transcripts(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let gone = deleted_documents(doc);
+    for (id, state) in string_entries(doc, TRANSCRIPTS_MAP) {
+        if gone.contains(&id) || serde_json::from_str::<crate::recordings::Transcript>(&state).is_err() {
+            continue;
+        }
+        conn.execute(
+            "insert into recording_transcripts(document_id,state) values (?1,?2)
+             on conflict(document_id) do update set state=excluded.state",
+            params![id, state],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn record_document_move(
@@ -1753,6 +1795,7 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
         }
     }
     reconcile_documents(tx, doc)?;
+    reconcile_transcripts(tx, doc)?;
     Ok((changed, deleted))
 }
 
@@ -1881,6 +1924,23 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
             let map_name = editable_kind(&kind).map_or(DOCUMENTS_MAP, |entry| entry.vault_map);
             let map = doc.get_or_insert_map(map_name);
             map.insert(&mut doc.transact_mut(), id, record);
+        }
+    }
+    {
+        let transcripts: Vec<(String, String)> = conn
+            .prepare("select document_id,state from recording_transcripts where document_id in (select id from documents)")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(TRANSCRIPTS_MAP);
+        let known: BTreeMap<_, _> = string_entries(&doc, TRANSCRIPTS_MAP).into_iter().collect();
+        for (id, state) in transcripts {
+            // A transcript already shared wins over an independently made one.
+            if !known.contains_key(&id) {
+                map.insert(&mut doc.transact_mut(), id, state);
+            }
         }
     }
     conn.execute("delete from sync_file_uploads", [])
@@ -3674,6 +3734,48 @@ mod tests {
         assert_eq!(todos(a), todos(b));
     }
 
+    #[test]
+    fn a_recording_syncs_before_its_transcript_and_competing_transcripts_settle() {
+        use crate::recordings::{Transcript, TranscriptLine};
+        let (a_dir, a) = todo_device();
+        let (b_dir, b) = todo_device();
+        let id = uuid::Uuid::new_v4().to_string();
+        let module = crate::create_module(&a.db, "Analysis".into()).unwrap();
+        crate::add_recording(&a_dir, &a.db, id.clone(), Some(module), "Lecture".into(), b"audio".to_vec()).unwrap();
+        // Recorded before sync was switched on, so it has to be seeded.
+        enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+        enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        let mut seq = 0;
+        transfer_todos(&a, &b, &mut seq);
+        assert_eq!(crate::list_documents(&b_dir, &b.db, None).unwrap()[0].kind, "recording");
+        assert_eq!(crate::recording_transcript(&b.db, id.clone()).unwrap(), None);
+        std::fs::create_dir_all(b_dir.join("files")).unwrap();
+        std::fs::write(b_dir.join("files").join(&id), b"audio").unwrap();
+        assert_eq!(crate::untranscribed_recordings(&b_dir, &b.db).unwrap().len(), 1);
+
+        let text = |text: &str| Transcript { lines: vec![TranscriptLine { t: 0, text: text.into() }], model: "test".into() };
+        crate::save_recording_transcript(&a.db, &id, &text("from a")).unwrap();
+        crate::save_recording_transcript(&b.db, &id, &text("from b")).unwrap();
+        transfer_todos(&a, &b, &mut seq);
+        transfer_todos(&b, &a, &mut seq);
+        let settled = crate::recording_transcript(&a.db, id.clone()).unwrap();
+        assert!(settled.is_some());
+        assert_eq!(settled, crate::recording_transcript(&b.db, id.clone()).unwrap());
+
+        // A released build reads neither map, so it never lists or drops these.
+        let vault = load_vault(&a.db.lock().unwrap()).unwrap();
+        assert!(string_entries(&vault, DOCUMENTS_MAP).is_empty());
+        assert!(string_entries(&vault, FILES_MAP).is_empty());
+        if let Ok(out) = std::env::var("MEMNOTER_WRITE_RELEASE_FIXTURE") {
+            std::fs::write(out, snapshot(&a.db.lock().unwrap(), VAULT_DOC).unwrap().unwrap()).unwrap();
+        }
+
+        crate::delete_document(&a_dir, &a.db, id.clone()).unwrap();
+        transfer_todos(&a, &b, &mut seq);
+        assert!(crate::list_documents(&b_dir, &b.db, None).unwrap().is_empty());
+        assert!(string_entries(&load_vault(&b.db.lock().unwrap()).unwrap(), TRANSCRIPTS_MAP).is_empty());
+    }
+
     fn todo_pair() -> (crate::Core, crate::Core) {
         let (_, a) = todo_device();
         let (_, b) = todo_device();
@@ -4398,7 +4500,7 @@ mod tests {
         )
         .unwrap();
         let mut revisions = Vec::new();
-        for kind in EDITABLE_KINDS {
+        for kind in EDITABLE_KINDS.iter().filter(|kind| kind.kind != "recording") {
             let doc = crate::add_document_bytes(
                 &w.dirs[0],
                 db,
@@ -5347,7 +5449,7 @@ mod tests {
     #[test]
     fn editable_document_mentions_do_not_transfer_only_the_original_asset_on_module_deletion() {
         use yrs::{Xml, XmlElementPrelim, XmlFragment};
-        for kind in EDITABLE_KINDS {
+        for kind in EDITABLE_KINDS.iter().filter(|kind| kind.kind != "recording") {
             let dir = std::env::temp_dir().join(format!("document-owner-{}", uuid::Uuid::new_v4()));
             let core = crate::Core::open(&dir).unwrap();
             let owner = crate::create_module(&core.db, "Owner".into()).unwrap();
@@ -5693,7 +5795,7 @@ mod tests {
                 string_entries(&restored, own_map),
                 string_entries(&vault, own_map)
             );
-            for entry in EDITABLE_KINDS {
+            for entry in EDITABLE_KINDS.iter().filter(|entry| entry.kind != "recording") {
                 assert_eq!(
                     string_entries(&vault, entry.vault_map).len(),
                     usize::from(entry.kind == kind)

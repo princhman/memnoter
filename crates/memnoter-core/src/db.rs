@@ -331,6 +331,7 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     crate::todos::migrate, // 17
     migrate_card_state,    // 18
     crate::worksheets::marks::migrate,
+    crate::recordings::migrate, // 20
 ];
 const SCHEMA_VERSION: usize = MIGRATIONS.len();
 
