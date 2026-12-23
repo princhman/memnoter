@@ -44,6 +44,19 @@ export function useWhere() {
   return { page, moduleId, documentId: params.documentId ?? side ?? undefined, otherDocumentId };
 }
 
+/** A removed chip stays removed until its item is opened again. */
+export function useIncludeOpened() {
+  const { moduleId, documentId, otherDocumentId } = useWhere();
+  const routed = useRouterState({ select: state => (state.matches[state.matches.length - 1].params as { documentId?: string }).documentId });
+  const before = useRef<(string | undefined)[]>([]);
+  useEffect(() => {
+    const now = [moduleId && `module:${moduleId}`, documentId && `file:${documentId}`, otherDocumentId && `file:${otherDocumentId}`, routed && `file:${routed}`];
+    const opened = now.filter((key, slot) => key && key !== before.current[slot]);
+    before.current = now;
+    if (chat.state.excluded.some(key => opened.includes(key))) chat.setState(state => ({ ...state, excluded: state.excluded.filter(key => !opened.includes(key)) }));
+  }, [moduleId, documentId, otherDocumentId, routed]);
+}
+
 let current: AgentHost | undefined;
 
 export const openTarget = (target: OpenTarget) => current?.open(target);

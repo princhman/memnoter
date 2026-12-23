@@ -7,6 +7,7 @@ import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { answer, chat, type Message as Entry } from "@/lib/agent/chat";
+import { MentionLink } from "@/components/mentions";
 import { openTarget } from "./host";
 import { ReplyMarkdown } from "./markdown";
 
@@ -152,7 +153,10 @@ export function Conversation() {
             return [
               turn.asked && <MessageScrollerItem key={turn.asked.id} messageId={String(turn.asked.id)} scrollAnchor>
                 <Message align="end"><MessageContent>
-                  <Bubble align="end" variant="muted"><BubbleContent className="whitespace-pre-wrap select-text">{turn.asked.text}</BubbleContent></Bubble>
+                  <Bubble align="end" variant="muted"><BubbleContent className="whitespace-pre-wrap select-text">{turn.asked.parts
+                    ? turn.asked.parts.map((part, index) => typeof part === "string" ? part
+                      : <span key={index} className="mention-chip"><MentionLink target={part.target} fallback={part.label} /></span>)
+                    : turn.asked.text}</BubbleContent></Bubble>
                 </MessageContent></Message>
               </MessageScrollerItem>,
               (turn.reply.length > 0 || live) && <MessageScrollerItem key={`reply-${turn.id}`} messageId={`reply-${turn.id}`}>

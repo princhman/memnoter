@@ -7,11 +7,11 @@ import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { chat, newChat, restore, send, showChat, showHistory } from "@/lib/agent/chat";
 import { SidePanelTabs } from "@/components/side-panel-tabs";
-import { setPanelWidth, usePanelWidth } from "@/lib/side-panel";
+import { clearOutline, setPanelWidth, usePanelWidth } from "@/lib/side-panel";
 import { Composer } from "./composer";
 import { Conversation } from "./conversation";
 import { HistoryList } from "./history-list";
-import { useAgentHost, useWhere } from "./host";
+import { useAgentHost, useIncludeOpened, useWhere } from "./host";
 
 const SUGGESTIONS = {
   note: ["Summarise this note", "Make flashcards from this section", "What should I review today?"],
@@ -41,21 +41,10 @@ function Title() {
   </PanelTitleRow>;
 }
 
-// The page's floating outline sits at the window's edge and must clear the panel.
-function clearOutline(pane: HTMLElement | null) {
-  if (!pane) return;
-  const root = document.documentElement;
-  const observer = new ResizeObserver(() => {
-    if (getComputedStyle(pane).visibility === "hidden") root.style.removeProperty("--agent-pane-width");
-    else root.style.setProperty("--agent-pane-width", `${pane.getBoundingClientRect().width + 4}px`);
-  });
-  observer.observe(pane);
-  return () => { observer.disconnect(); root.style.removeProperty("--agent-pane-width"); };
-}
-
 /** Stays mounted behind the page's tabs, so the reply, draft and scroll position stay. */
 export default function AgentPanel({ visible }: { visible: boolean }) {
   useAgentHost();
+  useIncludeOpened();
   const width = usePanelWidth();
   const view = useSelector(chat, state => state.view);
   const empty = useSelector(chat, state => !state.messages.length && state.status === "idle");

@@ -47,7 +47,7 @@ const setup = ({ state, agent }) => {
     if (command === "plugin:window|is_fullscreen") return false;
     if (command.startsWith("plugin:")) return 1;
     if (command === "modules") return [{ id: "algebra", name: "Algebra" }, { id: "cells", name: "Cells" }];
-    if (command === "list_documents") return [file("main", "Main.pdf"), file("other", "Other.pdf")].filter(doc => !args?.moduleId || doc.moduleId === args.moduleId);
+    if (command === "list_documents") return [file("main", "Main.pdf"), file("other", "Other.pdf")].filter(doc => doc.id !== sessionStorage.getItem("deleted")).filter(doc => !args?.moduleId || doc.moduleId === args.moduleId);
     if (command === "document_path") return `/${args.documentId ?? "example"}.pdf`;
     if (command === "get_content") return args.moduleId === "algebra"
       ? { state, updates: saved("notes").map((bytes, index) => ({ id: index + 1, bytes })), files: [] }
@@ -61,6 +61,13 @@ const setup = ({ state, agent }) => {
     if (command === "save_annotation_update") {
       save("annotated", args.documentId);
       return { state: args.bytes, revision: saved("annotated").length, generation: "g" };
+    }
+    if (command === "agent_probe") return { state: "cli-missing" };
+    if (command === "agent_chat_list") return saved("chats").map(chat => chat.meta);
+    if (command === "agent_chat_read") return saved("chats").find(chat => chat.id === args.id)?.body ?? null;
+    if (command === "agent_chat_write") {
+      sessionStorage.setItem("chats", JSON.stringify([...saved("chats").filter(chat => chat.id !== args.id), args]));
+      return null;
     }
     if (command === "sync_status") return { enabled: false, account: null };
     return [];
@@ -213,7 +220,7 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
     await page.waitForFunction(() => document.activeElement?.textContent === "Chat" && document.activeElement.closest('[aria-label="Agent chat"]'));
-    assert.equal(await message.inputValue(), "Half a question");
+    assert.equal(await message.innerText(), "Half a question");
 
     // Closed from Chat, it reopens on Chat.
     await button(page, "Hide side panel").click();
@@ -256,5 +263,79 @@ test("a zoom chosen for a wider pane fits a narrower one and stays saved", async
     await panelOf(page).getByRole("button", { name: "Zoom in" }).click();
     await page.waitForFunction(() => JSON.parse(localStorage.getItem("pdf-view:other")).width < 1200);
     assert.ok((await stored()).zoom < 2.5);
+  });
+});
+
+test("@ in the message box works as in a note and stays readable", async () => {
+  await reader(true, async page => {
+    await button(page, "Show side panel").click();
+    await tab(page, "Chat").click();
+    const chat = page.getByRole("complementary", { name: "Agent chat" });
+    const message = chat.getByRole("textbox", { name: "Message" });
+    await message.pressSequentially("Compare @Other");
+    const list = page.getByRole("option", { name: /^Other/ }).first();
+    await list.waitFor();
+
+    // Escape closes the list and nothing else.
+    await page.keyboard.press("Escape");
+    await list.waitFor({ state: "detached" });
+    await message.waitFor();
+    for (let i = 0; i < 6; i++) await page.keyboard.press("Backspace");
+    await message.pressSequentially("@Other");
+    await list.waitFor();
+    await page.keyboard.press("Enter");
+    const chip = message.getByRole("button", { name: "@Other" });
+    await chip.waitFor();
+    assert.equal((await page.evaluate(() => window.saved("chats"))).length, 0, "choosing does not send");
+
+    // Undo takes the mention back, as in a note.
+    await page.keyboard.press("Control+z");
+    await chip.waitFor({ state: "detached" });
+    await page.keyboard.press("Control+Shift+z");
+    await chip.waitFor();
+
+    await page.keyboard.press("Enter");
+    const sent = chat.locator("[data-slot=bubble-content]");
+    await sent.getByRole("button", { name: "@Other" }).waitFor();
+    assert.equal(await message.getByRole("button").count(), 0);
+    await page.waitForFunction(() => window.saved("chats")[0]?.body.includes('"kind":"file"'));
+
+    await page.evaluate(() => sessionStorage.setItem("deleted", "other"));
+    await page.reload();
+    await sent.getByText("@Other").waitFor();
+    assert.equal(await sent.getByRole("button").count(), 0, "a deleted file is plain text");
+  });
+});
+
+test("a removed chip stays removed until its file is opened again", async () => {
+  await reader(true, async page => {
+    await button(page, "Show side panel").click();
+    await tab(page, "Files").click();
+    await panelOf(page).getByText("Other", { exact: true }).click();
+    await tab(page, "Chat").click();
+    const chat = page.getByRole("complementary", { name: "Agent chat" });
+    const chip = chat.getByRole("button", { name: "Leave out Other" });
+    await chip.click();
+    await chat.getByRole("tab", { name: "Files" }).click();
+    await tab(page, "Chat").click();
+    await chat.getByRole("button", { name: "Leave out Main" }).waitFor();
+    assert.equal(await chip.count(), 0);
+
+    await chat.getByRole("tab", { name: "Files" }).click();
+    await panelOf(page).getByRole("button", { name: "All files" }).click();
+    await panelOf(page).getByText("Other", { exact: true }).click();
+    await tab(page, "Chat").click();
+    await chip.waitFor();
+  });
+});
+
+test("Linux gets the PDF destination menu", async () => {
+  await reader(false, async page => {
+    await page.getByRole("button", { name: "Choose PDF destination" }).click();
+    const items = page.getByRole("menuitemradio");
+    await items.first().waitFor();
+    assert.deepEqual(await items.allTextContents(), ["Open beside noteCtrl+Alt+O", "Open in FilesCtrl+Alt+Shift+O"]);
+    await page.getByRole("menuitemradio", { name: /Open in Files/ }).click();
+    await page.waitForURL(/\/files\?/);
   });
 });

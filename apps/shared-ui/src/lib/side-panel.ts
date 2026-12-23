@@ -75,3 +75,15 @@ export function usePanelWidth() {
   const own = useSelector(agentPanel, state => state.width);
   return usePageSide()?.width ?? own;
 }
+
+// The page's floating outline sits at the window's edge and must clear the panel.
+export function clearOutline(pane: HTMLElement | null) {
+  if (!pane) return;
+  const root = document.documentElement;
+  const observer = new ResizeObserver(() => {
+    if (getComputedStyle(pane).visibility === "hidden") root.style.removeProperty("--agent-pane-width");
+    else root.style.setProperty("--agent-pane-width", `${pane.getBoundingClientRect().width + 4}px`);
+  });
+  observer.observe(pane);
+  return () => { observer.disconnect(); root.style.removeProperty("--agent-pane-width"); };
+}

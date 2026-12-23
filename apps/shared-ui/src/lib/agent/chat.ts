@@ -4,12 +4,15 @@ import { AgentExit, deleteSession, openSession, tauriRuntime, type ModelChoice, 
 import { AGENT_NAMES, agentPanel, agentSettings, setAgentPanel, setAgentSettings, type AgentId } from "./settings.ts";
 import { listChats, readChat, titleFrom, writeChat, type ChatMeta } from "./history.ts";
 import type { Approval, Step, StepEnd } from "./mcp.ts";
+import { partsText, type Part } from "./mention-parts.ts";
+import { referenceBlock } from "./references.ts";
+import type { JSONContent } from "@tiptap/core";
 import type { AgentHost, OpenTarget, ToolKind } from "./tools.ts";
 import { windowViewStorage } from "../backend.ts";
 import { registerFlusher } from "../write-lifecycle.ts";
 
 export type Message =
-  | { id: number; type: "user"; text: string }
+  | { id: number; type: "user"; text: string; parts?: Part[] }
   | { id: number; type: "assistant"; text: string }
   | { id: number; type: "error"; text: string }
   | { id: number; type: "notice"; text: string }
@@ -27,7 +30,8 @@ export type Chat = {
   model?: ModelChoice;
   view: "chat" | "history";
   history?: ChatMeta[];
-  draft: string;
+  /** The message box's document. */
+  draft?: JSONContent;
   /** Parts of the page the user took out of the context. */
   excluded: string[];
   saveError?: string;
@@ -52,7 +56,7 @@ function keepLast(id: string | undefined) {
   } catch { /* The last chat just does not reopen. */ }
 }
 
-const blank = (): Chat => ({ title: "", status: "idle", messages: [], view: "chat", draft: "", excluded: [], model: cachedModel(agentSettings.state.agent) });
+const blank = (): Chat => ({ title: "", status: "idle", messages: [], view: "chat", excluded: [], model: cachedModel(agentSettings.state.agent) });
 
 export const chat = createStore<Chat>(blank());
 
@@ -237,7 +241,16 @@ function contextBlock() {
   return `<context>What the user is looking at now (use get_context to refresh): ${JSON.stringify(host.context())}</context>`;
 }
 
-export async function send(text: string) {
+/** What was mentioned comes back into the context. */
+function include(parts: Part[]) {
+  const keys = new Set(parts.map(part => typeof part === "string" ? ""
+    : `${part.target.kind === "file" || part.target.kind === "pdf-page" ? "file" : "module"}:${part.target.id}`));
+  if (chat.state.excluded.some(key => keys.has(key))) patch({ excluded: chat.state.excluded.filter(key => !keys.has(key)) });
+}
+
+export async function send(message: string | Part[]) {
+  const parts = typeof message === "string" ? undefined : message;
+  const text = typeof message === "string" ? message : partsText(message);
   if (chat.state.status !== "idle" || !text.trim()) return;
   const agent = shownAgent();
   const current = generation;
@@ -247,7 +260,8 @@ export async function send(text: string) {
     patch({ id: meta.id, title: meta.title, agent });
   }
   meta.updatedAt = Date.now();
-  push({ type: "user", text });
+  if (parts) include(parts);
+  push({ type: "user", text, ...parts?.some(part => typeof part !== "string") && { parts } });
   patch({ status: "starting", view: "chat" });
   try {
     await ensureSession();
@@ -256,7 +270,9 @@ export async function send(text: string) {
     turn = new AbortController();
     patch({ status: "running", progress: undefined });
     const replies = chat.state.messages.length;
-    const reason = await session.prompt(contextBlock(), text);
+    const references = await referenceBlock(host, parts);
+    if (current !== generation || turn.signal.aborted || !session) return;
+    const reason = await session.prompt(contextBlock() + references, text);
     if (current !== generation) return;
     if (reason === "refusal") push({ type: "error", text: `${AGENT_NAMES[agent]} declined to answer that.` });
     else if (reason !== "cancelled" && chat.state.messages.length === replies) push({ type: "error", text: `${AGENT_NAMES[agent]} returned no answer. Try again.` });

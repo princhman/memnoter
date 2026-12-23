@@ -1,9 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
 import { ArrowUp, ChevronDown, FileText, NotebookText, Square, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { chat, chooseAgent, chooseModel, loadModels, send, stop } from "@/lib/agent/chat";
 import { AGENT_NAMES, agentSettings, type AgentId } from "@/lib/agent/settings";
@@ -11,6 +11,7 @@ import { documentName } from "@/lib/pdf-state";
 import { modulesQuery } from "@/lib/modules";
 import { useDocuments } from "@/lib/use-documents";
 import { useWhere } from "./host";
+import { MessageInput, type MessageInputHandle } from "./message-input";
 
 function Picker({ label, value, options, onChange, onOpen }: { label: string; value: string; options: { value: string; name: string }[]; onChange: (value: string) => void; onOpen?: () => void }) {
   const name = options.find(option => option.value === value)?.name;
@@ -58,37 +59,31 @@ const AGENTS = (Object.keys(AGENT_NAMES) as AgentId[]).map(value => ({ value, na
 
 export function Composer({ visible }: { visible: boolean }) {
   const status = useSelector(chat, state => state.status);
-  const draft = useSelector(chat, state => state.draft);
   const model = useSelector(chat, state => state.model);
   const own = useSelector(chat, state => state.agent);
   const preferred = useSelector(agentSettings, state => state.agent);
   const id = useSelector(chat, state => state.id);
   const agent = own ?? preferred;
-  const input = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { if (visible) input.current?.focus({ preventScroll: true }); }, [visible, id]);
-  const setDraft = (draft: string) => chat.setState(state => ({ ...state, draft }));
+  const input = useRef<MessageInputHandle>(null);
+  const [blank, setBlank] = useState(true);
+  const { moduleId } = useWhere();
+  useEffect(() => { if (visible) input.current?.focus(); }, [visible, id]);
   const submit = () => {
-    if (status !== "idle" || !draft.trim()) return;
-    const text = draft.trim();
-    setDraft("");
-    void send(text);
+    const parts = input.current?.parts() ?? [];
+    if (status !== "idle" || !parts.length) return;
+    input.current?.clear();
+    void send(parts);
   };
   return <form className="shrink-0 p-3 pt-1" onSubmit={event => { event.preventDefault(); submit(); }}>
     <InputGroup>
       <Context />
-      <InputGroupTextarea ref={input} aria-label="Message" rows={2} value={draft} placeholder="Ask about your notes"
-        onChange={event => setDraft(event.target.value)}
-        onKeyDown={event => {
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          submit();
-        }} />
+      <MessageInput ref={input} moduleId={moduleId} onSubmit={submit} onEmpty={setBlank} />
       <InputGroupAddon>
         <Picker label="Agent" value={agent} options={AGENTS} onChange={value => chooseAgent(value as AgentId)} />
         <Picker label="Model" value={model?.current ?? ""} options={model?.options ?? []} onChange={value => void chooseModel(value)} onOpen={model ? undefined : () => void loadModels()} />
         <div className="ml-auto flex shrink-0">
           {status === "idle"
-            ? <IconTooltip label="Send"><InputGroupButton size="icon-sm" variant="default" aria-label="Send" type="submit" disabled={!draft.trim()}><ArrowUp /></InputGroupButton></IconTooltip>
+            ? <IconTooltip label="Send"><InputGroupButton size="icon-sm" variant="default" aria-label="Send" type="submit" disabled={blank}><ArrowUp /></InputGroupButton></IconTooltip>
             : <IconTooltip label="Stop"><InputGroupButton size="icon-sm" variant="default" aria-label="Stop" onClick={stop}><Square className="fill-current" /></InputGroupButton></IconTooltip>}
         </div>
       </InputGroupAddon>

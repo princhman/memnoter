@@ -1,6 +1,6 @@
 // Memnoter's MCP server, answered inside the webview over the ACP connection.
 // Approval is decided here, whatever the agent or its prompt says.
-import { checkArguments, TOOLS, type AgentHost, type OpenTarget, type ToolKind } from "./tools.ts";
+import { checkArguments, TOOLS, ToolImage, type AgentHost, type OpenTarget, type ToolKind } from "./tools.ts";
 import type { ApprovalLevel } from "./settings.ts";
 
 export const PROTOCOL = "2026-07-28";
@@ -37,6 +37,7 @@ export const INSTRUCTIONS = [
 
 const result = (value: object) => ({ result: { resultType: "complete", ...value } });
 const toolResult = (text: string, isError = false) => result({ content: [{ type: "text", text }], isError });
+const imageResult = (image: ToolImage) => result({ content: [{ type: "image", ...image }], isError: false });
 
 export async function handleMcp(hooks: ToolHooks, method: string, params: any): Promise<{ result: unknown } | { error: { code: number; message: string } }> {
   if (method === "server/discover") {
@@ -63,6 +64,7 @@ export async function handleMcp(hooks: ToolHooks, method: string, params: any): 
     finish = hooks.step({ label: plan.activity, kind: plan.kind });
     const value = await plan.run();
     finish({ target: typeof plan.target === "function" ? plan.target(value) : plan.target });
+    if (value instanceof ToolImage) return imageResult({ data: value.data, mimeType: value.mimeType });
     return toolResult(typeof value === "string" ? value : JSON.stringify(value));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

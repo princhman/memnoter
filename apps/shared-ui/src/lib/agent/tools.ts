@@ -1,6 +1,6 @@
 // Memnoter's tools for the chat agent. Each call is planned first, so the
 // approval check knows what it would change before anything happens.
-import { call } from "../backend.ts";
+import { call, fileUrl } from "../backend.ts";
 import { blockCards, blockMarkdown, listBlocks, preview, richContent, type Block } from "./note-blocks.ts";
 import { editNote, openEditor, readNote, type NoteHost } from "./notes.ts";
 import { browseCards, cardHistory, listTags, setCardState, studyDay, type BrowseCardsQuery, type CardStateEdit } from "../card-state.ts";
@@ -41,6 +41,13 @@ export type AgentHost = NoteHost & {
 };
 
 export type ToolKind = "read" | "write" | "delete";
+
+/** A tool's answer that is a picture. */
+export class ToolImage {
+  data: string;
+  mimeType: string;
+  constructor(data: string, mimeType: string) { this.data = data; this.mimeType = mimeType; }
+}
 
 export type Plan = {
   kind: ToolKind;
@@ -220,6 +227,22 @@ async function pageText(pdf: PdfDocument, index: number, rect?: PdfRect, rotatio
   return out.trim();
 }
 
+// Larger pictures are scaled down to what the model can take.
+const PICTURE_EDGE = 1568;
+
+async function picture({ fileId, src }: Record<string, any>) {
+  const url = fileId ? fileUrl(await call<string>("resolve_card_image", { fileId })) : src;
+  if (!url) throw new Error("That picture has not downloaded yet.");
+  const bitmap = await createImageBitmap(await (await fetch(url)).blob());
+  const scale = Math.min(1, PICTURE_EDGE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return new ToolImage(canvas.toDataURL("image/png").split(",")[1], "image/png");
+}
+
 const xmlText = (xml: string, paragraph: string) => xml
   .split(paragraph)
   .map(part => [...part.matchAll(/<(?:w|a|m):t(?: [^>]*)?>([^<]*)<\/(?:w|a|m):t>/g)].map(match => match[1]).join(""))
@@ -304,6 +327,21 @@ export const TOOLS: Tool[] = [
         return `${module.name} (${module.id})\n${lines.join("\n")}${index < blocks.length ? `\nMore from offset ${index}.` : ""}`;
       }));
     }),
+  tool("read_image", "Look at a picture in a note. imageId comes from a mention.", { moduleId: text(), imageId: text() }, ["imageId"], async (args, host) => {
+    const module = await moduleOf(args, host);
+    return read(`Looked at a picture in ${module.name}`, async () => {
+      const attrs = await readNote(host, module.id, doc => {
+        let found: Record<string, any> | undefined;
+        doc.descendants(node => {
+          if (node.attrs.imageId === args.imageId) found = node.attrs;
+          return !found;
+        });
+        return found;
+      });
+      if (!attrs) throw new Error("There is no picture with that id.");
+      return picture(attrs);
+    });
+  }),
   tool("insert_blocks", `Add Markdown to a note: after or before a block ref, or at the end. ${cardNote} No images.`,
     { moduleId: text(), markdown: text(), ref: text("block to insert next to"), where: choice(["after", "before", "end"]) }, ["markdown"], async (args, host) => {
       const module = await moduleOf(args, host);
