@@ -73,9 +73,11 @@ export function copyRecording(doc: { id: string; name: string }) {
     copied = true;
   };
   document.addEventListener("copy", write, { capture: true, once: true });
-  const ran = document.execCommand("copy");
+  // With nothing selected, WKWebView reports failure although the handler's
+  // data reaches the clipboard, so only the handler says whether it worked.
+  document.execCommand("copy");
   document.removeEventListener("copy", write, { capture: true });
-  if (!ran || !copied) toast.error("The recording could not be copied");
+  if (!copied) toast.error("The recording could not be copied");
 }
 
 /** Says where a finished or recovered recording went. */
